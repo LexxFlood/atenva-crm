@@ -398,6 +398,32 @@ test('Embedded Signup conecta um cliente em um fluxo e valida que o número pert
   }finally{globalThis.fetch=originalFetch;for(const [key,value] of Object.entries(previous)){if(value===undefined)delete process.env[key];else process.env[key]=value;}}
 });
 
+test('Embedded Signup v4 conecta o WhatsApp Business existente e solicita sincronização', async () => {
+  const keys=['META_APP_ID','META_APP_SECRET','META_WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID','WHATSAPP_API_VERSION'];
+  const previous=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
+  Object.assign(process.env,{META_APP_ID:'coexistence-app',META_APP_SECRET:'coexistence-secret',META_WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID:'coexistence-config',WHATSAPP_API_VERSION:'v26.0'});
+  const companyId=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Cliente Coexistence','cliente-coexistence','active')").lastInsertRowid);
+  run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES (?,1,'owner',1)",[companyId]);
+  const context={user:{id:1,role:'admin',companyRole:'owner',companyId}};const originalFetch=globalThis.fetch;const requests=[];
+  globalThis.fetch=async(url,options={})=>{const address=String(url);requests.push({address,options});
+    if(address.includes('/oauth/access_token'))return {ok:true,json:async()=>({access_token:'coexistence-token',expires_in:3600})};
+    if(address.includes('/777777/phone_numbers'))return {ok:true,json:async()=>({data:[{id:'888888',verified_name:'WhatsApp do Cliente',display_phone_number:'+55 61 99999-0000',quality_rating:'GREEN',is_on_biz_app:true,platform_type:'SMB'}]})};
+    if(address.includes('/777777/subscribed_apps'))return {ok:true,json:async()=>({success:true})};
+    if(address.includes('/888888/smb_app_data'))return {ok:true,json:async()=>({request_id:`sync-${requests.length}`})};
+    if(address.includes('/777777?'))return {ok:true,json:async()=>({id:'777777',name:'WABA Coexistence'})};
+    return {ok:false,json:async()=>({error:{message:'requisição inesperada'}})};
+  };
+  try{
+    const connected=await routeApi({method:'POST'},null,new URL('http://local/api/meta/whatsapp/embedded-signup'),{code:'coexistence-code',waba_id:'777777',onboarding_type:'coexistence'},context);
+    assert.equal(connected.connected,true);assert.equal(connected.coexistence,true);assert.equal(connected.onboarding_method,'embedded_signup_coexistence');assert.equal(connected.two_step_pin_configured,false);
+    assert.equal(requests.some(item=>item.address.includes('/register')),false);
+    const syncRequests=requests.filter(item=>item.address.includes('/888888/smb_app_data'));
+    assert.equal(syncRequests.length,2);
+    assert.deepEqual(syncRequests.map(item=>JSON.parse(item.options.body).sync_type),['smb_app_state_sync','history']);
+    assert.equal(connected.history_sync_requested_at!==null,true);
+  }finally{globalThis.fetch=originalFetch;for(const key of keys){if(previous[key]===undefined)delete process.env[key];else process.env[key]=previous[key];}}
+});
+
 test('qualifica Lead, MQL e SQL usando pontuação e Kanban', async () => {
   const context = { user: { id: 1, role: 'manager' } };
   const stages = await routeApi({ method: 'GET' }, null, new URL('http://local/api/qualification/config'), {}, context);
@@ -1024,7 +1050,21 @@ test('Marketing e WhatsApp usam configurações Meta separadas',()=>{
     assert.equal(status.whatsapp_embedded_signup_config_id,'whatsapp-config');
     assert.equal(status.business_login_config_id,'whatsapp-config');
     assert.equal(status.embedded_signup_configured,true);
+    assert.equal(status.embedded_signup_production_ready,true);
+    assert.equal(status.embedded_signup_version,'4');
+    assert.equal(status.coexistence_supported,true);
   }finally{for(const key of keys){if(previous[key]===undefined)delete process.env[key];else process.env[key]=previous[key];}}
+});
+
+test('interface oferece coexistência oficial do WhatsApp Business',()=>{
+  const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+  const css=readFileSync(new URL('../public/whatsapp-onboarding.css',import.meta.url),'utf8');
+  assert.match(app,/FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING/);
+  assert.match(app,/featureType:'whatsapp_business_app_onboarding'/);
+  assert.match(app,/Aplicativo WhatsApp Business/);
+  assert.match(app,/onboarding_type/);
+  assert.match(css,/\.whatsapp-onboarding-overlay/);
+  assert.match(css,/@media \(max-width: 620px\)/);
 });
 
 test('servidor permite o SDK e o popup oficiais da Meta sem relaxar o restante da CSP',()=>{

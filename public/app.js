@@ -1288,7 +1288,7 @@ async function renderMeta() {
 }
 
 let facebookSdkPromise = null;
-function loadFacebookSdk(appId, apiVersion = 'v23.0') {
+function loadFacebookSdk(appId, apiVersion = 'v26.0') {
   if (window.FB) return Promise.resolve(window.FB);
   if (facebookSdkPromise) return facebookSdkPromise;
   facebookSdkPromise = new Promise((resolve, reject) => {
@@ -1299,7 +1299,28 @@ function loadFacebookSdk(appId, apiVersion = 'v23.0') {
   return facebookSdkPromise;
 }
 
-function embeddedSignupResult(FB, configId) {
+function chooseWhatsAppOnboardingMode() {
+  return new Promise(resolve=>{
+    if(!document.querySelector('link[data-whatsapp-onboarding-style]')){
+      const stylesheet=document.createElement('link');stylesheet.rel='stylesheet';stylesheet.href='/whatsapp-onboarding.css';stylesheet.dataset.whatsappOnboardingStyle='true';document.head.append(stylesheet);
+    }
+    const overlay=document.createElement('div');overlay.className='whatsapp-onboarding-overlay';
+    overlay.innerHTML=`<section class="whatsapp-onboarding-dialog" role="dialog" aria-modal="true" aria-labelledby="whatsapp-onboarding-title">
+      <button type="button" class="modal-close" aria-label="Fechar">×</button>
+      <header><span class="whatsapp-brand-mark">${icon('whatsapp')}</span><div><span>WhatsApp Business</span><small>Conexão oficial da Meta</small></div></header>
+      <ol class="onboarding-steps"><li class="active"><b>1</b>Selecionar conexão</li><li><b>2</b>Conectar Facebook</li><li><b>3</b>Finalizar configuração</li></ol>
+      <div class="onboarding-choice"><h2 id="whatsapp-onboarding-title">Qual WhatsApp você usa?</h2><p>Escolha como deseja conectar o número ao Atenva.</p>
+        <button type="button" data-onboarding-mode="coexistence"><span>${icon('whatsapp')}</span><div><strong>Aplicativo WhatsApp Business</strong><small>Continue usando o app no celular e sincronize as conversas com o Atenva.</small></div><em>Recomendado</em></button>
+        <button type="button" data-onboarding-mode="cloud_api"><span>${icon('link')}</span><div><strong>Número exclusivo para API</strong><small>Use um número novo ou migrado exclusivamente pela Cloud API.</small></div></button>
+      </div>
+    </section>`;
+    const close=()=>{overlay.remove();resolve(null);};overlay.querySelector('.modal-close').addEventListener('click',close);overlay.addEventListener('click',event=>{if(event.target===overlay)close();});
+    overlay.querySelectorAll('[data-onboarding-mode]').forEach(button=>button.addEventListener('click',()=>{const mode=button.dataset.onboardingMode;overlay.remove();resolve(mode);}));
+    document.body.append(overlay);
+  });
+}
+
+function embeddedSignupResult(FB, configId, onboardingType='cloud_api') {
   return new Promise((resolve, reject) => {
     let authorizationCode='';let signupData=null;let settled=false;
     const finish=()=>{if(!settled&&authorizationCode&&signupData){settled=true;cleanup();resolve({code:authorizationCode,...signupData});}};
@@ -1308,7 +1329,7 @@ function embeddedSignupResult(FB, configId) {
       try{const host=new URL(event.origin).hostname;if(!(host==='facebook.com'||host.endsWith('.facebook.com')))return;}catch{return;}
       let payload=event.data;try{if(typeof payload==='string')payload=JSON.parse(payload);}catch{return;}
       if(payload?.type!=='WA_EMBEDDED_SIGNUP')return;
-      if(payload.event==='FINISH'){signupData={waba_id:String(payload.data?.waba_id||''),phone_number_id:String(payload.data?.phone_number_id||'')};finish();}
+      if(['FINISH','FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING'].includes(payload.event)){signupData={waba_id:String(payload.data?.waba_id||''),phone_number_id:String(payload.data?.phone_number_id||''),onboarding_type:payload.event==='FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING'?'coexistence':onboardingType};finish();}
       else if(['CANCEL','ERROR'].includes(payload.event)){settled=true;cleanup();reject(new Error(payload.event==='CANCEL'?'Conexão cancelada antes da conclusão.':payload.data?.error_message||'A Meta não concluiu a configuração do WhatsApp.'));}
     };
     window.addEventListener('message',listener);
@@ -1317,20 +1338,21 @@ function embeddedSignupResult(FB, configId) {
       authorizationCode=String(response?.authResponse?.code||'');
       if(!authorizationCode&&!settled){settled=true;cleanup();reject(new Error('O login foi fechado ou não autorizou o WhatsApp.'));return;}
       finish();
-    },{config_id:configId,response_type:'code',override_default_response_type:true,extras:{setup:{},feature:'whatsapp_embedded_signup',sessionInfoVersion:'3'}});
+    },{config_id:configId,response_type:'code',override_default_response_type:true,extras:{setup:{},...(onboardingType==='coexistence'?{featureType:'whatsapp_business_app_onboarding'}:{}),sessionInfoVersion:'3'}});
   });
 }
 
 function installOfficialWhatsAppConnect(status) {
   const setup=document.querySelector('.connection-setup');const form=document.querySelector('#meta-config-form');if(!setup||!form)return;
-  const automaticReady=Boolean(status.oauth?.embedded_signup_configured);const numbers=Array.isArray(status.whatsapp_numbers)?status.whatsapp_numbers:[];const numberList=numbers.length?`<div class="whatsapp-number-list">${numbers.map(number=>`<button type="button" data-whatsapp-number="${escapeHtml(number.phone_number_id)}" class="${number.active?'active':''}"><span><b>${escapeHtml(number.verified_name||'WhatsApp Business')}</b><small>${escapeHtml(number.display_phone_number||`final ${number.phone_number_id.slice(-4)}`)}</small></span><em>${number.active?'Número de envio':'Usar para enviar'}</em></button>`).join('')}</div>`:'';const box=document.createElement('div');box.className=`embedded-signup-box ${automaticReady?'':'is-pending'}`;box.innerHTML=`<span class="embedded-signup-icon">${icon(status.connected?'check':'whatsapp')}</span><div><strong>${status.connected?`${numbers.length||1} número(s) conectado(s)`:automaticReady?'Conecte em poucos cliques':'Conexão oficial disponível'}</strong><p>${status.connected?'Todos recebem em tempo real. Escolha abaixo qual número será usado nos envios.':automaticReady?'Entre com o Facebook, escolha a empresa e o número. A Atenva configura o restante automaticamente.':'A configuração manual da Cloud API já funciona. O login automático será liberado quando a Meta concluir o credenciamento da Atenva como Tech Provider.'}</p>${numberList}</div><button type="button" class="primary-button" id="connect-whatsapp-official" ${automaticReady?'':'disabled'}>${status.connected?'Adicionar outro número':'Conectar automaticamente'}</button>${!automaticReady?'<small>O bloqueio visto no Facebook é externo: a Meta restringe o Embedded Signup a BSPs/Tech Providers aprovados. Use “Configuração oficial manual” abaixo enquanto a aprovação está pendente.</small>':''}`;
+  const automaticReady=Boolean(status.oauth?.embedded_signup_configured);const productionReady=Boolean(status.oauth?.embedded_signup_production_ready);const numbers=Array.isArray(status.whatsapp_numbers)?status.whatsapp_numbers:[];const numberList=numbers.length?`<div class="whatsapp-number-list">${numbers.map(number=>`<button type="button" data-whatsapp-number="${escapeHtml(number.phone_number_id)}" class="${number.active?'active':''}"><span><b>${escapeHtml(number.verified_name||'WhatsApp Business')}</b><small>${escapeHtml(number.display_phone_number||`final ${number.phone_number_id.slice(-4)}`)}</small></span><em>${number.active?'Número de envio':'Usar para enviar'}</em></button>`).join('')}</div>`:'';const box=document.createElement('div');box.className=`embedded-signup-box ${automaticReady?'':'is-pending'}`;box.innerHTML=`<span class="embedded-signup-icon">${icon(status.connected?'check':'whatsapp')}</span><div><strong>${status.connected?`${numbers.length||1} número(s) conectado(s)`:automaticReady?'Conecte como no Kommo':'Conexão oficial disponível'}</strong><p>${status.connected?`${status.coexistence?'O app WhatsApp Business continua funcionando no celular e está sincronizado com o Atenva.':'Todos recebem em tempo real. Escolha abaixo qual número será usado nos envios.'}`:automaticReady?'Entre com o Facebook, escolha a BM e conecte o número que já usa no WhatsApp Business. O Atenva configura token, webhook e sincronização.':'A configuração do Cadastro Incorporado ainda não foi informada no servidor.'}</p>${numberList}</div><button type="button" class="primary-button" id="connect-whatsapp-official" ${automaticReady?'':'disabled'}>${status.connected?'Adicionar outro número':productionReady?'Conectar com Facebook':'Testar com administrador do app'}</button>${automaticReady&&!productionReady?'<small>Modo de teste: somente administradores e testadores adicionados ao app da Meta conseguem concluir até a verificação da empresa e a análise do app.</small>':''}`;
   form.before(box);
   const advanced=document.createElement('details');advanced.className='manual-meta-config';advanced.open=!automaticReady&&!status.connected;advanced.innerHTML='<summary>Configuração oficial manual</summary>';form.before(advanced);advanced.append(form);
   box.querySelector('#connect-whatsapp-official')?.addEventListener('click',async event=>{
     const button=event.currentTarget;button.disabled=true;button.textContent='Abrindo Meta…';
     try{
+      const onboardingType=await chooseWhatsAppOnboardingMode();if(!onboardingType){button.disabled=false;button.textContent=status.connected?'Adicionar outro número':productionReady?'Conectar com Facebook':'Testar com administrador do app';return;}
       const FB=await loadFacebookSdk(status.oauth.app_id,status.oauth.api_version);
-      const result=await embeddedSignupResult(FB,status.oauth.business_login_config_id);
+      const result=await embeddedSignupResult(FB,status.oauth.business_login_config_id,onboardingType);
       button.textContent='Ativando webhook…';
       const connected=await api('/api/meta/whatsapp/embedded-signup',{method:'POST',body:result,timeoutMs:45_000});
       toast('WhatsApp oficial conectado',`${connected.verified_name||'Número'} está em tempo real e ${connected.initial_sync?.synced?'as métricas já foram atualizadas':'a atualização automática continuará em segundo plano'}.`);

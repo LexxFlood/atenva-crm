@@ -1200,7 +1200,7 @@ export async function routeApi(request, response, url, body, context) {
   if (method === 'GET' && path === '/api/meta/oauth/start') return {url:metaAuthorizationUrl(context.user,`${oauthCallbackBaseUrl(request)}/api/integrations/meta/callback`)};
   if (method === 'POST' && path === '/api/meta/whatsapp/embedded-signup') {
     requireRole(context, ['admin', 'manager']);
-    return completeWhatsAppEmbeddedSignup({ code:body.code, wabaId:body.waba_id, phoneNumberId:body.phone_number_id, companyId:context.user.companyId });
+    return completeWhatsAppEmbeddedSignup({ code:body.code, wabaId:body.waba_id, phoneNumberId:body.phone_number_id, onboardingType:body.onboarding_type, companyId:context.user.companyId });
   }
   if (method === 'PUT' && path === '/api/meta/whatsapp/numbers/active') {
     requireRole(context, ['admin', 'manager']);
