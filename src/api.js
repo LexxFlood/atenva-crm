@@ -188,7 +188,7 @@ function conversationList(companyId) {
   return all(`SELECT
       c.id, c.status, c.mode, c.priority, c.intent, c.sentiment, c.summary, c.next_action,
       c.customer_window_until, c.unread_count, c.last_message_at,
-      ct.id AS contact_id, ct.name, ct.phone, ct.email, ct.company, ct.segment, ct.location, ct.qualification, ct.profile_picture_url,
+      ct.id AS contact_id, ct.name, ct.phone, ct.email, COALESCE(o.name,ct.company) AS company, ct.organization_id, ct.segment, ct.location, ct.notes, ct.qualification, ct.profile_picture_url,
       u.name AS assigned_name, u.avatar AS assigned_avatar,
       d.id AS deal_id, d.title AS deal_title, d.value_cents, d.score, d.status AS deal_status, d.lost_reason,
       s.id AS stage_id, COALESCE(s.display_name,s.name) AS stage_name, s.color AS stage_color,
@@ -197,6 +197,7 @@ function conversationList(companyId) {
       (SELECT sender_type FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_sender
     FROM conversations c
     JOIN contacts ct ON ct.id = c.contact_id
+    LEFT JOIN organizations o ON o.id = ct.organization_id
     LEFT JOIN users u ON u.id = c.assigned_to
     LEFT JOIN deals d ON d.id = (SELECT id FROM deals WHERE contact_id = ct.id ORDER BY id DESC LIMIT 1)
     LEFT JOIN pipeline_stages s ON s.id = d.stage_id
@@ -873,10 +874,15 @@ export async function routeApi(request, response, url, body, context) {
   match = path.match(/^\/api\/contacts\/(\d+)$/);
   if (method === 'PATCH' && match) {
     const id=parseId(match[1]); if(!get('SELECT 1 FROM contacts WHERE id=? AND company_id=?',[id,context.user.companyId]))throw Object.assign(new Error('Contato não encontrado.'),{statusCode:404});
-    const allowed=['name','phone','email','segment','location','organization_id','notes','consent_status']; const entries=Object.entries(body||{}).filter(([key])=>allowed.includes(key));
+    const input={...(body||{})};
+    if(input.name!==undefined){input.name=String(input.name||'').trim().slice(0,120);if(!input.name)throw Object.assign(new Error('Informe o nome do contato.'),{statusCode:400});}
+    if(input.phone!==undefined&&String(input.phone||'').trim())input.phone=normalizedPhone(input.phone);
+    if(input.company!==undefined){const company=String(input.company||'').trim().slice(0,120);input.company=company||null;if(company){run('INSERT OR IGNORE INTO organizations(company_id,name) VALUES (?,?)',[context.user.companyId,company]);input.organization_id=get('SELECT id FROM organizations WHERE company_id=? AND lower(name)=lower(?)',[context.user.companyId,company])?.id||null;}else input.organization_id=null;}
+    if(input.organization_id&&!get('SELECT 1 FROM organizations WHERE id=? AND company_id=?',[Number(input.organization_id),context.user.companyId]))throw Object.assign(new Error('Empresa não encontrada.'),{statusCode:404});
+    if(input.organization_id&&input.company===undefined)input.company=get('SELECT name FROM organizations WHERE id=? AND company_id=?',[Number(input.organization_id),context.user.companyId])?.name||null;
+    const allowed=['name','phone','email','company','segment','location','organization_id','notes','consent_status']; const entries=Object.entries(input).filter(([key])=>allowed.includes(key));
     if(!entries.length)throw Object.assign(new Error('Nenhum campo permitido foi informado.'),{statusCode:400});
-    if(body.organization_id&&!get('SELECT 1 FROM organizations WHERE id=? AND company_id=?',[Number(body.organization_id),context.user.companyId]))throw Object.assign(new Error('Empresa não encontrada.'),{statusCode:404});
-    run(`UPDATE contacts SET ${entries.map(([key])=>`${key}=?`).join(',')},company=CASE WHEN ? IS NULL THEN company ELSE (SELECT name FROM organizations WHERE id=?) END,updated_at=? WHERE id=?`,[...entries.map(([,value])=>value||null),body.organization_id??null,body.organization_id??null,now(),id]);
+    run(`UPDATE contacts SET ${entries.map(([key])=>`${key}=?`).join(',')},updated_at=? WHERE id=?`,[...entries.map(([,value])=>value===''?null:value),now(),id]);
     return get('SELECT * FROM contacts WHERE id=?',[id]);
   }
 

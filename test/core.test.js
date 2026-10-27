@@ -992,6 +992,15 @@ test('card do funil abre edição direta com conversa no topo e anotação do SD
   assert.match(css,/\.deal-edit-top/);assert.match(css,/\.sdr-notes-field/);assert.match(css,/grid-auto-columns:minmax\(270px,86vw\)/);assert.match(css,/\.main-content \{ min-width: 0; max-width:100vw; overflow-x:hidden;/);
 });
 
+test('lateral da conversa permite editar e adicionar dados do contato sem sair do chat',async()=>{
+  const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+  const css=readFileSync(new URL('../public/styles.css',import.meta.url),'utf8');
+  assert.match(app,/id="edit-contact-side"/);assert.match(app,/id="contact-side-form"/);assert.match(app,/name="company"/);assert.match(app,/name="location"/);assert.match(app,/Os novos dados já estão disponíveis para toda a equipe/);assert.match(css,/\.contact-side-form/);
+  const context={user:{id:1,role:'manager',companyId:1}};const contacts=await routeApi({method:'GET'},null,new URL('http://local/api/contacts'),{},context);const contact=contacts[0];
+  const updated=await routeApi({method:'PATCH'},null,new URL(`http://local/api/contacts/${contact.id}`),{name:contact.name,phone:contact.phone,email:'lateral@atenva.test',company:'Empresa da lateral',segment:'Serviços',location:'Brasília, DF',notes:'Dado incluído na conversa.'},context);
+  assert.equal(updated.email,'lateral@atenva.test');assert.equal(updated.company,'Empresa da lateral');assert.equal(updated.location,'Brasília, DF');assert.ok(updated.organization_id);
+});
+
 test('troca de empresa limpa dados de funis e OAuth mantém sessão no retorno',()=>{
   const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
   const auth=readFileSync(new URL('../src/auth.js',import.meta.url),'utf8');
