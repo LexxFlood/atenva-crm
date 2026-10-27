@@ -614,6 +614,15 @@ test('Google lista e sincroniza todas as agendas selecionadas sem colidir evento
   try{const connected=await completeGoogleAuthorization({code:'multi-code',state,user});const calendars=await googleCalendars(companyId);const events=await googleCalendarEvents(companyId,'2026-10-22','2026-10-22');assert.equal(connected.initial_sync.events,2);assert.equal(connected.initial_sync.calendars,2);assert.equal(calendars.length,2);assert.equal(events.length,2);assert.notEqual(events[0].id,events[1].id);assert.equal(get("SELECT count(*) AS total FROM tasks WHERE company_id=? AND google_event_id='evento-igual'",[companyId]).total,2);assert.equal(googleStatus(companyId).needs_reconnect,false);}finally{globalThis.fetch=originalFetch;for(const [key,value] of Object.entries(previous)){if(value===undefined)delete process.env[key];else process.env[key]=value;}}
 });
 
+test('Google marca autorização revogada e solicita reconexão sem afetar outras integrações',async()=>{
+  const previous={GOOGLE_CLIENT_ID:process.env.GOOGLE_CLIENT_ID,GOOGLE_CLIENT_SECRET:process.env.GOOGLE_CLIENT_SECRET,GOOGLE_REDIRECT_URI:process.env.GOOGLE_REDIRECT_URI};
+  Object.assign(process.env,{GOOGLE_CLIENT_ID:'revoked-google',GOOGLE_CLIENT_SECRET:'revoked-secret',GOOGLE_REDIRECT_URI:'https://crm.test/google/callback'});
+  const companyId=Number(run("INSERT INTO company_profiles(name,slug,status,created_by) VALUES ('Google Revogado','google-revogado','active',1)").lastInsertRowid);const user={id:1,companyId,email:'revogado@crm.test'};
+  const state=new URL(googleAuthorizationUrl(user)).searchParams.get('state');const originalFetch=globalThis.fetch;let tokenRequests=0;
+  globalThis.fetch=async url=>{if(String(url)==='https://oauth2.googleapis.com/token'){tokenRequests+=1;if(tokenRequests===1)return new Response(JSON.stringify({access_token:'token-expirado',refresh_token:'refresh-revogado',expires_in:-1,scope:'openid email profile https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly'}),{status:200,headers:{'content-type':'application/json'}});return new Response(JSON.stringify({error:'invalid_grant',error_description:'Token has been expired or revoked.'}),{status:400,headers:{'content-type':'application/json'}});}return new Response('{}',{status:500});};
+  try{const result=await completeGoogleAuthorization({code:'revoked-code',state,user});assert.equal(result.initial_sync.synced,false);assert.equal(result.connected,false);assert.equal(result.needs_reconnect,true);assert.match(result.sync_error,/expirou ou foi revogada/);}finally{globalThis.fetch=originalFetch;for(const [key,value] of Object.entries(previous)){if(value===undefined)delete process.env[key];else process.env[key]=value;}}
+});
+
 test('tour assistido aponta para ações reais e usa o nome Integrações', () => {
   const app = readFileSync(join(root, 'public', 'app.js'), 'utf8');
   const html = readFileSync(join(root, 'public', 'index.html'), 'utf8');
@@ -1158,6 +1167,8 @@ test('interface oferece agendamento em sequência e lista lembretes da conversa'
   assert.match(app,/Compromisso no Google Agenda/);
   assert.match(app,/Adicionar outra etapa ou outro dia/);
   assert.match(app,/data-cancel-schedule/);
+  assert.match(app,/atenva-scheduled-message-heartbeat/);
+  assert.match(app,/document\.visibilityState==='hidden'/);
   assert.match(app,/scheduledMessageHeartbeat=setInterval\(processScheduledMessages,60_000\)/);
   assert.match(css,/\.conversation-schedule-row/);
   assert.match(css,/\.conversation-reminder-list/);

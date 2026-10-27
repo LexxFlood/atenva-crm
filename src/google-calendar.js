@@ -50,7 +50,9 @@ function readState(value) {
 export function googleStatus(companyId) {
   const cfg = config(); const value = stored(companyId);
   const grantedScopes = String(value.scope || '').split(/\s+/).filter(Boolean);
-  return { configured: Boolean(cfg.clientId && cfg.clientSecret), connected: Boolean(value.refresh_token || (value.access_token && value.expires_at > Date.now())), email: value.email || null, connected_at: value.connected_at || null, last_synced_at: value.last_synced_at || null, sync_error: value.sync_error || null, imported_events: Number(value.imported_events || 0), calendar_count: Number(value.calendar_count || 0), needs_reconnect: Boolean(value.refresh_token && !grantedScopes.includes(calendarListScope)) };
+  const authorizationRevoked = Boolean(value.revoked_at);
+  const missingCalendarScope = Boolean(value.refresh_token && !grantedScopes.includes(calendarListScope));
+  return { configured: Boolean(cfg.clientId && cfg.clientSecret), connected: !authorizationRevoked && Boolean(value.refresh_token || (value.access_token && value.expires_at > Date.now())), email: value.email || null, connected_at: value.connected_at || null, last_synced_at: value.last_synced_at || null, sync_error: value.sync_error || null, imported_events: Number(value.imported_events || 0), calendar_count: Number(value.calendar_count || 0), needs_reconnect: authorizationRevoked || missingCalendarScope };
 }
 
 export function googleAuthorizationUrl(user, redirectUriOverride = '') {
@@ -70,7 +72,7 @@ export async function completeGoogleAuthorization({ code, state, user }) {
   const redirectUri = String(parsed.redirectUri || cfg.redirectUri).trim();
   const response = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ code, client_id: cfg.clientId, client_secret: cfg.clientSecret, redirect_uri: redirectUri, grant_type: 'authorization_code' }) });
   const token = await response.json(); if (!response.ok) throw Object.assign(new Error(token.error_description || 'O Google recusou a autorização.'), { statusCode: 400 });
-  const current = stored(user.companyId); const next = { ...current, ...token, scope: token.scope || scopes.join(' '), refresh_token: token.refresh_token || current.refresh_token, expires_at: Date.now() + Number(token.expires_in || 3600) * 1000, connected_at: now() };
+  const current = stored(user.companyId); const next = { ...current, ...token, scope: token.scope || scopes.join(' '), refresh_token: token.refresh_token || current.refresh_token, expires_at: Date.now() + Number(token.expires_in || 3600) * 1000, connected_at: now(), revoked_at: null, sync_error: null };
   if (token.id_token) { try { next.email = JSON.parse(Buffer.from(token.id_token.split('.')[1], 'base64url').toString('utf8')).email || null; } catch {} }
   save(user.companyId, next);
   let initialSync;
@@ -86,8 +88,13 @@ async function accessToken(companyId) {
   const current = stored(companyId); if (current.access_token && current.expires_at > Date.now() + 60_000) return current.access_token;
   if (!current.refresh_token) throw Object.assign(new Error('Conecte a Agenda Google primeiro.'), { statusCode: 401 });
   const cfg = config(); const response = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: cfg.clientId, client_secret: cfg.clientSecret, refresh_token: current.refresh_token, grant_type: 'refresh_token' }) });
-  const token = await response.json(); if (!response.ok) throw Object.assign(new Error(token.error_description || 'Não foi possível renovar o acesso ao Google.'), { statusCode: 401 });
-  const next = { ...current, ...token, refresh_token: current.refresh_token, expires_at: Date.now() + Number(token.expires_in || 3600) * 1000 }; save(companyId, next); return next.access_token;
+  const token = await response.json();
+  if (!response.ok) {
+    const message = 'A autorização do Google expirou ou foi revogada. Reconecte a conta para continuar sincronizando.';
+    save(companyId, { ...current, access_token: null, expires_at: 0, revoked_at: now(), sync_error: message, last_sync_attempt_at: now() });
+    throw Object.assign(new Error(message), { statusCode: 401, needsReconnect: true });
+  }
+  const next = { ...current, ...token, refresh_token: current.refresh_token, expires_at: Date.now() + Number(token.expires_in || 3600) * 1000, revoked_at: null, sync_error: null }; save(companyId, next); return next.access_token;
 }
 
 async function googleGet(companyId, path, params = {}) {
@@ -97,6 +104,7 @@ async function googleGet(companyId, path, params = {}) {
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
     const denied = response.status === 401 || response.status === 403;
+    if (denied) save(companyId, { ...stored(companyId), access_token: null, expires_at: 0, revoked_at: now(), sync_error: 'A autorização do Google expirou ou foi revogada. Reconecte a conta para continuar sincronizando.', last_sync_attempt_at: now() });
     throw Object.assign(new Error(denied ? 'Reconecte o Google para liberar a leitura de todas as agendas.' : (payload.error?.message || 'Não foi possível carregar a agenda.')), { statusCode: denied ? 401 : 400, needsReconnect: denied });
   }
   return payload;
