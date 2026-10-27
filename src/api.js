@@ -889,8 +889,19 @@ export async function routeApi(request, response, url, body, context) {
   if (method === 'GET' && path === '/api/insights') {
     const reasons=all(`SELECT COALESCE(NULLIF(d.lost_reason,''),'Não informado') AS label,COUNT(*) AS value FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ct.company_id=? AND d.status='lost' GROUP BY label ORDER BY value DESC`,[context.user.companyId]);
     const recovery=all(`SELECT COALESCE(d.recovery_strategy,'arquivar') AS label,COUNT(*) AS value FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ct.company_id=? AND d.status='lost' GROUP BY label ORDER BY value DESC`,[context.user.companyId]);
-    const stages=all(`SELECT COALESCE(s.display_name,s.name) AS label,COUNT(d.id) AS value,COALESCE(SUM(d.value_cents),0) AS amount FROM pipeline_stages s LEFT JOIN deals d ON d.stage_id=s.id AND d.status='open' AND d.contact_id IN(SELECT id FROM contacts WHERE company_id=?) JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=? AND p.kind='sales' GROUP BY s.id ORDER BY s.local_position`,[context.user.companyId,context.user.companyId]);
-    return {loss_reasons:reasons,recovery,stages};
+    const pipeline=get("SELECT id,name FROM pipelines WHERE company_id=? AND kind='sales' ORDER BY is_default DESC,id LIMIT 1",[context.user.companyId]);
+    const rawStages=pipeline?all(`SELECT s.id,COALESCE(ps.display_name,s.display_name,s.name) AS label,COALESCE(ps.local_position,s.local_position,s.position) AS position,s.color,
+      COUNT(CASE WHEN d.status='open' THEN 1 END) AS current_value,COALESCE(SUM(CASE WHEN d.status='open' THEN d.value_cents ELSE 0 END),0) AS amount
+      FROM pipeline_stages s LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=?
+      LEFT JOIN deals d ON d.stage_id=s.id AND d.contact_id IN(SELECT id FROM contacts WHERE company_id=?)
+      WHERE s.pipeline_id=? AND s.company_id=? AND COALESCE(ps.is_visible,1)=1 GROUP BY s.id ORDER BY position`,[context.user.companyId,context.user.companyId,pipeline.id,context.user.companyId]):[];
+    const journey=pipeline?all(`SELECT d.contact_id,d.status,s.pipeline_id,COALESCE(ps.local_position,s.local_position,s.position) AS position
+      FROM deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id
+      LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=? WHERE ct.company_id=?`,[context.user.companyId,context.user.companyId]):[];
+    const contacts=Number(get('SELECT COUNT(*) AS value FROM contacts WHERE company_id=?',[context.user.companyId])?.value||0);
+    let previous=contacts;
+    const stages=rawStages.map((stage,index)=>{const reached=index===0?contacts:new Set(journey.filter(deal=>deal.status==='won'||(Number(deal.pipeline_id)===Number(pipeline.id)&&Number(deal.position)>=Number(stage.position))).map(deal=>deal.contact_id)).size;const value=Math.min(previous,reached);previous=value;return{...stage,value};});
+    return {loss_reasons:reasons,recovery,stages,pipeline};
   }
 
   if (method === 'GET' && path === '/api/pipeline-automations') return all('SELECT * FROM pipeline_automations WHERE company_id=? ORDER BY id DESC',[context.user.companyId]);

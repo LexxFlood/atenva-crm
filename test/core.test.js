@@ -1012,6 +1012,22 @@ test('laterais da conversa permanecem fixas e cada coluna controla a própria ro
   assert.match(css,/\.detail-column \{[^}]*height:100%;[^}]*min-height:0;[^}]*overflow: auto;[^}]*overscroll-behavior:contain/);
 });
 
+test('Insights usa etapas editáveis do funil e mostra conversão acumulada entre elas',async()=>{
+  const master={user:{id:1,role:'admin',isMaster:true,companyId:1,companyRole:'owner'}};
+  const company=await routeApi({method:'POST'},null,new URL('http://local/api/companies'),{name:'Empresa Funil Percentual'},master);
+  const context={user:{...master.user,companyId:company.id}};
+  const pipeline=get("SELECT id FROM pipelines WHERE company_id=? AND kind='sales' ORDER BY is_default DESC,id LIMIT 1",[company.id]);
+  const stages=db.prepare('SELECT id,COALESCE(display_name,name) AS name FROM pipeline_stages WHERE pipeline_id=? ORDER BY local_position').all(pipeline.id);
+  const first=run("INSERT INTO contacts(phone,name,company_id) VALUES ('+5561990001001','Lead Entrada',?)",[company.id]);
+  const second=run("INSERT INTO contacts(phone,name,company_id) VALUES ('+5561990001002','Lead Avançado',?)",[company.id]);
+  run("INSERT INTO deals(contact_id,stage_id,title,status) VALUES (?,?,?,'open')",[Number(first.lastInsertRowid),stages[0].id,'Lead Entrada']);
+  run("INSERT INTO deals(contact_id,stage_id,title,status) VALUES (?,?,?,'open')",[Number(second.lastInsertRowid),stages[1].id,'Lead Avançado']);
+  const insights=await routeApi({method:'GET'},null,new URL('http://local/api/insights'),{},context);
+  assert.equal(insights.stages[0].value,2);assert.equal(insights.stages[1].value,1);assert.equal(insights.stages[0].label,stages[0].name);
+  const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');const css=readFileSync(new URL('../public/styles.css',import.meta.url),'utf8');
+  assert.doesNotMatch(app,/\[\['Impressões',totals\.lead/);assert.match(app,/id="edit-insights-funnel"/);assert.match(app,/funnel-conversion/);assert.match(app,/de \$\{previous\.toLocaleString\('pt-BR'\)\}/);assert.match(css,/\.funnel-conversion/);
+});
+
 test('troca de empresa limpa dados de funis e OAuth mantém sessão no retorno',()=>{
   const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
   const auth=readFileSync(new URL('../src/auth.js',import.meta.url),'utf8');
