@@ -1167,12 +1167,12 @@ test('interface oferece agendamento em sequência e lista lembretes da conversa'
   assert.match(app,/Compromisso no Google Agenda/);
   assert.match(app,/Adicionar outra etapa ou outro dia/);
   assert.match(app,/data-cancel-schedule/);
-  assert.match(app,/atenva-scheduled-message-heartbeat/);
-  assert.match(app,/document\.visibilityState==='hidden'/);
-  assert.match(app,/scheduledMessageHeartbeat=setInterval\(processScheduledMessages,60_000\)/);
+  assert.doesNotMatch(app,/api\/scheduled-messages\/process/);
   assert.match(css,/\.conversation-schedule-row/);
   assert.match(css,/\.conversation-reminder-list/);
   assert.match(server,/\/api\/cron\/scheduled-messages/);
+  const vercel=JSON.parse(readFileSync(new URL('../vercel.json',import.meta.url),'utf8'));
+  assert.deepEqual(vercel.crons,[{path:'/api/cron/scheduled-messages',schedule:'* * * * *'}]);
 });
 
 test('relacionamento rastreia origem, destino e jornada comercial por empresa',async()=>{

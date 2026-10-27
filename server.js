@@ -247,7 +247,7 @@ async function handleRequest(request, response) {
 const server = createServer((request, response) => runWithRequestContext(request, async () => {
   const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
   if (!url.pathname.startsWith('/api/')) return handleRequest(request, response);
-  const writesDatabase = unsafeMethods.has(request.method)
+  const writesDatabase = (unsafeMethods.has(request.method) && url.pathname !== '/api/scheduled-messages/process')
     || url.pathname === '/api/cron/scheduled-messages'
     || url.pathname === '/api/integrations/google/callback'
     || url.pathname === '/api/integrations/meta/callback';

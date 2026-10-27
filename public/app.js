@@ -311,15 +311,7 @@ function showApp(user) {
   api('/api/agent/config').then(config=>{state.agentConfig=config;document.querySelector('#agent-nav-name').textContent=`Agente ${config.name}`;}).catch(()=>{});
   refreshNotifications(false);
   clearInterval(scheduledMessageHeartbeat);
-  const processScheduledMessages=()=>{
-    if(document.visibilityState==='hidden')return;
-    const heartbeatKey='atenva-scheduled-message-heartbeat';const lastRun=Number(localStorage.getItem(heartbeatKey)||0);const currentTime=Date.now();
-    if(currentTime-lastRun<55_000)return;
-    localStorage.setItem(heartbeatKey,String(currentTime));
-    api('/api/scheduled-messages/process',{method:'POST',body:{}}).catch(()=>{});
-  };
-  setTimeout(processScheduledMessages,5_000);
-  scheduledMessageHeartbeat=setInterval(processScheduledMessages,60_000);
+  scheduledMessageHeartbeat=null;
 }
 
 function notificationItem({ iconName='info', title, text, view, conversationId='', tone='' }) {

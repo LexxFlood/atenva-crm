@@ -535,8 +535,10 @@ export async function routeApi(request, response, url, body, context) {
       ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`, [`dashboard:${context.user.id}`, JSON.stringify({ cards }), now()]);
     return { cards };
   }
-  if (method === 'GET' && path === '/api/conversations') { await processScheduledMessages(context.user.companyId); return conversationList(context.user.companyId); }
-  if (method === 'POST' && path === '/api/scheduled-messages/process') return processScheduledMessages(context.user.companyId);
+  if (method === 'GET' && path === '/api/conversations') return conversationList(context.user.companyId);
+  // Compatibilidade com abas antigas: o executor agora é centralizado no Cron da
+  // Vercel para não criar uma disputa de escrita por aba aberta.
+  if (method === 'POST' && path === '/api/scheduled-messages/process') return { processed:0, sent:0, failed:0, executor:'cron' };
 
   let match = path.match(/^\/api\/conversations\/(\d+)$/);
   if (method === 'GET' && match) return getConversation(parseId(match[1]), context.user.companyId);
