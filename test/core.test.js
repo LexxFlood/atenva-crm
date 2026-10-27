@@ -1001,6 +1001,17 @@ test('lateral da conversa permite editar e adicionar dados do contato sem sair d
   assert.equal(updated.email,'lateral@atenva.test');assert.equal(updated.company,'Empresa da lateral');assert.equal(updated.location,'Brasília, DF');assert.ok(updated.organization_id);
 });
 
+test('laterais da conversa permanecem fixas e cada coluna controla a própria rolagem',()=>{
+  const css=readFileSync(new URL('../public/styles.css',import.meta.url),'utf8');
+  assert.match(css,/\.view\.inbox-view\.active \{[^}]*height: calc\(100dvh \/ var\(--ui-zoom\) - 91px\);[^}]*overflow:hidden/);
+  assert.match(css,/\.inbox-layout \{[^}]*height: 100%;[^}]*min-height:0;[^}]*overflow:hidden/);
+  assert.match(css,/\.conversation-column \{[^}]*height:100%;[^}]*min-height:0;[^}]*overflow: hidden/);
+  assert.match(css,/\.chat-column \{[^}]*height:100%;[^}]*min-height:0;[^}]*overflow:hidden/);
+  assert.match(css,/\.conversation-list \{[^}]*min-height:0;[^}]*overflow: auto;[^}]*overscroll-behavior:contain/);
+  assert.match(css,/\.messages \{[^}]*min-height:0;[^}]*overflow: auto;[^}]*overscroll-behavior:contain/);
+  assert.match(css,/\.detail-column \{[^}]*height:100%;[^}]*min-height:0;[^}]*overflow: auto;[^}]*overscroll-behavior:contain/);
+});
+
 test('troca de empresa limpa dados de funis e OAuth mantém sessão no retorno',()=>{
   const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
   const auth=readFileSync(new URL('../src/auth.js',import.meta.url),'utf8');
