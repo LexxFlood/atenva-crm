@@ -2,7 +2,8 @@ import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, 
 import { get, now, run } from './db.js';
 
 const calendarListScope = 'https://www.googleapis.com/auth/calendar.calendarlist.readonly';
-const scopes = ['openid', 'email', 'profile', 'https://www.googleapis.com/auth/calendar.events', calendarListScope];
+const gmailModifyScope = 'https://www.googleapis.com/auth/gmail.modify';
+const scopes = ['openid', 'email', 'profile', 'https://www.googleapis.com/auth/calendar.events', calendarListScope, gmailModifyScope];
 
 function secretKey() {
   return createHash('sha256').update(process.env.INTEGRATION_ENCRYPTION_KEY || process.env.SESSION_SECRET || 'atenva-local-integration-key').digest();
@@ -52,7 +53,8 @@ export function googleStatus(companyId) {
   const grantedScopes = String(value.scope || '').split(/\s+/).filter(Boolean);
   const authorizationRevoked = Boolean(value.revoked_at);
   const missingCalendarScope = Boolean(value.refresh_token && !grantedScopes.includes(calendarListScope));
-  return { configured: Boolean(cfg.clientId && cfg.clientSecret), connected: !authorizationRevoked && Boolean(value.refresh_token || (value.access_token && value.expires_at > Date.now())), email: value.email || null, connected_at: value.connected_at || null, last_synced_at: value.last_synced_at || null, sync_error: value.sync_error || null, imported_events: Number(value.imported_events || 0), calendar_count: Number(value.calendar_count || 0), needs_reconnect: authorizationRevoked || missingCalendarScope };
+  const gmailConnected=grantedScopes.includes(gmailModifyScope);
+  return { configured: Boolean(cfg.clientId && cfg.clientSecret), connected: !authorizationRevoked && Boolean(value.refresh_token || (value.access_token && value.expires_at > Date.now())), gmail_connected:gmailConnected, gmail_needs_reconnect:!authorizationRevoked&&!gmailConnected, email: value.email || null, connected_at: value.connected_at || null, last_synced_at: value.last_synced_at || null, sync_error: value.sync_error || null, imported_events: Number(value.imported_events || 0), calendar_count: Number(value.calendar_count || 0), needs_reconnect: authorizationRevoked || missingCalendarScope };
 }
 
 export function googleAuthorizationUrl(user, redirectUriOverride = '') {
@@ -108,6 +110,30 @@ async function googleGet(companyId, path, params = {}) {
     throw Object.assign(new Error(denied ? 'Reconecte o Google para liberar a leitura de todas as agendas.' : (payload.error?.message || 'Não foi possível carregar a agenda.')), { statusCode: denied ? 401 : 400, needsReconnect: denied });
   }
   return payload;
+}
+
+async function gmailRequest(companyId,path,options={}){
+  const token=await accessToken(companyId);const response=await fetch(`https://gmail.googleapis.com/gmail/v1/users/me${path}`,{...options,headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json',...(options.headers||{})}});
+  const payload=await response.json().catch(()=>({}));if(!response.ok)throw Object.assign(new Error(payload.error?.message||'Não foi possível acessar a caixa de e-mail.'),{statusCode:response.status===401||response.status===403?401:400,needsReconnect:response.status===401||response.status===403});return payload;
+}
+
+function decodeGmailData(data=''){try{return Buffer.from(String(data).replace(/-/g,'+').replace(/_/g,'/'),'base64').toString('utf8');}catch{return '';}}
+function gmailHeaders(payload){return Object.fromEntries((payload?.headers||[]).map(item=>[String(item.name||'').toLowerCase(),String(item.value||'')]));}
+function gmailBody(part){if(!part)return '';if(part.mimeType==='text/plain'&&part.body?.data)return decodeGmailData(part.body.data);const plain=(part.parts||[]).map(gmailBody).find(Boolean);if(plain)return plain;if(part.mimeType==='text/html'&&part.body?.data)return decodeGmailData(part.body.data).replace(/<style[\s\S]*?<\/style>/gi,' ').replace(/<[^>]+>/g,' ').replace(/&nbsp;/g,' ').replace(/&amp;/g,'&').replace(/\s+/g,' ').trim();return '';}
+function normalizedGmailMessage(message){const headers=gmailHeaders(message.payload);return{id:message.id,thread_id:message.threadId,from:headers.from||'',to:headers.to||'',subject:headers.subject||'(sem assunto)',date:headers.date||null,message_id:headers['message-id']||null,reply_to:headers['reply-to']||headers.from||'',snippet:message.snippet||'',body:gmailBody(message.payload).slice(0,50000),unread:(message.labelIds||[]).includes('UNREAD'),labels:message.labelIds||[],received_at:message.internalDate?new Date(Number(message.internalDate)).toISOString():null};}
+
+export async function gmailInbox(companyId,{query='',maxResults=30}={}){
+  if(!googleStatus(companyId).gmail_connected)throw Object.assign(new Error('Reconecte o Google para liberar a caixa de e-mail.'),{statusCode:401,needsReconnect:true});
+  const params=new URLSearchParams({maxResults:String(Math.max(1,Math.min(50,Number(maxResults)||30))),labelIds:'INBOX'});if(query)params.set('q',String(query).slice(0,200));
+  const list=await gmailRequest(companyId,`/messages?${params}`);const messages=await Promise.all((list.messages||[]).map(item=>gmailRequest(companyId,`/messages/${encodeURIComponent(item.id)}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=Message-ID&metadataHeaders=Reply-To`).then(normalizedGmailMessage)));
+  return{messages,result_size:Number(list.resultSizeEstimate||messages.length),email:googleStatus(companyId).email};
+}
+export async function gmailMessage(companyId,id){const message=await gmailRequest(companyId,`/messages/${encodeURIComponent(String(id))}?format=full`);return normalizedGmailMessage(message);}
+export async function markGmailRead(companyId,id){await gmailRequest(companyId,`/messages/${encodeURIComponent(String(id))}/modify`,{method:'POST',body:JSON.stringify({removeLabelIds:['UNREAD']})});return{read:true};}
+export async function sendGmailMessage(companyId,{to,subject,body,thread_id='',in_reply_to=''}){
+  const clean=value=>String(value||'').replace(/[\r\n]+/g,' ').trim();const recipient=clean(to);if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient.match(/<([^>]+)>/)?.[1]||recipient))throw Object.assign(new Error('Informe um destinatário válido.'),{statusCode:400});
+  const headers=[`To: ${recipient}`,`Subject: ${clean(subject).slice(0,200)}`,'MIME-Version: 1.0','Content-Type: text/plain; charset=UTF-8'];if(in_reply_to){headers.push(`In-Reply-To: ${clean(in_reply_to)}`);headers.push(`References: ${clean(in_reply_to)}`);}const raw=Buffer.from(`${headers.join('\r\n')}\r\n\r\n${String(body||'').slice(0,50000)}`,'utf8').toString('base64url');
+  const sent=await gmailRequest(companyId,'/messages/send',{method:'POST',body:JSON.stringify({raw,...(thread_id?{threadId:String(thread_id)}:{})})});return{id:sent.id,thread_id:sent.threadId,sent:true};
 }
 
 export async function googleCalendars(companyId) {

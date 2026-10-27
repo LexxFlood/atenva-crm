@@ -7,12 +7,13 @@
     </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#f6f8f3" />
+    <meta name="facebook-domain-verification" content="5fbmnrhi6nqb91deg9dn7oag7d8i5t" />
     <meta name="description" content="Atenva · Plataforma de conversão relacional com CRM, WhatsApp e inteligência artificial." />
     <script>
       document.documentElement.dataset.theme = localStorage.getItem('atenva-theme') || 'light';
     </script>
     <title>Atenva · Plataforma de conversão relacional</title>
-    <link rel="stylesheet" href="/styles.css?v=20261012.28" />
+    <link rel="stylesheet" href="/styles.css?v=20261027.1" />
   </head>
   <body>
     <section class="app-boot" id="app-boot" aria-live="polite">
@@ -38,7 +39,19 @@
           <label>E-mail<input type="email" name="email" autocomplete="username" required /></label>
           <label>Senha<span class="password-field"><input type="password" name="password" autocomplete="current-password" required /><button type="button" id="toggle-password" aria-label="Mostrar senha">Mostrar</button></span></label>
           <button type="submit" class="login-button">Entrar com segurança <i data-icon="arrow"></i></button>
+          <button type="button" class="link-button" id="open-register">Criar minha conta</button>
           <small class="demo-hint" id="demo-hint" hidden>Credenciais de demonstração preenchidas automaticamente.</small>
+        </form>
+        <form class="login-card" id="register-form" hidden>
+          <p class="overline">Comece agora</p><h2>Crie sua conta</h2><p>Abra seu ambiente Atenva com 14 dias para testar.</p>
+          <div class="login-error" id="register-error" hidden></div>
+          <label>Empresa<input name="company_name" maxlength="120" required /></label>
+          <label>Seu nome<input name="name" autocomplete="name" maxlength="120" required /></label>
+          <label>E-mail<input name="email" type="email" autocomplete="username" required /></label>
+          <label>Senha<input name="password" type="password" minlength="10" autocomplete="new-password" required /></label>
+          <label>Confirmar senha<input name="password_confirmation" type="password" minlength="10" autocomplete="new-password" required /></label>
+          <button type="submit" class="login-button">Criar conta <i data-icon="arrow"></i></button>
+          <button type="button" class="link-button" id="register-back">Voltar para o login</button>
         </form>
         <form class="login-card" id="invite-accept-form" hidden>
           <p class="overline">Convite para a Atenva</p>
@@ -51,6 +64,12 @@
           <button type="submit" class="login-button">Aceitar convite <i data-icon="arrow"></i></button>
           <button type="button" class="link-button" id="back-to-login">Voltar para o login</button>
         </form>
+        <footer class="login-legal">
+          <strong>Atenva CRM</strong>
+          <span>Razão social: 58.623.990 DANIEL HENRIQUE FERNANDES · CNPJ 58.623.990/0001-02</span>
+          <span>QI 5 Lote 8/13, Apto. 101 B · Taguatinga, DF · CEP 72135-050 · Brasil</span>
+          <span><a href="/privacidade.html">Política de Privacidade</a> · <a href="/termos.html">Termos de Serviço</a></span>
+        </footer>
       </div>
     </section>
 
@@ -75,6 +94,7 @@
         <nav class="main-nav" aria-label="Navegação principal">
           <button class="nav-item active" data-view="overview"><i data-icon="home"></i><span>Visão geral</span></button>
           <button class="nav-item" data-view="inbox"><i data-icon="message"></i><span>Conversas</span><b id="nav-unread">0</b></button>
+          <button class="nav-item" data-view="email"><i data-icon="send"></i><span>E-mail</span></button>
           <button class="nav-item" data-view="pipeline"><i data-icon="pipeline"></i><span>Funis</span></button>
           <button class="nav-item" data-view="qualification"><i data-icon="trend"></i><span>Insights</span></button>
           <button class="nav-item" data-view="contacts"><i data-icon="users"></i><span>Contatos</span></button>
@@ -115,6 +135,7 @@
 
         <section class="view active" id="view-overview"></section>
         <section class="view inbox-view" id="view-inbox"></section>
+        <section class="view" id="view-email"></section>
         <section class="view" id="view-pipeline"></section>
         <section class="view" id="view-qualification"></section>
         <section class="view" id="view-contacts"></section>
@@ -282,6 +303,6 @@
     </div>
 
     <div class="toast-region" id="toasts" aria-live="polite"></div>
-    <script type="module" src="/app.js?v=20261021.1"></script>
+    <script type="module" src="/app.js?v=20261027.1"></script>
   </body>
 </html>

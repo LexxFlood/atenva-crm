@@ -164,6 +164,11 @@ async function handleRequest(request, response) {
         return sendJson(response, 200, { user: result.user, csrfToken: result.csrfToken }, { 'Set-Cookie': result.cookie });
       }
 
+      if(url.pathname==='/api/public/register'&&request.method==='POST'){
+        if(!sameOrigin(request))return sendJson(response,403,{error:'Origem da solicitação recusada.'});
+        if(!allowRate(`register:${ip}`,4,60*60_000))return sendJson(response,429,{error:'Muitas contas criadas. Aguarde uma hora.'},{'Retry-After':'3600'});
+      }
+
       if (url.pathname === '/api/cron/scheduled-messages' && request.method === 'GET') {
         const secret=String(process.env.CRON_SECRET||'');
         if(!secret)return sendJson(response,503,{error:'Executor de agendamentos não configurado.'});
@@ -220,8 +225,9 @@ async function handleRequest(request, response) {
 
       const isWebhook = url.pathname === '/api/webhooks/whatsapp' || url.pathname === '/api/webhooks/meta-leads' || url.pathname.startsWith('/api/webhooks/evolution/');
       const isPublicInvitation = /^\/api\/invitations\/[A-Za-z0-9_-]+(?:\/accept)?$/.test(url.pathname);
-      if (!isWebhook && !isPublicInvitation && !auth) return sendJson(response, 401, { error: 'Inicie sessão para continuar.' });
-      if (!isWebhook && !isPublicInvitation && unsafeMethods.has(request.method)) {
+      const isPublicRegistration=url.pathname==='/api/public/register';
+      if (!isWebhook && !isPublicInvitation && !isPublicRegistration && !auth) return sendJson(response, 401, { error: 'Inicie sessão para continuar.' });
+      if (!isWebhook && !isPublicInvitation && !isPublicRegistration && unsafeMethods.has(request.method)) {
         if (!sameOrigin(request)) return sendJson(response, 403, { error: 'Origem da solicitação recusada.' });
         if (request.headers['x-csrf-token'] !== auth.csrfToken) return sendJson(response, 403, { error: 'Proteção de sessão inválida. Atualize a página.' });
       }

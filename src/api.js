@@ -8,7 +8,7 @@ import { qualificationConfig, recalculateContactQualification, recalculateQualif
 import { approvedTemplates, campaignDetail, campaignList, cancelCampaign, importCampaign, startCampaign, syncApprovedTemplates, updateCampaignDelivery } from './campaigns.js';
 import { connectEvolution, disconnectEvolution, evolutionStatus, extractEvolutionWebhookEvents } from './evolution.js';
 import { sendInvitationEmail } from './email.js';
-import { createGoogleTaskEvent, deleteGoogleTaskEvent, disconnectGoogle, googleAuthorizationUrl, googleCalendarEvents, googleCalendars, googleStatus, syncGoogleCalendar, updateGoogleTaskEvent } from './google-calendar.js';
+import { createGoogleTaskEvent, deleteGoogleTaskEvent, disconnectGoogle, gmailInbox, gmailMessage, googleAuthorizationUrl, googleCalendarEvents, googleCalendars, googleStatus, markGmailRead, sendGmailMessage, syncGoogleCalendar, updateGoogleTaskEvent } from './google-calendar.js';
 import { archiveCadence, contactJourney, enrollContacts, listCadences, processCadences, recordAttribution, relationshipOverview, saveCadence, stopCadencesForContact } from './relationships.js';
 import { appendHumanSignature, existingLeadOwner, nextLeadOwner } from './team-routing.js';
 
@@ -485,6 +485,31 @@ export async function routeApi(request, response, url, body, context) {
   const path = url.pathname;
   if (context?.user && !context.user.companyId) context.user.companyId = 1;
 
+  if (method === 'POST' && path === '/api/public/register') {
+    const companyName=String(body?.company_name||'').trim().slice(0,120);
+    const name=String(body?.name||'').trim().slice(0,120);
+    const email=String(body?.email||'').trim().toLowerCase().slice(0,254);
+    const password=String(body?.password||'');
+    if(companyName.length<2)throw Object.assign(new Error('Informe o nome da empresa.'),{statusCode:400});
+    if(name.length<2)throw Object.assign(new Error('Informe seu nome completo.'),{statusCode:400});
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw Object.assign(new Error('Informe um e-mail válido.'),{statusCode:400});
+    if(password.length<10||!/[a-z]/.test(password)||!/[A-Z]/.test(password)||!/[0-9]/.test(password))throw Object.assign(new Error('A senha precisa ter 10 caracteres, letra maiúscula, minúscula e número.'),{statusCode:400});
+    if(get('SELECT id FROM users WHERE lower(email)=?',[email]))throw Object.assign(new Error('Este e-mail já possui acesso. Entre com a conta existente.'),{statusCode:409});
+    const slug=uniqueCompanySlug(companyName);let companyId;let userId;
+    transaction(()=>{
+      const company=run(`INSERT INTO company_profiles(name,slug,status,plan,max_users,trial_ends_at) VALUES (?,?,'trial','business',10,?)`,[companyName,slug,new Date(Date.now()+14*86_400_000).toISOString()]);
+      companyId=Number(company.lastInsertRowid);
+      const created=run(`INSERT INTO users(name,email,password_hash,role,avatar,status,is_active,is_master,active_company_id) VALUES (?,?,?,'admin',?,'online',1,0,?)`,[name,email,hashPassword(password),name.split(/\s+/).slice(0,2).map(part=>part[0]).join('').toUpperCase(),companyId]);
+      userId=Number(created.lastInsertRowid);
+      run('UPDATE company_profiles SET created_by=? WHERE id=?',[userId,companyId]);
+      run(`INSERT INTO user_company_memberships(company_id,user_id,role,is_active,invited_by) VALUES (?,?,'owner',1,?)`,[companyId,userId,userId]);
+      run(`INSERT INTO security_events(user_id,event_type,details) VALUES (?,'public_company_registered',?)`,[userId,JSON.stringify({company_id:companyId})]);
+    });
+    ensureCompanyPipelines(companyId);ensureCompanyAgentConfig(companyId);qualificationConfig(companyId);
+    const company=get('SELECT * FROM company_profiles WHERE id=?',[companyId]);
+    return {created:true,email,company:{...company,access_url:companyAccessUrl(request,company)}};
+  }
+
   let invitationMatch = path.match(/^\/api\/invitations\/([A-Za-z0-9_-]+)$/);
   if (method === 'GET' && invitationMatch) {
     const invitation = invitationByToken(invitationMatch[1]);
@@ -537,6 +562,11 @@ export async function routeApi(request, response, url, body, context) {
     return { cards };
   }
   if (method === 'GET' && path === '/api/conversations') return conversationList(context.user.companyId);
+  if(method==='GET'&&path==='/api/email/inbox')return gmailInbox(context.user.companyId,{query:url.searchParams.get('q')||'',maxResults:url.searchParams.get('limit')||30});
+  let emailMessageMatch=path.match(/^\/api\/email\/messages\/([A-Za-z0-9_-]+)$/);
+  if(method==='GET'&&emailMessageMatch)return gmailMessage(context.user.companyId,emailMessageMatch[1]);
+  if(method==='POST'&&emailMessageMatch&&body?.action==='read')return markGmailRead(context.user.companyId,emailMessageMatch[1]);
+  if(method==='POST'&&path==='/api/email/send')return sendGmailMessage(context.user.companyId,body||{});
   // Compatibilidade com abas antigas: o executor agora é centralizado no Cron da
   // Vercel para não criar uma disputa de escrita por aba aberta.
   if (method === 'POST' && path === '/api/scheduled-messages/process') return { processed:0, sent:0, failed:0, executor:'cron' };
@@ -1311,6 +1341,23 @@ export async function routeApi(request, response, url, body, context) {
       .map(company => ({ ...company, access_url: companyAccessUrl(request, company) }));
     return all(`SELECT c.*, m.role AS membership_role FROM company_profiles c
       JOIN user_company_memberships m ON m.company_id=c.id WHERE m.user_id=? AND m.is_active=1 ORDER BY c.name`, [context.user.id]);
+  }
+  if(method==='GET'&&path==='/api/company/profile'){
+    return get('SELECT id,name,slug,logo_url,primary_color,accent_color,theme_mode FROM company_profiles WHERE id=?',[context.user.companyId]);
+  }
+  if(method==='PATCH'&&path==='/api/company/profile'){
+    if(!canAdminCompany(context))throw Object.assign(new Error('Somente administradores podem personalizar a conta.'),{statusCode:403});
+    const current=get('SELECT * FROM company_profiles WHERE id=?',[context.user.companyId]);
+    const name=String(body?.name??current.name).trim().slice(0,120);
+    const validColor=value=>/^#[0-9a-f]{6}$/i.test(String(value||''))?String(value).toLowerCase():null;
+    const primary=validColor(body?.primary_color)||current.primary_color||'#103923';
+    const accent=validColor(body?.accent_color)||current.accent_color||'#a8ee32';
+    const theme=['light','dark','system'].includes(body?.theme_mode)?body.theme_mode:(current.theme_mode||'light');
+    const logo=String(body?.logo_url??current.logo_url??'').trim();
+    if(name.length<2)throw Object.assign(new Error('Informe o nome da conta.'),{statusCode:400});
+    if(logo.length>400000||logo&&!/^https:\/\//i.test(logo)&&!/^data:image\/(png|jpeg|webp);base64,/i.test(logo))throw Object.assign(new Error('Use uma imagem PNG, JPG ou WebP válida.'),{statusCode:400});
+    run('UPDATE company_profiles SET name=?,logo_url=?,primary_color=?,accent_color=?,theme_mode=?,updated_at=? WHERE id=?',[name,logo||null,primary,accent,theme,now(),context.user.companyId]);
+    return get('SELECT id,name,slug,logo_url,primary_color,accent_color,theme_mode FROM company_profiles WHERE id=?',[context.user.companyId]);
   }
   if (method === 'POST' && path === '/api/companies') {
     if (!context.user.isMaster) throw Object.assign(new Error('Somente o Onboarding Manager da Atenva pode cadastrar novos clientes.'), { statusCode: 403 });

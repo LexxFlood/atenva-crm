@@ -27,6 +27,10 @@ CREATE TABLE IF NOT EXISTS company_profiles (
   max_users INTEGER NOT NULL DEFAULT 10,
   trial_ends_at TEXT,
   created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  logo_url TEXT,
+  primary_color TEXT NOT NULL DEFAULT '#103923',
+  accent_color TEXT NOT NULL DEFAULT '#a8ee32',
+  theme_mode TEXT NOT NULL DEFAULT 'light' CHECK (theme_mode IN ('light', 'dark', 'system')),
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );

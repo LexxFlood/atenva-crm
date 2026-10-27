@@ -1247,6 +1247,31 @@ test('interface expõe base de relacionamento, jornada e construtor de cadência
   assert.match(css,/\.relationship-layout/);
 });
 
+test('cadastro público cria empresa isolada, proprietário e acesso próprio',async()=>{
+  const request={method:'POST',headers:{host:'atenva.com.br','x-forwarded-proto':'https'}};
+  const result=await routeApi(request,null,new URL('https://atenva.com.br/api/public/register'),{company_name:'Empresa Cadastro Público',name:'Pessoa Proprietária',email:'novo-cadastro@atenva.test',password:'SenhaForte123'},null);
+  assert.equal(result.created,true);assert.equal(result.company.status,'trial');assert.match(result.company.access_url,/atenva\.com\.br\/empresa-cadastro-publico$/);
+  const user=get("SELECT * FROM users WHERE email='novo-cadastro@atenva.test'");assert.equal(user.active_company_id,result.company.id);
+  assert.equal(get('SELECT role FROM user_company_memberships WHERE company_id=? AND user_id=?',[result.company.id,user.id]).role,'owner');
+  assert.ok(get("SELECT 1 AS found FROM pipelines WHERE company_id=? AND kind='sales'",[result.company.id]).found);
+});
+
+test('administrador personaliza nome, logo, cores e tema da própria conta',async()=>{
+  const user=get("SELECT * FROM users WHERE email='novo-cadastro@atenva.test'");const context={user:{id:user.id,role:'admin',companyId:user.active_company_id,companyRole:'owner'}};
+  const updated=await routeApi({method:'PATCH'},null,new URL('https://atenva.com.br/api/company/profile'),{name:'Empresa Personalizada',logo_url:'https://atenva.com.br/logo.png',primary_color:'#112233',accent_color:'#aabbcc',theme_mode:'dark'},context);
+  assert.equal(updated.name,'Empresa Personalizada');assert.equal(updated.logo_url,'https://atenva.com.br/logo.png');assert.equal(updated.theme_mode,'dark');
+});
+
+test('caixa de e-mail usa OAuth Google, leitura sincronizada e envio pelo Gmail',()=>{
+  const previous={GOOGLE_CLIENT_ID:process.env.GOOGLE_CLIENT_ID,GOOGLE_CLIENT_SECRET:process.env.GOOGLE_CLIENT_SECRET};Object.assign(process.env,{GOOGLE_CLIENT_ID:'gmail-test',GOOGLE_CLIENT_SECRET:'gmail-secret'});
+  try{const url=new URL(googleAuthorizationUrl({id:1,companyId:1,email:'admin@atenva.test'}));assert.match(url.searchParams.get('scope'),/gmail\.modify/);}finally{for(const [key,value] of Object.entries(previous)){if(value===undefined)delete process.env[key];else process.env[key]=value;}}
+  const app=readFileSync(join(root,'public','app.js'),'utf8');const html=readFileSync(join(root,'public','index.html'),'utf8');assert.match(html,/data-view="email"/);assert.match(app,/\/api\/email\/inbox/);assert.match(app,/action:'read'/);assert.match(app,/\/api\/email\/send/);
+});
+
+test('Insights aplica largura proporcional aos valores reais do funil',()=>{
+  const app=readFileSync(join(root,'public','app.js'),'utf8');assert.match(app,/entryValue=Number\(funnel\[0\]/);assert.match(app,/value\/entryValue\*100/);assert.match(app,/setProperty\('--funnel-width'/);
+});
+
 after(() => {
   db.close();
   for (const suffix of ['', '-shm', '-wal']) {

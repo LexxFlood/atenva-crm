@@ -117,7 +117,9 @@ function cookieValue(token, maxAge) {
 
 function userWithCompany(id) {
   return get(`SELECT u.*, cp.name AS company_name, cp.status AS company_status, cp.plan AS company_plan,
-    cp.trial_ends_at AS company_trial_ends_at, m.role AS company_role
+    cp.trial_ends_at AS company_trial_ends_at,cp.slug AS company_slug,cp.logo_url AS company_logo_url,
+    cp.primary_color AS company_primary_color,cp.accent_color AS company_accent_color,cp.theme_mode AS company_theme_mode,
+    m.role AS company_role
     FROM users u
     LEFT JOIN company_profiles cp ON cp.id=u.active_company_id
     LEFT JOIN user_company_memberships m ON m.user_id=u.id AND m.company_id=u.active_company_id AND m.is_active=1
@@ -135,6 +137,9 @@ function publicUser(user) {
     id: user.user_id ?? user.id, name: user.name, email: user.email, role: user.role, avatar: user.avatar, status: user.status,
     isMaster: Boolean(user.is_master), isOnboardingManager: Boolean(user.is_master), companyId: user.active_company_id || null,
     companyName: user.company_name || null, companyRole: user.company_role || null,
+    companySlug: user.company_slug || null, companyLogoUrl: user.company_logo_url || null,
+    companyPrimaryColor: user.company_primary_color || '#103923', companyAccentColor: user.company_accent_color || '#a8ee32',
+    companyThemeMode: user.company_theme_mode || 'light',
     companyStatus: user.company_status || null, companyPlan: user.company_plan || null,
     companyTrialEndsAt: user.company_trial_ends_at || null
   };

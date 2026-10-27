@@ -54,7 +54,11 @@ function addColumns(table, migrations) {
 addColumns('company_profiles', [
   ['plan', "ALTER TABLE company_profiles ADD COLUMN plan TEXT NOT NULL DEFAULT 'business'"],
   ['max_users', 'ALTER TABLE company_profiles ADD COLUMN max_users INTEGER NOT NULL DEFAULT 10'],
-  ['trial_ends_at', 'ALTER TABLE company_profiles ADD COLUMN trial_ends_at TEXT']
+  ['trial_ends_at', 'ALTER TABLE company_profiles ADD COLUMN trial_ends_at TEXT'],
+  ['logo_url', 'ALTER TABLE company_profiles ADD COLUMN logo_url TEXT'],
+  ['primary_color', "ALTER TABLE company_profiles ADD COLUMN primary_color TEXT NOT NULL DEFAULT '#103923'"],
+  ['accent_color', "ALTER TABLE company_profiles ADD COLUMN accent_color TEXT NOT NULL DEFAULT '#a8ee32'"],
+  ['theme_mode', "ALTER TABLE company_profiles ADD COLUMN theme_mode TEXT NOT NULL DEFAULT 'light'"]
 ]);
 
 addColumns('pipeline_stages', [
