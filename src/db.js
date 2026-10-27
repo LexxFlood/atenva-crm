@@ -51,15 +51,19 @@ function addColumns(table, migrations) {
   for (const [column, statement] of migrations) if (!columns.has(column)) db.exec(statement);
 }
 
-addColumns('company_profiles', [
-  ['plan', "ALTER TABLE company_profiles ADD COLUMN plan TEXT NOT NULL DEFAULT 'business'"],
-  ['max_users', 'ALTER TABLE company_profiles ADD COLUMN max_users INTEGER NOT NULL DEFAULT 10'],
-  ['trial_ends_at', 'ALTER TABLE company_profiles ADD COLUMN trial_ends_at TEXT'],
-  ['logo_url', 'ALTER TABLE company_profiles ADD COLUMN logo_url TEXT'],
-  ['primary_color', "ALTER TABLE company_profiles ADD COLUMN primary_color TEXT NOT NULL DEFAULT '#103923'"],
-  ['accent_color', "ALTER TABLE company_profiles ADD COLUMN accent_color TEXT NOT NULL DEFAULT '#a8ee32'"],
-  ['theme_mode', "ALTER TABLE company_profiles ADD COLUMN theme_mode TEXT NOT NULL DEFAULT 'light'"]
-]);
+function ensureCompanyProfileColumns() {
+  addColumns('company_profiles', [
+    ['plan', "ALTER TABLE company_profiles ADD COLUMN plan TEXT NOT NULL DEFAULT 'business'"],
+    ['max_users', 'ALTER TABLE company_profiles ADD COLUMN max_users INTEGER NOT NULL DEFAULT 10'],
+    ['trial_ends_at', 'ALTER TABLE company_profiles ADD COLUMN trial_ends_at TEXT'],
+    ['logo_url', 'ALTER TABLE company_profiles ADD COLUMN logo_url TEXT'],
+    ['primary_color', "ALTER TABLE company_profiles ADD COLUMN primary_color TEXT NOT NULL DEFAULT '#103923'"],
+    ['accent_color', "ALTER TABLE company_profiles ADD COLUMN accent_color TEXT NOT NULL DEFAULT '#a8ee32'"],
+    ['theme_mode', "ALTER TABLE company_profiles ADD COLUMN theme_mode TEXT NOT NULL DEFAULT 'light'"]
+  ]);
+}
+
+ensureCompanyProfileColumns();
 
 addColumns('pipeline_stages', [
   ['pipeline_id', 'ALTER TABLE pipeline_stages ADD COLUMN pipeline_id INTEGER REFERENCES pipelines(id)'],
@@ -323,6 +327,10 @@ export async function reloadDatabaseFromSnapshot(leaseToken = '') {
     const hydrated = await hydrateDatabaseFile(databasePath, leaseToken);
     db = new DatabaseSync(databasePath);
     db.exec('PRAGMA foreign_keys=ON');
+    // O snapshot remoto pode ter sido criado por uma versão anterior. As
+    // migrações precisam rodar novamente depois que ele substitui o arquivo
+    // local, antes de qualquer consulta da requisição atual.
+    ensureCompanyProfileColumns();
     normalizeCanonicalCompanySlugs(db);
     return hydrated;
   } catch (error) {
