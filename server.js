@@ -266,6 +266,9 @@ const server = createServer((request, response) => runWithRequestContext(request
       }
     );
   } catch (error) {
+    if (url.pathname === '/api/cron/scheduled-messages' && error.code === 'SNAPSHOT_BUSY') {
+      return sendJson(response, 200, { processed: 0, sent: 0, failed: 0, skipped: 'database_busy' });
+    }
     console.error(error);
     if (!response.headersSent) return sendJson(response, 503, { error: 'Dados temporariamente indisponíveis. Tente novamente.' });
   }

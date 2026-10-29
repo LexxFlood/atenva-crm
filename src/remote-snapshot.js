@@ -98,6 +98,7 @@ async function acquireDatabaseLease() {
     });
     if (response.status === 423) {
       lastError = new Error('Outro processo está atualizando os dados. Tentando novamente.');
+      lastError.code = 'SNAPSHOT_BUSY';
       continue;
     }
     if (!response.ok) throw new Error(`Falha ao reservar banco persistente (${response.status})`);

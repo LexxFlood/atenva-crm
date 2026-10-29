@@ -1207,6 +1207,9 @@ test('interface oferece agendamento em sequência e lista lembretes da conversa'
   assert.match(css,/\.conversation-schedule-row/);
   assert.match(css,/\.conversation-reminder-list/);
   assert.match(server,/\/api\/cron\/scheduled-messages/);
+  assert.match(server,/skipped: 'database_busy'/);
+  const snapshot=readFileSync(new URL('../src/remote-snapshot.js',import.meta.url),'utf8');
+  assert.match(snapshot,/lastError\.code = 'SNAPSHOT_BUSY'/);
   const vercel=JSON.parse(readFileSync(new URL('../vercel.json',import.meta.url),'utf8'));
   assert.deepEqual(vercel.crons,[{path:'/api/cron/scheduled-messages',schedule:'* * * * *'}]);
 });
