@@ -12,7 +12,8 @@ mkdirSync(dirname(databasePath), { recursive: true });
 await hydrateDatabaseFile(databasePath);
 
 export let db = new DatabaseSync(databasePath);
-db.exec(readFileSync(join(here, 'schema.sql'), 'utf8'));
+const schemaSql=readFileSync(join(here, 'schema.sql'), 'utf8');
+db.exec(schemaSql);
 
 // Migra bancos criados por versões anteriores sem apagar dados do cliente.
 const userColumns = new Set(db.prepare('PRAGMA table_info(users)').all().map(column => column.name));
@@ -64,6 +65,21 @@ function ensureCompanyProfileColumns() {
 }
 
 ensureCompanyProfileColumns();
+
+function applyAutomationMigrations() {
+  addColumns('company_qualification_config', [
+    ['sql_required_fields', `ALTER TABLE company_qualification_config ADD COLUMN sql_required_fields TEXT NOT NULL DEFAULT '["need","timeframe","decision_role"]'`]
+  ]);
+  addColumns('scheduled_messages', [
+    ['attempts', 'ALTER TABLE scheduled_messages ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0'],
+    ['claimed_at', 'ALTER TABLE scheduled_messages ADD COLUMN claimed_at TEXT'],
+    ['last_error', 'ALTER TABLE scheduled_messages ADD COLUMN last_error TEXT']
+  ]);
+  addColumns('relationship_cadence_enrollments', [
+    ['claimed_at', 'ALTER TABLE relationship_cadence_enrollments ADD COLUMN claimed_at TEXT']
+  ]);
+}
+applyAutomationMigrations();
 
 addColumns('pipeline_stages', [
   ['pipeline_id', 'ALTER TABLE pipeline_stages ADD COLUMN pipeline_id INTEGER REFERENCES pipelines(id)'],
@@ -330,7 +346,9 @@ export async function reloadDatabaseFromSnapshot(leaseToken = '') {
     // O snapshot remoto pode ter sido criado por uma versão anterior. As
     // migrações precisam rodar novamente depois que ele substitui o arquivo
     // local, antes de qualquer consulta da requisição atual.
+    db.exec(schemaSql);
     ensureCompanyProfileColumns();
+    applyAutomationMigrations();
     normalizeCanonicalCompanySlugs(db);
     return hydrated;
   } catch (error) {
