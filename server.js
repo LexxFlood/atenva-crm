@@ -11,7 +11,6 @@ import { completeMetaAuthorization, metaIsConfigured, metaOauthStatus, verifyMet
 import { recalculateQualifications } from './src/qualification.js';
 import { db, databasePath, get, reloadDatabaseFromSnapshot } from './src/db.js';
 import { persistDatabaseSnapshot, withSynchronizedDatabase } from './src/remote-snapshot.js';
-import { evolutionConfig, evolutionIsConfigured, evolutionStatus } from './src/evolution.js';
 import { completeGoogleAuthorization } from './src/google-calendar.js';
 import { agentModelStatus } from './src/agent.js';
 import { runWithRequestContext } from './src/request-context.js';
@@ -142,10 +141,6 @@ async function handleRequest(request, response) {
       if (url.pathname === '/api/webhooks/meta-leads' && request.method === 'POST' && !verifyMetaLeadSignature(rawBody,request.headers['x-hub-signature-256'])) {
         return sendJson(response,401,{error:'Assinatura do webhook de leads inválida'});
       }
-      if (url.pathname.startsWith('/api/webhooks/evolution/') && request.method === 'POST') {
-        const [suppliedSecret] = url.pathname.slice('/api/webhooks/evolution/'.length).split('/').map(decodeURIComponent);
-        if (!evolutionIsConfigured() || suppliedSecret !== evolutionConfig().webhookSecret) return sendJson(response, 401, { error: 'Webhook Evolution não autorizado' });
-      }
       let body = {};
       if (rawBody.length) {
         try { body = JSON.parse(rawBody.toString('utf8')); }
@@ -223,7 +218,7 @@ async function handleRequest(request, response) {
         });
       }
 
-      const isWebhook = url.pathname === '/api/webhooks/whatsapp' || url.pathname === '/api/webhooks/meta-leads' || url.pathname.startsWith('/api/webhooks/evolution/');
+      const isWebhook = url.pathname === '/api/webhooks/whatsapp' || url.pathname === '/api/webhooks/meta-leads';
       const isPublicInvitation = /^\/api\/invitations\/[A-Za-z0-9_-]+(?:\/accept)?$/.test(url.pathname);
       const isPublicRegistration=url.pathname==='/api/public/register';
       if (!isWebhook && !isPublicInvitation && !isPublicRegistration && !auth) return sendJson(response, 401, { error: 'Inicie sessão para continuar.' });

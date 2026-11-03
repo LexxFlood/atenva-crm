@@ -17,7 +17,6 @@ const { seed } = await import('../src/seed.js');
 const { agentModelStatus, classifyIntent, searchKnowledge, processInboundMessage } = await import('../src/agent.js');
 const { runWithRequestContext } = await import('../src/request-context.js');
 const { extractWebhookEvents, sendWhatsAppAudio, sendWhatsAppText, verifyChallenge, verifySignature } = await import('../src/whatsapp.js');
-const { describeEvolutionState, extractEvolutionWebhookEvents } = await import('../src/evolution.js');
 const { completeGoogleAuthorization, googleAuthorizationUrl, googleCalendarEvents, googleCalendars, googleStatus } = await import('../src/google-calendar.js');
 const { completeMetaAuthorization, metaAuthorizationUrl, metaOauthStatus, publicMetaConfig, verifyMetaLeadChallenge, verifyMetaLeadSignature } = await import('../src/integrations.js');
 const { authenticate, ensureAdminCredentials, hashPassword, login, logout, requireRole } = await import('../src/auth.js');
@@ -85,38 +84,6 @@ test('normaliza mensagem recebida no webhook da Meta', () => {
   assert.equal(events[0].contactName, 'Marina');
   assert.equal(events[0].content, 'Olá');
   assert.equal(events[0].externalId, 'wamid.123');
-});
-
-test('normaliza mensagens e confirmações recebidas da Evolution', () => {
-  const messages = extractEvolutionWebhookEvents({
-    event: 'messages.upsert',
-    data: { key: { id: 'EVO-123', remoteJid: '5511987654321@s.whatsapp.net', fromMe: false }, pushName: 'Daniel', messageTimestamp: 1787400000, message: { conversation: 'Olá pela Evolution' } }
-  });
-  assert.equal(messages.length, 1);
-  assert.equal(messages[0].from, '5511987654321');
-  assert.equal(messages[0].contactName, 'Daniel');
-  assert.equal(messages[0].content, 'Olá pela Evolution');
-  assert.equal(messages[0].externalId, 'EVO-123');
-
-  const statuses = extractEvolutionWebhookEvents({ event: 'messages.update', data: { key: { id: 'EVO-123' }, update: { status: 'delivered' } } });
-  assert.equal(statuses[0].kind, 'status');
-  assert.equal(statuses[0].status, 'delivered');
-});
-
-test('ignora grupos e mensagens enviadas pelo próprio número na Evolution', () => {
-  const group = extractEvolutionWebhookEvents({ event: 'messages.upsert', data: { key: { id: '1', remoteJid: '123@g.us', fromMe: false }, message: { conversation: 'grupo' } } });
-  const outbound = extractEvolutionWebhookEvents({ event: 'messages.upsert', data: { key: { id: '2', remoteJid: '5511999999999@s.whatsapp.net', fromMe: true }, message: { conversation: 'minha mensagem' } } });
-  assert.equal(group.length, 0);
-  assert.equal(outbound.length, 0);
-});
-
-test('Evolution diferencia infraestrutura, instância e sessão do WhatsApp',()=>{
-  const offline=describeEvolutionState('unavailable');
-  assert.equal(offline.reachable,false);assert.equal(offline.lifecycle,'infrastructure_offline');assert.match(offline.status_title,/indisponível/i);
-  const ready=describeEvolutionState('not_created');
-  assert.equal(ready.reachable,true);assert.equal(ready.instance_created,false);assert.equal(ready.needs_qr,true);
-  const connected=describeEvolutionState('connected');
-  assert.equal(connected.reachable,true);assert.equal(connected.connected,true);assert.equal(connected.needs_qr,false);
 });
 
 test('valida o desafio de configuração do webhook', () => {
@@ -352,7 +319,7 @@ test('protege credenciais da Meta e expõe apenas dados mascarados', async () =>
   try{const connected=await routeApi({method:'POST'},null,new URL('http://local/api/meta/test'),{},context);assert.equal(connected.connected,true);assert.equal(connected.webhooks_subscribed,true);}finally{globalThis.fetch=originalFetch;}
 });
 
-test('Cloud API oficial isola empresas, roteia webhooks e tem prioridade sobre Evolution', async () => {
+test('Cloud API oficial isola empresas, roteia webhooks e envia pela Meta', async () => {
   const companyId=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Cliente Cloud','cliente-cloud','active')").lastInsertRowid);
   run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES (?,1,'owner',1)",[companyId]);
   const context={user:{id:1,role:'admin',companyRole:'owner',companyId}};
@@ -539,11 +506,14 @@ test('regressão 2/4: modelo real só informa regras pertinentes e IDs aprovados
   await routeApi({method:'DELETE'},null,new URL(`http://local/api/agent/learning/${priceRule.id}`),{},context);await routeApi({method:'DELETE'},null,new URL(`http://local/api/agent/learning/${scheduleRule.id}`),{},context);
 });
 
-test('regressão 3/4: Evolution permanece compatível no backend, mas sai da interface oficial',()=>{
-  assert.deepEqual(['unavailable','not_created','connecting','disconnected','connected'].map(state=>describeEvolutionState(state).lifecycle),['infrastructure_offline','ready_to_create','awaiting_qr','disconnected','connected']);
+test('regressão 3/4: WhatsApp usa exclusivamente a integração oficial da Meta',()=>{
   const app=readFileSync(join(root,'public','app.js'),'utf8');
   const integrationView=app.slice(app.indexOf('async function renderMeta()'),app.indexOf('let facebookSdkPromise'));
-  assert.doesNotMatch(integrationView,/evolution/i);assert.match(integrationView,/WhatsApp oficial/);assert.match(integrationView,/\/api\/meta\/businesses/);
+  const server=readFileSync(join(root,'server.js'),'utf8');
+  const api=readFileSync(join(root,'src','api.js'),'utf8');
+  const whatsapp=readFileSync(join(root,'src','whatsapp.js'),'utf8');
+  assert.match(integrationView,/WhatsApp oficial/);assert.match(integrationView,/\/api\/meta\/businesses/);
+  assert.doesNotMatch([app,server,api,whatsapp].join('\n'),/evolution/i);
 });
 
 test('regressão 4/4: OAuth Google e Meta pertence exclusivamente ao perfil que iniciou a conexão',async()=>{
@@ -632,7 +602,7 @@ test('tour assistido aponta para ações reais e usa o nome Integrações', () =
   assert.match(app, /Clique em Calendário para abrir a visão mensal/);
   assert.match(app, /view:'meta',selector:'\.official-meta-details'/);
   assert.doesNotMatch(app, /selector:'\.integration-hub'/);
-  assert.match(app, /connectEvolutionFlow[\s\S]*stopSystemTour\(false\)/);
+  assert.doesNotMatch(app, /connectEvolutionFlow/);
   assert.match(app, /target\.addEventListener\('click',activeTourClickHandler/);
   assert.match(app, /addEventListener\('scroll'.*positionTour\(activeTourTarget\)/);
   assert.match(css, /\.product-tour-card\{[^}]*max-height:calc\(100dvh - 32px\)[^}]*overflow:auto/);
@@ -1172,10 +1142,8 @@ test('conversa permite sequência de follow-up, lembrete e compromisso de agenda
 });
 
 test('executor envia follow-up vencido uma única vez e registra no histórico',async()=>{
-  const evolutionEnv={url:process.env.EVOLUTION_API_URL,key:process.env.EVOLUTION_API_KEY,secret:process.env.EVOLUTION_WEBHOOK_SECRET};
   const originalFetch=globalThis.fetch;
   globalThis.fetch=async()=>({ok:true,json:async()=>({messages:[{id:'scheduled-test-message'}]})});
-  delete process.env.EVOLUTION_API_URL;delete process.env.EVOLUTION_API_KEY;delete process.env.EVOLUTION_WEBHOOK_SECRET;
   const conversation=get(`SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=1 ORDER BY c.id LIMIT 1`);
   const scheduleId=Number(run(`INSERT INTO scheduled_messages(conversation_id,send_at,payload,status) VALUES (?,?,?,'scheduled')`,[conversation.id,new Date(Date.now()-60_000).toISOString(),JSON.stringify({kind:'followup',content:'Mensagem automática de teste',created_by:1})]).lastInsertRowid);
   try{
@@ -1187,9 +1155,6 @@ test('executor envia follow-up vencido uma única vez e registra no histórico',
     assert.equal(get(`SELECT COUNT(*) count FROM messages WHERE json_extract(metadata,'$.scheduled_message_id')=?`,[scheduleId]).count,1);
   }finally{
     globalThis.fetch=originalFetch;
-    if(evolutionEnv.url===undefined)delete process.env.EVOLUTION_API_URL;else process.env.EVOLUTION_API_URL=evolutionEnv.url;
-    if(evolutionEnv.key===undefined)delete process.env.EVOLUTION_API_KEY;else process.env.EVOLUTION_API_KEY=evolutionEnv.key;
-    if(evolutionEnv.secret===undefined)delete process.env.EVOLUTION_WEBHOOK_SECRET;else process.env.EVOLUTION_WEBHOOK_SECRET=evolutionEnv.secret;
   }
 });
 

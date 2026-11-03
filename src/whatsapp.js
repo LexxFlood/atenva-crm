@@ -1,6 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { acceptsMetaVerifyToken, companyForMetaWebhook, metaConfig, metaIsConfigured } from './integrations.js';
-import { evolutionIsConfigured, sendEvolutionAudio, sendEvolutionText } from './evolution.js';
 
 function config(companyId=1) {
   const saved = metaConfig(companyId);
@@ -32,7 +31,6 @@ export function verifySignature(rawBody, signatureHeader) {
 }
 
 export async function sendWhatsAppText(to, body, companyId = 1) {
-  if (!metaIsConfigured(companyId) && evolutionIsConfigured(companyId)) return sendEvolutionText(to, body, companyId);
   const cfg = config(companyId);
   if (!cfg.token || !cfg.phoneNumberId) {
     return { simulated: true, id: `local-${Date.now()}`, status: 'sent' };
@@ -62,7 +60,6 @@ export async function sendWhatsAppText(to, body, companyId = 1) {
 }
 
 export async function sendWhatsAppAudio(to, audioBase64, companyId = 1) {
-  if (!metaIsConfigured(companyId) && evolutionIsConfigured(companyId)) return sendEvolutionAudio(to, audioBase64, companyId);
   const cfg=config(companyId);if(!cfg.token||!cfg.phoneNumberId)throw Object.assign(new Error('Conecte o WhatsApp oficial antes de enviar áudio.'),{statusCode:503});
   const raw=String(audioBase64||'').replace(/^data:[^;]+;base64,/,'');const bytes=Buffer.from(raw,'base64');if(!bytes.length)throw Object.assign(new Error('Áudio vazio.'),{statusCode:400});
   const form=new FormData();form.set('messaging_product','whatsapp');form.set('type','audio/ogg');form.set('file',new Blob([bytes],{type:'audio/ogg'}),'audio.ogg');

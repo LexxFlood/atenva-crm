@@ -6,7 +6,6 @@ import { hashPassword, requireRole, verifyPassword } from './auth.js';
 import { activateMetaLeadRetrieval, companyForMetaIdentifiers, companyForMetaPage, completeWhatsAppEmbeddedSignup, fetchMetaLead, metaAdAccounts, metaAdCampaigns, metaAdsInsights, metaAuthorizationUrl, metaBusinesses, metaIsConfigured, metaLeadForms, metaOauthStatus, metaPages, publicMetaConfig, saveMetaConfig, selectMetaBusiness, selectWhatsAppNumber, syncMetaAnalytics, syncMetaMarketing, testMetaConnection } from './integrations.js';
 import { qualificationConfig, recalculateContactQualification, recalculateQualifications, saveQualificationConfig } from './qualification.js';
 import { approvedTemplates, campaignDetail, campaignList, cancelCampaign, importCampaign, startCampaign, syncApprovedTemplates, updateCampaignDelivery } from './campaigns.js';
-import { connectEvolution, disconnectEvolution, evolutionStatus, extractEvolutionWebhookEvents } from './evolution.js';
 import { sendInvitationEmail } from './email.js';
 import { createGoogleTaskEvent, deleteGoogleTaskEvent, disconnectGoogle, gmailInbox, gmailMessage, googleAuthorizationUrl, googleCalendarEvents, googleCalendars, googleStatus, markGmailRead, sendGmailMessage, syncGoogleCalendar, updateGoogleTaskEvent } from './google-calendar.js';
 import { archiveCadence, contactJourney, enrollContacts, listCadences, processCadences, recordAttribution, relationshipOverview, saveCadence, stopCadencesForContact } from './relationships.js';
@@ -442,39 +441,6 @@ async function processMetaLeadWebhook(payload) {
         run("UPDATE webhook_events SET status='processed',processed_at=? WHERE external_id=?",[now(),externalId]);
         outcomes.push({leadgenId,companyId,contactId:contact.id,dealId:deal?.id||null});
       }catch(error){run("UPDATE webhook_events SET status='failed',processed_at=? WHERE external_id=?",[now(),externalId]);throw error;}
-    }
-  }
-  return outcomes;
-}
-
-async function processEvolutionWebhook(payload, companyId = 1) {
-  const events = extractEvolutionWebhookEvents(payload);
-  const outcomes = [];
-  for (const event of events) {
-    if (event.kind === 'status') {
-      const statusMap = { read: 'read', played: 'read', delivered: 'delivered', delivery_ack: 'delivered', server_ack: 'sent', error: 'failed' };
-      const mapped = statusMap[event.status] || 'sent';
-      run('UPDATE messages SET status=? WHERE whatsapp_message_id=?', [mapped, event.externalId]);
-      updateCampaignDelivery(event.externalId, mapped);
-      outcomes.push({ kind: 'status', id: event.externalId, status: mapped });
-      continue;
-    }
-    const audioContent = event.audioBase64 ? await transcribeAudio(event.audioBase64, event.audioMimeType) : event.content;
-    const incoming = createInbound({
-      phone: `+${event.from}`,
-      whatsappId: event.from,
-      name: event.contactName,
-      content: audioContent,
-      externalId: event.externalId,
-      timestamp: event.timestamp,
-      type: event.type,
-      profilePictureUrl: event.profilePictureUrl,
-      audioData: event.audioBase64 ? `data:${event.audioMimeType};base64,${event.audioBase64}` : null
-      ,companyId
-    });
-    if (!incoming.duplicate) {
-      const result = await processInboundMessage(incoming.conversation.id, incoming.messageId);
-      outcomes.push({ kind: 'message', conversationId: incoming.conversation.id, agent: result });
     }
   }
   return outcomes;
@@ -1255,15 +1221,6 @@ export async function routeApi(request, response, url, body, context) {
     requireRole(context, ['admin', 'manager']);
     return selectWhatsAppNumber(context.user.companyId, body.phone_number_id);
   }
-  if (method === 'GET' && path === '/api/evolution/status') return evolutionStatus(context.user.companyId);
-  if (method === 'POST' && path === '/api/evolution/connect') {
-    requireRole(context, ['admin', 'manager']);
-    return connectEvolution(request, context.user.companyId);
-  }
-  if (method === 'POST' && path === '/api/evolution/disconnect') {
-    requireRole(context, ['admin', 'manager']);
-    return disconnectEvolution(context.user.companyId);
-  }
   if (method === 'GET' && path === '/api/message-templates') return approvedTemplates(context.user.companyId);
   if (method === 'POST' && path === '/api/message-templates') {
     requireRole(context, ['admin', 'manager']);
@@ -1538,13 +1495,6 @@ export async function routeApi(request, response, url, body, context) {
     const outcomes=await processMetaLeadWebhook(body);
     return {received:true,processed:outcomes.length,outcomes};
   }
-  if (method === 'POST' && path.startsWith('/api/webhooks/evolution/')) {
-    const companyId = Number(path.split('/').filter(Boolean).at(-1)) || 1;
-    if (!get('SELECT id FROM company_profiles WHERE id=?', [companyId])) throw Object.assign(new Error('Empresa do webhook inválida.'), { statusCode: 404 });
-    const outcomes = await processEvolutionWebhook(body, companyId);
-    return { received: true, processed: outcomes.length };
-  }
-
   throw Object.assign(new Error('Rota não encontrada'), { statusCode: 404 });
 }
 

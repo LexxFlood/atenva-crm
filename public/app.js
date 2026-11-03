@@ -476,7 +476,7 @@ async function loadHealth() {
   try {
     const health = await api('/api/health');
     const label = document.querySelector('#connection-label');
-    if (label) label.textContent = health.whatsappConnected ? (health.whatsappProvider === 'evolution' ? 'WhatsApp conectado' : 'Cloud API conectada') : health.whatsappProvider === 'evolution' && !health.whatsappReachable ? 'Evolution indisponível' : health.whatsappProvider === 'evolution' ? 'Evolution online · WhatsApp desconectado' : 'WhatsApp desconectado';
+    if (label) label.textContent = health.whatsappConnected ? 'Cloud API conectada' : 'WhatsApp desconectado';
   } catch { const label = document.querySelector('#connection-label'); if (label) label.textContent = 'Servidor indisponível'; }
 }
 
@@ -1371,31 +1371,6 @@ function installOfficialWhatsAppConnect(status) {
     }catch(error){toast('Não foi possível conectar',error.message,'error');button.disabled=false;button.textContent=status.connected?'Reconectar número':'Entrar com Facebook';}
   });
   box.querySelectorAll('[data-whatsapp-number]').forEach(button=>button.addEventListener('click',async()=>{if(button.classList.contains('active'))return;try{await api('/api/meta/whatsapp/numbers/active',{method:'PUT',body:{phone_number_id:button.dataset.whatsappNumber}});toast('Número de envio alterado','As próximas mensagens sairão pelo número selecionado.');await renderMeta();}catch(error){toast('Não foi possível alterar o número',error.message,'error');}}));
-}
-
-let evolutionPoll = null;
-async function connectEvolutionFlow(event) {
-  // O QR Code usa um modal próprio. Feche o tour antes de abri-lo para que
-  // a camada do tutorial não esconda o modal de conexão.
-  if (!document.querySelector('#product-tour')?.hidden) stopSystemTour(false);
-  const button = event.currentTarget; button.disabled = true; button.innerHTML = 'Gerando QR Code…';
-  try {
-    const result = await api('/api/evolution/connect', { method: 'POST', body: {} });
-    if (result.connected) { toast('WhatsApp conectado', 'A Evolution já está recebendo mensagens.'); return renderMeta(); }
-    if (!result.qr_code) throw new Error('A Evolution ainda não devolveu o QR Code. Tente novamente em alguns segundos.');
-    let backdrop = document.querySelector('#evolution-qr-modal');
-    if (!backdrop) { backdrop = document.createElement('div'); backdrop.id = 'evolution-qr-modal'; backdrop.className = 'modal-backdrop'; document.body.append(backdrop); }
-    backdrop.hidden = false;
-    backdrop.innerHTML = `<div class="modal evolution-qr-modal"><button class="modal-close" aria-label="Fechar">${icon('x')}</button><div class="modal-icon">${icon('qr')}</div><p class="overline">Último passo</p><h2>Escaneie com o WhatsApp</h2><p>No celular, abra WhatsApp → Aparelhos conectados → Conectar aparelho e aponte a câmera para este código.</p><div class="qr-frame"><img src="${result.qr_code}" alt="QR Code para conectar o WhatsApp"></div>${result.webhook_configured === false ? '<p class="qr-warning">O QR já está disponível. A sincronização das mensagens está sendo finalizada em segundo plano.</p>' : ''}<div class="qr-wait"><i></i><span>Aguardando a leitura do QR Code…</span></div></div>`;
-    backdrop.querySelector('.modal-close').addEventListener('click', () => { backdrop.hidden = true; clearInterval(evolutionPoll); });
-    clearInterval(evolutionPoll);
-    evolutionPoll = setInterval(async () => {
-      try {
-        const current = await api('/api/evolution/status');
-        if (current.connected) { clearInterval(evolutionPoll); backdrop.hidden = true; toast('WhatsApp conectado', 'A conexão foi concluída e já está ativa.'); await loadHealth(); await renderMeta(); }
-      } catch {}
-    }, 3000);
-  } catch (error) { toast('Não foi possível conectar', error.message, 'error'); button.disabled = false; button.innerHTML = `${icon('link')} Conectar WhatsApp`; }
 }
 
 async function renderQualification() {
