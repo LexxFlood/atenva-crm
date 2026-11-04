@@ -952,10 +952,11 @@ export async function routeApi(request, response, url, body, context) {
     const input={...(body||{})};
     if(input.name!==undefined){input.name=String(input.name||'').trim().slice(0,120);if(!input.name)throw Object.assign(new Error('Informe o nome do contato.'),{statusCode:400});}
     if(input.phone!==undefined&&String(input.phone||'').trim())input.phone=normalizedPhone(input.phone);
+    if(input.profile_picture_url!==undefined){input.profile_picture_url=String(input.profile_picture_url||'').trim().slice(0,1000)||null;if(input.profile_picture_url&&!/^https:\/\//i.test(input.profile_picture_url))throw Object.assign(new Error('A foto precisa usar uma URL HTTPS válida.'),{statusCode:400});}
     if(input.company!==undefined){const company=String(input.company||'').trim().slice(0,120);input.company=company||null;if(company){run('INSERT OR IGNORE INTO organizations(company_id,name) VALUES (?,?)',[context.user.companyId,company]);input.organization_id=get('SELECT id FROM organizations WHERE company_id=? AND lower(name)=lower(?)',[context.user.companyId,company])?.id||null;}else input.organization_id=null;}
     if(input.organization_id&&!get('SELECT 1 FROM organizations WHERE id=? AND company_id=?',[Number(input.organization_id),context.user.companyId]))throw Object.assign(new Error('Empresa não encontrada.'),{statusCode:404});
     if(input.organization_id&&input.company===undefined)input.company=get('SELECT name FROM organizations WHERE id=? AND company_id=?',[Number(input.organization_id),context.user.companyId])?.name||null;
-    const allowed=['name','phone','email','company','segment','location','organization_id','notes','consent_status']; const entries=Object.entries(input).filter(([key])=>allowed.includes(key));
+    const allowed=['name','phone','email','company','segment','location','organization_id','notes','consent_status','profile_picture_url']; const entries=Object.entries(input).filter(([key])=>allowed.includes(key));
     if(!entries.length)throw Object.assign(new Error('Nenhum campo permitido foi informado.'),{statusCode:400});
     run(`UPDATE contacts SET ${entries.map(([key])=>`${key}=?`).join(',')},updated_at=? WHERE id=?`,[...entries.map(([,value])=>value===''?null:value),now(),id]);
     return get('SELECT * FROM contacts WHERE id=?',[id]);

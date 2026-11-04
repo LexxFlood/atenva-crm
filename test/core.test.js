@@ -1217,11 +1217,13 @@ test('cadência cria tarefa, avança etapas e para quando o contato responde',as
   assert.equal(get('SELECT status FROM relationship_cadence_enrollments WHERE id=?',[enrollment.id]).status,'stopped');
 });
 
-test('interface expõe base de relacionamento, jornada e construtor de cadências',()=>{
+test('interface reúne relacionamento, jornada, cadências e disparos em Automações',()=>{
   const app=readFileSync(new URL('../public/relationships.js',import.meta.url),'utf8');
   const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
   const css=readFileSync(new URL('../public/styles.css',import.meta.url),'utf8');
-  assert.match(html,/data-view="relationships"/);
+  assert.match(html,/data-view="automations"/);
+  assert.doesNotMatch(html,/data-view="relationships"/);
+  assert.doesNotMatch(html,/data-view="campaigns"/);
   assert.match(app,/Origem → destino atual/);
   assert.match(app,/Parar quando o contato responder/);
   assert.match(app,/Nova cadência/);
