@@ -1184,7 +1184,12 @@ test('interface oferece agendamento em sequência e lista lembretes da conversa'
   const snapshot=readFileSync(new URL('../src/remote-snapshot.js',import.meta.url),'utf8');
   assert.match(snapshot,/lastError\.code = 'SNAPSHOT_BUSY'/);
   const vercel=JSON.parse(readFileSync(new URL('../vercel.json',import.meta.url),'utf8'));
-  assert.deepEqual(vercel.crons,[{path:'/api/cron/scheduled-messages',schedule:'* * * * *'}]);
+  // O plano Hobby executa o fallback da Vercel diariamente. Para ciclos mais
+  // curtos, o workflow externo de cinco minutos exige ativação explícita.
+  assert.deepEqual(vercel.crons,[{path:'/api/cron/scheduled-messages',schedule:'0 12 * * *'}]);
+  const workflow=readFileSync(new URL('../.github/workflows/automations.yml',import.meta.url),'utf8');
+  assert.match(workflow,/cron: '\*\/5 \* \* \* \*'/);
+  assert.match(workflow,/vars\.CRM_AUTOMATIONS_ENABLED == 'true'/);
 });
 
 test('relacionamento rastreia origem, destino e jornada comercial por empresa',async()=>{
