@@ -452,14 +452,6 @@ function relativeTime(date) {
 function initials(name = '') {
   return String(name || '').match(/[\p{L}\p{N}]+/gu)?.slice(0, 2).map(part => part[0]).join('').toUpperCase() || 'WA';
 }
-const demoContactAvatars = {
-  'marina@lumina.com': 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=160&h=160&q=80',
-  'rafael@norte.arq.br': 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=160&h=160&q=80',
-  'bia@casaio.com': 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=160&h=160&q=80',
-  'pedro@oficina62.com': 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=160&h=160&q=80',
-  'camila@atlantic.fit': 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=160&h=160&q=80',
-  'joao@solaris.eng.br': 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?auto=format&fit=crop&w=160&h=160&q=80'
-};
 function contactDisplayName(contact = {}) {
   const name = String(contact.name || '').trim();
   if (/[\p{L}\p{N}]/u.test(name)) return name;
@@ -468,7 +460,7 @@ function contactDisplayName(contact = {}) {
 }
 function contactAvatar(contact, className='conversation-avatar') {
   const name = contactDisplayName(contact);
-  const image = contact?.profile_picture_url || demoContactAvatars[String(contact?.email || '').toLowerCase()];
+  const image = contact?.profile_picture_url;
   return image ? `<span class="${className} photo"><img src="${escapeHtml(image)}" alt="Foto de ${escapeHtml(name)}" referrerpolicy="no-referrer" onerror="this.parentElement.classList.remove('photo');this.parentElement.textContent='${initials(name)}'" /></span>` : `<span class="${className}">${initials(name)}</span>`;
 }
 function robustBarHeight(value, maximum) {
@@ -560,7 +552,7 @@ async function renderOverview() {
         </div>
         <div class="panel">
           <div class="panel-header"><div><h3>Atividade recente</h3><span>Decisões e alterações</span></div></div>
-          <div class="activity-list">${recentActivities.slice(0, 6).map(item => `<div class="activity-item"><span class="activity-icon">${icon(item.actor_type === 'ai' ? 'spark' : 'check')}</span><div><strong>${escapeHtml(item.contact_name || 'Sistema')}</strong><span>${escapeHtml(item.description)}</span></div><time>${relativeTime(item.created_at)}</time></div>`).join('')}</div>
+          <div class="activity-list">${recentActivities.slice(0, 6).map(item => `<div class="activity-item">${item.contact_id ? contactAvatar({name:item.contact_name,phone:item.phone,profile_picture_url:item.profile_picture_url},'conversation-avatar activity-contact-avatar') : `<span class="activity-icon">${icon(item.actor_type === 'ai' ? 'spark' : 'check')}</span>`}<div><strong>${escapeHtml(item.contact_name ? contactDisplayName({name:item.contact_name,phone:item.phone}) : 'Sistema')}</strong><span>${escapeHtml(item.description)}</span></div><time>${relativeTime(item.created_at)}</time></div>`).join('')}</div>
         </div>
       </div>
     </div>`;

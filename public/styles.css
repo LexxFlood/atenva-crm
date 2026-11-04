@@ -189,6 +189,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .panel-header span { color: var(--muted); font-size: 9px; }
 .activity-list, .task-list, .conversation-preview-list { padding: 6px 14px; }
 .activity-item, .task-item, .conversation-preview { display: grid; align-items: center; gap: 11px; padding: 11px 4px; border-bottom: 1px solid #edf0eb; }
+.activity-contact-avatar { width: 37px; height: 37px; font-size: 10px; }
 .activity-item:last-child, .task-item:last-child, .conversation-preview:last-child { border-bottom: 0; }
 .activity-item { grid-template-columns: 30px 1fr auto; }
 .activity-item > div { min-width: 0; }
