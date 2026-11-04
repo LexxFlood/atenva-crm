@@ -450,10 +450,33 @@ function relativeTime(date) {
 }
 
 function initials(name = '') {
-  return String(name || '').split(/\s+/).filter(Boolean).slice(0, 2).map(part => part[0]).join('').toUpperCase() || '?';
+  return String(name || '').match(/[\p{L}\p{N}]+/gu)?.slice(0, 2).map(part => part[0]).join('').toUpperCase() || 'WA';
 }
-function contactAvatar(contact, className='conversation-avatar') { return contact?.profile_picture_url ? `<span class="${className} photo"><img src="${escapeHtml(contact.profile_picture_url)}" alt="Foto de ${escapeHtml(contact.name || 'contato')}" referrerpolicy="no-referrer" onerror="this.parentElement.classList.remove('photo');this.parentElement.textContent='${initials(contact.name)}'" /></span>` : `<span class="${className}">${initials(contact?.name)}</span>`; }
-function robustBarHeight(value, maximum) { const amount=Number(value||0);if(!amount)return 4;return Math.max(10,Math.log1p(amount)/Math.log1p(Math.max(1,maximum))*100); }
+const demoContactAvatars = {
+  'marina@lumina.com': 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=160&h=160&q=80',
+  'rafael@norte.arq.br': 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=160&h=160&q=80',
+  'bia@casaio.com': 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=160&h=160&q=80',
+  'pedro@oficina62.com': 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=160&h=160&q=80',
+  'camila@atlantic.fit': 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=160&h=160&q=80',
+  'joao@solaris.eng.br': 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?auto=format&fit=crop&w=160&h=160&q=80'
+};
+function contactDisplayName(contact = {}) {
+  const name = String(contact.name || '').trim();
+  if (/[\p{L}\p{N}]/u.test(name)) return name;
+  const digits = String(contact.phone || '').replace(/\D/g, '');
+  return digits ? `Contato • ${digits.slice(-4)}` : 'Contato do WhatsApp';
+}
+function contactAvatar(contact, className='conversation-avatar') {
+  const name = contactDisplayName(contact);
+  const image = contact?.profile_picture_url || demoContactAvatars[String(contact?.email || '').toLowerCase()];
+  return image ? `<span class="${className} photo"><img src="${escapeHtml(image)}" alt="Foto de ${escapeHtml(name)}" referrerpolicy="no-referrer" onerror="this.parentElement.classList.remove('photo');this.parentElement.textContent='${initials(name)}'" /></span>` : `<span class="${className}">${initials(name)}</span>`;
+}
+function robustBarHeight(value, maximum) {
+  const amount = Number(value || 0);
+  if (!amount) return 3;
+  const normalized = Math.log1p(amount) / Math.log1p(Math.max(1, maximum));
+  return Math.min(52, Math.max(10, 10 + normalized * 42));
+}
 function agentLabel(){ return state.agentConfig?.name || 'Atenva'; }
 
 function escapeHtml(value = '') {
@@ -513,7 +536,7 @@ async function renderOverview() {
       ${visibleCards.map((key, index) => metricCard(key, ...cardDefinitions[key], index === visibleCards.length - 1)).join('')}
     </div>
     <div class="chart-grid">
-      <div class="panel interactive-chart" data-chart-panel><div class="panel-header"><div><h3>Volume de conversas</h3><span>Escala ajustada para destacar dias de baixo volume; valores reais no detalhe</span></div><div class="chart-tools"><div class="chart-legend"><i class="received"></i>Recebidas <i class="sent"></i>Enviadas</div><button class="icon-button" id="toggle-traffic-chart" title="Alternar gráfico">${icon(state.trafficChart === 'bars' ? 'pie' : 'chart')}</button><button class="icon-button" id="expand-traffic-chart" title="Visualizar gráfico maior">${icon('arrow')}</button></div></div>${state.trafficChart === 'bars' ? `<div class="bar-chart">${state.dashboard.trend.map(item => { const label=new Date(`${item.day}T12:00:00`).toLocaleDateString('pt-BR',{day:'2-digit',month:'short'}); return `<div class="bar-group chart-hover-target" tabindex="0" data-chart-tip="${label} · ${item.inbound} recebidas · ${item.outbound} enviadas"><div class="bars"><i class="received" style="height:${robustBarHeight(item.inbound,maxTrend)}%"></i><i class="sent" style="height:${robustBarHeight(item.outbound,maxTrend)}%"></i></div><span>${label}</span></div>`;}).join('')}</div>` : trafficPie(state.dashboard.trend)}</div>
+      <div class="panel interactive-chart" data-chart-panel><div class="panel-header"><div><h3>Volume de conversas</h3><span>Escala visual equilibrada; passe o mouse para ver os valores reais</span></div><div class="chart-tools"><div class="chart-legend"><i class="received"></i>Recebidas <i class="sent"></i>Enviadas</div><button class="icon-button" id="toggle-traffic-chart" title="Alternar gráfico">${icon(state.trafficChart === 'bars' ? 'pie' : 'chart')}</button><button class="icon-button" id="expand-traffic-chart" title="Visualizar gráfico maior">${icon('arrow')}</button></div></div>${state.trafficChart === 'bars' ? `<div class="bar-chart">${state.dashboard.trend.map(item => { const label=new Date(`${item.day}T12:00:00`).toLocaleDateString('pt-BR',{day:'2-digit',month:'short'}); const peak=Math.max(Number(item.inbound||0),Number(item.outbound||0))===maxTrend&&maxTrend>4; return `<div class="bar-group chart-hover-target ${peak?'is-peak':''}" tabindex="0" data-chart-tip="${label} · ${item.inbound} recebidas · ${item.outbound} enviadas" ${peak?`data-peak-label="Pico ${maxTrend}"`:''}><div class="bars"><i class="received" style="height:${robustBarHeight(item.inbound,maxTrend)}%"></i><i class="sent" style="height:${robustBarHeight(item.outbound,maxTrend)}%"></i></div><span>${label}</span></div>`;}).join('')}</div>` : trafficPie(state.dashboard.trend)}</div>
       <div class="panel"><div class="panel-header"><div><h3>Funil de vendas</h3><span>Resumo das oportunidades que entraram nos funis</span></div><button class="link-button" data-view-link="pipeline">Ver funis completos →</button></div><div class="funnel visual-funnel">${stages.map(stage => `<div class="funnel-row chart-hover-target" tabindex="0" data-chart-tip="${escapeHtml(stage.name)} · ${stage.deal_count} negócio${stage.deal_count===1?'':'s'} · ${money(stage.value_cents)}"><label>${escapeHtml(stage.name)}</label><div class="funnel-track"><div class="funnel-fill" style="width:${Math.max(8, stages[0]?.deal_count ? stage.deal_count / stages[0].deal_count * 100 : 8)}%;background:${stage.color}"></div></div><b>${stage.deal_count}</b></div>`).join('')}</div></div>
     </div>
     <div class="overview-grid">
@@ -523,7 +546,7 @@ async function renderOverview() {
           <div class="conversation-preview-list">
             ${conversations.map(c => `<button class="conversation-preview conversation-row" data-open-conversation="${c.id}" style="grid-template-columns:38px 1fr auto;padding-inline:4px;border:0;border-bottom:1px solid #edf0eb">
               ${contactAvatar(c)}
-              <span><strong>${escapeHtml(c.name)} <small style="color:var(--muted);font-weight:500">· ${escapeHtml(c.company || '')}</small></strong><p>${escapeHtml(c.last_message)}</p></span>
+              <span><strong>${escapeHtml(contactDisplayName(c))} <small style="color:var(--muted);font-weight:500">· ${escapeHtml(c.company || '')}</small></strong><p>${escapeHtml(c.last_message)}</p></span>
               <span class="conversation-meta"><time>${relativeTime(c.last_message_at)}</time>${c.unread_count ? `<b class="unread">${c.unread_count}</b>` : `<span class="stage-badge" style="margin-top:7px">${escapeHtml(c.stage_name || 'Novo')}</span>`}</span>
             </button>`).join('')}
           </div>
@@ -687,14 +710,14 @@ async function renderInbox(preselectedId) {
 function conversationRows(items, selectedId) {
   return items.map(c => `<button class="conversation-row ${c.id === selectedId ? 'active' : ''}" data-conversation="${c.id}">
     ${contactAvatar(c)}
-    <span><strong>${escapeHtml(c.name)}</strong><p>${c.last_sender === 'ai' ? `${escapeHtml(agentLabel())}: ` : ''}${escapeHtml(c.last_message || '')}</p></span>
+    <span><strong>${escapeHtml(contactDisplayName(c))}</strong><p>${c.last_sender === 'ai' ? `${escapeHtml(agentLabel())}: ` : ''}${escapeHtml(c.last_message || '')}</p></span>
     <span class="conversation-meta"><time>${relativeTime(c.last_message_at)}</time>${c.unread_count ? `<b class="unread">${c.unread_count}</b>` : ''}</span>
   </button>`).join('');
 }
 
 function renderChat(c) {
   return `<section class="chat-column">
-    <header class="chat-header"><button class="back-to-list" id="back-to-list" aria-label="Voltar para conversas">${icon('chevron')}</button>${contactAvatar(c)}<div class="chat-header-copy"><strong>${escapeHtml(c.name)}</strong><span>${c.mode === 'human' ? 'Atendimento humano' : c.mode === 'copilot' ? 'IA em modo copiloto' : `${escapeHtml(agentLabel())} está atendendo`}</span></div><div class="chat-header-actions"><button title="Agendar follow-up ou lembrete" id="schedule-conversation">${icon('calendar')}<span>Agendar</span></button><button title="Ligar para o contato" aria-label="Ligar para o contato">${icon('phone')}</button><button title="Dados, negócio e lembretes" aria-label="Abrir dados do contato" id="toggle-details">${icon('info')}</button></div></header>
+    <header class="chat-header"><button class="back-to-list" id="back-to-list" aria-label="Voltar para conversas">${icon('chevron')}</button>${contactAvatar(c)}<div class="chat-header-copy"><strong>${escapeHtml(contactDisplayName(c))}</strong><span>${c.mode === 'human' ? 'Atendimento humano' : c.mode === 'copilot' ? 'IA em modo copiloto' : `${escapeHtml(agentLabel())} está atendendo`}</span></div><div class="chat-header-actions"><button title="Agendar follow-up ou lembrete" id="schedule-conversation">${icon('calendar')}<span>Agendar</span></button><button title="Ligar para o contato" aria-label="Ligar para o contato">${icon('phone')}</button><button title="Dados, negócio e lembretes" aria-label="Abrir dados do contato" id="toggle-details">${icon('info')}</button></div></header>
     <div class="messages" id="message-scroll"><div class="date-divider">Hoje</div>${c.messages.map(message => renderMessage(message, c)).join('')}</div>
     <form class="chat-composer" id="message-form"><div class="mode-banner">${icon(c.mode === 'human' ? 'users' : 'spark')} ${c.mode === 'human' ? 'Você assumiu esta conversa' : 'Ao responder, a conversa passa para atendimento humano'}</div><div class="composer-box"><div class="composer-leading"><button type="button" id="toggle-emoji" title="Emoji" aria-label="Escolher emoji" aria-expanded="false">${icon('smile')}</button><div class="emoji-picker" id="emoji-picker" hidden>${['😀','😂','😍','👍','🙏','🎉','❤️','✅'].map(emoji=>`<button type="button" data-chat-emoji="${emoji}" aria-label="Inserir ${emoji}">${emoji}</button>`).join('')}</div><button type="button" title="Anexar" aria-label="Anexar arquivo">${icon('paperclip')}</button></div><textarea name="content" rows="1" placeholder="Digite uma mensagem" required></textarea><div class="composer-actions"><button type="button" id="record-audio" title="Gravar áudio" aria-label="Gravar áudio">${icon('mic')}</button><span class="recording-status" id="recording-status"></span><button type="submit" class="send-button" title="Enviar mensagem" aria-label="Enviar mensagem"><span>Enviar</span>${icon('send')}</button></div></div></form>
   </section>`;
@@ -704,13 +727,13 @@ function renderMessage(message, conversation) {
   const outbound = message.direction === 'outbound';
   const ai = message.sender_type === 'ai';
   return `<div class="message ${outbound ? 'outbound' : ''} ${ai ? 'ai' : ''}">
-    ${outbound ? `<span class="avatar ${ai ? '' : 'avatar-dark'}">${ai ? 'IA' : message.sender_avatar || 'AM'}</span>` : `<span class="avatar">${initials(conversation.name)}</span>`}
+    ${outbound ? `<span class="avatar ${ai ? '' : 'avatar-dark'}">${ai ? 'IA' : message.sender_avatar || 'AM'}</span>` : `<span class="avatar">${initials(contactDisplayName(conversation))}</span>`}
     <div class="message-bubble">${ai ? `<span class="ai-label">${icon('spark')} Resposta autónoma</span>` : ''}${message.type === 'audio' ? `<span class="audio-message">${icon('mic')} Áudio ${message.metadata?.transcribed?'transcrito pela IA':''}</span>${message.metadata?.audio_data?`<audio controls preload="metadata" src="${message.metadata.audio_data}"></audio>`:''}` : ''}<p>${escapeHtml(message.content)}</p>${ai?`<button type="button" class="ai-correction-button" data-correct-ai="${message.id}">${icon('settings')} Ajustar aprendizado</button>`:''}<div class="message-info"><time>${new Date(message.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</time>${outbound ? `<span class="message-status" aria-label="${message.metadata?.simulated?'Simulação':escapeHtml(message.status)}">${message.metadata?.simulated?'Simulação':({queued:'Na fila',sent:'Enviada ✓',delivered:'Entregue ✓✓',read:'Lida ✓✓',failed:'Falha no envio'})[message.status]||escapeHtml(message.status)}</span>` : ''}</div></div>
   </div>`;
 }
 
 function renderContactDetail(c) {
-  return `<aside class="detail-column" id="contact-detail"><button class="detail-close" id="detail-close" aria-label="Fechar detalhes">${icon('x')}</button><div class="detail-profile">${contactAvatar(c)}<h3>${escapeHtml(c.name)}</h3><p>${escapeHtml(c.company || 'Sem empresa informada')}</p><div class="tags">${c.tags.map(tag => `<span class="tag">${escapeHtml(tag)}</span>`).join('')}</div></div>
+  return `<aside class="detail-column" id="contact-detail"><button class="detail-close" id="detail-close" aria-label="Fechar detalhes">${icon('x')}</button><div class="detail-profile">${contactAvatar(c)}<h3>${escapeHtml(contactDisplayName(c))}</h3><p>${escapeHtml(c.company || 'Sem empresa informada')}</p><div class="tags">${c.tags.map(tag => `<span class="tag">${escapeHtml(tag)}</span>`).join('')}</div></div>
     <div class="detail-section contact-detail-section"><header><h4>Contato</h4><button type="button" class="detail-edit-button" id="edit-contact-side">${icon('sliders')} Editar dados</button></header><div id="contact-detail-values"><div class="detail-field"><span>WhatsApp</span><strong>${escapeHtml(c.phone)}</strong></div><div class="detail-field"><span>E-mail</span><strong>${escapeHtml(c.email || 'Adicionar')}</strong></div><div class="detail-field"><span>Segmento</span><strong>${escapeHtml(c.segment || 'Adicionar')}</strong></div><div class="detail-field"><span>Local</span><strong>${escapeHtml(c.location || 'Adicionar')}</strong></div></div><form class="contact-side-form" id="contact-side-form" hidden><label>Nome<input name="name" maxlength="120" value="${escapeHtml(c.name||'')}" required></label><label>Foto do cliente (URL)<input name="profile_picture_url" type="url" maxlength="1000" value="${escapeHtml(c.profile_picture_url||'')}" placeholder="https://..."></label><label>Empresa<input name="company" maxlength="120" value="${escapeHtml(c.company||'')}" placeholder="Adicionar empresa"></label><label>WhatsApp<input name="phone" maxlength="30" value="${escapeHtml(c.phone||'')}" required></label><label>E-mail<input name="email" type="email" maxlength="160" value="${escapeHtml(c.email||'')}" placeholder="Adicionar e-mail"></label><label>Segmento<input name="segment" maxlength="100" value="${escapeHtml(c.segment||'')}" placeholder="Adicionar segmento"></label><label>Local<input name="location" maxlength="160" value="${escapeHtml(c.location||'')}" placeholder="Cidade, UF"></label><label>Observações<textarea name="notes" rows="3" maxlength="1000" placeholder="Contexto e informações importantes">${escapeHtml(c.notes||'')}</textarea></label><div class="contact-side-actions"><button type="button" class="ghost-button" id="cancel-contact-side">Cancelar</button><button type="submit" class="primary-button">Salvar</button></div></form></div>
     <div class="detail-section"><h4>Oportunidade</h4><div class="deal-card"><div><strong>${escapeHtml(c.stage_name || 'Novo lead')}</strong><b>${money(c.value_cents)}</b></div><span class="qualification-badge ${c.qualification}">${String(c.qualification || 'lead').toUpperCase()}</span><p>Fit comercial: ${c.score || 0}/100</p><div class="score-bar"><span style="width:${c.score || 0}%"></span></div></div></div>
     <div class="detail-section"><h4>Resumo do ${escapeHtml(agentLabel())}</h4><div class="ai-summary"><p>${escapeHtml(c.summary || 'Ainda não há informações suficientes.')}</p><strong>Próxima ação</strong><p>${escapeHtml(c.next_action || 'Aguardar nova mensagem.')}</p><button class="link-button" id="refresh-summary">${icon('spark')} Atualizar resumo</button></div></div>
