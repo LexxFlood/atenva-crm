@@ -1261,3 +1261,23 @@ after(() => {
     if (existsSync(testDatabase + suffix)) unlinkSync(testDatabase + suffix);
   }
 });
+
+
+test('agent workspace preserves config, learning and session data within the active company', async () => {
+  const context = { user: { id: 1, role: 'manager', companyId: 1 } };
+  const read = path => routeApi({ method: 'GET' }, null, new URL(path, 'http://local'), {}, context);
+  const own = await routeApi({ method: 'POST' }, null, new URL('http://local/api/agent/command/sessions'), { title: 'Workspace próprio' }, context);
+  const otherCompany = Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Workspace externo','workspace-externo','active')").lastInsertRowid);
+  const otherSession = Number(run('INSERT INTO agent_command_sessions(company_id,title,created_by) VALUES (?,?,1)', [otherCompany, 'Sessão privada externa']).lastInsertRowid);
+  const workspace = await read(`/api/agent/workspace?session_id=${own.id}`);
+  assert.deepEqual(workspace.config, await read('/api/agent/config'));
+  assert.deepEqual(workspace.learning, await read('/api/agent/learning'));
+  assert.deepEqual(workspace.session, await read(`/api/agent/command/sessions/${own.id}`));
+  assert.ok(workspace.sessions.every(session => session.company_id === 1));
+  const inaccessible = await read(`/api/agent/workspace?session_id=${otherSession}`);
+  assert.notEqual(inaccessible.session?.id, otherSession);
+  const emptyCompany = Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Workspace vazio','workspace-vazio','active')").lastInsertRowid);
+  const empty = await routeApi({ method: 'GET' }, null, new URL('http://local/api/agent/workspace'), {}, { user: { id: 1, role: 'manager', companyId: emptyCompany } });
+  assert.equal(empty.session, null);
+  assert.deepEqual(empty.sessions, []);
+});

@@ -21,6 +21,7 @@ const retryDelays = [0, 200, 500, 1_000, 2_000];
 let pendingPersistence = Promise.resolve();
 let pendingRequest = Promise.resolve();
 let activeLeaseToken = '';
+let readBatch = null;
 
 function wait(milliseconds) {
   return new Promise(resolve => setTimeout(resolve, milliseconds));
@@ -125,13 +126,22 @@ async function releaseDatabaseLease(lease) {
 // Serializa o acesso SQLite dentro da instância e usa uma reserva distribuída
 // para mutações. Assim, duas Functions nunca sobrescrevem snapshots uma da outra.
 export function withSynchronizedDatabase({ write = false, reload }, callback) {
+  // Only overlapping reads share a reload. A write separates the batches,
+  // always acquires its own lease and reloads the latest committed snapshot.
+  const batch = write ? null : (readBatch ||= { loaded: false, pending: 0 });
+  if (batch) batch.pending += 1;
+  else readBatch = null;
   const operation = async () => {
     const lease = write ? await acquireDatabaseLease() : null;
     activeLeaseToken = lease?.token || '';
     try {
-      await reload(activeLeaseToken);
+      if (!batch?.loaded) {
+        await reload(activeLeaseToken);
+        if (batch) batch.loaded = true;
+      }
       return await callback();
     } finally {
+      if (batch && --batch.pending === 0 && readBatch === batch) readBatch = null;
       activeLeaseToken = '';
       try {
         await releaseDatabaseLease(lease);
@@ -144,3 +154,4 @@ export function withSynchronizedDatabase({ write = false, reload }, callback) {
   pendingRequest = result.then(() => undefined, () => undefined);
   return result;
 }
+

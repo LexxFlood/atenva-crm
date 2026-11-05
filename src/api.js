@@ -1118,6 +1118,17 @@ export async function routeApi(request, response, url, body, context) {
   if(method==='PATCH'&&match){requireRole(context,['admin','manager']);const status=['approved','rejected','proposed'].includes(body?.status)?body.status:null;if(!status)throw Object.assign(new Error('Status inválido.'),{statusCode:400});run('UPDATE agent_learning_rules SET status=?,approved_by=?,updated_at=? WHERE id=? AND company_id=?',[status,status==='approved'?context.user.id:null,now(),parseId(match[1]),context.user.companyId]);return get('SELECT * FROM agent_learning_rules WHERE id=? AND company_id=?',[parseId(match[1]),context.user.companyId]);}
   if(method==='DELETE'&&match){requireRole(context,['admin','manager']);run('DELETE FROM agent_learning_rules WHERE id=? AND company_id=?',[parseId(match[1]),context.user.companyId]);return {deleted:true};}
 
+  if (method === 'GET' && path === '/api/agent/workspace') {
+    const read = endpoint => routeApi(request, response, new URL(endpoint, url), {}, context);
+    const config = await read('/api/agent/config');
+    const sessions = await read('/api/agent/command/sessions');
+    const requestedId = url.searchParams.get('session_id');
+    const selectedId = sessions.find(item => String(item.id) === requestedId)?.id || sessions[0]?.id;
+    const session = selectedId ? await read(`/api/agent/command/sessions/${selectedId}`) : null;
+    const learning = await read('/api/agent/learning');
+    return { config, sessions, session, learning };
+  }
+
   if (method === 'GET' && path === '/api/agent/config') {
     const config = companyAgentConfig(context.user.companyId);
     return { ...config, handoff_rules: asJson(config.handoff_rules, []), followup_rules: asJson(config.followup_rules, {}), business_hours: asJson(config.business_hours, {}), model_status: agentModelStatus(), automation_status:automationStatus(context.user.companyId), whatsapp_status:whatsappDeliveryStatus(context.user.companyId), followup_templates:approvedTemplates(context.user.companyId).filter(item=>item.source==='meta') };
@@ -1582,3 +1593,4 @@ export async function routeApi(request, response, url, body, context) {
 }
 
 export { processMetaLeadWebhook, processWebhook };
+

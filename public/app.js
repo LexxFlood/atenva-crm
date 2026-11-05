@@ -486,7 +486,7 @@ function toast(title, message, type = 'success') {
 
 function setLoading(id) {
   const host = document.querySelector(id);
-  if (!host.innerHTML.trim()) host.innerHTML = '<div class="skeleton" style="height:120px"></div><div class="skeleton" style="height:280px;margin-top:14px"></div>';
+  if (!host.textContent.trim() && !host.querySelector('.skeleton')) host.innerHTML = '<div class="skeleton" style="height:120px"></div><div class="skeleton" style="height:280px;margin-top:14px"></div>';
   host.classList.add('is-loading');
 }
 
@@ -1078,12 +1078,13 @@ async function openTaskModal(conversation = null, task = null, deal = null) {
 
 async function renderTasks() {
   setLoading('#view-tasks');
-  if (!state.users.length) state.users = await api('/api/users');
+  const usersPromise = state.users.length ? Promise.resolve(state.users) : api('/api/users');
+  const googlePromise = api('/api/integrations/google/status').catch(error => ({ connected: false, sync_error: error.message }));
   if(!state.taskRange){const start=new Date();start.setDate(start.getDate()-30);const end=new Date();end.setDate(end.getDate()+30);state.taskRange={start:start.toISOString().slice(0,10),end:end.toISOString().slice(0,10)};}
   const taskQuery=new URLSearchParams({start:state.taskRange.start,end:state.taskRange.end});if(state.taskOwnerFilter)taskQuery.set('assigned_to',state.taskOwnerFilter);
-  state.tasks = await api(`/api/tasks?${taskQuery}`);
+  [state.tasks, state.users, state.googleCalendar] = await Promise.all([api(`/api/tasks?${taskQuery}`), usersPromise, googlePromise]);
   const calendarStart=state.taskRange.start,calendarEnd=state.taskRange.end;
-  try{const google=await api('/api/integrations/google/status');state.googleCalendar=google;if(google.connected){const events=await api(`/api/integrations/google/events?start=${calendarStart}&end=${calendarEnd}`,{suppressSessionExpiry:true});const existing=new Set(state.tasks.filter(task=>task.google_event_id).map(task=>`${task.google_calendar_id||'primary'}:${task.google_event_id}`));state.tasks=[...state.tasks,...events.filter(event=>!existing.has(`${event.google_calendar_id||'primary'}:${event.google_event_id}`))];}}catch(error){state.googleCalendar={...(state.googleCalendar||{}),sync_error:error.message};}
+  try{const google=state.googleCalendar;if(google.connected){const events=await api(`/api/integrations/google/events?start=${calendarStart}&end=${calendarEnd}`,{suppressSessionExpiry:true});const existing=new Set(state.tasks.filter(task=>task.google_event_id).map(task=>`${task.google_calendar_id||'primary'}:${task.google_event_id}`));state.tasks=[...state.tasks,...events.filter(event=>!existing.has(`${event.google_calendar_id||'primary'}:${event.google_event_id}`))];}}catch(error){state.googleCalendar={...(state.googleCalendar||{}),sync_error:error.message};}
   const internalTaskIds=new Set(state.tasks.filter(task=>task.source!=='google').map(task=>String(task.id)));state.selectedTasks=new Set([...state.selectedTasks].filter(id=>internalTaskIds.has(String(id))));
   const pending = state.tasks.filter(task => task.status === 'pending');
   const grouped = pending.reduce((groups, task) => { const day = task.due_at ? new Date(task.due_at).toLocaleDateString('en-CA') : 'Sem data'; (groups[day] ||= []).push(task); return groups; }, {});
@@ -1425,13 +1426,18 @@ async function renderQualification() {
 
 async function renderAgent() {
   setLoading('#view-agent');
-  [state.agentConfig,state.agentCommandSessions,state.agentLearning]=await Promise.all([api('/api/agent/config'),api('/api/agent/command/sessions'),api('/api/agent/learning')]);
+  const query = new URLSearchParams();
+  if (state.agentCommandSessionId) query.set('session_id', state.agentCommandSessionId);
+  const workspace = await api(`/api/agent/workspace?${query}`);
+  state.agentConfig = workspace.config;
+  state.agentCommandSessions = workspace.sessions;
+  state.agentLearning = workspace.learning;
   const config = state.agentConfig;
   const modelStatus=config.model_status||{configured:false,provider:'Motor local',model:null};
   if(state.agentCommandSessionId&&!state.agentCommandSessions.some(item=>Number(item.id)===Number(state.agentCommandSessionId)))state.agentCommandSessionId=null;
   state.agentCommandSessionId=state.agentCommandSessionId||state.agentCommandSessions[0]?.id||null;
-  const session=state.agentCommandSessionId?await api(`/api/agent/command/sessions/${state.agentCommandSessionId}`):null;
-  document.querySelector('#agent-nav-name').textContent=`Agente ${config.name}`; document.querySelector('#page-title').textContent=`Agente ${config.name}`;
+  const session = workspace.session;
+  document.querySelector('#agent-nav-name').textContent=`Agente ${config.name}`; if (state.view === 'agent') document.querySelector('#page-title').textContent=`Agente ${config.name}`;
   const actionsByMessage=new Map();for(const action of session?.actions||[]){const list=actionsByMessage.get(Number(action.message_id))||[];list.push(action);actionsByMessage.set(Number(action.message_id),list);}
   const latestModel=[...(session?.messages||[])].reverse().map(message=>message.metadata?.model).find(Boolean)||null;
   const modelMessage=latestModel?.error?'Modelo indisponível · contingência local ativa':latestModel?.live?`Modelo real ativo · ${latestModel.provider} · ${latestModel.model}`:modelStatus.configured?`Modelo pronto · ${modelStatus.provider} · ${modelStatus.model}`:'Motor local de contingência';
@@ -1629,10 +1635,17 @@ const {renderRelationships}=createRelationshipModule({state,api,escapeHtml,icon,
 async function renderAutomations(){
   const host=document.querySelector('#view-automations');
   host.innerHTML=`<div class="automation-hub-head"><div><h2>Automações</h2><p>Relacionamento com a base e disparos oficiais em um só lugar.</p></div><div class="automation-hub-tabs" role="tablist"><button type="button" data-automation-tab="relationships" role="tab">Relacionamentos</button><button type="button" data-automation-tab="campaigns" role="tab">Disparos</button></div></div><div id="view-relationships"></div><div id="view-campaigns"></div>`;
-  await Promise.all([renderRelationships(),renderCampaigns()]);
-  const selectTab=tab=>{state.automationTab=tab==='campaigns'?'campaigns':'relationships';host.querySelector('#view-relationships').hidden=state.automationTab!=='relationships';host.querySelector('#view-campaigns').hidden=state.automationTab!=='campaigns';host.querySelectorAll('[data-automation-tab]').forEach(button=>{const active=button.dataset.automationTab===state.automationTab;button.classList.toggle('active',active);button.setAttribute('aria-selected',String(active));});};
-  host.querySelectorAll('[data-automation-tab]').forEach(button=>button.addEventListener('click',()=>selectTab(button.dataset.automationTab)));
-  selectTab(state.automationTab);
+  const loadedTabs = new Map();
+  const selectTab=async tab=>{state.automationTab=tab==='campaigns'?'campaigns':'relationships';host.querySelector('#view-relationships').hidden=state.automationTab!=='relationships';host.querySelector('#view-campaigns').hidden=state.automationTab!=='campaigns';host.querySelectorAll('[data-automation-tab]').forEach(button=>{const active=button.dataset.automationTab===state.automationTab;button.classList.toggle('active',active);button.setAttribute('aria-selected',String(active));});
+    const selected = state.automationTab;
+    if (!loadedTabs.has(selected)) {
+      const loading = (selected === 'campaigns' ? renderCampaigns() : renderRelationships()).catch(error => { loadedTabs.delete(selected); throw error; });
+      loadedTabs.set(selected, loading);
+    }
+    await loadedTabs.get(selected);
+  };
+  host.querySelectorAll('[data-automation-tab]').forEach(button=>button.addEventListener('click',()=>selectTab(button.dataset.automationTab).catch(error=>toast('Não foi possível carregar',error.message,'error'))));
+  await selectTab(state.automationTab);
 }
 const renderers = { overview: renderOverview, inbox: renderInbox, email:renderEmail, pipeline: renderPipeline, qualification: renderQualification, contacts: renderContacts, automations:renderAutomations, tasks: renderTasks, agent: renderAgent, knowledge: renderKnowledge, 'meta-ads': renderMetaAds, meta: renderMeta, administration: renderAdministration };
 const titles = { overview: 'Visão geral', inbox: 'Conversas', email:'E-mail', pipeline: 'Funis', qualification: 'Insights', contacts: 'Contatos', automations:'Automações', tasks: 'Tarefas', agent: 'Agente Atenva', knowledge: 'Conhecimento', 'meta-ads': 'Meta Ads', meta: 'Integrações', administration: 'Administração' };
@@ -1649,6 +1662,7 @@ async function navigate(view, payload) {
   const target = document.querySelector(`#view-${view}`);
   document.querySelectorAll('.view').forEach(item => item.classList.toggle('active', item === target));
   document.querySelectorAll('.nav-item').forEach(item => item.classList.toggle('active', item.dataset.view === view));
+  setLoading(`#view-${view}`);
   try {
     await renderers[view](payload);
     if (token !== navigationToken) return;
@@ -2036,7 +2050,7 @@ document.querySelector('#login-form').addEventListener('submit', async event => 
     csrfToken = result.csrfToken;
     showApp(result.user);
     await applyEntryProfile();
-    await loadHealth();
+    void loadHealth();
     await navigate('overview');
     if (!localStorage.getItem('atenva-system-tour-complete')) setTimeout(startSystemTour, 450);
   } catch (error) {
@@ -2079,14 +2093,16 @@ async function bootstrap() {
   const boot=document.querySelector('#app-boot');const retry=document.querySelector('#retry-bootstrap');const bootMessage=document.querySelector('#app-boot-message');
   boot.hidden=false;retry.hidden=true;bootMessage.textContent='Abrindo seu ambiente…';
   try {
+    const healthPromise = api('/api/health',{timeoutMs:5_000}).catch(()=>null);
     let session=null;let sessionError=null;
     for(let attempt=0;attempt<2;attempt+=1){try{session=await api('/api/auth/me',{timeoutMs:6_000});break;}catch(error){sessionError=error;if(error.status===401)break;if(attempt<1)await new Promise(resolve=>setTimeout(resolve,450));}}
-    const health = await api('/api/health',{timeoutMs:5_000}).catch(()=>null);
-    if (health?.demo) {
-      document.querySelector('#login-form input[name=email]').value = 'ana@verdecrm.local';
-      document.querySelector('#login-form input[name=password]').value = 'VerdeDemo!2026';
-      document.querySelector('#demo-hint').hidden = false;
-    }
+    void healthPromise.then(health => {
+      if (health?.demo && !state.user) {
+        document.querySelector('#login-form input[name=email]').value = 'ana@verdecrm.local';
+        document.querySelector('#login-form input[name=password]').value = 'VerdeDemo!2026';
+        document.querySelector('#demo-hint').hidden = false;
+      }
+    });
     if (!session) {
       if(sessionError?.status!==401)throw sessionError||new Error('Não foi possível restaurar sua sessão.');
       showLogin();
@@ -2095,7 +2111,7 @@ async function bootstrap() {
     csrfToken = session.csrfToken;
     showApp(session.user);
     await applyEntryProfile();
-    await loadHealth();
+    void loadHealth();
     await navigate('overview');
     const integrationParams=new URLSearchParams(location.search);if(['google','meta'].includes(integrationParams.get('integration'))){const providerKey=integrationParams.get('integration');const provider=providerKey==='google'?'Google Agenda':'Meta';const ok=integrationParams.get('status')==='connected';const synced=integrationParams.get('synced')==='1';const items=Number(integrationParams.get('items')||0);if(ok)await navigate('meta');toast(ok?`${provider} conectado`:`Falha ao conectar ${provider}`,ok?(synced?`Conexão concluída e dados atualizados automaticamente${items?` (${items} item${items===1?'':'s'})`:''}.`:`A conta foi conectada. ${integrationParams.get('message')||'A sincronização automática será repetida.'}`):integrationParams.get('message')||'Tente novamente pela área de Integrações.',ok?'success':'error');history.replaceState({},'',location.pathname);}
   } catch {
@@ -2106,3 +2122,4 @@ async function bootstrap() {
 document.querySelector('#retry-bootstrap').addEventListener('click',bootstrap);
 
 bootstrap();
+
