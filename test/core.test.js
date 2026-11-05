@@ -954,7 +954,7 @@ test('resumo do pipeline exibe o valor individual e possui layouts responsivos',
 
 test('pipeline permite editar lead, menu recolhe e pizza identifica cada segmento',()=>{
   const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');const css=readFileSync(new URL('../public/styles.css',import.meta.url),'utf8');
-  assert.match(app,/data-edit-deal/);assert.match(app,/function openDealEditor/);assert.match(html,/id="sidebar-collapse"/);assert.match(app,/atenva-sidebar-collapsed/);assert.match(css,/\.app-shell\.sidebar-collapsed/);assert.match(app,/data-pie-tip="Recebidas/);assert.match(app,/data-pie-tip="Enviadas/);assert.match(css,/\.pie-sector\.received/);
+  assert.match(app,/data-edit-deal/);assert.match(app,/function openDealEditor/);assert.match(html,/id="sidebar-collapse"/);assert.match(app,/sidebarExpanded: false/);assert.match(app,/addEventListener\('pointerleave'/);assert.match(css,/\.app-shell\.sidebar-collapsed/);assert.match(app,/data-pie-tip="Recebidas/);assert.match(app,/data-pie-tip="Enviadas/);assert.match(css,/\.pie-sector\.received/);
 });
 
 test('funis, contatos e tarefas expõem os novos controles operacionais',()=>{

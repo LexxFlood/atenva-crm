@@ -13,7 +13,7 @@
       document.documentElement.dataset.theme = localStorage.getItem('atenva-theme') || 'light';
     </script>
     <title>Atenva · Plataforma de conversão relacional</title>
-    <link rel="stylesheet" href="/styles.css?v=20261105.2" />
+    <link rel="stylesheet" href="/styles.css?v=20261105.3" />
   </head>
   <body>
     <section class="app-boot" id="app-boot" aria-live="polite">
@@ -72,13 +72,13 @@
       </div>
     </section>
 
-    <div class="app-shell" id="app-shell" hidden>
+    <div class="app-shell sidebar-collapsed" id="app-shell" hidden>
       <button class="sidebar-scrim" id="sidebar-scrim" type="button" aria-label="Fechar menu" hidden></button>
       <aside class="sidebar" id="sidebar">
         <div class="brand">
           <img class="brand-mark-image" src="/assets/atenva-mark-green.png" alt="" />
           <div><strong>Atenva</strong><small>CRM IA</small></div>
-          <button class="sidebar-collapse" id="sidebar-collapse" type="button" aria-label="Recolher menu lateral" title="Recolher menu lateral"><i data-icon="chevron"></i></button>
+          <button class="sidebar-collapse" id="sidebar-collapse" type="button" aria-label="Expandir menu lateral" title="Expandir menu lateral" aria-expanded="false" aria-controls="sidebar"><i data-icon="chevron"></i></button>
         </div>
 
         <div class="company-profile-area">
@@ -300,7 +300,7 @@
     </div>
 
     <div class="toast-region" id="toasts" aria-live="polite"></div>
-    <script type="module" src="/app.js?v=20261105.2"></script>
+    <script type="module" src="/app.js?v=20261105.3"></script>
   </body>
 </html>
 
