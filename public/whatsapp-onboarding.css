@@ -140,3 +140,39 @@
   .onboarding-choice > button { grid-template-columns: 44px 1fr; }
   .onboarding-choice > button em { grid-column: 2; justify-self: start; }
 }
+
+
+html[data-theme="dark"] .whatsapp-onboarding-dialog {
+  background: var(--surface);
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+html[data-theme="dark"] .whatsapp-onboarding-dialog > header { border-color: var(--line); }
+html[data-theme="dark"] .whatsapp-onboarding-dialog > header span { color: var(--text); }
+html[data-theme="dark"] .whatsapp-onboarding-dialog > header small,
+html[data-theme="dark"] .onboarding-choice > p,
+html[data-theme="dark"] .onboarding-choice > button small { color: var(--muted); }
+html[data-theme="dark"] .onboarding-steps { background: var(--surface-soft); }
+html[data-theme="dark"] .onboarding-steps li { color: var(--muted); }
+html[data-theme="dark"] .onboarding-steps li:not(:last-child)::after { background: var(--line-strong); }
+html[data-theme="dark"] .onboarding-steps b {
+  background: var(--line);
+  color: var(--text);
+}
+html[data-theme="dark"] .onboarding-steps .active { color: var(--status-success-text); }
+html[data-theme="dark"] .onboarding-steps .active b { background: var(--lime); color: #0d351f; }
+html[data-theme="dark"] .onboarding-choice > button {
+  background: var(--surface);
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+html[data-theme="dark"] .onboarding-choice > button:hover,
+html[data-theme="dark"] .onboarding-choice > button:focus-visible {
+  background: var(--surface-soft);
+  border-color: var(--green-600);
+}
+html[data-theme="dark"] .onboarding-choice > button > span,
+html[data-theme="dark"] .onboarding-choice > button em {
+  background: var(--status-success-bg);
+  color: var(--status-success-text);
+}

@@ -981,3 +981,133 @@ html[data-text-size="extra"] .metric-grid{grid-template-columns:repeat(auto-fit,
 @media(max-width:900px){.automation-form{grid-template-columns:1fr 1fr}}
 @media(max-width:560px){.automation-form{grid-template-columns:1fr}.automation-form button{width:100%}}
 
+
+/* Shared dark-theme surfaces for status cards, guides and hover states. */
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --status-success-bg: #183322;
+  --status-success-text: #a7e5b5;
+  --status-warning-bg: #382e18;
+  --status-warning-text: #f1d18a;
+  --status-danger-bg: #3a2025;
+  --status-danger-text: #ffb4ba;
+  --status-info-bg: #1b3047;
+  --status-info-text: #aacfff;
+}
+
+html[data-theme="dark"] .agent-action-card {
+  background: var(--surface-soft);
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+html[data-theme="dark"] .agent-action-card.applied {
+  background: var(--status-success-bg);
+  border-color: #365c42;
+}
+html[data-theme="dark"] .agent-action-card > strong { color: var(--text); }
+html[data-theme="dark"] .agent-action-card > p,
+html[data-theme="dark"] .agent-action-card > header em { color: var(--muted); }
+html[data-theme="dark"] .agent-action-card > header span { color: var(--status-success-text); }
+
+html[data-theme="dark"] .soft-button,
+html[data-theme="dark"] .guided-step-list button:hover,
+html[data-theme="dark"] .guided-step-list button.active,
+html[data-theme="dark"] .guided-step-list button i,
+html[data-theme="dark"] .contact-side-form input:focus,
+html[data-theme="dark"] .contact-side-form textarea:focus {
+  background: var(--surface-soft);
+  color: var(--text);
+}
+html[data-theme="dark"] .guided-step-list button.active i {
+  background: var(--green-950);
+  color: var(--text);
+}
+html[data-theme="dark"] .guided-progress,
+html[data-theme="dark"] .funnel-track,
+html[data-theme="dark"] .score-bar,
+html[data-theme="dark"] .autonomy-step { background: var(--line); }
+html[data-theme="dark"] .qualification-badge,
+html[data-theme="dark"] .campaign-status,
+html[data-theme="dark"] .recipient-status {
+  background: var(--surface-soft);
+  color: var(--muted);
+}
+
+html[data-theme="dark"] .readiness-items .ready,
+html[data-theme="dark"] .source-badge.official,
+html[data-theme="dark"] .acquisition-badge,
+html[data-theme="dark"] .relationship-status.active,
+html[data-theme="dark"] .relationship-status.cliente_ativo {
+  background: var(--status-success-bg);
+  color: var(--status-success-text);
+}
+html[data-theme="dark"] .funnel-badge {
+  background: var(--surface-soft);
+  color: var(--status-success-text);
+}
+html[data-theme="dark"] .readiness-items .pending,
+html[data-theme="dark"] .source-badge.conflict,
+html[data-theme="dark"] .learning-rule.proposed > div em,
+html[data-theme="dark"] .agent-command-chat .agent-live.warning,
+html[data-theme="dark"] .qualification-badge.mql,
+html[data-theme="dark"] .rule-block header span,
+html[data-theme="dark"] .priority-badge.high,
+html[data-theme="dark"] .relationship-status.em_risco,
+html[data-theme="dark"] .campaign-status.running,
+html[data-theme="dark"] .recipient-status.queued,
+html[data-theme="dark"] .campaign-running,
+html[data-theme="dark"] .guided-content aside,
+html[data-theme="dark"] .pipeline-drop-actions .lost.dragover {
+  background: var(--status-warning-bg);
+  color: var(--status-warning-text);
+}
+html[data-theme="dark"] .agent-message-model.error { color: var(--status-warning-text); }
+html[data-theme="dark"] .priority-badge.normal,
+html[data-theme="dark"] .qualification-badge.sql,
+html[data-theme="dark"] .rule-block.sql header span,
+html[data-theme="dark"] .relationship-status.em_negociacao {
+  background: var(--status-info-bg);
+  color: var(--status-info-text);
+}
+html[data-theme="dark"] .priority-badge.urgent,
+html[data-theme="dark"] .user-status.inactive,
+html[data-theme="dark"] .relationship-status.inativo,
+html[data-theme="dark"] .campaign-status.cancelled,
+html[data-theme="dark"] .campaign-status.failed,
+html[data-theme="dark"] .recipient-status.failed,
+html[data-theme="dark"] .recipient-status.skipped,
+html[data-theme="dark"] .notification-item.urgent .notification-item-icon,
+html[data-theme="dark"] .loss-icon,
+html[data-theme="dark"] .profile-popover button:hover,
+html[data-theme="dark"] .sidebar-logout-button:hover,
+html[data-theme="dark"] .knowledge-card header button:hover,
+html[data-theme="dark"] .learning-rule footer button:hover,
+html[data-theme="dark"] .conversation-reminder-list button:hover,
+html[data-theme="dark"] .conversation-schedule-row > header button:hover,
+html[data-theme="dark"] .pipeline-drop-actions .delete.dragover,
+html[data-theme="dark"] .task-drop-actions .delete.dragover {
+  background: var(--status-danger-bg);
+  color: var(--status-danger-text);
+}
+html[data-theme="dark"] .embedded-signup-box.is-pending {
+  background: linear-gradient(120deg, var(--surface) 55%, var(--status-warning-bg));
+}
+html[data-theme="dark"] .ai-correction-button {
+  background: #173c32;
+  color: #b5e5c5;
+  border-color: #477b62;
+}
+html[data-theme="dark"] .ai-correction-button:hover { background: #234f40; }
+html[data-theme="dark"] .chat-loading { background: #0b141a; }
+html[data-theme="dark"] .chat-loading-header { background: #202c33; border-color: #2a3942; }
+html[data-theme="dark"] .conversation-row-skeleton > i,
+html[data-theme="dark"] .conversation-row-skeleton b,
+html[data-theme="dark"] .conversation-row-skeleton small,
+html[data-theme="dark"] .chat-loading-header > i,
+html[data-theme="dark"] .chat-loading-header b,
+html[data-theme="dark"] .chat-loading-header small,
+html[data-theme="dark"] .chat-loading-body span { background: #2a3942; }
+html[data-theme="dark"] .chat-loading-body span:nth-child(2) { background: #17473b; }
+
+html[data-theme="dark"] .agent-action-card.rejected,
+html[data-theme="dark"] .learning-rule.rejected { opacity: 1; }
