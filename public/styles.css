@@ -1033,6 +1033,12 @@ html[data-theme="dark"] .recipient-status {
   color: var(--muted);
 }
 
+html[data-theme="dark"] .campaign-status.completed,
+html[data-theme="dark"] .recipient-status.sent,
+html[data-theme="dark"] .recipient-status.delivered,
+html[data-theme="dark"] .recipient-status.read,
+html[data-theme="dark"] .recipient-status.ready,
+html[data-theme="dark"] .qualification-badge.customer,
 html[data-theme="dark"] .readiness-items .ready,
 html[data-theme="dark"] .source-badge.official,
 html[data-theme="dark"] .acquisition-badge,
