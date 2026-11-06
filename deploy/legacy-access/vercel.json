@@ -30,6 +30,11 @@
       "permanent": false
     },
     {
+      "source": "/",
+      "destination": "https://atenva.com.br",
+      "permanent": false
+    },
+    {
       "source": "/:path*",
       "destination": "https://atenva.com.br/:path*",
       "permanent": false
