@@ -10,7 +10,7 @@ A configuração do aplicativo Atenv CRM é `989440830871939`. Pode ser substitu
 
 Tokens de Instagram ficam criptografados e separados dos tokens de anúncios/WhatsApp. OAuth vincula usuário e cliente e usa um estado de uso único. O compartilhamento de uma conta profissional não é automaticamente atribuído a outro cliente.
 
-O Onboarding Manager configura uma vez o webhook global pelo botão “Configurar recebimento na Meta”. O servidor registra o objeto `instagram` com callback `/api/webhooks/instagram`. A verificação de callback não depende do bloqueio de sincronização do banco. A assinatura SHA-256 do corpo é obrigatória para notificações.
+Na primeira conexão de uma conta validada, o servidor configura automaticamente o webhook global com o endereço HTTPS fixo da aplicação. O Onboarding Manager também pode repetir a configuração pelo botão “Configurar recebimento na Meta”. O servidor registra o objeto `instagram` com callback `/api/webhooks/instagram`. A verificação de callback não depende do bloqueio de sincronização do banco. A assinatura SHA-256 do corpo é obrigatória para notificações.
 
 ## Atendimento
 

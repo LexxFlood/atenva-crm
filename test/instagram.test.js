@@ -144,3 +144,12 @@ test('HTTP webhook authenticates raw signatures without a CRM session and valida
   assert.equal((await fetch(base+'?'+new URLSearchParams({'hub.mode':'subscribe','hub.verify_token':'é'.repeat(64)}))).status,403);
  }finally{child.kill();}
 });
+
+test('first owned Instagram connection provisions only the fixed server webhook and refuses unconfirmed setup',async()=>{
+ const company=tenant();tokenFixture(company,'909');run("DELETE FROM settings WHERE key='integration:instagram-webhook'");
+ const previous=globalThis.fetch;const mock=transport();
+ globalThis.fetch=async(url,options)=>String(url).includes('/123456/subscriptions')?reply({error:{message:'Callback não confirmado'}},400):mock.fetch(url,options);
+ try{await assert.rejects(ig.connectInstagram(company,'5909'),/Callback não confirmado/);assert.equal(ig.instagramStatus(company).connected,false);
+ globalThis.fetch=mock.fetch;await ig.connectInstagram(company,'5909');const setup=mock.calls.find(c=>c.path==='/123456/subscriptions');assert.equal(JSON.parse(setup.opts.body).callback_url,'https://atenva.com.br/api/webhooks/instagram');assert.equal(ig.instagramStatus(company).webhook_configured,true);
+ }finally{globalThis.fetch=previous;}
+});

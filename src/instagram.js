@@ -65,6 +65,7 @@ export async function connectInstagram(companyId,selectedId){
   id=String(page.instagram.id);endpoint=String(page.id);username=page.instagram.username||page.instagram.name||page.name;token=page.access_token;
  }
  const occupied=get('SELECT company_id FROM instagram_connections WHERE instagram_id=?',[id]);if(occupied&&Number(occupied.company_id)!==Number(companyId))throw fail('Esta conta do Instagram já está vinculada a outro cliente.',409);
+ if(!instagramStatus(companyId).webhook_configured)await configureInstagramWebhook(String(process.env.PUBLIC_URL||'https://atenva.com.br'));
  const subscribed=await graph(`/${encodeURIComponent(endpoint)}/subscribed_apps`,token,{method:'POST',body:JSON.stringify({subscribed_fields:['messages']})});if(subscribed.success!==true)throw fail('A Meta não confirmou a assinatura de mensagens.');
  run(`INSERT INTO instagram_connections(company_id,instagram_id,page_id,login_mode,username,token_cipher,connected_at) VALUES (?,?,?,?,?,?,?)
  ON CONFLICT(company_id) DO UPDATE SET instagram_id=excluded.instagram_id,page_id=excluded.page_id,login_mode=excluded.login_mode,username=excluded.username,token_cipher=excluded.token_cipher,connected_at=excluded.connected_at,last_webhook_at=NULL`,[companyId,id,endpoint,mode,String(username),seal(token),now()]);
