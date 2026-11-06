@@ -1,4 +1,5 @@
 import './src/env.js';
+import {instagramChallenge,verifyInstagramSignature} from './src/instagram.js';
 import { createServer } from 'node:http';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -121,6 +122,7 @@ async function handleRequest(request, response) {
 
     if (url.pathname.startsWith('/api/')) {
       const rawBody = ['POST', 'PUT', 'PATCH'].includes(request.method) ? await readBody(request) : Buffer.alloc(0);
+      if(url.pathname==='/api/webhooks/instagram'&&request.method==='POST'&&!verifyInstagramSignature(rawBody,request.headers['x-hub-signature-256']))return sendJson(response,401,{error:'Assinatura do Instagram inválida.'});
       const ycloudWebhook=url.pathname==='/api/webhooks/ycloud'||/^\/api\/webhooks\/ycloud\/[A-Za-z0-9_-]{32,100}$/.test(url.pathname);
       if (ycloudWebhook && request.method === 'POST') {
         const receiverId=url.pathname.startsWith('/api/webhooks/ycloud/')?url.pathname.slice('/api/webhooks/ycloud/'.length):'';
@@ -188,7 +190,7 @@ async function handleRequest(request, response) {
       }
       if (url.pathname === '/api/integrations/meta/callback' && request.method === 'GET') {
         if (!auth) { response.writeHead(302, { Location: '/?integration=meta&status=login-required' }); return response.end(); }
-        try { const result=await completeMetaAuthorization({ code:url.searchParams.get('code'), state:url.searchParams.get('state'), user:auth.user }); await persistDatabaseSnapshot(databasePath,db); const sync=result.initial_sync||{}; response.writeHead(302,{Location:`/?integration=meta&status=connected&synced=${sync.synced?'1':'0'}&items=${Number(sync.accounts||0)}${sync.warning?`&message=${encodeURIComponent(sync.warning)}`:''}`}); return response.end(); }
+        try { const result=await completeMetaAuthorization({ code:url.searchParams.get('code'), state:url.searchParams.get('state'), user:auth.user }); await persistDatabaseSnapshot(databasePath,db); const sync=result.initial_sync||{}; response.writeHead(302,{Location:`/${encodeURIComponent(auth.user.companySlug||'')}?integration=${result.kind==='instagram'?'instagram':'meta'}&status=${result.authorized?'authorized':'connected'}&synced=${sync.synced?'1':'0'}&items=${Number(sync.accounts||0)}${sync.warning?`&message=${encodeURIComponent(sync.warning)}`:''}`}); return response.end(); }
         catch(error){response.writeHead(302,{Location:`/?integration=meta&status=error&message=${encodeURIComponent(error.message)}`});return response.end();}
       }
       if (url.pathname === '/api/auth/me' && request.method === 'GET') {
@@ -220,7 +222,7 @@ async function handleRequest(request, response) {
         });
       }
 
-      const isWebhook = url.pathname === '/api/webhooks/whatsapp' || ycloudWebhook || url.pathname === '/api/webhooks/meta-leads' || /^\/api\/webhooks\/google-ads\/\d+$/.test(url.pathname);
+      const isWebhook = url.pathname === '/api/webhooks/whatsapp' || url.pathname === '/api/webhooks/instagram' || ycloudWebhook || url.pathname === '/api/webhooks/meta-leads' || /^\/api\/webhooks\/google-ads\/\d+$/.test(url.pathname);
       const isPublicInvitation = /^\/api\/invitations\/[A-Za-z0-9_-]+(?:\/accept)?$/.test(url.pathname);
       const isPublicRegistration=url.pathname==='/api/public/register';
       if (!isWebhook && !isPublicInvitation && !isPublicRegistration && !auth) return sendJson(response, 401, { error: 'Inicie sessão para continuar.' });
@@ -250,6 +252,7 @@ async function handleRequest(request, response) {
 const requestHandler = (request, response) => runWithRequestContext(request, async () => {
   const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
   if (!url.pathname.startsWith('/api/')) return handleRequest(request, response);
+  if(request.method==='GET'&&url.pathname==='/api/webhooks/instagram'){const challenge=instagramChallenge(Object.fromEntries(url.searchParams));if(challenge===null)return sendJson(response,403,{error:'Token de verificação inválido.'});response.writeHead(200,securityHeaders('text/plain; charset=utf-8'));return response.end(challenge);}
   if(request.method==='GET'&&url.pathname==='/api/webhooks/whatsapp'){
     // Meta validates the callback while the connection holds the database lease.
     // This signed challenge must not wait behind that pending write.

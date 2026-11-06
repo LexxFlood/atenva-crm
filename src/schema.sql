@@ -678,3 +678,30 @@ CREATE TABLE IF NOT EXISTS company_qualification_config (
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+
+-- Instagram routing is separate from WhatsApp identities and tokens.
+CREATE TABLE IF NOT EXISTS instagram_connections (
+ company_id INTEGER PRIMARY KEY REFERENCES company_profiles(id) ON DELETE CASCADE,
+ instagram_id TEXT NOT NULL UNIQUE,
+ page_id TEXT NOT NULL,
+ login_mode TEXT NOT NULL DEFAULT 'facebook',
+ username TEXT NOT NULL,
+ token_cipher TEXT NOT NULL,
+ connected_at TEXT NOT NULL,
+ last_webhook_at TEXT
+);
+CREATE TABLE IF NOT EXISTS instagram_bindings (
+ conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+ company_id INTEGER NOT NULL REFERENCES company_profiles(id) ON DELETE CASCADE,
+ instagram_id TEXT NOT NULL,
+ sender_id TEXT NOT NULL,
+ last_inbound_at TEXT NOT NULL,
+ UNIQUE(company_id,instagram_id,sender_id)
+);
+
+CREATE TABLE IF NOT EXISTS instagram_oauth_states (
+ nonce_hash TEXT PRIMARY KEY,
+ company_id INTEGER NOT NULL REFERENCES company_profiles(id) ON DELETE CASCADE,
+ user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ expires_at INTEGER NOT NULL
+);

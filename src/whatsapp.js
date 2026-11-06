@@ -111,6 +111,7 @@ export function verifySignature(rawBody, signatureHeader) {
 }
 
 export async function sendWhatsAppText(to, body, companyId = 1, options = {}) {
+  if(String(to||'').startsWith('instagram:'))throw Object.assign(new Error('Este destinatário pertence ao Instagram; use a conversa do Direct.'),{statusCode:409});
   if (useYCloud(companyId, options)) return sendYCloudText(to, body, companyId, options);
   validateRecipient(to,companyId,options);
   if(!String(body||'').trim())throw Object.assign(new Error('Mensagem vazia.'),{statusCode:400,retryable:false});
@@ -141,6 +142,7 @@ export async function sendWhatsAppText(to, body, companyId = 1, options = {}) {
 }
 
 export async function sendWhatsAppAudio(to, audioBase64, companyId = 1, mimeType = 'audio/ogg', options = {}) {
+  if(String(to||'').startsWith('instagram:'))throw Object.assign(new Error('Este destinatário pertence ao Instagram; use a conversa do Direct.'),{statusCode:409});
   if (useYCloud(companyId, options)) return sendYCloudAudio(to, audioBase64, companyId, mimeType, options);
   validateRecipient(to,companyId,options);
   const cfg=config(companyId,options);if(!cfg.connected)throw Object.assign(new Error('Conecte o WhatsApp oficial antes de enviar áudio.'),{statusCode:503});
@@ -154,6 +156,7 @@ export async function sendWhatsAppAudio(to, audioBase64, companyId = 1, mimeType
 }
 
 export async function sendWhatsAppTemplate(to, template, companyId = 1, options = {}) {
+  if(String(to||'').startsWith('instagram:'))throw Object.assign(new Error('Este destinatário pertence ao Instagram; use a conversa do Direct.'),{statusCode:409});
   if (useYCloud(companyId, options)) return sendYCloudTemplate(to, template, companyId, options);
   validateRecipient(to,companyId,{template:true});
   const cfg = config(companyId,options);

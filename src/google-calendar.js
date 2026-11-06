@@ -131,11 +131,13 @@ export async function gmailInbox(companyId,options={}){
 }
 export async function gmailMessage(companyId,id){const message=await gmailRequest(companyId,`/messages/${encodeURIComponent(String(id))}?format=full`);return normalizedGmailMessage(message);}
 export async function markGmailRead(companyId,id){await gmailRequest(companyId,`/messages/${encodeURIComponent(String(id))}/modify`,{method:'POST',body:JSON.stringify({removeLabelIds:['UNREAD']})});return{read:true};}
-export async function sendGmailMessage(companyId,{to,subject,body,thread_id='',in_reply_to=''}){
-  const clean=value=>String(value||'').replace(/[\r\n]+/g,' ').trim();const recipient=clean(to);if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient.match(/<([^>]+)>/)?.[1]||recipient))throw Object.assign(new Error('Informe um destinatário válido.'),{statusCode:400});
+function gmailDraftPayload({to,subject,body,thread_id='',in_reply_to=''},draft=false){
+  const clean=value=>String(value||'').replace(/[\r\n]+/g,' ').trim();const recipient=clean(to);if((!draft||recipient)&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient.match(/<([^>]+)>/)?.[1]||recipient))throw Object.assign(new Error('Informe um destinatário válido.'),{statusCode:400});
   const headers=[`To: ${recipient}`,`Subject: ${clean(subject).slice(0,200)}`,'MIME-Version: 1.0','Content-Type: text/plain; charset=UTF-8'];if(in_reply_to){headers.push(`In-Reply-To: ${clean(in_reply_to)}`);headers.push(`References: ${clean(in_reply_to)}`);}const raw=Buffer.from(`${headers.join('\r\n')}\r\n\r\n${String(body||'').slice(0,50000)}`,'utf8').toString('base64url');
-  const sent=await gmailRequest(companyId,'/messages/send',{method:'POST',body:JSON.stringify({raw,...(thread_id?{threadId:String(thread_id)}:{})})});return{id:sent.id,thread_id:sent.threadId,sent:true};
+  return {raw,...(thread_id?{threadId:String(thread_id)}:{})};
 }
+export async function sendGmailMessage(companyId,data){const sent=await gmailRequest(companyId,'/messages/send',{method:'POST',body:JSON.stringify(gmailDraftPayload(data))});return{id:sent.id,thread_id:sent.threadId,sent:true};}
+export async function saveGmailDraft(companyId,data){const draft=await gmailRequest(companyId,'/drafts',{method:'POST',body:JSON.stringify({message:gmailDraftPayload(data,true)})});return{id:draft.id,message_id:draft.message?.id,draft:true,sent:false};}
 
 export async function googleCalendars(companyId) {
   const items = []; let pageToken = '';

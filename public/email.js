@@ -132,12 +132,18 @@ export function createEmailModule({ state, api, escapeHtml: esc, icon, openModal
     const composerScope = scopeKey();
     const host = document.querySelector('#detail-modal-content');
     const recipient = selected?.reply_to.match(/<([^>]+)>/)?.[1] || selected?.reply_to || '';
-    host.innerHTML = `<div class="modal-icon">${icon('send')}</div><p class="overline">E-mail</p><h2>${reply ? 'Responder' : 'Nova mensagem'}</h2><form class="config-form" id="email-compose"><label class="full">Para<input name="to" type="email" value="${esc(reply ? recipient : '')}" required /></label><label class="full">Assunto<input name="subject" value="${esc(reply ? (/^re:/i.test(selected.subject) ? selected.subject : `Re: ${selected.subject}`) : '')}" required /></label><label class="full">Mensagem<textarea name="body" rows="9" required></textarea></label><button class="primary-button">Enviar e-mail</button></form>`;
+    host.innerHTML = `<div class="modal-icon">${icon('send')}</div><p class="overline">E-mail</p><h2>${reply ? 'Responder' : 'Nova mensagem'}</h2><form class="config-form" id="email-compose"><label class="full">Para<input name="to" type="email" value="${esc(reply ? recipient : '')}" required /></label><label class="full">Assunto<input name="subject" value="${esc(reply ? (/^re:/i.test(selected.subject) ? selected.subject : `Re: ${selected.subject}`) : '')}" required /></label><label class="full">Mensagem<textarea name="body" rows="9" required></textarea></label><div class="modal-actions"><button type="button" class="ghost-button" id="email-save-draft">Salvar rascunho</button><button type="submit" class="primary-button">Enviar e-mail</button></div></form>`;
     openModal('detail-modal');
+    host.querySelector('#email-save-draft').onclick = async event => {
+      if (composerScope !== scopeKey()) { closeModals(); return; }
+      const button=event.currentTarget;button.disabled=true;
+      try { await api('/api/email/drafts',{method:'POST',body:{...Object.fromEntries(new FormData(host.querySelector('form'))),thread_id:reply?selected?.thread_id:'',in_reply_to:reply?selected?.message_id:''},suppressSessionExpiry:true});closeModals();cache.clear();toast('Rascunho salvo','A mensagem ficou em Rascunhos no Gmail; nenhum e-mail foi enviado.'); }
+      catch(error){toast('Não foi possível salvar',error.message,'error');button.disabled=false;}
+    };
     host.querySelector('form').onsubmit = async event => {
       event.preventDefault();
       if (composerScope !== scopeKey()) { closeModals(); return toast('Empresa alterada', 'Abra uma nova mensagem no ambiente atual.', 'error'); }
-      const form = event.currentTarget, button = form.querySelector('button');
+      const form = event.currentTarget, button = form.querySelector('[type=submit]');
       button.disabled = true;
       try {
         await api('/api/email/send', { method: 'POST', body: { ...Object.fromEntries(new FormData(form)), thread_id: reply ? selected?.thread_id : '', in_reply_to: reply ? selected?.message_id : '' }, suppressSessionExpiry: true });

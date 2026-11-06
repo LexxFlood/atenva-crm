@@ -70,3 +70,21 @@ test('local tasks paint before a slow Google response; tenant switches discard t
  finishGoogle({status:{connected:true},events:[{id:'other',google_event_id:'other',due_at:'2026-11-06T10:00:00'}],calendars:[],colors:{}});
  await loading;assert.equal(state.tasks.length,0,'A late old-tenant response must not paint');
 });
+
+test('Gmail draft writes use drafts endpoint, preserve MIME and never send email',async()=>{
+ const previous=globalThis.fetch;const writes=[];
+ globalThis.fetch=async(url,options={})=>{
+  assert.equal(String(url),'https://gmail.googleapis.com/gmail/v1/users/me/drafts');
+  assert.equal(options.method,'POST');writes.push(JSON.parse(options.body));
+  return new Response(JSON.stringify({id:'draft-test',message:{id:'message-test'}}),{headers:{'content-type':'application/json'}});
+ };
+ try{
+  const {saveGmailDraft,sendGmailMessage}=await import('../src/google-calendar.js');
+  const result=await saveGmailDraft(1,{subject:'Demonstração\r\nBcc: x',body:'Apenas rascunho.'});
+  assert.equal(result.sent,false);assert.equal(result.draft,true);
+  const raw=Buffer.from(writes[0].message.raw,'base64url').toString('utf8');
+  assert.ok(raw.includes('Demonstração Bcc: x'));assert.ok(!raw.includes('\r\nBcc:'));assert.ok(raw.endsWith('Apenas rascunho.'));
+  await assert.rejects(sendGmailMessage(1,{subject:'Sem destinatário'}),{statusCode:400});
+  await assert.rejects(saveGmailDraft(2,{subject:'Outro cliente'}));assert.equal(writes.length,1);
+ }finally{globalThis.fetch=previous;}
+});

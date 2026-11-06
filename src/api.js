@@ -1,3 +1,4 @@
+import {instagramStatus,instagramAccounts,connectInstagram,disconnectInstagram,instagramBinding,sendInstagramText,configureInstagramWebhook,processInstagramWebhook} from './instagram.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { all, asJson, db, databasePath, ensureCompanyPipelines, get, now, run, transaction } from './db.js';
 import { agentModelStatus, companyAgentConfig, ensureCompanyAgentConfig, planAgentCommand, previewAgentResponse, processInboundMessage, processPendingInboundMessages, queueInboundMessage } from './agent.js';
@@ -10,7 +11,7 @@ import { activateMetaLeadRetrieval, companyForMetaIdentifiers, companyForMetaPag
 import { qualificationConfig, recalculateContactQualification, recalculateQualifications, saveQualificationConfig } from './qualification.js';
 import { approvedTemplates, campaignDetail, campaignList, cancelCampaign, importCampaign, startCampaign, syncApprovedTemplates, updateCampaignDelivery } from './campaigns.js';
 import { sendInvitationEmail } from './email.js';
-import { googleCalendarView, googleCalendarEditor, saveGoogleCalendarEvent, createGoogleTaskEvent, deleteGoogleTaskEvent, disconnectGoogle, gmailInbox, gmailMessage, googleAuthorizationUrl, googleCalendarEvents, googleCalendars, googleStatus, markGmailRead, sendGmailMessage, syncGoogleCalendar, updateGoogleTaskEvent } from './google-calendar.js';
+import { googleCalendarView, googleCalendarEditor, saveGoogleCalendarEvent, createGoogleTaskEvent, deleteGoogleTaskEvent, disconnectGoogle, gmailInbox, gmailMessage, googleAuthorizationUrl, googleCalendarEvents, googleCalendars, googleStatus, markGmailRead, saveGmailDraft, sendGmailMessage, syncGoogleCalendar, updateGoogleTaskEvent } from './google-calendar.js';
 import { archiveCadence, contactJourney, enrollContacts, listCadences, processCadences, recordAttribution, relationshipOverview, saveCadence, stopCadencesForContact } from './relationships.js';
 import { appendHumanSignature, existingLeadOwner, nextLeadOwner } from './team-routing.js';
 import { connectWhatsAppDirect } from './integrations.js';
@@ -25,6 +26,7 @@ function parseId(value) {
 }
 
 function whatsappRecipient(contact) {
+  if(contact?.channel==='instagram'||String(contact?.phone||'').startsWith('instagram:'))throw Object.assign(new Error('Esta conversa usa o Instagram. O envio pelo WhatsApp não se aplica.'),{statusCode:409});
   const whatsappId=String(contact?.whatsapp_id||'').trim();
   const value=/^\d{10,15}$/.test(whatsappId)?whatsappId:String(contact?.phone||'');
   return value.replace(/\D/g,'');
@@ -241,7 +243,7 @@ function dateRange(url) {
 function conversationList(companyId) {
   return all(`SELECT
       c.id, c.status, c.mode, c.priority, c.intent, c.sentiment, c.summary, c.next_action,
-      c.customer_window_until, c.unread_count, c.last_message_at,
+      c.customer_window_until, c.unread_count, c.last_message_at, CASE WHEN ib.conversation_id IS NULL THEN 'whatsapp' ELSE 'instagram' END AS channel, ib.instagram_id,
       ct.id AS contact_id, ct.name, ct.phone, ct.whatsapp_id, ct.email, COALESCE(o.name,ct.company) AS company, ct.organization_id, ct.segment, ct.location, ct.notes, ct.qualification, ct.profile_picture_url,
       u.name AS assigned_name, u.avatar AS assigned_avatar,
       d.id AS deal_id, d.title AS deal_title, d.value_cents, d.score, d.status AS deal_status, d.lost_reason,
@@ -251,6 +253,7 @@ function conversationList(companyId) {
       (SELECT sender_type FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_sender
     FROM conversations c
     JOIN contacts ct ON ct.id = c.contact_id
+    LEFT JOIN instagram_bindings ib ON ib.conversation_id=c.id AND ib.company_id=ct.company_id
     LEFT JOIN organizations o ON o.id = ct.organization_id
     LEFT JOIN users u ON u.id = c.assigned_to
     LEFT JOIN deals d ON d.id = (SELECT id FROM deals WHERE contact_id = ct.id ORDER BY id DESC LIMIT 1)
@@ -726,6 +729,7 @@ export async function routeApi(request, response, url, body, context) {
   let emailMessageMatch=path.match(/^\/api\/email\/messages\/([A-Za-z0-9_-]+)$/);
   if(method==='GET'&&emailMessageMatch)return gmailMessage(context.user.companyId,emailMessageMatch[1]);
   if(method==='POST'&&emailMessageMatch&&body?.action==='read')return markGmailRead(context.user.companyId,emailMessageMatch[1]);
+  if(method==='POST'&&path==='/api/email/drafts')return saveGmailDraft(context.user.companyId,body||{});
   if(method==='POST'&&path==='/api/email/send')return sendGmailMessage(context.user.companyId,body||{});
   // Compatibilidade com abas antigas: o executor agora é centralizado no Cron da
   // Vercel para não criar uma disputa de escrita por aba aberta.
@@ -735,6 +739,8 @@ export async function routeApi(request, response, url, body, context) {
   if (method === 'GET' && match) return getConversation(parseId(match[1]), context.user.companyId);
   if (method === 'PATCH' && match) {
     const id = parseId(match[1]);
+    const owned=getConversation(id,context.user.companyId);
+    if(owned.channel==='instagram'&&body?.mode&&body.mode!=='human')throw Object.assign(new Error('O Direct está disponível para atendimento humano. A automação de WhatsApp não se aplica a este canal.'),{statusCode:409});
     const allowed = ['status', 'mode', 'priority', 'assigned_to', 'next_action'];
     const entries = Object.entries(body || {}).filter(([key]) => allowed.includes(key));
     if (!entries.length) throw Object.assign(new Error('Nenhum campo permitido foi informado'), { statusCode: 400 });
@@ -752,6 +758,7 @@ export async function routeApi(request, response, url, body, context) {
   if (method === 'GET' && match) return getConversation(parseId(match[1]),context.user.companyId).schedules;
   if (method === 'POST' && match) {
     const id=parseId(match[1]);const conversation=getConversation(id,context.user.companyId);
+    if(conversation.channel==='instagram')throw Object.assign(new Error('Follow-ups automáticos de WhatsApp não se aplicam ao Instagram.'),{statusCode:409});
     const items=Array.isArray(body?.items)?body.items.slice(0,12):[];
     if(!items.length)throw Object.assign(new Error('Adicione pelo menos um follow-up ou lembrete.'),{statusCode:400});
     const created=[];
@@ -795,12 +802,11 @@ export async function routeApi(request, response, url, body, context) {
     const conversation = getConversation(id, context.user.companyId);
     if (!body?.content?.trim()) throw Object.assign(new Error('A mensagem não pode estar vazia'), { statusCode: 400 });
     const signedContent = appendHumanSignature(context.user.companyId, context.user.id, body.content);
-    const recipient = whatsappRecipient(conversation);
-    const sendResult = await sendWhatsAppText(recipient, signedContent, context.user.companyId, { conversationId: id });
+    const sendResult = conversation.channel==='instagram' ? await sendInstagramText(context.user.companyId,id,signedContent) : await sendWhatsAppText(whatsappRecipient(conversation), signedContent, context.user.companyId, { conversationId: id });
     const result = run(`INSERT INTO messages
       (conversation_id, whatsapp_message_id, direction, sender_type, sender_id, content, status, metadata)
       VALUES (?, ?, 'outbound', 'human', ?, ?, ?, ?)`,
-    [id, sendResult.id, context.user.id, signedContent, sendResult.status, JSON.stringify({ simulated: sendResult.simulated })]);
+    [id, sendResult.id, context.user.id, signedContent, sendResult.status, JSON.stringify({ simulated: sendResult.simulated,provider:sendResult.provider||'whatsapp' })]);
     run(`UPDATE conversations SET mode='human', unread_count=0, last_message_at=?, updated_at=? WHERE id=?`, [now(), now(), id]);
     return { id: Number(result.lastInsertRowid), ...sendResult };
   }
@@ -1462,11 +1468,23 @@ export async function routeApi(request, response, url, body, context) {
     ...(useHosted ? {connected:true,provider:'ycloud',verified_name:active?.verified_name,display_phone_number:active?.display_phone_number,quality_rating:active?.quality_rating,webhooks_subscribed:true,connected_at:hosted.connected_at} : {}),
     whatsapp_onboarding: hosted,
     whatsapp_numbers: [...numbers,...meta.whatsapp_numbers.map(number=>({...number,active:!useHosted&&number.active,provider:'meta'}))],
+    instagram:instagramStatus(context.user.companyId),
     oauth: metaOauthStatus(),
     webhook_url: `${String(process.env.PUBLIC_URL || `${request.headers['x-forwarded-proto'] || 'http'}://${request.headers.host || 'localhost:3210'}`).trim().replace(/\/+$/, '')}/api/webhooks/whatsapp`,
     leads_webhook_url: `${String(process.env.PUBLIC_URL || `${request.headers['x-forwarded-proto'] || 'http'}://${request.headers.host || 'localhost:3210'}`).trim().replace(/\/+$/, '')}/api/webhooks/meta-leads`,
     requirements: ['Token permanente da Meta', 'Phone Number ID', 'App Secret', 'Token de verificação', 'URL pública HTTPS']
   }; }
+  if(method==='GET'&&path==='/api/integrations/instagram/accounts')return instagramAccounts(context.user.companyId);
+  if(method==='POST'&&path==='/api/integrations/instagram/start'){
+    requireRole(context,['admin']);
+    return {url:metaAuthorizationUrl(context.user,`${oauthCallbackBaseUrl(request)}/api/integrations/meta/callback`,{instagram:true})};
+  }
+  if(method==='POST'&&path==='/api/integrations/instagram/connect'){requireRole(context,['admin']);return connectInstagram(context.user.companyId,body?.page_id);}
+  if(method==='POST'&&path==='/api/integrations/instagram/disconnect'){requireRole(context,['admin']);return disconnectInstagram(context.user.companyId);}
+  if(method==='POST'&&path==='/api/integrations/instagram/webhook'){
+    if(!context.user.isMaster)throw Object.assign(new Error('A configuração global do webhook é feita pelo Onboarding Manager Atenva.'),{statusCode:403});
+    return configureInstagramWebhook(String(process.env.PUBLIC_URL||'https://atenva.com.br'));
+  }
   if (method === 'POST' && path === '/api/whatsapp/onboarding-link') {
     requireRole(context,['admin','manager']);
     const hosted=ycloudStatus(context.user.companyId);
@@ -1833,6 +1851,7 @@ export async function routeApi(request, response, url, body, context) {
     const outcomes = await processWebhook(body);
     return { received: true, processed: outcomes.length };
   }
+  if(method==='POST'&&path==='/api/webhooks/instagram'){const outcomes=await processInstagramWebhook(body);return {received:true,processed:outcomes.length};}
   if (method === 'POST' && path === '/api/webhooks/meta-leads') {
     const outcomes=await processMetaLeadWebhook(body);
     return {received:true,processed:outcomes.length,outcomes};

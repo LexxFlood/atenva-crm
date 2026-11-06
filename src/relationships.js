@@ -131,6 +131,7 @@ export async function processCadences(companyId=null,deadline=Date.now()+90_000)
       else{
         if(item.consent_status==='revoked')throw new Error('Contato sem consentimento para receber mensagens.');
         if(!item.conversation_id)throw new Error('O contato ainda não possui uma conversa de WhatsApp.');
+        if(String(item.phone||'').startsWith('instagram:'))throw new Error('Este contato usa Instagram; automações de WhatsApp não se aplicam.');
         const phone=String(item.phone||'').replace(/\D/g,'');if(!phone)throw new Error('Contato sem telefone válido.');
         let sent;if(item.template_id){const template=get("SELECT * FROM message_templates WHERE id=? AND company_id=? AND source='meta' AND status='approved'",[item.template_id,item.company_id]);if(!template)throw new Error('Modelo aprovado não encontrado.');sent=await sendWhatsAppTemplate(phone,{name:template.provider_name||template.meta_name,language:template.language,variables:[]},item.company_id);}else sent=await sendWhatsAppText(phone,fillMessage(item.message,item),item.company_id,{conversationId:item.conversation_id});
         externalId=sent.id;run(`INSERT INTO messages(conversation_id,whatsapp_message_id,direction,sender_type,content,status,metadata) VALUES (?,?,'outbound','system',?,?,?)`,[item.conversation_id,sent.id,fillMessage(item.message,item)||'[modelo aprovado]',sent.status,JSON.stringify({cadence_id:item.cadence_id,enrollment_id:item.id,step:item.position,simulated:sent.simulated})]);status=sent.simulated?'skipped':'sent';

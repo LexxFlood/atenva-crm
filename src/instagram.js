@@ -1,0 +1,137 @@
+import {persistDatabaseSnapshot} from './remote-snapshot.js';
+import {createCipheriv,createDecipheriv,createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
+import {all,get,run,now,transaction,ensureCompanyPipelines,db,databasePath} from './db.js';
+import {metaPages,metaMarketingConfig,metaOauthStatus} from './integrations.js';
+
+const fail=(message,statusCode=400)=>Object.assign(new Error(message),{statusCode});
+const key=()=>createHash('sha256').update(process.env.INTEGRATION_ENCRYPTION_KEY||process.env.SESSION_SECRET||'atenva-local-integration-key').digest();
+function seal(value){const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key(),iv);const data=Buffer.concat([cipher.update(value,'utf8'),cipher.final()]);return [iv,cipher.getAuthTag(),data].map(b=>b.toString('base64url')).join('.');}
+function unseal(value){const [iv,tag,data]=value.split('.').map(x=>Buffer.from(x,'base64url'));const decipher=createDecipheriv('aes-256-gcm',key(),iv);decipher.setAuthTag(tag);return Buffer.concat([decipher.update(data),decipher.final()]).toString('utf8');}
+const appSecret=()=>String(process.env.META_APP_SECRET||process.env.WHATSAPP_APP_SECRET||'').trim();
+const apiVersion=()=>String(process.env.META_API_VERSION||process.env.WHATSAPP_API_VERSION||'v26.0');
+export const instagramVerifyToken=()=>createHmac('sha256',key()).update('atenva:instagram:webhook:v1').digest('hex');
+export function instagramChallenge(params){const token=String(params['hub.verify_token']||'');const expected=instagramVerifyToken();return params['hub.mode']==='subscribe'&&/^[a-f0-9]{64}$/.test(token)&&timingSafeEqual(Buffer.from(token),Buffer.from(expected))?String(params['hub.challenge']||''):null;}
+export function verifyInstagramSignature(raw,signature){if(!appSecret()||!/^sha256=[a-f0-9]{64}$/.test(String(signature||'')))return false;const expected='sha256='+createHmac('sha256',appSecret()).update(raw).digest('hex');return timingSafeEqual(Buffer.from(expected),Buffer.from(signature));}
+async function graph(path,token,options={}){
+ const response=await fetch(`https://graph.facebook.com/${apiVersion()}${path}`,{...options,signal:AbortSignal.timeout(12000),headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json',...(options.headers||{})}});
+ const payload=await response.json().catch(()=>({}));
+ if(!response.ok||payload.error)throw fail(payload.error?.message||'A Meta não respondeu à solicitação do Instagram.',response.status===401||response.status===403?403:502);
+ return payload;
+}
+export function instagramStatus(companyId){
+ const row=get('SELECT instagram_id,page_id,username,connected_at,last_webhook_at FROM instagram_connections WHERE company_id=?',[companyId]);
+ return {authorized:Boolean(get('SELECT value FROM settings WHERE key=?',[`integration:instagram-oauth:${companyId}`])?.value),webhook_configured:Boolean(get("SELECT value FROM settings WHERE key='integration:instagram-webhook'")?.value),configured:metaOauthStatus().configured,connected:Boolean(row),account:row||null,channel:'instagram',capabilities:{receive:true,reply_text:true,automated_replies:false},waiting_for_first_message:Boolean(row&&!row.last_webhook_at)};
+}
+const authorizationKey=company=>`integration:instagram-oauth:${company}`;
+function authorization(company){const value=get('SELECT value FROM settings WHERE key=?',[authorizationKey(company)])?.value;return value?JSON.parse(unseal(value)):null;}
+export async function completeInstagramAuthorization(code,user,state){
+ const hash=createHash('sha256').update(String(state.nonce||'')).digest('hex');
+ const pending=get('SELECT * FROM instagram_oauth_states WHERE nonce_hash=? AND company_id=? AND user_id=? AND expires_at>?',[hash,user.companyId,user.id,Date.now()]);
+ if(!pending||!code)throw fail('Autorização do Instagram expirada ou já utilizada. Inicie a conexão novamente.');
+ run('DELETE FROM instagram_oauth_states WHERE nonce_hash=?',[hash]);await persistDatabaseSnapshot(databasePath,db);
+ const cfg=metaOauthStatus();const token=await graph('/oauth/access_token',`${cfg.app_id}|${appSecret()}`,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:cfg.app_id,client_secret:appSecret(),redirect_uri:state.redirectUri,code})});
+ if(!token.access_token)throw fail('A Meta não devolveu a autorização do Instagram.');
+ run('INSERT INTO settings(key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[authorizationKey(user.companyId),seal(JSON.stringify({token:token.access_token,mode:'unified',connected_at:now()})),now()]);
+ return {...instagramStatus(user.companyId),kind:'instagram',authorized:true,initial_sync:{synced:true,accounts:0}};
+}
+async function assignedAccounts(auth){
+ const accounts=[];let after='';const cursors=new Set();
+ do{
+  const params=new URLSearchParams({fields:'id,username,name',limit:'100',...(after?{after}:{})});const page=await graph(`/me/assigned_instagram_accounts?${params}`,auth.token);
+  for(const item of page.data||[])if(/^\d{1,40}$/.test(String(item.id))&&!accounts.some(a=>a.id===String(item.id)))accounts.push({id:String(item.id),page_id:String(item.id),page_name:'Instagram',name:item.name,username:item.username});
+  after=(page.data||[]).length?String(page.paging?.cursors?.after||''):'';
+  if(after&&cursors.has(after))throw fail('A Meta repetiu a paginação das contas. Tente novamente.');if(after)cursors.add(after);
+ }while(after);
+ return accounts;
+}
+export async function instagramAccounts(companyId){
+ const auth=authorization(companyId);if(auth?.mode==='unified')return assignedAccounts(auth);
+ return (await metaPages(companyId)).filter(p=>p.instagram?.id).map(p=>({page_id:p.id,page_name:p.name,id:p.instagram.id,username:p.instagram.username,name:p.instagram.name}));
+}
+export async function connectInstagram(companyId,selectedId){
+ if(!/^\d{1,40}$/.test(String(selectedId)))throw fail('Escolha uma conta autorizada.');
+ const auth=authorization(companyId);let id,endpoint,username,token,mode='facebook';
+ if(auth?.mode==='unified'){
+  const cfg=metaOauthStatus();const debug=await graph(`/debug_token?input_token=${encodeURIComponent(auth.token)}`,`${cfg.app_id}|${appSecret()}`);
+  if(!debug.data?.is_valid||String(debug.data.app_id)!==String(cfg.app_id))throw fail('A autorização do Instagram expirou. Conecte novamente.',403);
+  const missing=['instagram_basic','instagram_manage_messages'].filter(scope=>!debug.data.scopes?.includes(scope));if(missing.length)throw fail('Autorize as permissões de mensagens do Instagram: '+missing.join(', '),403);
+  const account=(await assignedAccounts(auth)).find(a=>a.id===String(selectedId));if(!account)throw fail('A conta selecionada não foi compartilhada com este cliente.',403);
+  id=account.id;endpoint=id;username=account.username||account.name||id;token=auth.token;mode='unified';
+ }else{
+  const cfg=metaMarketingConfig(companyId);if(!cfg.accessToken)throw fail('Autorize o Instagram antes de escolher uma conta.',409);
+  const permissions=await graph('/me/permissions',cfg.accessToken);const granted=new Set((permissions.data||[]).filter(p=>p.status==='granted').map(p=>p.permission));
+  const missing=['instagram_basic','instagram_manage_messages','pages_show_list','pages_manage_metadata'].filter(p=>!granted.has(p));if(missing.length)throw fail('Autorize as permissões do Instagram: '+missing.join(', '),403);
+  const page=(await metaPages(companyId,true)).find(p=>String(p.id)===String(selectedId));if(!page?.instagram?.id||!page.access_token)throw fail('A página escolhida não possui uma conta profissional do Instagram autorizada.',403);
+  id=String(page.instagram.id);endpoint=String(page.id);username=page.instagram.username||page.instagram.name||page.name;token=page.access_token;
+ }
+ const occupied=get('SELECT company_id FROM instagram_connections WHERE instagram_id=?',[id]);if(occupied&&Number(occupied.company_id)!==Number(companyId))throw fail('Esta conta do Instagram já está vinculada a outro cliente.',409);
+ const subscribed=await graph(`/${encodeURIComponent(endpoint)}/subscribed_apps`,token,{method:'POST',body:JSON.stringify({subscribed_fields:['messages']})});if(subscribed.success!==true)throw fail('A Meta não confirmou a assinatura de mensagens.');
+ run(`INSERT INTO instagram_connections(company_id,instagram_id,page_id,login_mode,username,token_cipher,connected_at) VALUES (?,?,?,?,?,?,?)
+ ON CONFLICT(company_id) DO UPDATE SET instagram_id=excluded.instagram_id,page_id=excluded.page_id,login_mode=excluded.login_mode,username=excluded.username,token_cipher=excluded.token_cipher,connected_at=excluded.connected_at,last_webhook_at=NULL`,[companyId,id,endpoint,mode,String(username),seal(token),now()]);
+ return instagramStatus(companyId);
+}
+export function disconnectInstagram(companyId){run('DELETE FROM instagram_connections WHERE company_id=?',[companyId]);run('DELETE FROM settings WHERE key=?',[authorizationKey(companyId)]);return instagramStatus(companyId);}
+export function instagramBinding(conversationId,companyId){return get(`SELECT b.* FROM instagram_bindings b JOIN conversations c ON c.id=b.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE b.conversation_id=? AND b.company_id=? AND ct.company_id=?`,[conversationId,companyId,companyId]);}
+export async function sendInstagramText(companyId,conversationId,text){
+ const binding=instagramBinding(conversationId,companyId);if(!binding)throw fail('Conversa do Instagram não encontrada.',404);
+ const account=get('SELECT * FROM instagram_connections WHERE company_id=? AND instagram_id=?',[companyId,binding.instagram_id]);if(!account)throw fail('Reconecte a conta original do Instagram para responder a esta conversa.',409);
+ const message=String(text||'').trim();if(!message||message.length>1000)throw fail('A resposta do Instagram deve ter entre 1 e 1.000 caracteres.');
+ const last=Date.parse(binding.last_inbound_at);if(!Number.isFinite(last)||Date.now()-last>=86400000||last>Date.now()+300000)throw fail('A janela de 24 horas do Instagram terminou. Aguarde uma nova mensagem do contato.',409);
+ const sent=await graph(`/${encodeURIComponent(account.page_id)}/messages`,unseal(account.token_cipher),{method:'POST',body:JSON.stringify({recipient:{id:binding.sender_id},message:{text:message}})});
+ if(!sent.message_id)throw fail('A Meta não confirmou o envio.');
+ return {id:`instagram:${account.instagram_id}:${sent.message_id}`,status:'sent',simulated:false,provider:'instagram'};
+}
+export async function configureInstagramWebhook(publicUrl){
+ const cfg=metaOauthStatus();if(!cfg.configured)throw fail('Configure o aplicativo Meta no servidor.',503);
+ const callback=new URL('/api/webhooks/instagram',publicUrl);if(callback.protocol!=='https:')throw fail('O webhook precisa de HTTPS.');
+ const result=await graph(`/${cfg.app_id}/subscriptions`,`${cfg.app_id}|${appSecret()}`,{method:'POST',body:JSON.stringify({object:'instagram',callback_url:callback.href,verify_token:instagramVerifyToken(),fields:['messages','messaging_seen','messaging_postbacks']})});
+ if(result.success!==true)throw fail('A Meta não confirmou o webhook.');run("INSERT INTO settings(key,value,updated_at) VALUES ('integration:instagram-webhook',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",[JSON.stringify({url:callback.href,at:now()}),now()]);return {configured:true,url:callback.href};
+}
+export async function processInstagramWebhook(body){
+ if(body?.object!=='instagram')return [];
+ const outcomes=[];
+ for(const entry of body.entry||[]){
+  const account=get('SELECT * FROM instagram_connections WHERE instagram_id=?',[String(entry.id)]);if(!account)continue;
+  const company=get('SELECT status,trial_ends_at FROM company_profiles WHERE id=?',[account.company_id]);
+  if(!company||!['active','trial'].includes(company.status)||(company.status==='trial'&&company.trial_ends_at&&Date.parse(company.trial_ends_at)<Date.now()))continue;
+  for(const event of entry.messaging||[]){
+   const message=event.message;if(!message?.mid||message.is_deleted)continue;
+   const echo=Boolean(message.is_echo);const sender=String(echo?event.recipient?.id:event.sender?.id);const recipient=String(echo?event.sender?.id:event.recipient?.id);
+   if(recipient!==account.instagram_id||!/^\d{1,40}$/.test(sender)||sender===account.instagram_id)continue;
+   const stamp=Number(event.timestamp);if(!Number.isFinite(stamp)||stamp<1262304000000||stamp>Date.now()+300000)continue;
+   const providerId=`instagram:${account.instagram_id}:${String(message.mid).slice(0,1500)}`;
+   if(get('SELECT id FROM messages WHERE whatsapp_message_id=?',[providerId]))continue;
+   let binding=get('SELECT * FROM instagram_bindings WHERE company_id=? AND instagram_id=? AND sender_id=?',[account.company_id,account.instagram_id,sender]);
+   if(echo&&!binding)continue;
+   let profile=null;
+   if(!binding){try{profile=await graph(`/${sender}?fields=name,username,profile_pic`,unseal(account.token_cipher));}catch{}}
+   const attachment=message.attachments?.[0];const text=typeof message.text==='string'?message.text:`[${{image:'Imagem',audio:'Áudio',video:'Vídeo',file:'Arquivo',share:'Publicação'}[attachment?.type]||'Conteúdo'} recebido no Instagram]`;
+   const receivedAt=new Date(Math.min(stamp,Date.now())).toISOString();
+   transaction(()=>{
+    if(get('SELECT id FROM messages WHERE whatsapp_message_id=?',[providerId]))return;
+    if(!binding){
+     ensureCompanyPipelines(account.company_id);
+     const name=String(profile?.name||profile?.username||`Instagram · ${sender.slice(-6)}`).slice(0,160);
+     const photo=typeof profile?.profile_pic==='string'&&profile.profile_pic.startsWith('https://')?profile.profile_pic:null;
+     const contact=run("INSERT INTO contacts(company_id,phone,name,source,profile_picture_url,custom_fields) VALUES (?,?,?,'instagram',?,?)",[account.company_id,`instagram:${account.instagram_id}:${sender}`,name,photo,JSON.stringify({instagram_id:sender,instagram_account_id:account.instagram_id,instagram_username:profile?.username||null})]);
+     const contactId=Number(contact.lastInsertRowid);const conversation=run("INSERT INTO conversations(contact_id,mode,status) VALUES (?,'human','open')",[contactId]);
+     const conversationId=Number(conversation.lastInsertRowid);
+     run('INSERT INTO instagram_bindings(conversation_id,company_id,instagram_id,sender_id,last_inbound_at) VALUES (?,?,?,?,?)',[conversationId,account.company_id,account.instagram_id,sender,receivedAt]);
+     const stage=get("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=? AND p.kind='sales' AND s.is_closed=0 ORDER BY s.local_position,s.position LIMIT 1",[account.company_id]);
+     if(stage)run('INSERT INTO deals(contact_id,stage_id,title) VALUES (?,?,?)',[contactId,stage.id,`Instagram · ${name}`]);
+     run("INSERT INTO activities(contact_id,conversation_id,actor_type,action,description) VALUES (?,?,'system','instagram_lead','Lead recebido pelo Direct do Instagram.')",[contactId,conversationId]);
+     binding={conversation_id:conversationId,last_inbound_at:receivedAt};
+    }
+    run("INSERT INTO messages(conversation_id,whatsapp_message_id,direction,sender_type,type,content,status,metadata,created_at) VALUES (?,?,?,?,'text',?,?,?,?)",[binding.conversation_id,providerId,echo?'outbound':'inbound',echo?'human':'contact',String(text).slice(0,10000),echo?'sent':'received',JSON.stringify({provider:'instagram',attachments:message.attachments||[],external_echo:echo}),receivedAt]);
+    if(!echo){
+     const latest=!binding.last_inbound_at||Date.parse(receivedAt)>Date.parse(binding.last_inbound_at)?receivedAt:binding.last_inbound_at;
+     run('UPDATE instagram_bindings SET last_inbound_at=? WHERE conversation_id=?',[latest,binding.conversation_id]);
+     run("UPDATE conversations SET unread_count=unread_count+1,mode='human',status='open',customer_window_until=?,last_message_at=MAX(last_message_at,?),updated_at=? WHERE id=?",[new Date(Date.parse(latest)+86400000).toISOString(),receivedAt,now(),binding.conversation_id]);
+    }else run('UPDATE conversations SET last_message_at=MAX(last_message_at,?),updated_at=? WHERE id=?',[receivedAt,now(),binding.conversation_id]);
+    outcomes.push({conversation_id:binding.conversation_id,channel:'instagram'});
+   });
+   run('UPDATE instagram_connections SET last_webhook_at=? WHERE company_id=?',[now(),account.company_id]);
+  }
+ }
+ return outcomes;
+}
