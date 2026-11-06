@@ -143,17 +143,17 @@ export async function googleCalendars(companyId) {
     const payload = await googleGet(companyId, '/users/me/calendarList', { maxResults: '250', minAccessRole: 'reader', ...(pageToken ? { pageToken } : {}) });
     items.push(...(payload.items || [])); pageToken = payload.nextPageToken || '';
   } while (pageToken);
-  return items.filter(item => !item.deleted && !item.hidden).map(item => ({ id: item.id, name: item.summaryOverride || item.summary || 'Agenda sem nome', primary: Boolean(item.primary), selected: item.selected !== false || Boolean(item.primary), access_role: item.accessRole || 'reader', color: item.backgroundColor || '#4285f4', time_zone: item.timeZone || null }));
+  return items.filter(item => !item.deleted && !item.hidden).map(item => ({ id: item.id, name: item.summaryOverride || item.summary || 'Agenda sem nome', primary: Boolean(item.primary), selected: item.selected !== false || Boolean(item.primary), access_role: item.accessRole || 'reader', color: item.backgroundColor || '#4285f4', foreground: item.foregroundColor || '#ffffff', time_zone: item.timeZone || null }));
 }
 
 export async function googleCalendarEvents(companyId, start, end) {
-  const calendars = await googleCalendars(companyId);
+  const [calendars, palette] = await Promise.all([googleCalendars(companyId), googleGet(companyId, '/colors')]);
   const events = [];
   for (const calendar of calendars.filter(item => item.selected)) {
     let pageToken = '';
     do {
       const payload = await googleGet(companyId, `/calendars/${encodeURIComponent(calendar.id)}/events`, { timeMin: new Date(`${start}T00:00:00-03:00`).toISOString(), timeMax: new Date(`${end}T23:59:59-03:00`).toISOString(), singleEvents: 'true', orderBy: 'startTime', maxResults: '2500', ...(pageToken ? { pageToken } : {}) });
-      events.push(...(payload.items || []).filter(item => item.status !== 'cancelled').map(item => ({ id: `google:${encodeURIComponent(calendar.id)}:${item.id}`, google_event_id: item.id, google_calendar_id: calendar.id, calendar_name: calendar.name, calendar_color: calendar.color, title: item.summary || 'Evento do Google', description: item.description || '', due_at: item.start?.dateTime || `${item.start?.date}T09:00:00`, end_at: item.end?.dateTime || `${item.end?.date}T10:00:00`, status: 'pending', priority: 'normal', type: item.eventType === 'workingLocation' ? 'reminder' : 'meeting', source: 'google', html_link: item.htmlLink || null, location: item.location || null })));
+      events.push(...(payload.items || []).filter(item => item.status !== 'cancelled').map(item => ({ id: `google:${encodeURIComponent(calendar.id)}:${item.id}`, google_event_id: item.id, google_calendar_id: calendar.id, calendar_name: calendar.name, calendar_color: calendar.color, event_color: palette.event?.[item.colorId]?.background || calendar.color, event_foreground: palette.event?.[item.colorId]?.foreground || calendar.foreground, all_day: Boolean(item.start?.date), start_date: item.start?.date || null, end_date: item.end?.date || null, title: item.summary || 'Evento do Google', description: item.description || '', due_at: item.start?.dateTime || `${item.start?.date}T09:00:00`, end_at: item.end?.dateTime || `${item.end?.date}T10:00:00`, status: 'pending', priority: 'normal', type: item.eventType === 'workingLocation' ? 'reminder' : 'meeting', source: 'google', html_link: item.htmlLink || null, location: item.location || null })));
       pageToken = payload.nextPageToken || '';
     } while (pageToken);
   }

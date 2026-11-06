@@ -1,0 +1,59 @@
+const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+export const dateKey = date => `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`;
+const dayDate = key => new Date(`${key}T00:00:00`);
+export function calendarRange(anchor, view) {
+  const start = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate());
+  if(view === 'month') { start.setDate(1); start.setDate(1-((start.getDay()+6)%7)); }
+  else if(view === 'week') start.setDate(start.getDate()-((start.getDay()+6)%7));
+  const days = view === 'month' ? 42 : view === 'week' ? 7 : 1;
+  const end = new Date(start); end.setDate(end.getDate()+days-1);
+  return {start:dateKey(start),end:dateKey(end),days};
+}
+export function moveCalendar(anchor, view, direction) {
+  const date = new Date(anchor);
+  if(view === 'month') { date.setDate(1); date.setMonth(date.getMonth()+direction); }
+  else date.setDate(date.getDate()+direction*(view === 'week'?7:1));
+  return date;
+}
+export function eventBounds(task) {
+  const start = task.all_day ? dayDate(task.start_date || String(task.due_at).slice(0,10)) : new Date(task.due_at);
+  let end = task.all_day ? dayDate(task.end_date || String(task.end_at || '').slice(0,10)) : new Date(task.end_at);
+  if(!Number.isFinite(end.getTime()) || end <= start) end = new Date(start.getTime()+(task.all_day?86400000:3600000));
+  return {start,end};
+}
+export function eventsOnDay(tasks, date) {
+  const start = dayDate(dateKey(date)); const end = new Date(start); end.setDate(end.getDate()+1);
+  return tasks.filter(task => {const b=eventBounds(task);return b.start<end && b.end>start;})
+    .sort((a,b)=>Number(Boolean(b.all_day))-Number(Boolean(a.all_day)) || eventBounds(a).start-eventBounds(b).start);
+}
+export function eventStyle(task) {
+  const color = task.event_color || task.calendar_color;
+  if(!/^#[0-9a-f]{6}$/i.test(color || '')) return '';
+  const rgb=[1,3,5].map(i=>parseInt(color.slice(i,i+2),16)/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);
+  const luminance=.2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2];
+  const foreground=luminance>.179?'#13251a':'#ffffff';
+  return `--event-bg:${color};--event-fg:${foreground};`;
+}
+// Allocate columns within each connected overlap group, including chained overlaps.
+export function layoutDay(tasks, date) {
+  const start = dayDate(dateKey(date)); const end = new Date(start); end.setDate(end.getDate()+1);
+  const items = eventsOnDay(tasks.filter(t=>!t.all_day),date).map(task=>{const b=eventBounds(task);return {task,start:Math.max(0,(b.start-start)/60000),end:Math.min(1440,(b.end-start)/60000)};});
+  let group=[],groupEnd=0;
+  const finish=()=>{if(!group.length)return;const columns=[];for(const item of group){let col=columns.findIndex(until=>until<=item.start);if(col<0)col=columns.length;columns[col]=item.end;item.column=col;}for(const item of group)item.columns=columns.length;group=[];};
+  for(const item of items){if(group.length && item.start>=groupEnd)finish();if(!group.length)groupEnd=item.end;groupEnd=Math.max(groupEnd,item.end);group.push(item);}finish();return items;
+}
+function eventButton(task, className='month-event', position='') {
+  const time=task.all_day?'Dia inteiro':new Date(task.due_at).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});
+  const style=eventStyle(task);const label=`${time} · ${task.title}${task.calendar_name?' · '+task.calendar_name:''}`;
+  return `<button type="button" class="${className} ${task.source==='google'?'google':''} ${style?'has-event-color':''}" style="${style}${position}" ${task.source==='google'?'':`draggable="true" data-task-drag="${escape(task.id)}"`} data-calendar-task="${escape(task.id)}" title="${escape(label)}" aria-label="${escape(label)}"><b>${escape(time)}</b><span>${escape(task.title)}</span></button>`;
+}
+export function renderCalendar(tasks, anchor, view) {
+  const range=calendarRange(anchor,view);const start=dayDate(range.start);
+  const dates=Array.from({length:range.days},(_,i)=>{const d=new Date(start);d.setDate(d.getDate()+i);return d;});
+  const today=dateKey(new Date());const heading=view==='day'?anchor.toLocaleDateString('pt-BR',{weekday:'long',day:'numeric',month:'long',year:'numeric'}):view==='week'?`${start.toLocaleDateString('pt-BR',{day:'numeric',month:'short'})} – ${dates.at(-1).toLocaleDateString('pt-BR',{day:'numeric',month:'short',year:'numeric'})}`:anchor.toLocaleDateString('pt-BR',{month:'long',year:'numeric'});
+  const header=`<header class="calendar-toolbar"><div class="calendar-navigation"><button class="soft-button" id="calendar-today">Hoje</button><button class="icon-button" id="calendar-prev" aria-label="Período anterior">‹</button><button class="icon-button" id="calendar-next" aria-label="Próximo período">›</button></div><h3 aria-live="polite">${escape(heading)}</h3><span class="calendar-timezone">${escape(Intl.DateTimeFormat().resolvedOptions().timeZone)}</span></header>`;
+  const legend=[...new Map(tasks.filter(t=>t.calendar_name).map(t=>[t.google_calendar_id,{name:t.calendar_name,color:t.calendar_color}])).values()];
+  const footer=legend.length?`<div class="calendar-legend">${legend.map(t=>`<span><i style="background:${/^#[0-9a-f]{6}$/i.test(t.color||'')?t.color:'#4285f4'}"></i>${escape(t.name)}</span>`).join('')}</div>`:'';
+  if(view==='month')return `<section class="month-calendar agenda-calendar">${header}<div class="calendar-month-scroll"><div class="month-weekdays">${['Seg','Ter','Qua','Qui','Sex','Sáb','Dom'].map(d=>`<span>${d}</span>`).join('')}</div><div class="month-grid">${dates.map(date=>{const items=eventsOnDay(tasks,date);return `<div class="month-cell ${date.getMonth()!==anchor.getMonth()?'outside-month':''} ${dateKey(date)===today?'today':''}"><button class="calendar-date" data-calendar-day="${dateKey(date)}" aria-label="Abrir ${date.toLocaleDateString('pt-BR')}">${date.getDate()}</button><div class="month-events">${items.slice(0,4).map(task=>eventButton(task)).join('')}</div>${items.length>4?`<button class="calendar-more" data-calendar-day="${dateKey(date)}">+${items.length-4} eventos</button>`:''}</div>`;}).join('')}</div></div>${footer}</section>`;
+  return `<section class="agenda-calendar time-calendar" style="--calendar-days:${dates.length}">${header}<div class="time-calendar-scroll"><div class="time-calendar-inner"><div class="time-days"><span></span>${dates.map(date=>`<button class="${dateKey(date)===today?'today':''}" data-calendar-day="${dateKey(date)}"><small>${date.toLocaleDateString('pt-BR',{weekday:'short'})}</small><b>${date.getDate()}</b></button>`).join('')}</div><div class="time-allday"><span>Dia inteiro</span>${dates.map(date=>`<div>${eventsOnDay(tasks.filter(t=>t.all_day),date).map(t=>eventButton(t,'all-day-event')).join('')}</div>`).join('')}</div><div class="time-hours"><div class="time-labels">${Array.from({length:24},(_,h)=>`<span style="top:${h*64}px">${String(h).padStart(2,'0')}:00</span>`).join('')}</div>${dates.map(date=>`<div class="time-day-column">${layoutDay(tasks,date).map(item=>eventButton(item.task,'timed-event',`top:${item.start/60*64}px;height:${Math.max(22,(item.end-item.start)/60*64)}px;left:calc(${item.column/item.columns*100}% + 2px);width:calc(${100/item.columns}% - 4px);`)).join('')}</div>`).join('')}</div></div></div>${footer}</section>`;
+}
