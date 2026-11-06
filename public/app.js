@@ -540,7 +540,7 @@ async function renderOverview() {
         <div class="panel" style="margin-bottom:17px">
           <div class="panel-header"><div><h3>Conversas em destaque</h3><span>Prioridade calculada pelo agente</span></div><button class="link-button" data-view-link="inbox">Abrir caixa de entrada</button></div>
           <div class="conversation-preview-list">
-            ${conversations.map(c => `<button class="conversation-preview conversation-row" data-open-conversation="${c.id}" style="grid-template-columns:38px 1fr auto;padding-inline:4px;border:0;border-bottom:1px solid #edf0eb">
+            ${conversations.map(c => `<button class="conversation-preview conversation-row" data-open-conversation="${c.id}">
               ${contactAvatar(c)}
               <span><strong>${escapeHtml(contactDisplayName(c))} <small style="color:var(--muted);font-weight:500">· ${escapeHtml(c.company || '')}</small></strong><p>${escapeHtml(c.last_message)}</p></span>
               <span class="conversation-meta"><time>${relativeTime(c.last_message_at)}</time>${c.unread_count ? `<b class="unread">${c.unread_count}</b>` : `<span class="stage-badge" style="margin-top:7px">${escapeHtml(c.stage_name || 'Novo')}</span>`}</span>
