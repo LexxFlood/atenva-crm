@@ -3,6 +3,7 @@ import { readFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hydrateDatabaseFile } from './remote-snapshot.js';
+import { migrateCompanyContactIdentity } from './contact-schema.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const projectRoot = join(here, '..');
@@ -129,6 +130,7 @@ db.exec("UPDATE knowledge_documents SET created_at=COALESCE(created_at,CURRENT_T
 addColumns('message_templates', [['company_id', 'ALTER TABLE message_templates ADD COLUMN company_id INTEGER REFERENCES company_profiles(id)']]);
 addColumns('campaigns', [['company_id', 'ALTER TABLE campaigns ADD COLUMN company_id INTEGER REFERENCES company_profiles(id)']]);
 for (const table of ['contacts','tasks','knowledge_documents','message_templates','campaigns']) db.exec(`UPDATE ${table} SET company_id=1 WHERE company_id IS NULL`);
+migrateCompanyContactIdentity(db);
 db.exec('CREATE INDEX IF NOT EXISTS idx_contacts_company ON contacts(company_id); CREATE INDEX IF NOT EXISTS idx_tasks_company ON tasks(company_id); CREATE INDEX IF NOT EXISTS idx_knowledge_company ON knowledge_documents(company_id); CREATE INDEX IF NOT EXISTS idx_campaigns_company ON campaigns(company_id)');
 
 // Normaliza empresas sem apagar o texto legado usado por versões anteriores.
@@ -348,6 +350,7 @@ export async function reloadDatabaseFromSnapshot(leaseToken = '') {
     // local, antes de qualquer consulta da requisição atual.
     db.exec(schemaSql);
     ensureCompanyProfileColumns();
+    migrateCompanyContactIdentity(db);
     applyAutomationMigrations();
     normalizeCanonicalCompanySlugs(db);
     return hydrated;
@@ -357,3 +360,4 @@ export async function reloadDatabaseFromSnapshot(leaseToken = '') {
     throw error;
   }
 }
+

@@ -397,12 +397,32 @@ function createInbound({ phone, name, content, whatsappId, externalId, timestamp
   return { conversation, contact, messageId: Number(result.lastInsertRowid), duplicate: false };
 }
 
+function syncWhatsAppContact(event, companyId) {
+  // Contact synchronization must never create conversations or trigger the agent.
+  if (event.action === 'remove') return { kind:'contact', skipped:true };
+  const digits = String(event.from || '').replace(/\D/g, '');
+  if (!/^\d{7,15}$/.test(digits)) return { kind:'contact', skipped:true };
+  const existing = get(`SELECT id,name FROM contacts WHERE company_id=? AND
+    (whatsapp_id=? OR replace(replace(replace(replace(replace(phone,'+',''),' ',''),'-',''),'(',''),')','')=?) LIMIT 1`, [companyId,digits,digits]);
+  const name = String(event.contactName || '').trim().slice(0,120);
+  if (existing) {
+    run(`UPDATE contacts SET name=CASE WHEN name IN ('Novo contato','Contato do WhatsApp','') THEN ? ELSE name END,
+      whatsapp_id=COALESCE(whatsapp_id,?),profile_picture_url=COALESCE(?,profile_picture_url),updated_at=? WHERE id=? AND company_id=?`,
+      [name || existing.name,digits,event.profilePictureUrl,now(),existing.id,companyId]);
+    return {kind:'contact',contactId:existing.id};
+  }
+  const result=run(`INSERT INTO contacts (company_id,phone,whatsapp_id,name,consent_status,profile_picture_url)
+    VALUES (?,?,?,?,'unknown',?)`,[companyId,`+${digits}`,digits,name || 'Novo contato',event.profilePictureUrl]);
+  return {kind:'contact',contactId:Number(result.lastInsertRowid)};
+}
+
 async function processWebhook(payload) {
   const events = extractWebhookEvents(payload);
   const outcomes = [];
   for (const event of events) {
     const companyId=companyForMetaIdentifiers(event);
     if(!companyId)throw Object.assign(new Error('Webhook recebido para um número oficial não associado a nenhuma empresa da Atenva.'),{statusCode:400});
+    if (event.kind === 'contact') { outcomes.push(syncWhatsAppContact(event,companyId)); continue; }
     if (event.kind === 'status') {
       const mapped = ['sent', 'delivered', 'read', 'failed'].includes(event.status) ? event.status : 'sent';
       run('UPDATE messages SET status=? WHERE whatsapp_message_id=?', [mapped, event.externalId]);

@@ -1,4 +1,5 @@
 import test, { after } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import assert from 'node:assert/strict';
 import { existsSync, unlinkSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -807,13 +808,25 @@ test('interface aceita URLs dinâmicas para qualquer cliente e só o Master vê 
   assert.ok(server.includes('api\\/public\\/companies'));
 });
 
-test('Onboarding Manager entra pela Atenva padrão e mantém acesso a todas as contas', () => {
+test('endereço acompanha a empresa ativa, inclusive na raiz e após restaurar sessão', async () => {
   const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
-  assert.match(app,/Onboarding Manager/);
-  assert.match(app,/Central de clientes Atenva/);
-  assert.match(app,/state\.user\.isMaster \? companies\.find\(company => Number\(company\.id\)===1\) : null/);
-  assert.match(app,/Number\(company\.id\)===1&&state\.user\?\.isMaster\?'\/':`\/\$\{company\.slug\}`/);
-  assert.match(app,/location\.hostname\.startsWith\('mais-tracao-atenva'\)/);
+  const syncSource=app.slice(app.indexOf('function syncCompanyAddress('),app.indexOf('function showApp('));
+  const applySource=app.slice(app.indexOf('async function applyEntryProfile()'),app.indexOf('function money('));
+  const replacements=[];
+  const context={state:{user:{companyId:1,companySlug:'mais-tracao',isMaster:true},companies:[{id:1,slug:'mais-tracao'},{id:2,slug:'produtora-mais-tracao'}]},
+    location:{pathname:'/',search:'?integration=meta',hash:'#conversas'},history:{replaceState:(_a,_b,url)=>replacements.push(url)},entryProfile:()=>null};
+  runInNewContext(syncSource+'syncCompanyAddress();',context);
+  assert.equal(replacements[0],'/mais-tracao?integration=meta#conversas');
+  context.location.pathname='/mais-tracao';context.location.search='';context.location.hash='';
+  runInNewContext(syncSource+"syncCompanyAddress({companySlug:'produtora-mais-tracao'});",context);
+  assert.equal(replacements.at(-1),'/produtora-mais-tracao');
+  context.state.user.companyId=2;
+  context.api=()=>{throw new Error('Não deveria mudar a empresa ativa na raiz');};
+  await runInNewContext(applySource+'applyEntryProfile();',context);
+  context.entryProfile=()=>({subdomain:true,slug:'produtora-mais-tracao'});
+  const count=replacements.length;
+  runInNewContext(syncSource+"syncCompanyAddress({companySlug:'produtora-mais-tracao'});",context);
+  assert.equal(replacements.length,count);
 });
 
 test('links de novos clientes usam o domínio Atenva que fez o provisionamento', async () => {
@@ -1323,4 +1336,46 @@ test('cada acesso mantém o perfil do endereço mesmo quando outra aba troca a e
   assert.throws(() => authenticate(request('acesso-escopo-a')), /não possui acesso/);
   assert.throws(() => authenticate(request('empresa-inexistente')), /não foi encontrado/);
   assert.equal(authenticate({ headers: { 'x-atenva-company': 'acesso-escopo-b' } }), null);
+});
+
+test('novas empresas recebem slug normalizado e único sem configuração manual', async () => {
+  const context={user:{id:1,role:'admin',isMaster:true,companyId:1}};
+  const url=new URL('https://atenva.com.br/api/companies');
+  const request={method:'POST',headers:{host:'atenva.com.br','x-forwarded-proto':'https'}};
+  const first=await routeApi(request,null,url,{name:'Ação & Café Slug Automático'},context);
+  const second=await routeApi(request,null,url,{name:'Ação & Café Slug Automático'},context);
+  assert.equal(first.slug,'acao-cafe-slug-automatico');
+  assert.equal(second.slug,'acao-cafe-slug-automatico-2');
+  assert.equal(first.access_url,`https://atenva.com.br/${first.slug}`);
+});
+
+test('fotos recebidas pertencem ao remetente correto e aceitam somente HTTPS', () => {
+  const events=extractWebhookEvents({entry:[{changes:[{value:{contacts:[
+    {wa_id:'5511999991111',profile:{name:'Primeiro',picture:'https://images.example.test/first.jpg'}},
+    {wa_id:'5511999992222',profile:{name:'Segundo',picture:'javascript:alert(1)'}}],
+    messages:[{id:'photo2',from:'5511999992222',type:'text',text:{body:'Dois'}},
+      {id:'photo1',from:'5511999991111',type:'text',text:{body:'Um'}}]}}]}]});
+  assert.equal(events[0].contactName,'Segundo');assert.equal(events[0].profilePictureUrl,null);
+  assert.equal(events[1].contactName,'Primeiro');assert.equal(events[1].profilePictureUrl,'https://images.example.test/first.jpg');
+});
+
+test('sincroniza contatos e fotos disponíveis sem acionar IA, duplicar ou misturar empresas', async () => {
+  const {saveMetaConfig}=await import('../src/integrations.js');
+  const companyId=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Fotos WhatsApp','fotos-whatsapp-sync','active')").lastInsertRowid);
+  saveMetaConfig({phone_number_id:'9090909001',business_account_id:'9090909002',access_token:'sync-test-token',app_secret:'sync-secret',verify_token:'sync-verify'},companyId);
+  const phone='5511999993333';
+  run("INSERT INTO contacts(company_id,phone,name,profile_picture_url) VALUES (1,?,'Outra empresa','https://images.example.test/other.jpg')",[`+${phone}`]);
+  const payload=contact=>({entry:[{id:'9090909002',changes:[{field:'smb_app_state_sync',value:{metadata:{phone_number_id:'9090909001'},state_sync:[{type:'contact',action:'add',contact}]}}]}]});
+  const count=get('SELECT COUNT(*) AS n FROM conversations').n;
+  const jobs=get('SELECT COUNT(*) AS n FROM inbound_agent_jobs').n;
+  const first=await processWebhook(payload({phone_number:phone,full_name:'Nome do app',profile_picture_url:'https://images.example.test/contact.jpg'}));
+  assert.equal(first[0].kind,'contact');
+  const contact=get('SELECT * FROM contacts WHERE company_id=? AND phone=?',[companyId,`+${phone}`]);
+  assert.equal(contact.name,'Nome do app');assert.equal(contact.profile_picture_url,'https://images.example.test/contact.jpg');
+  await processWebhook(payload({phone_number:phone,full_name:'Nome do app'}));
+  assert.equal(get('SELECT COUNT(*) AS n FROM contacts WHERE company_id=?',[companyId]).n,1);
+  assert.equal(get('SELECT profile_picture_url FROM contacts WHERE id=?',[contact.id]).profile_picture_url,'https://images.example.test/contact.jpg');
+  assert.equal(get('SELECT profile_picture_url FROM contacts WHERE company_id=1 AND phone=?',[`+${phone}`]).profile_picture_url,'https://images.example.test/other.jpg');
+  assert.equal(get('SELECT COUNT(*) AS n FROM conversations').n,count);
+  assert.equal(get('SELECT COUNT(*) AS n FROM inbound_agent_jobs').n,jobs);
 });

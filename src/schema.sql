@@ -88,8 +88,8 @@ CREATE TABLE IF NOT EXISTS security_events (
 CREATE TABLE IF NOT EXISTS contacts (
   id INTEGER PRIMARY KEY,
   company_id INTEGER NOT NULL DEFAULT 1 REFERENCES company_profiles(id) ON DELETE CASCADE,
-  whatsapp_id TEXT UNIQUE,
-  phone TEXT UNIQUE NOT NULL,
+  whatsapp_id TEXT,
+  phone TEXT NOT NULL,
   name TEXT NOT NULL DEFAULT 'Novo contato',
   email TEXT,
   company TEXT,
@@ -105,7 +105,9 @@ CREATE TABLE IF NOT EXISTS contacts (
   custom_fields TEXT NOT NULL DEFAULT '{}',
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  last_seen_at TEXT
+  last_seen_at TEXT,
+  UNIQUE(company_id, phone),
+  UNIQUE(company_id, whatsapp_id)
 );
 
 CREATE TABLE IF NOT EXISTS contact_tags (
@@ -675,3 +677,4 @@ CREATE TABLE IF NOT EXISTS company_qualification_config (
   auto_move INTEGER NOT NULL DEFAULT 1,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+

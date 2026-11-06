@@ -143,13 +143,32 @@ export async function downloadWhatsAppMedia(mediaId, companyId=1) {
   const fileResponse=await fetch(metadata.url,{headers:{Authorization:`Bearer ${cfg.token}`}});if(!fileResponse.ok)throw new Error('Não foi possível baixar a mídia recebida.');const bytes=Buffer.from(await fileResponse.arrayBuffer());return {base64:bytes.toString('base64'),mimeType:fileResponse.headers.get('content-type')||metadata.mime_type||'application/octet-stream',sha256:metadata.sha256||null,fileSize:bytes.length};
 }
 
+export function contactProfilePicture(contact = {}) {
+  // Standard Cloud API contacts do not include personal photos. Preserve images
+  // if an authorized connector supplies one; never guess a lookup endpoint.
+  const image = contact.profile_picture_url || contact.profile?.profile_picture_url || contact.profile?.picture_url || contact.profile?.picture;
+  if (typeof image !== 'string' || image.length > 1000) return null;
+  try { const url = new URL(image); return url.protocol === 'https:' && !url.username && !url.password ? url.href : null; }
+  catch { return null; }
+}
+
 export function extractWebhookEvents(payload) {
   const events = [];
   for (const entry of payload.entry || []) {
     for (const change of entry.changes || []) {
       const value = change.value || {};
-      const contactName = value.contacts?.[0]?.profile?.name;
+      if (change.field === 'smb_app_state_sync') {
+        for (const item of value.state_sync || []) {
+          if (item.type !== 'contact' || !item.contact?.phone_number) continue;
+          const contact = item.contact;
+          events.push({kind:'contact',from:contact.phone_number,
+            contactName:contact.full_name || contact.first_name || '',
+            profilePictureUrl:contactProfilePicture(contact),action:item.action,
+            businessAccountId:entry.id,phoneNumberId:value.metadata?.phone_number_id});
+        }
+      }
       for (const message of value.messages || []) {
+        const contact = (value.contacts || []).find(item => item.wa_id === message.from) || (value.contacts?.length === 1 ? value.contacts[0] : {});
         let content = '';
         if (message.type === 'text') content = message.text?.body || '';
         else if (message.type === 'button') content = message.button?.text || '';
@@ -161,7 +180,8 @@ export function extractWebhookEvents(payload) {
           kind: 'message',
           externalId: message.id,
           from: message.from,
-          contactName: contactName || 'Novo contato',
+          contactName: contact?.profile?.name || 'Novo contato',
+          profilePictureUrl: contactProfilePicture(contact),
           type: message.type || 'text',
           content,
           timestamp: message.timestamp ? new Date(Number(message.timestamp) * 1000).toISOString() : new Date().toISOString(),
@@ -186,3 +206,4 @@ export function extractWebhookEvents(payload) {
   }
   return events;
 }
+

@@ -34,3 +34,32 @@ test('migra snapshot antigo a cada recarga sem perder contatos ou repetir coluna
     for(const suffix of ['', '-wal', '-shm'])if(existsSync(file+suffix))unlinkSync(file+suffix);
   }
 });
+
+
+test('migra identidade dos contatos por empresa preservando fotos, IDs e referências', async () => {
+  const {DatabaseSync}=await import('node:sqlite');
+  const {migrateCompanyContactIdentity}=await import('../src/contact-schema.js');
+  const legacy=new DatabaseSync(':memory:');
+  try {
+    legacy.exec(`PRAGMA foreign_keys=ON;
+      CREATE TABLE company_profiles(id INTEGER PRIMARY KEY);
+      INSERT INTO company_profiles VALUES (1),(2);
+      CREATE TABLE contacts(id INTEGER PRIMARY KEY,company_id INTEGER NOT NULL REFERENCES company_profiles(id),
+        whatsapp_id TEXT UNIQUE,phone TEXT UNIQUE NOT NULL,name TEXT,profile_picture_url TEXT,custom_field TEXT);
+      CREATE INDEX idx_legacy_name ON contacts(name);
+      CREATE TABLE conversations(id INTEGER PRIMARY KEY,contact_id INTEGER REFERENCES contacts(id) ON DELETE CASCADE);
+      INSERT INTO contacts VALUES (42,1,'5511999999999','+5511999999999','Nome preservado','https://images.example.test/old.jpg','Valor preservado');
+      INSERT INTO conversations VALUES (7,42);`);
+    migrateCompanyContactIdentity(legacy);
+    migrateCompanyContactIdentity(legacy);
+    assert.equal(legacy.prepare('PRAGMA foreign_keys').get().foreign_keys,1);
+    assert.equal(legacy.prepare('SELECT custom_field FROM contacts WHERE id=42').get().custom_field,'Valor preservado');
+    assert.equal(legacy.prepare('SELECT profile_picture_url FROM contacts WHERE id=42').get().profile_picture_url,'https://images.example.test/old.jpg');
+    assert.equal(legacy.prepare('SELECT contact_id FROM conversations WHERE id=7').get().contact_id,42);
+    assert.ok(legacy.prepare("SELECT name FROM sqlite_master WHERE name='idx_legacy_name'").get());
+    legacy.exec("INSERT INTO contacts(company_id,phone,whatsapp_id) VALUES (2,'+5511999999999','5511999999999')");
+    assert.throws(()=>legacy.exec("INSERT INTO contacts(company_id,phone) VALUES (2,'+5511999999999')"),/UNIQUE/);
+    assert.deepEqual(legacy.prepare('PRAGMA foreign_key_check').all(),[]);
+    assert.throws(()=>legacy.exec('DELETE FROM company_profiles WHERE id=1'),/FOREIGN KEY/);
+  } finally {legacy.close();}
+});
