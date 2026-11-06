@@ -10,7 +10,7 @@ import { activateMetaLeadRetrieval, companyForMetaIdentifiers, companyForMetaPag
 import { qualificationConfig, recalculateContactQualification, recalculateQualifications, saveQualificationConfig } from './qualification.js';
 import { approvedTemplates, campaignDetail, campaignList, cancelCampaign, importCampaign, startCampaign, syncApprovedTemplates, updateCampaignDelivery } from './campaigns.js';
 import { sendInvitationEmail } from './email.js';
-import { createGoogleTaskEvent, deleteGoogleTaskEvent, disconnectGoogle, gmailInbox, gmailMessage, googleAuthorizationUrl, googleCalendarEvents, googleCalendars, googleStatus, markGmailRead, sendGmailMessage, syncGoogleCalendar, updateGoogleTaskEvent } from './google-calendar.js';
+import { googleCalendarView, googleCalendarEditor, saveGoogleCalendarEvent, createGoogleTaskEvent, deleteGoogleTaskEvent, disconnectGoogle, gmailInbox, gmailMessage, googleAuthorizationUrl, googleCalendarEvents, googleCalendars, googleStatus, markGmailRead, sendGmailMessage, syncGoogleCalendar, updateGoogleTaskEvent } from './google-calendar.js';
 import { archiveCadence, contactJourney, enrollContacts, listCadences, processCadences, recordAttribution, relationshipOverview, saveCadence, stopCadencesForContact } from './relationships.js';
 import { appendHumanSignature, existingLeadOwner, nextLeadOwner } from './team-routing.js';
 
@@ -1233,6 +1233,20 @@ export async function routeApi(request, response, url, body, context) {
   if (method === 'GET' && path === '/api/integrations/google/start') return { url: googleAuthorizationUrl(context.user) };
   if (method === 'GET' && path === '/api/integrations/google/events') {
     const range = dateRange(url); return googleCalendarEvents(context.user.companyId, range.start, range.end);
+  }
+  if (method === 'GET' && path === '/api/integrations/google/view') {
+    const status=googleStatus(context.user.companyId);if(!status.connected)return {status,events:[],calendars:[],colors:{}};
+    const range=dateRange(url);try{return {status,...await googleCalendarView(context.user.companyId,range.start,range.end)};}catch(error){return {status:{...googleStatus(context.user.companyId),sync_error:error.message},events:[],calendars:[],colors:{}};}
+  }
+  if (method === 'GET' && path === '/api/integrations/google/editor') return googleCalendarEditor(context.user.companyId);
+  if (['POST','PATCH'].includes(method) && path === '/api/integrations/google/events') {
+    const eventId=method==='PATCH'?String(body.event_id||''):'';
+    if(method==='PATCH'&&!eventId)throw Object.assign(new Error('Informe o evento a editar.'),{statusCode:400});
+    const event=await saveGoogleCalendarEvent(context.user.companyId,body,eventId);
+    const old=get('SELECT id FROM tasks WHERE company_id=? AND google_calendar_id=? AND google_event_id=?',[context.user.companyId,event.google_calendar_id,event.google_event_id]);
+    if(old)run('UPDATE tasks SET title=?,description=?,due_at=? WHERE id=? AND company_id=?',[event.title,event.description,event.due_at,old.id,context.user.companyId]);
+    else run("INSERT INTO tasks(company_id,assigned_to,title,description,due_at,type,priority,status,created_by,google_event_id,google_calendar_id) VALUES (?,?,?,?,?,'meeting','normal','pending','system',?,?)",[context.user.companyId,context.user.id,event.title,event.description,event.due_at,event.google_event_id,event.google_calendar_id]);
+    return event;
   }
   if (method === 'GET' && path === '/api/integrations/google/calendars') return googleCalendars(context.user.companyId);
   if (method === 'POST' && path === '/api/integrations/google/sync') return syncGoogleCalendar(context.user.companyId, context.user.id);

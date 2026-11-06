@@ -1,3 +1,4 @@
+import { calendarEventPayload, normalizeCalendarEvent } from './calendar-event.js';
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { get, now, run } from './db.js';
 import {completeGoogleAdsAuthorization,isGoogleAdsState} from './google-ads.js';
@@ -146,18 +147,35 @@ export async function googleCalendars(companyId) {
   return items.filter(item => !item.deleted && !item.hidden).map(item => ({ id: item.id, name: item.summaryOverride || item.summary || 'Agenda sem nome', primary: Boolean(item.primary), selected: item.selected !== false || Boolean(item.primary), access_role: item.accessRole || 'reader', color: item.backgroundColor || '#4285f4', foreground: item.foregroundColor || '#ffffff', time_zone: item.timeZone || null }));
 }
 
-export async function googleCalendarEvents(companyId, start, end) {
+export async function googleCalendarView(companyId, start, end) {
   const [calendars, palette] = await Promise.all([googleCalendars(companyId), googleGet(companyId, '/colors')]);
   const events = [];
-  for (const calendar of calendars.filter(item => item.selected)) {
+  await Promise.all(calendars.filter(item => item.selected).map(async calendar => {
     let pageToken = '';
     do {
       const payload = await googleGet(companyId, `/calendars/${encodeURIComponent(calendar.id)}/events`, { timeMin: new Date(`${start}T00:00:00-03:00`).toISOString(), timeMax: new Date(`${end}T23:59:59-03:00`).toISOString(), singleEvents: 'true', orderBy: 'startTime', maxResults: '2500', ...(pageToken ? { pageToken } : {}) });
-      events.push(...(payload.items || []).filter(item => item.status !== 'cancelled').map(item => ({ id: `google:${encodeURIComponent(calendar.id)}:${item.id}`, google_event_id: item.id, google_calendar_id: calendar.id, calendar_name: calendar.name, calendar_color: calendar.color, event_color: palette.event?.[item.colorId]?.background || calendar.color, event_foreground: palette.event?.[item.colorId]?.foreground || calendar.foreground, all_day: Boolean(item.start?.date), start_date: item.start?.date || null, end_date: item.end?.date || null, title: item.summary || 'Evento do Google', description: item.description || '', due_at: item.start?.dateTime || `${item.start?.date}T09:00:00`, end_at: item.end?.dateTime || `${item.end?.date}T10:00:00`, status: 'pending', priority: 'normal', type: item.eventType === 'workingLocation' ? 'reminder' : 'meeting', source: 'google', html_link: item.htmlLink || null, location: item.location || null })));
+      events.push(...(payload.items || []).filter(item => item.status !== 'cancelled').map(item => normalizeCalendarEvent(item,calendar,palette)));
       pageToken = payload.nextPageToken || '';
     } while (pageToken);
-  }
-  return events.sort((left, right) => String(left.due_at).localeCompare(String(right.due_at)));
+  }));
+  return {events:events.sort((left, right) => String(left.due_at).localeCompare(String(right.due_at))),calendars,colors:palette.event||{}};
+}
+
+export async function googleCalendarEvents(companyId,start,end){return (await googleCalendarView(companyId,start,end)).events;}
+
+export async function googleCalendarEditor(companyId) {
+  const [calendars,palette]=await Promise.all([googleCalendars(companyId),googleGet(companyId,'/colors')]);
+  return {calendars,colors:palette.event||{}};
+}
+export async function saveGoogleCalendarEvent(companyId,input,eventId='') {
+  const payload=calendarEventPayload(input);
+  const [calendars,palette]=await Promise.all([googleCalendars(companyId),googleGet(companyId,'/colors')]);
+  const calendar=calendars.find(c=>c.id===String(input.calendar_id)||(input.calendar_id==='primary'&&c.primary));
+  if(!calendar||!['owner','writer'].includes(calendar.access_role))throw Object.assign(new Error('Você não tem permissão para editar esta agenda.'),{statusCode:403});
+  if(eventId && (String(eventId).length>1024||/[\x00-\x1f]/.test(eventId)))throw Object.assign(new Error('Evento inválido.'),{statusCode:400});
+  const path=`/calendars/${encodeURIComponent(calendar.id)}/events${eventId?'/'+encodeURIComponent(eventId):''}`;
+  const item=await calendarRequest(companyId,path,{method:eventId?'PATCH':'POST',body:JSON.stringify(payload)});
+  return normalizeCalendarEvent(item,calendar,palette);
 }
 
 function calendarWindow() {

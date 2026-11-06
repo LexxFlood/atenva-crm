@@ -1,0 +1,59 @@
+import test,{after} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {runInNewContext} from 'node:vm';
+import {calendarEventPayload,normalizeCalendarEvent} from '../src/calendar-event.js';
+import {calendarRange,eventBounds} from '../public/calendar.js';
+const folder=mkdtempSync(join(tmpdir(),'atenva-calendar-'));
+process.env.DATABASE_PATH=join(folder,'test.db');process.env.WHATSAPP_SIMULATE='true';
+process.env.GOOGLE_CLIENT_ID='calendar-test';process.env.GOOGLE_CLIENT_SECRET='calendar-test-secret';process.env.GOOGLE_REDIRECT_URI='https://crm.test/api/google/callback';
+const {db,get,run}=await import('../src/db.js');const {seed}=await import('../src/seed.js');seed();
+const {completeGoogleAuthorization,googleAuthorizationUrl}=await import('../src/google-calendar.js');const {routeApi}=await import('../src/api.js');
+after(()=>{db.close();rmSync(folder,{recursive:true,force:true});});
+const draft={title:'Reunião',start:'2026-11-06T09:00:00-03:00',end:'2026-11-06T10:30:00-03:00',color_id:'11',calendar_id:'work'};
+test('event payload validates dates and colors and only sends editable fields',()=>{
+ const body=calendarEventPayload({...draft,attendees:[{email:'someone@example.com'}],recurrence:['RRULE:FREQ=DAILY']});
+ assert.equal(body.start.dateTime,'2026-11-06T12:00:00.000Z');assert.equal(body.colorId,'11');assert.equal(body.attendees,undefined);assert.equal(body.recurrence,undefined);
+ assert.throws(()=>calendarEventPayload({...draft,end:draft.start}));assert.throws(()=>calendarEventPayload({...draft,color_id:'99'}));assert.throws(()=>calendarEventPayload({...draft,all_day:true,start:'2026-02-30',end:'2026-03-02'}));
+ assert.deepEqual(calendarEventPayload({...draft,all_day:true,start:'2026-11-06',end:'2026-11-07',color_id:''}).end,{date:'2026-11-07'});
+});
+test('calendar metadata carries write permission, occurrence and Google color identity',()=>{
+ const item=normalizeCalendarEvent({id:'one',colorId:'11',start:{date:'2026-11-06'},end:{date:'2026-11-07'},recurringEventId:'series'},{id:'holidays',name:'Feriados',access_role:'reader',color:'#00aa00'},{event:{11:{background:'#d50000'}}});
+ assert.equal(item.read_only,true);assert.equal(item.all_day,true);assert.equal(item.color_id,'11');assert.equal(item.event_color,'#d50000');assert.equal(item.recurring,true);
+});
+test('create and edit synchronize Google and tenant-owned tasks; forbidden and failed writes leave DB unchanged',async()=>{
+ const fetchBefore=globalThis.fetch;let rejectWrite=false;const writes=[];
+ const reply=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{'content-type':'application/json'}});
+ globalThis.fetch=async(url,options={})=>{const address=String(url);
+  if(address.includes('oauth2.googleapis.com/token'))return reply({access_token:'test-token',refresh_token:'test-refresh',expires_in:3600,scope:'openid email profile https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly'});
+  if(address.includes('/userinfo'))return reply({email:'calendar@example.com'});
+  if(address.includes('/calendarList'))return reply({items:[{id:'work',summary:'Trabalho',primary:true,accessRole:'owner',selected:true,backgroundColor:'#0011ff'},{id:'holidays',summary:'Feriados',accessRole:'reader',selected:true}]});
+  if(address.includes('/colors'))return reply({event:{11:{background:'#d50000'}}});
+  if(options.method==='POST'||options.method==='PATCH'){writes.push({address,method:options.method,body:JSON.parse(options.body)});if(rejectWrite)return reply({error:{message:'Falha do Google'}},500);return reply({...JSON.parse(options.body),id:'event1'});}
+  return reply({items:[]});
+ };
+ const user={id:1,companyId:1,role:'admin',email:'calendar@example.com'};const context={user};const url=new URL('https://crm.test/api/integrations/google/events');
+ try{
+  const state=new URL(googleAuthorizationUrl(user)).searchParams.get('state');await completeGoogleAuthorization({code:'test-code',state,user});
+  const created=await routeApi({method:'POST'},null,url,draft,context);assert.equal(created.google_event_id,'event1');assert.equal(created.event_color,'#d50000');
+  assert.equal(get("SELECT count(*) AS n FROM tasks WHERE company_id=1 AND google_event_id='event1'").n,1);
+  await routeApi({method:'PATCH'},null,url,{...draft,event_id:'event1',title:'Reunião alterada'},context);
+  assert.equal(writes.at(-1).method,'PATCH');assert.equal(writes.at(-1).body.colorId,'11');assert.equal(get("SELECT title FROM tasks WHERE company_id=1 AND google_event_id='event1'").title,'Reunião alterada');
+  const count=writes.length;
+  await assert.rejects(routeApi({method:'PATCH'},null,url,{...draft,calendar_id:'holidays',event_id:'event1'},context),error=>error.statusCode===403);assert.equal(writes.length,count);
+  await assert.rejects(routeApi({method:'PATCH'},null,url,{...draft,calendar_id:'another-client',event_id:'event1'},context),error=>error.statusCode===403);
+  rejectWrite=true;await assert.rejects(routeApi({method:'PATCH'},null,url,{...draft,title:'Não salvar',event_id:'event1'},context));assert.equal(get("SELECT title FROM tasks WHERE company_id=1 AND google_event_id='event1'").title,'Reunião alterada');
+ }finally{globalThis.fetch=fetchBefore;}
+});
+test('day/week/month changes share one month load; cache is isolated by company and invalidated on writes',async()=>{
+ const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');const begin=source.indexOf('const taskWindows = new Map()');const end=source.indexOf('function localInputDate',begin);const calls=[];
+ const state={user:{id:1,companyId:1},view:'tasks',taskView:'week',taskCalendarDate:new Date('2026-11-06T12:00:00'),users:[],tasks:[]};
+ const context={state,calendarRange,eventBounds,Map,Date,Promise,URLSearchParams,paintTasks:()=>{},api:async path=>{calls.push(path);if(path.startsWith('/api/tasks'))return [{id:state.user.companyId,due_at:'2026-11-06T09:00:00'}];if(path==='/api/users')return [{id:1}];return {status:{connected:false},events:[],calendars:[],colors:{}};}};
+ runInNewContext(source.slice(begin,end)+'\nthis.render=renderTasks;this.invalidate=invalidateViewData;',context);
+ await context.render();const initial=calls.length;
+ state.taskView='day';await context.render();state.taskView='month';await context.render();assert.equal(calls.length,initial);
+ state.user.companyId=2;await context.render();assert.equal(state.tasks[0].id,2);assert.ok(calls.length>initial);
+ const before=calls.length;context.invalidate();await context.render();assert.ok(calls.length>before);
+});
