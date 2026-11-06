@@ -1,4 +1,4 @@
-import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261106.17';
+import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261106.18';
 import { createRequestPool } from './request-pool.js';
 import { dateFromUtc } from './date-utils.js';
 
@@ -74,7 +74,7 @@ async function refreshInboxLive() {
     if(state.view!=='inbox'||state.user?.companyId!==companyId||requestId!==state.inboxRequestId||document.hidden)return;
     state.conversations=result.conversations;state.conversationsLoadedAt=Date.now();
     const list=document.querySelector('#conversation-list');
-    if(list){const top=list.scrollTop;list.innerHTML=conversationRows(filteredInboxRows(),selectedId);list.scrollTop=top;list.querySelectorAll('[data-conversation]').forEach(button=>button.onclick=()=>renderInbox(Number(button.dataset.conversation)));}
+    if(list)updateInboxList(list,filteredInboxRows(),selectedId);
     document.querySelector('#nav-unread').textContent=state.conversations.filter(item=>item.unread_count>0).length;
     const label=document.querySelector('[data-inbox-live]');if(label){label.textContent='Atualizado agora';label.classList.remove('is-offline');}
     if(!selectedId||state.selectedConversation?.id!==selectedId)return;
@@ -527,16 +527,16 @@ async function applyEntryProfile() {
   state.user = session.user;
 }
 
+const moneyFormats={standard:new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL',notation:'standard',maximumFractionDigits:0}),compact:new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL',notation:'compact',maximumFractionDigits:0})};
+const relativeTimeFormat=new Intl.RelativeTimeFormat('pt-BR',{numeric:'auto'});
 function money(cents = 0, compact = false) {
-  return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', notation: compact ? 'compact' : 'standard', maximumFractionDigits: 0 }).format(cents / 100);
+  return moneyFormats[compact?'compact':'standard'].format(cents/100);
 }
-
 function relativeTime(date) {
   if (!date) return '—';
   const seconds = Math.round((dateFromUtc(date).getTime() - Date.now()) / 1000);
-  const formatter = new Intl.RelativeTimeFormat('pt-BR', { numeric: 'auto' });
   const units = [[86400, 'day'], [3600, 'hour'], [60, 'minute']];
-  for (const [amount, unit] of units) if (Math.abs(seconds) >= amount) return formatter.format(Math.round(seconds / amount), unit);
+  for (const [amount, unit] of units) if (Math.abs(seconds) >= amount) return relativeTimeFormat.format(Math.round(seconds / amount), unit);
   return 'agora';
 }
 
@@ -800,6 +800,14 @@ async function renderInbox(preselectedId) {
   }
 }
 
+const inboxListMarkup=new WeakMap();
+function updateInboxList(list,items,selectedId){
+  const markup=conversationRows(items,selectedId);
+  if(inboxListMarkup.get(list)===markup)return false;
+  const top=list.scrollTop;list.innerHTML=markup;list.scrollTop=top;inboxListMarkup.set(list,markup);
+  list.querySelectorAll('[data-conversation]').forEach(button=>button.onclick=()=>renderInbox(Number(button.dataset.conversation)));
+  return true;
+}
 function conversationRows(items, selectedId) {
   return items.map(c => `<button class="conversation-row ${c.id === selectedId ? 'active' : ''}" data-conversation="${c.id}">
     ${contactAvatar(c)}
@@ -880,18 +888,10 @@ function bindInbox() {
   document.querySelectorAll('[data-cancel-schedule]').forEach(button=>button.addEventListener('click',async()=>{if(!confirm('Cancelar este follow-up agendado?'))return;await api(`/api/scheduled-messages/${button.dataset.cancelSchedule}`,{method:'DELETE'});toast('Agendamento cancelado','A mensagem não será enviada.');await renderInbox(state.selectedConversation.id);}));
   document.querySelector('#refresh-summary')?.addEventListener('click', async () => { await api(`/api/conversations/${state.selectedConversation.id}/summary`, { method: 'POST' }); toast('Resumo atualizado', `${agentLabel()} consolidou o progresso mais recente.`); await renderInbox(state.selectedConversation.id); });
   document.querySelector('#contact-tag-form')?.addEventListener('submit', async event => { event.preventDefault(); const data = Object.fromEntries(new FormData(event.currentTarget)); await api(`/api/contacts/${state.selectedConversation.contact_id}/tags`, { method: 'POST', body: data }); toast('Tag adicionada', 'O contato foi atualizado.'); await renderInbox(state.selectedConversation.id); });
-  document.querySelector('#conversation-search')?.addEventListener('input', event => {
-    const query = event.target.value.toLowerCase();
-    const filtered = state.conversations.filter(c => `${c.name} ${c.company} ${c.last_message}`.toLowerCase().includes(query));
-    document.querySelector('#conversation-list').innerHTML = conversationRows(filtered, state.selectedConversation?.id);
-    document.querySelectorAll('[data-conversation]').forEach(button => button.addEventListener('click', () => renderInbox(Number(button.dataset.conversation))));
-  });
-  document.querySelectorAll('[data-filter]').forEach(button => button.addEventListener('click', () => {
-    document.querySelectorAll('[data-filter]').forEach(item => item.classList.remove('active')); button.classList.add('active');
-    const filter = button.dataset.filter;
-    const items = filter === 'unread' ? state.conversations.filter(c => c.unread_count) : filter === 'human' ? state.conversations.filter(c => c.mode === 'human') : state.conversations;
-    document.querySelector('#conversation-list').innerHTML = conversationRows(items, state.selectedConversation?.id);
-    document.querySelectorAll('[data-conversation]').forEach(item => item.addEventListener('click', () => renderInbox(Number(item.dataset.conversation))));
+  const updateFilteredInbox=()=>{const list=document.querySelector('#conversation-list');if(list)updateInboxList(list,filteredInboxRows(),state.selectedConversation?.id);};
+  document.querySelector('#conversation-search')?.addEventListener('input',updateFilteredInbox);
+  document.querySelectorAll('[data-filter]').forEach(button=>button.addEventListener('click',()=>{
+    document.querySelectorAll('[data-filter]').forEach(item=>item.classList.remove('active'));button.classList.add('active');updateFilteredInbox();
   }));
 }
 
@@ -1091,8 +1091,9 @@ async function renderContacts() {
     document.querySelectorAll('[data-contact-view]').forEach(button=>button.addEventListener('click',()=>{state.contactView=button.dataset.contactView;renderContacts();}));
     document.querySelector('#new-organization').addEventListener('click',async()=>{const name=prompt('Nome da empresa');if(!name)return;try{await api('/api/organizations',{method:'POST',body:{name}});toast('Empresa criada','Agora ela pode receber vários contatos.');await renderContacts();}catch(error){toast('Não foi possível criar',error.message,'error');}});return;
   }
-  state.selectedContacts = new Set([...state.selectedContacts].filter(id => state.contacts.some(c => c.id === id)));
-  document.querySelector('#view-contacts').innerHTML = `<div class="section-head"><div><h2>Contatos</h2><p>Uma visão única de cada pessoa, seu canal de aquisição e o funil atual.</p></div><span class="stage-badge">${state.contacts.length} contatos</span></div><div class="table-panel"><div class="table-toolbar"><div class="contact-search-group"><span class="contact-filter-control"><select id="contact-search-scope" aria-label="Pesquisar por"><option value="all">Nome ou empresa</option><option value="name">Somente contato</option><option value="company">Somente empresa</option></select></span><div class="inbox-search">${icon('search')}<input id="contact-search" placeholder="Pesquisar nome ou empresa" /></div></div><div class="bulk-actions"><button class="ghost-button" id="contacts-to-campaign" disabled>${icon('send')} Disparo</button><button class="ghost-button" id="export-contacts" disabled>${icon('chart')} CSV/XLS</button><button class="ghost-button danger-outline" id="delete-contacts" disabled>${icon('trash')} Excluir</button></div></div><div style="overflow:auto"><table class="data-table contact-table"><thead><tr><th><input type="checkbox" id="select-all-contacts" aria-label="Selecionar todos"></th><th>Contato</th><th>Empresa</th><th>Funil</th><th>Etapa</th><th>Canal de aquisição</th><th>Valor</th><th>Fit</th></tr></thead><tbody id="contact-body">${contactRows(state.contacts)}</tbody></table></div></div>`;
+  const availableContactIds=new Set(state.contacts.map(contact=>contact.id));
+  state.selectedContacts = new Set([...state.selectedContacts].filter(id=>availableContactIds.has(id)));
+  document.querySelector('#view-contacts').innerHTML = `<div class="section-head"><div><h2>Contatos</h2><p>Uma visão única de cada pessoa, seu canal de aquisição e o funil atual.</p></div><span class="stage-badge">${state.contacts.length} contatos</span></div><div class="table-panel"><div class="table-toolbar"><div class="contact-search-group"><span class="contact-filter-control"><select id="contact-search-scope" aria-label="Pesquisar por"><option value="all">Nome ou empresa</option><option value="name">Somente contato</option><option value="company">Somente empresa</option></select></span><div class="inbox-search">${icon('search')}<input id="contact-search" placeholder="Pesquisar nome ou empresa" /></div></div><div class="bulk-actions"><button class="ghost-button" id="contacts-to-campaign" disabled>${icon('send')} Disparo</button><button class="ghost-button" id="export-contacts" disabled>${icon('chart')} CSV/XLS</button><button class="ghost-button danger-outline" id="delete-contacts" disabled>${icon('trash')} Excluir</button></div></div><div style="overflow:auto"><table class="data-table contact-table"><thead><tr><th><input type="checkbox" id="select-all-contacts" aria-label="Selecionar contatos desta página"></th><th>Contato</th><th>Empresa</th><th>Funil</th><th>Etapa</th><th>Canal de aquisição</th><th>Valor</th><th>Fit</th></tr></thead><tbody id="contact-body"></tbody></table></div></div>`;
   document.querySelector('#view-contacts .section-head').insertAdjacentHTML('beforeend',`<div class="view-switch"><button class="active" data-contact-view="people">Pessoas</button><button data-contact-view="companies">Empresas</button></div>`);
   document.querySelector('#view-contacts .table-toolbar').insertAdjacentHTML('afterend',`<details class="contact-filters contact-filter-disclosure" aria-label="Filtros de contatos"><summary class="contact-filters-heading"><span>${icon('sliders')}<strong>Filtros</strong><small id="contact-filter-count"></small></span>${icon('chevron')}</summary><div class="contact-filter-body"><div class="contact-filter-grid"><label><span>Empresa</span><span class="contact-filter-control"><select id="contact-company-filter"><option value="">Todas</option>${state.organizations.map(org=>`<option value="${org.id}">${escapeHtml(org.name)}</option>`).join('')}</select></span></label><label><span>Funil</span><span class="contact-filter-control"><select id="contact-pipeline-filter"><option value="">Todos</option>${[...new Map(state.contacts.filter(c=>c.pipeline_id).map(c=>[c.pipeline_id,c.pipeline_name])).entries()].map(([id,name])=>`<option value="${id}">${escapeHtml(name)}</option>`).join('')}</select></span></label><label><span>Etapa comercial</span><span class="contact-filter-control"><select id="contact-stage-filter"><option value="">Todas</option>${[...new Set(state.contacts.map(c=>c.stage_name).filter(Boolean))].map(value=>`<option>${escapeHtml(value)}</option>`).join('')}</select></span></label><label><span>Canal de aquisição</span><span class="contact-filter-control"><select id="contact-acquisition-filter"><option value="">Todos</option>${[...new Set(state.contacts.map(c=>c.acquisition_channel).filter(Boolean))].map(value=>`<option>${escapeHtml(value)}</option>`).join('')}</select></span></label><label><span>Qualificação</span><span class="contact-filter-control"><select id="contact-qualification-filter"><option value="">Todas</option><option value="lead">Lead</option><option value="mql">MQL</option><option value="sql">SQL</option><option value="customer">Cliente</option></select></span></label><label><span>Ciclo</span><span class="contact-filter-control"><select id="contact-lifecycle-filter"><option value="">Todos</option><option value="lead">Em prospecção</option><option value="customer">Cliente</option><option value="inactive">Inativo/retomada</option></select></span></label></div><footer class="contact-filter-footer"><button type="button" class="ghost-button" id="clear-contact-filters">Limpar filtros</button><button type="button" class="primary-button" id="apply-contact-filters">Salvar e aplicar</button></footer></div></details>`);
   bindViewLinks();
@@ -1101,22 +1102,51 @@ async function renderContacts() {
   let activeFilters={};try{activeFilters=JSON.parse(localStorage.getItem(scopedPreference('contact-filters'))||'{}')||{};}catch{}
   filterNames.forEach(name=>{const select=document.querySelector(`#contact-${name}-filter`);select.value=activeFilters[name]||'';activeFilters[name]=select.value;});
   const updateFilterCount=()=>{const count=filterNames.filter(name=>activeFilters[name]).length;document.querySelector('#contact-filter-count').textContent=count?`${count} ativo${count===1?'':'s'}`:'Abrir filtros';};
-  const applyContactFilters=()=>{const q=document.querySelector('#contact-search').value.trim().toLowerCase(),scope=document.querySelector('#contact-search-scope').value,company=activeFilters.company||'',pipeline=activeFilters.pipeline||'',stage=activeFilters.stage||'',acquisition=activeFilters.acquisition||'',qualification=activeFilters.qualification||'',lifecycle=activeFilters.lifecycle||'';const haystack=c=>scope==='name'?c.name:scope==='company'?c.company:`${c.name} ${c.company}`;const filtered=state.contacts.filter(c=>(!q||String(haystack(c)||'').toLowerCase().includes(q))&&(!company||String(c.organization_id)===company)&&(!pipeline||String(c.pipeline_id)===pipeline)&&(!stage||c.stage_name===stage)&&(!acquisition||c.acquisition_channel===acquisition)&&(!qualification||c.qualification===qualification)&&(!lifecycle||c.lifecycle===lifecycle));document.querySelector('#contact-body').innerHTML=contactRows(filtered);bindContactRows();};
+  const indexedContacts=state.contacts.map(contact=>({contact,name:String(contact.name||'').toLowerCase(),company:String(contact.company||'').toLowerCase()}));
+  const contactBody=document.querySelector('#contact-body');
+  const tablePanel=document.querySelector('#view-contacts .table-panel');
+  tablePanel.insertAdjacentHTML('beforeend',`<div class="contact-pagination"><span id="contact-page-status" role="status"></span><span id="contact-selected-count"></span><div><button type="button" class="ghost-button" id="contact-page-prev" aria-label="Página anterior de contatos">Anterior</button><button type="button" class="ghost-button" id="contact-page-next" aria-label="Próxima página de contatos">Próxima</button></div></div>`);
+  let filteredContacts=[],contactPageNumber=0;
+  const paintContactPage=()=>{
+    const page=contactPage(filteredContacts,contactPageNumber);contactPageNumber=page.number;
+    contactBody.innerHTML=contactRows(page.items)||'<tr><td colspan="8" class="empty-table">Nenhum contato encontrado.</td></tr>';
+    document.querySelector('#contact-page-status').textContent=page.total?`${page.start}–${page.end} de ${page.total} contatos`:'Nenhum contato';
+    document.querySelector('#contact-page-prev').disabled=page.number===0;
+    document.querySelector('#contact-page-next').disabled=page.end>=page.total;
+    bindContactRows();updateContactSelectionState();
+  };
+  const applyContactFilters=()=>{
+    const q=document.querySelector('#contact-search').value.trim().toLowerCase(),scope=document.querySelector('#contact-search-scope').value;
+    filteredContacts=indexedContacts.filter(({contact:c,name,company})=>(!q||(scope==='name'?name:scope==='company'?company:`${name} ${company}`).includes(q))&&(!activeFilters.company||String(c.organization_id)===activeFilters.company)&&(!activeFilters.pipeline||String(c.pipeline_id)===activeFilters.pipeline)&&(!activeFilters.stage||c.stage_name===activeFilters.stage)&&(!activeFilters.acquisition||c.acquisition_channel===activeFilters.acquisition)&&(!activeFilters.qualification||c.qualification===activeFilters.qualification)&&(!activeFilters.lifecycle||c.lifecycle===activeFilters.lifecycle)).map(item=>item.contact);
+    contactPageNumber=0;paintContactPage();
+  };
+  document.querySelector('#contact-page-prev').onclick=()=>{contactPageNumber--;paintContactPage();};
+  document.querySelector('#contact-page-next').onclick=()=>{contactPageNumber++;paintContactPage();};
   document.querySelector('#contact-search').addEventListener('input',applyContactFilters);document.querySelector('#contact-search-scope').addEventListener('change',event=>{const labels={all:'Pesquisar nome ou empresa',name:'Pesquisar nome do contato',company:'Pesquisar nome da empresa'};document.querySelector('#contact-search').placeholder=labels[event.target.value];applyContactFilters();});document.querySelector('#apply-contact-filters').addEventListener('click',()=>{activeFilters=Object.fromEntries(filterNames.map(name=>[name,document.querySelector(`#contact-${name}-filter`).value]));try{localStorage.setItem(scopedPreference('contact-filters'),JSON.stringify(activeFilters));}catch{}applyContactFilters();updateFilterCount();document.querySelector('.contact-filter-disclosure').open=false;toast('Filtros aplicados','Sua preferência foi salva para este perfil.');});document.querySelector('#clear-contact-filters').addEventListener('click',()=>{activeFilters={};filterNames.forEach(name=>{document.querySelector(`#contact-${name}-filter`).value='';});try{localStorage.removeItem(scopedPreference('contact-filters'));}catch{}applyContactFilters();updateFilterCount();});document.querySelectorAll('[data-contact-view]').forEach(button=>button.addEventListener('click',()=>{state.contactView=button.dataset.contactView;renderContacts();}));
   applyContactFilters();updateFilterCount();
-  document.querySelector('#select-all-contacts').addEventListener('change', event => { state.selectedContacts = new Set(event.target.checked ? [...document.querySelectorAll('#contact-body [data-select-contact]')].map(box=>Number(box.dataset.selectContact)) : []); document.querySelectorAll('[data-select-contact]').forEach(box=>{box.checked=event.target.checked;}); updateBulkActions(); });
+  document.querySelector('#select-all-contacts').addEventListener('change', event => { for(const box of contactBody.querySelectorAll('[data-select-contact]')){const id=Number(box.dataset.selectContact);if(event.target.checked)state.selectedContacts.add(id);else state.selectedContacts.delete(id);box.checked=event.target.checked;} updateBulkActions();updateContactSelectionState(); });
   document.querySelector('#contacts-to-campaign').addEventListener('click', () => { state.automationTab='campaigns';navigate('automations'); });
   document.querySelector('#export-contacts').addEventListener('click', exportSelectedContacts);
   document.querySelector('#delete-contacts').addEventListener('click', deleteSelectedContacts);
 }
 
+function contactPage(items,number=0,size=50){
+  const total=items.length;const last=Math.max(0,Math.ceil(total/size)-1);number=Math.max(0,Math.min(last,Math.trunc(number)||0));
+  const offset=number*size;return{number,total,start:total?offset+1:0,end:Math.min(total,offset+size),items:items.slice(offset,offset+size)};
+}
+function updateContactSelectionState(){
+  const boxes=[...document.querySelectorAll('#contact-body [data-select-contact]')];
+  const selected=boxes.filter(box=>box.checked).length;const all=document.querySelector('#select-all-contacts');
+  if(all){all.checked=boxes.length>0&&selected===boxes.length;all.indeterminate=selected>0&&selected<boxes.length;all.disabled=!boxes.length;}
+  const count=document.querySelector('#contact-selected-count');if(count)count.textContent=state.selectedContacts.size?`${state.selectedContacts.size} selecionado(s)` : '';
+}
 function contactRows(items) {
   return items.map(c => `<tr class="contact-row-clickable" data-contact="${c.id}"><td><input type="checkbox" data-select-contact="${c.id}" ${state.selectedContacts.has(c.id) ? 'checked' : ''} aria-label="Selecionar ${escapeHtml(c.name)}"></td><td><div class="contact-cell">${contactAvatar(c,'avatar')}<span><strong>${escapeHtml(c.name)}</strong><span>${escapeHtml(c.phone)}</span></span></div></td><td>${escapeHtml(c.company || '—')}</td><td><span class="funnel-badge">${escapeHtml(c.pipeline_name || 'Sem funil')}</span></td><td><span class="stage-badge">${escapeHtml(c.stage_name || 'Sem oportunidade')}</span></td><td><span class="acquisition-badge">${escapeHtml(c.acquisition_channel || 'Cadastro manual')}</span></td><td><strong>${money(c.value_cents)}</strong></td><td><span class="score-pill">${c.score || 0}%</span></td></tr>`).join('');
 }
 
 function bindContactRows() {
   document.querySelectorAll('[data-select-contact]').forEach(box => box.addEventListener('click', event => event.stopPropagation()));
-  document.querySelectorAll('[data-select-contact]').forEach(box => box.addEventListener('change', () => { const id=Number(box.dataset.selectContact); box.checked ? state.selectedContacts.add(id) : state.selectedContacts.delete(id); updateBulkActions(); }));
+  document.querySelectorAll('[data-select-contact]').forEach(box => box.addEventListener('change', () => { const id=Number(box.dataset.selectContact); box.checked ? state.selectedContacts.add(id) : state.selectedContacts.delete(id); updateBulkActions();updateContactSelectionState(); }));
   document.querySelectorAll('[data-contact]').forEach(row => row.addEventListener('click', () => openContactDetail(Number(row.dataset.contact))));
   updateBulkActions();
 }
@@ -1992,13 +2022,13 @@ async function completeTask(id, completed = true) { await api(`/api/tasks/${id}`
 
 let emailModule;
 async function renderEmail(){
-  const module=await (emailModule ||= import('./email.js?v=20261106.17').then(({createEmailModule})=>createEmailModule({state,api,escapeHtml,icon,openModal,closeModals,toast,relativeTime})).catch(error=>{emailModule=null;throw error;}));
+  const module=await (emailModule ||= import('./email.js?v=20261106.18').then(({createEmailModule})=>createEmailModule({state,api,escapeHtml,icon,openModal,closeModals,toast,relativeTime})).catch(error=>{emailModule=null;throw error;}));
   if(state.view==='email')return module.renderEmail();
 }
 
 let relationshipModule;
 async function renderRelationships(){
-  const module=await (relationshipModule ||= import('./relationships.js?v=20261106.17').then(({createRelationshipModule})=>createRelationshipModule({state,api,escapeHtml,icon,openModal,closeModals,toast,initials,money,relativeTime,setLoading})).catch(error=>{relationshipModule=null;throw error;}));
+  const module=await (relationshipModule ||= import('./relationships.js?v=20261106.18').then(({createRelationshipModule})=>createRelationshipModule({state,api,escapeHtml,icon,openModal,closeModals,toast,initials,money,relativeTime,setLoading})).catch(error=>{relationshipModule=null;throw error;}));
   if(state.view==='automations'&&state.automationTab==='relationships')return module.renderRelationships();
 }
 async function renderAutomations(){

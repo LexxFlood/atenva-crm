@@ -1595,3 +1595,13 @@ button, .primary-button, .ghost-button, .soft-button, .link-button { white-space
   .calendar-month-create:hover{transform:scale(1.1)}
   @keyframes calendarReveal{from{opacity:.7;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}
 }
+
+.contact-pagination{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:14px 18px;border-top:1px solid var(--line);color:var(--muted);font-size:12px}
+.contact-pagination>div{display:flex;gap:8px}.contact-pagination button:disabled{opacity:.45;cursor:default}
+@media(prefers-reduced-motion:no-preference){
+  .admin-section-icon,.integration-brand-logo{transition:transform .24s var(--motion-spring)}
+  .admin-section>summary:hover .admin-section-icon{transform:scale(1.06) rotate(-3deg)}
+  .integration-provider-nav button:hover img{transform:translateY(-2px)}
+  .integration-provider-nav button img{transition:transform .2s var(--motion-spring)}
+  .contact-pagination button:active:not(:disabled){transform:scale(.97)}
+}

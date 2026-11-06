@@ -28,3 +28,14 @@ Benchmark local, 500 eventos, mediana de 12 renderizações: antes dia 12,93 ms 
 - Cada empresa precisa autorizar suas contas e escolher sua conta de anúncios; autorização OAuth não comprova métricas sincronizadas para todos os clientes.
 - Fotos de terceiros dependem dos dados disponibilizados pelo provedor. As iniciais continuam sendo a alternativa quando não existe foto acessível.
 - Não é possível garantir ausência absoluta de espera: APIs externas, conexão do usuário e partidas a frio continuam influenciando os tempos.
+
+## Segunda revisão
+
+- Contatos monta até 50 linhas por página; pesquisa e filtros continuam operando sobre todos os contatos carregados da empresa. Seleções são preservadas entre páginas e o seletor geral afeta apenas a página exibida. O contador explicita o total selecionado.
+- Evitada a primeira montagem duplicada da tabela; nomes e empresas são preparados uma vez para pesquisa. A limpeza das seleções inválidas usa conjunto de IDs em vez de busca quadrática.
+- Formatadores monetários e de tempo relativo são compartilhados em todas as telas, sem criar uma instância para cada linha/cartão.
+- Atualizações de Conversas preservam os nós da lista quando o conteúdo renderizado não mudou. A pesquisa respeita simultaneamente o filtro de não lidas/humano.
+- Mais microanimações em cabeçalhos, logos e paginação, respeitando movimento reduzido.
+- Cinco testes adicionais cobrem paginação completa, estado de seleção, preservação de DOM, combinação de filtros e reutilização de formatadores.
+
+Validação da segunda revisão: 200 testes aprovados. Em cenário sintético com 5.001 contatos, o HTML de uma página usa cerca de 26 KB em vez de montar aproximadamente 2,7 MB de linhas de uma vez. Isso mede a geração das linhas, não a transferência dos dados da API nem a latência total.
