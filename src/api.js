@@ -22,6 +22,12 @@ function parseId(value) {
   return id;
 }
 
+function whatsappRecipient(contact) {
+  const whatsappId=String(contact?.whatsapp_id||'').trim();
+  const value=/^\d{10,15}$/.test(whatsappId)?whatsappId:String(contact?.phone||'');
+  return value.replace(/\D/g,'');
+}
+
 function inviteHash(token) {
   return createHash('sha256').update(String(token)).digest('hex');
 }
@@ -197,7 +203,7 @@ function conversationList(companyId) {
   return all(`SELECT
       c.id, c.status, c.mode, c.priority, c.intent, c.sentiment, c.summary, c.next_action,
       c.customer_window_until, c.unread_count, c.last_message_at,
-      ct.id AS contact_id, ct.name, ct.phone, ct.email, COALESCE(o.name,ct.company) AS company, ct.organization_id, ct.segment, ct.location, ct.notes, ct.qualification, ct.profile_picture_url,
+      ct.id AS contact_id, ct.name, ct.phone, ct.whatsapp_id, ct.email, COALESCE(o.name,ct.company) AS company, ct.organization_id, ct.segment, ct.location, ct.notes, ct.qualification, ct.profile_picture_url,
       u.name AS assigned_name, u.avatar AS assigned_avatar,
       d.id AS deal_id, d.title AS deal_title, d.value_cents, d.score, d.status AS deal_status, d.lost_reason,
       s.id AS stage_id, COALESCE(s.display_name,s.name) AS stage_name, s.color AS stage_color,
@@ -301,7 +307,7 @@ export async function processScheduledMessages(companyId = null) {
     (SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE (? IS NULL OR ct.company_id=?))`,[companyId,companyId]);
   const params=[];let companyFilter='';
   if(companyId){companyFilter='AND ct.company_id=?';params.push(companyId);}
-  const due=all(`SELECT sm.*,c.contact_id,ct.company_id,ct.phone FROM scheduled_messages sm
+  const due=all(`SELECT sm.*,c.contact_id,ct.company_id,ct.phone,ct.whatsapp_id FROM scheduled_messages sm
     JOIN conversations c ON c.id=sm.conversation_id JOIN contacts ct ON ct.id=c.contact_id
     WHERE sm.status='scheduled' AND sm.claimed_at IS NULL AND datetime(sm.send_at)<=datetime('now') ${companyFilter}
     ORDER BY sm.send_at,sm.id LIMIT 50`,params);
@@ -319,8 +325,8 @@ export async function processScheduledMessages(companyId = null) {
       if(item.template_id){
         const template=get("SELECT * FROM message_templates WHERE id=? AND company_id=? AND source='meta' AND status='approved'",[item.template_id,item.company_id]);
         if(!template)throw Object.assign(new Error('Modelo aprovado não encontrado para esta empresa.'),{retryable:false});
-        sent=await sendWhatsAppTemplate(String(item.phone||'').replace(/\D/g,''),{name:template.provider_name||template.meta_name,language:template.language,variables:payload.variables||[]},item.company_id);
-      }else sent=await sendWhatsAppText(String(item.phone||'').replace(/\D/g,''),signedContent,item.company_id,{conversationId:item.conversation_id});
+        sent=await sendWhatsAppTemplate(whatsappRecipient(item),{name:template.provider_name||template.meta_name,language:template.language,variables:payload.variables||[]},item.company_id);
+      }else sent=await sendWhatsAppText(whatsappRecipient(item),signedContent,item.company_id,{conversationId:item.conversation_id});
       const claimed=run("UPDATE scheduled_messages SET status='sent' WHERE id=? AND status='scheduled'",[item.id]);
       if(!claimed.changes)continue;
       run(`INSERT INTO messages(conversation_id,whatsapp_message_id,direction,sender_type,sender_id,content,status,metadata)
@@ -718,7 +724,8 @@ export async function routeApi(request, response, url, body, context) {
     const conversation = getConversation(id, context.user.companyId);
     if (!body?.content?.trim()) throw Object.assign(new Error('A mensagem não pode estar vazia'), { statusCode: 400 });
     const signedContent = appendHumanSignature(context.user.companyId, context.user.id, body.content);
-    const sendResult = await sendWhatsAppText(conversation.phone.replace(/\D/g, ''), signedContent, context.user.companyId);
+    const recipient = whatsappRecipient(conversation);
+    const sendResult = await sendWhatsAppText(recipient, signedContent, context.user.companyId, { conversationId: id });
     const result = run(`INSERT INTO messages
       (conversation_id, whatsapp_message_id, direction, sender_type, sender_id, content, status, metadata)
       VALUES (?, ?, 'outbound', 'human', ?, ?, ?, ?)`,
@@ -730,7 +737,7 @@ export async function routeApi(request, response, url, body, context) {
   match = path.match(/^\/api\/conversations\/(\d+)\/audio$/);
   if (method === 'POST' && match) {
     const id=parseId(match[1]); const conversation=getConversation(id, context.user.companyId); const encoded=String(body?.data_base64||''); if(!encoded||encoded.length>2_600_000)throw Object.assign(new Error('O áudio deve ter no máximo 1,8 MB.'),{statusCode:400});
-    const transcript=await transcribeAudio(encoded,String(body?.mime_type||'audio/webm')); const sendResult=await sendWhatsAppAudio(conversation.phone.replace(/\D/g,''),encoded,context.user.companyId,String(body?.mime_type||'audio/ogg'));
+    const recipient=whatsappRecipient(conversation); const transcript=await transcribeAudio(encoded,String(body?.mime_type||'audio/webm')); const sendResult=await sendWhatsAppAudio(recipient,encoded,context.user.companyId,String(body?.mime_type||'audio/ogg'));
     const result=run(`INSERT INTO messages (conversation_id,whatsapp_message_id,direction,sender_type,sender_id,type,content,status,metadata) VALUES (?,?,'outbound','human',?,'audio',?,?,?)`,[id,sendResult.id,context.user.id,transcript,sendResult.status,JSON.stringify({transcribed:true,mime_type:body?.mime_type,simulated:sendResult.simulated,audio_data:`data:${body?.mime_type||'audio/webm'};base64,${encoded}`})]); run(`UPDATE conversations SET mode='human',unread_count=0,last_message_at=?,updated_at=? WHERE id=?`,[now(),now(),id]); return {id:Number(result.lastInsertRowid),transcript,...sendResult};
   }
 

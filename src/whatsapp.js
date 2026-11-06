@@ -39,7 +39,19 @@ async function providerRequest(url,options) {
   catch(error){throw Object.assign(new Error('Não foi possível confirmar o envio. Confira o histórico do WhatsApp antes de reenviar.'),{cause:error,code:'DELIVERY_UNKNOWN',retryable:false});}
   let result;
   try{result=await response.json();}catch{throw Object.assign(new Error('O provedor não confirmou o resultado do envio.'),{code:'DELIVERY_UNKNOWN',retryable:false});}
-  if(!response.ok)throw Object.assign(new Error(result?.error?.message||'Falha ao enviar mensagem pelo WhatsApp'),{upstreamStatus:response.status,retryable:response.status===429||response.status>=500});
+  if(!response.ok){
+    const metaError=result?.error||{};
+    const recipientNotAllowed=Number(metaError.code)===131030;
+    const message=recipientNotAllowed
+      ? 'Este destinatário ainda não está autorizado no ambiente de teste da Meta. Adicione o número à lista de destinatários permitidos ou conecte um número de produção.'
+      : metaError.message||'Falha ao enviar mensagem pelo WhatsApp';
+    throw Object.assign(new Error(message),{
+      upstreamStatus:response.status,
+      upstreamCode:metaError.code||null,
+      code:recipientNotAllowed?'WHATSAPP_RECIPIENT_NOT_ALLOWED':'WHATSAPP_PROVIDER_ERROR',
+      retryable:recipientNotAllowed?false:response.status===429||response.status>=500
+    });
+  }
   if(!result.messages?.[0]?.id)throw Object.assign(new Error('O provedor não retornou o identificador da mensagem.'),{code:'DELIVERY_UNKNOWN',retryable:false});
   return {simulated:false,id:result.messages[0].id,status:'sent',raw:result};
 }
