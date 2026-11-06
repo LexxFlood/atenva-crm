@@ -36,7 +36,7 @@
       "continue": true
     },
     {
-      "src": "/(app\\.js|relationships\\.js|styles\\.css|whatsapp-onboarding\\.css|assets/.*)",
+      "src": "/(app\\.js|calendar\\.js|relationships\\.js|styles\\.css|whatsapp-onboarding\\.css|assets/.*)",
       "dest": "/public/$1",
       "headers": {
         "Cache-Control": "public, max-age=0, must-revalidate",
