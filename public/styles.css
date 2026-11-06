@@ -1294,7 +1294,7 @@ html[data-theme="dark"] .learning-rule.rejected { opacity: 1; }
 }
 
 .google-ads-card { margin:20px 0; min-width:0; }
-.google-ads-body { padding:18px; display:grid; gap:16px; min-width:0; }
+.google-ads-body { padding:18px; display:grid; gap:16px; min-width:0; font-size:10px; }
 .google-ads-body p { margin:0; color:var(--muted); line-height:1.6; }
 .google-ads-controls { display:flex; flex-wrap:wrap; gap:12px; align-items:end; }
 .google-ads-controls label,.google-ads-lead-setup label { display:grid; gap:6px; min-width:0; flex:1; }
