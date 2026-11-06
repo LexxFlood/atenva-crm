@@ -5,7 +5,7 @@ A integração é compartilhada por todos os perfis. Autorizações, contas sele
 ## Conectar métricas
 
 1. Habilite a Google Ads API no projeto Google Cloud usado pelo OAuth da Atenva e autorize o escopo `https://www.googleapis.com/auth/adwords`. A publicação e a verificação do aplicativo podem ser necessárias conforme a configuração do Google.
-2. Cadastre o Developer Token no servidor como `GOOGLE_ADS_DEVELOPER_TOKEN`, com nível de acesso apropriado às contas usadas. Não coloque o token no frontend ou no Git.
+2. Na página Google Ads API Overview do Google Cloud, solicite acesso Explorer ou superior para consultar contas reais. O acesso de teste, concedido ao habilitar a API, só atende contas de teste. Developer Tokens foram aposentados em 9 de setembro de 2026; o Atenva não exige nem envia esse cabeçalho. O projeto relevante é o proprietário do OAuth Client ID usado pela aplicação.
 3. O OAuth reutiliza `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` e `GOOGLE_REDIRECT_URI`, já usados pelo Google Agenda. A URL de retorno é `/api/integrations/google/callback`. Para um aplicativo separado, use `GOOGLE_ADS_CLIENT_ID`, `GOOGLE_ADS_CLIENT_SECRET` e `GOOGLE_ADS_REDIRECT_URI`.
 4. Em Integrações → Google Ads, autorize o Google e escolha a conta de anúncios. A aplicação consulta relatórios; não cria nem modifica campanhas.
 5. A primeira sincronização consulta os últimos 30 dias. É possível escolher o período e sincronizar novamente. O cron `/api/cron/google-ads`, protegido por `CRON_SECRET`, atualiza diariamente às 12:15 UTC.
@@ -26,3 +26,5 @@ Formulários em landing pages e sites precisam enviar os dados pela integração
 - https://developers.google.com/google-ads/api/docs/release-notes
 - https://developers.google.com/google-ads/webhook/docs/implementation
 - https://developers.google.com/google-ads/webhook/docs/testing
+
+- https://developers.google.com/google-ads/api/docs/api-policy/developer-token

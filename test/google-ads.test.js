@@ -38,15 +38,24 @@ test('OAuth Google Ads assinado por usuário e empresa, contas autorizadas e mé
  assert.equal(JSON.stringify(result).includes('access-secret'),false);
  assert.equal(googleAdsStatus(1).connected,false);
  await assert.rejects(()=>selectGoogleAdsAccount(other,'2222222222'),/autorizada/);
- assert.ok(calls.filter(c=>c.address.includes('googleads.googleapis.com')).every(c=>c.options.headers['developer-token']==='developer-test'));
+ assert.ok(calls.filter(c=>c.address.includes('googleads.googleapis.com')).every(c=>!('developer-token' in c.options.headers)));
+
 });
 
-test('falta de Developer Token aparece como pendência, preservando autorização para concluir depois',async()=>{
+test('OAuth e relatórios funcionam sem Developer Token no acesso gerenciado pelo Cloud',async()=>{
  delete process.env.GOOGLE_ADS_DEVELOPER_TOKEN;
  const result=await completeGoogleAdsAuthorization({code:'code',state:new URL(googleAdsAuthorizationUrl(context.user)).searchParams.get('state'),user:context.user});
- assert.equal(result.connected,true);assert.equal(result.developer_token_configured,false);assert.equal(result.initial_sync.synced,false);
- assert.match(result.sync_error,/DEVELOPER_TOKEN/);assert.equal(result.report,null);
- process.env.GOOGLE_ADS_DEVELOPER_TOKEN='developer-test';
+ assert.equal(result.connected,true);assert.equal(result.initial_sync.synced,true);
+ assert.equal(result.report.totals.cost,100);
+ assert.equal(calls.filter(c=>c.address.includes('googleads.googleapis.com')).every(c=>!('developer-token' in c.options.headers)),true);
+});
+
+test('recusa de acesso pelo Google Cloud preserva OAuth e mostra o erro para conclusão posterior',async()=>{
+ globalThis.fetch=async(url,options)=>String(url).includes('googleads.googleapis.com')?{ok:false,status:403,json:async()=>({error:{message:'CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION'}})}:mockFetch(url,options);
+ const result=await completeGoogleAdsAuthorization({code:'code',state:new URL(googleAdsAuthorizationUrl(context.user)).searchParams.get('state'),user:context.user});
+ assert.equal(result.connected,true);assert.equal(result.initial_sync.synced,false);
+ assert.match(result.sync_error,/CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION/);
+ globalThis.fetch=mockFetch;
  await discoverGoogleAdsAccounts(other);await selectGoogleAdsAccount(other,'1111111111');
 });
 
