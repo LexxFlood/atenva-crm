@@ -237,7 +237,11 @@ test('resposta ambígua do provedor não recebe status enviado',async()=>{
 });
 
 test('erro temporário confirmado agenda nova tentativa e envia uma única resposta',async()=>{
-  const f=fixture();await connectOfficial();let count=0;
+  const f=fixture();await connectOfficial();
+  // Reativação explícita após conectar, necessária para testar a repetição do agente.
+  run('UPDATE company_agent_config SET autonomy_level=2 WHERE company_id=1');
+  run("UPDATE conversations SET mode='autopilot' WHERE id=?",[f.conversationId]);
+  let count=0;
   globalThis.fetch=async()=>{count++;return count===1?{ok:false,status:429,json:async()=>({error:{message:'Rate limit'}})}:{ok:true,json:async()=>({messages:[{id:'wamid.retry'}]})};};
   const message=inbound(f,'Olá');queueInboundMessage(f.conversationId,message.id);
   const first=await processPendingInboundMessages(1,message.id);

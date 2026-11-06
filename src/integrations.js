@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
-import { all, get, now, run } from './db.js';
+import { all, get, now, run, transaction } from './db.js';
 
 const integrationKey = companyId => `integration:meta-whatsapp:${Number(companyId) || 1}`;
 const marketingKey = companyId => `integration:meta-marketing:${Number(companyId) || 1}`;
@@ -176,6 +176,16 @@ function clean(input, max = 1000) {
   return String(input || '').trim().slice(0, max);
 }
 
+
+// A conexão nunca autoriza respostas da IA: a ativação deve ser explícita.
+function disableWhatsAppAgent(companyId) {
+  transaction(() => {
+    run("INSERT INTO company_agent_config(company_id,autonomy_level,followup_rules) VALUES (?,0,'{\"enabled\":false}') ON CONFLICT(company_id) DO UPDATE SET autonomy_level=0,followup_rules=json_set(followup_rules,'$.enabled',json('false')),updated_at=CURRENT_TIMESTAMP",[companyId]);
+    run("UPDATE conversations SET mode='human',updated_at=? WHERE contact_id IN (SELECT id FROM contacts WHERE company_id=?)",[now(),companyId]);
+    run("UPDATE scheduled_messages SET status='cancelled' WHERE status='scheduled' AND json_extract(payload,'$.automatic')=1 AND conversation_id IN (SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=?)",[companyId]);
+  });
+}
+
 export function saveMetaConfig(input, companyId = 1) {
   const current = storedMetaConfig(companyId);
   const next = {
@@ -203,6 +213,7 @@ export function saveMetaConfig(input, companyId = 1) {
     verifiedName:next.verifiedName,displayPhoneNumber:next.displayPhoneNumber,qualityRating:next.qualityRating,
     registrationPin:next.registrationPin,connectedAt:next.connectedAt
   }];
+  disableWhatsAppAgent(companyId);
   persistMetaConfig(companyId, next);
   return publicMetaConfig(companyId);
 }
@@ -504,6 +515,7 @@ export async function completeWhatsAppEmbeddedSignup({ code, wabaId, phoneNumber
     registrationPin:isCoexistence?null:registrationPin,connectedAt:now(),coexistence:isCoexistence,
     platformType:phone.platform_type||null,isOnBizApp:Boolean(phone.is_on_biz_app),tokenExpiresAt:token.expires_in?new Date(Date.now()+Number(token.expires_in)*1000).toISOString():null
   };
+  disableWhatsAppAgent(companyId);
   persistMetaConfig(companyId, {
     ...current,
     accessToken: token.access_token,

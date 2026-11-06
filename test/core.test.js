@@ -362,6 +362,8 @@ test('Embedded Signup conecta um cliente em um fluxo e valida que o número pert
   try{
     await assert.rejects(()=>routeApi({method:'POST'},null,new URL('http://local/api/meta/whatsapp/embedded-signup'),{code:'one-time-code',waba_id:'444444',phone_number_id:'999999'},context),/não pertence/);
     const connected=await routeApi({method:'POST'},null,new URL('http://local/api/meta/whatsapp/embedded-signup'),{code:'one-time-code-2',waba_id:'444444',phone_number_id:'555555'},context);
+    assert.equal(get('SELECT autonomy_level FROM company_agent_config WHERE company_id=?',[companyId]).autonomy_level,0);
+    assert.equal(JSON.parse(get('SELECT followup_rules FROM company_agent_config WHERE company_id=?',[companyId]).followup_rules).enabled,false);
     assert.equal(connected.connected,true);assert.equal(connected.onboarding_method,'embedded_signup');assert.equal(connected.two_step_pin_configured,true);assert.equal(connected.initial_sync.synced,true);
     assert.ok(requests.some(item=>item.address.includes('/444444/subscribed_apps')&&item.options.method==='POST'));
     const registration=requests.find(item=>item.address.includes('/555555/register'));assert.match(JSON.parse(registration.options.body).pin,/^\d{6}$/);
