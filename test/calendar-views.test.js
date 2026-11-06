@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {calendarRange,moveCalendar,eventsOnDay,layoutDay,eventStyle,renderCalendar} from '../public/calendar.js';
+import {calendarRange,moveCalendar,eventsOnDay,layoutDay,eventStyle,renderCalendar,indexCalendarDays} from '../public/calendar.js';
 const date = value => new Date(`${value}T12:00:00`);
 test('calendar navigation requests entire displayed range across year boundaries',()=>{
   assert.deepEqual(calendarRange(date('2026-11-06'),'week'),{start:'2026-11-02',end:'2026-11-08',days:7});
@@ -25,4 +25,15 @@ test('Google event color overrides calendar color with readable text and safe st
  assert.equal(eventStyle({event_color:'red;background:url(x)'}),'');
  const html=renderCalendar([{id:'google:1',source:'google',title:'<script>x</script>',due_at:'2026-11-06T09:00:00',event_color:'#ffffff'}],date('2026-11-06'),'day');
  assert.ok(html.includes('&lt;script&gt;'));assert.ok(!html.includes('<script>'));assert.ok(html.includes('09:00'));
+});
+
+test('indexed calendar preserves exclusive all-day ends, midnight spans and chronological order',()=>{
+ const dates=['2026-11-06','2026-11-07','2026-11-08'].map(date);
+ const tasks=[{id:1,all_day:true,start_date:'2026-11-06',end_date:'2026-11-08'},{id:2,due_at:'2026-11-06T23:00:00',end_at:'2026-11-07T01:00:00'},{id:3,due_at:'2026-11-07T09:00:00',end_at:'2026-11-07T10:00:00'}];
+ const indexed=indexCalendarDays(tasks,dates);
+ assert.deepEqual(indexed.get('2026-11-06').map(t=>t.id),[1,2]);
+ assert.deepEqual(indexed.get('2026-11-07').map(t=>t.id),[1,2,3]);
+ assert.deepEqual(indexed.get('2026-11-08'),[]);
+ tasks[2].due_at='2026-11-08T09:00:00';tasks[2].end_at='2026-11-08T10:00:00';
+ assert.deepEqual(indexCalendarDays(tasks,dates).get('2026-11-08').map(t=>t.id),[3],'Edits must not reuse stale bounds');
 });

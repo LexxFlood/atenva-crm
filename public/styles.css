@@ -1576,3 +1576,22 @@ button, .primary-button, .ghost-button, .soft-button, .link-button { white-space
   .email-main .email-reading .email-html-frame { height: 65dvh; flex: none; }
 }
 
+
+/* Compact provider headers and light interactions without layout animations. */
+.google-ads-card>summary.panel-header{list-style:none;cursor:pointer;border-bottom:0;gap:14px}
+.google-ads-card>summary::-webkit-details-marker{display:none}
+.google-ads-card>summary .integration-brand-heading{flex:1;min-width:0}
+.google-ads-card>summary>svg{width:18px;height:18px;flex-shrink:0;transition:transform .24s var(--motion-ease)}
+.google-ads-card[open]>summary>svg{transform:rotate(180deg)}
+.google-ads-card[open]>.google-ads-body{border-top:1px solid var(--line)}
+.google-ads-card>summary:focus-visible{outline:3px solid var(--green-600);outline-offset:-4px;border-radius:18px}
+@media(prefers-reduced-motion:no-preference){
+  .agenda-calendar{animation:calendarReveal .16s var(--motion-ease)}
+  .google-ads-card[open]>.google-ads-body,.contact-filter-disclosure[open]>.contact-filter-body{animation:popoverReveal .22s var(--motion-ease)}
+  .toast{animation:popoverReveal .25s var(--motion-spring)}
+  .view-switch button,.automation-hub-tabs button,.integration-provider-nav button{transition:transform .18s var(--motion-spring),background-color .18s,color .18s}
+  :is(.view-switch,.automation-hub-tabs,.integration-provider-nav) button:active{transform:scale(.96)}
+  .calendar-date,.calendar-month-create,.task-selection-help input{transition:transform .2s var(--motion-spring),background-color .18s}
+  .calendar-month-create:hover{transform:scale(1.1)}
+  @keyframes calendarReveal{from{opacity:.7;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}
+}

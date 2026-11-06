@@ -14,7 +14,10 @@
       document.documentElement.dataset.theme = localStorage.getItem('atenva-theme') || 'light';
     </script>
     <title>Atenva · Plataforma de conversão relacional</title>
-    <link rel="stylesheet" href="/styles.css?v=20261106.16" />
+    <link rel="stylesheet" href="/styles.css?v=20261106.17" />
+    <link rel="modulepreload" href="/calendar.js?v=20261106.17" />
+    <link rel="modulepreload" href="/request-pool.js" />
+    <link rel="modulepreload" href="/date-utils.js" />
   </head>
   <body>
     <section class="app-boot" id="app-boot" aria-live="polite">
@@ -301,7 +304,7 @@
     </div>
 
     <div class="toast-region" id="toasts" aria-live="polite"></div>
-    <script type="module" src="/app.js?v=20261106.16"></script>
+    <script type="module" src="/app.js?v=20261106.17"></script>
   </body>
 </html>
 

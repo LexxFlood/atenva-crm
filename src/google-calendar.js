@@ -184,8 +184,7 @@ function calendarWindow() {
 }
 
 export async function syncGoogleCalendar(companyId, userId, range = calendarWindow()) {
-  const availableCalendars = await googleCalendars(companyId);
-  const events = await googleCalendarEvents(companyId, range.start, range.end);
+  const {calendars:availableCalendars,events} = await googleCalendarView(companyId, range.start, range.end);
   let imported = 0; let updated = 0;
   for (const event of events) {
     const existing = get("SELECT id FROM tasks WHERE company_id=? AND google_event_id=? AND COALESCE(google_calendar_id,'primary')=?", [companyId, event.google_event_id, event.google_calendar_id]);

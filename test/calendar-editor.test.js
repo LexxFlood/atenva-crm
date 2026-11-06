@@ -57,3 +57,16 @@ test('day/week/month changes share one month load; cache is isolated by company 
  state.user.companyId=2;await context.render();assert.equal(state.tasks[0].id,2);assert.ok(calls.length>initial);
  const before=calls.length;context.invalidate();await context.render();assert.ok(calls.length>before);
 });
+
+test('local tasks paint before a slow Google response; tenant switches discard the late response',async()=>{
+ const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');const begin=source.indexOf('const taskWindows = new Map()');const end=source.indexOf('function localInputDate',begin);
+ let finishGoogle;const google=new Promise(resolve=>{finishGoogle=resolve;});const frames=[];
+ const state={user:{id:1,companyId:1},view:'tasks',taskView:'week',taskCalendarDate:new Date('2026-11-06T12:00:00'),users:[],tasks:[]};
+ const context={state,calendarRange,eventBounds,Map,Date,Promise,URLSearchParams,paintTasks:()=>frames.push(state.tasks.map(t=>t.id)),api:async path=>path.startsWith('/api/tasks')?[{id:41,due_at:'2026-11-06T09:00:00'}]:path==='/api/users'?[{id:1}]:google};
+ runInNewContext(source.slice(begin,end)+'\nthis.render=renderTasks;',context);
+ const loading=context.render();await new Promise(resolve=>setImmediate(resolve));
+ assert.ok(frames.some(ids=>ids.includes(41)),'Local data must appear without waiting for Google');
+ state.user.companyId=2;state.tasks=[];
+ finishGoogle({status:{connected:true},events:[{id:'other',google_event_id:'other',due_at:'2026-11-06T10:00:00'}],calendars:[],colors:{}});
+ await loading;assert.equal(state.tasks.length,0,'A late old-tenant response must not paint');
+});
