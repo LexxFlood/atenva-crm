@@ -1434,3 +1434,19 @@ test('WhatsApp captura oportunidade com SDR desligada e separa números da mesma
     assert.equal(requests,0);
   } finally {globalThis.fetch=oldFetch;}
 });
+
+
+test('Gmail usa o callback registrado no Google em todos os domínios de entrada',async()=>{
+  const keys=['NODE_ENV','PUBLIC_URL','GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','GOOGLE_REDIRECT_URI'];
+  const before=Object.fromEntries(keys.map(k=>[k,process.env[k]]));
+  Object.assign(process.env,{NODE_ENV:'production',PUBLIC_URL:'https://atenva.com.br',GOOGLE_CLIENT_ID:'client-test',GOOGLE_CLIENT_SECRET:'secret-test',GOOGLE_REDIRECT_URI:'https://registered.test/api/integrations/google/callback\r\n'});
+  try{
+    for(const host of ['atenva.com.br','mais-tracao-atenva.vercel.app','cliente.atenva.com.br']){
+      const result=await routeApi({method:'GET',headers:{host,'x-forwarded-proto':'https'}},null,new URL(`https://${host}/api/integrations/google/start`),{},{user:{id:1,role:'admin',companyId:1,email:'teste'}});
+      const url=new URL(result.url);
+      assert.equal(url.searchParams.get('redirect_uri'),'https://registered.test/api/integrations/google/callback');
+      assert.equal(url.searchParams.get('prompt'),'select_account consent');
+      assert.equal(url.searchParams.has('login_hint'),false);
+    }
+  }finally{for(const k of keys){if(before[k]===undefined)delete process.env[k];else process.env[k]=before[k];}}
+});

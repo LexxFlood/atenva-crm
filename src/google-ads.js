@@ -12,7 +12,16 @@ function decrypt(value){try{const [v,iv,tag,data]=String(value||'').split('.');i
 const storageKey=id=>`integration:google-ads:${Number(id)}`;
 const stored=id=>decrypt(get('SELECT value FROM settings WHERE key=?',[storageKey(id)])?.value);
 function save(id,value){run('INSERT INTO settings(key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[storageKey(id),encrypt(value),now()]);}
-function config(){const base=String(process.env.PUBLIC_URL||'https://atenva.com.br').replace(/\/+$/,'');return {clientId:process.env.GOOGLE_ADS_CLIENT_ID||process.env.GOOGLE_CLIENT_ID||'',clientSecret:process.env.GOOGLE_ADS_CLIENT_SECRET||process.env.GOOGLE_CLIENT_SECRET||'',version:/^v\d+$/.test(process.env.GOOGLE_ADS_API_VERSION||'')?process.env.GOOGLE_ADS_API_VERSION:'v26',redirectUri:process.env.GOOGLE_ADS_REDIRECT_URI||process.env.GOOGLE_REDIRECT_URI||`${base}/api/integrations/google/callback`};}
+function config(){
+  const text=value=>String(value||'').trim();
+  const base=(text(process.env.PUBLIC_URL)||'https://atenva.com.br').replace(/\/+$/,'');
+  const version=text(process.env.GOOGLE_ADS_API_VERSION);
+  return {clientId:text(process.env.GOOGLE_ADS_CLIENT_ID)||text(process.env.GOOGLE_CLIENT_ID),
+    clientSecret:text(process.env.GOOGLE_ADS_CLIENT_SECRET)||text(process.env.GOOGLE_CLIENT_SECRET),
+    version:/^v\d+$/.test(version)?version:'v26',
+    redirectUri:text(process.env.GOOGLE_ADS_REDIRECT_URI)||text(process.env.GOOGLE_REDIRECT_URI)||`${base}/api/integrations/google/callback`};
+}
+
 export function isGoogleAdsState(state){try{return JSON.parse(Buffer.from(String(state).split('.')[0],'base64url').toString('utf8')).product==='google_ads';}catch{return false;}}
 function readState(state){const [encoded,sig]=String(state||'').split('.');const expected=createHmac('sha256',key()).update(encoded||'').digest();const received=Buffer.from(sig||'','base64url');if(received.length!==expected.length||!timingSafeEqual(received,expected))throw fail('Estado de autorização inválido.');let value;try{value=JSON.parse(Buffer.from(encoded,'base64url').toString('utf8'));}catch{throw fail('Estado de autorização inválido.');}if(value.product!=='google_ads'||!Number.isFinite(value.expires)||value.expires<Date.now())throw fail('A autorização do Google Ads expirou.');return value;}
 export function googleAdsStatus(companyId){const cfg=config(),s=stored(companyId);return {configured:Boolean(cfg.clientId&&cfg.clientSecret),connected:!s.revoked&&Boolean(s.refresh_token||s.access_token),needs_reconnect:Boolean(s.revoked),accounts:s.accounts||[],selected_account_id:s.selected_account_id||null,last_synced_at:s.last_synced_at||null,sync_error:s.sync_error||null,webhook_configured:Boolean(s.webhook_key),last_lead_at:s.last_lead_at||null,report:s.report||null};}

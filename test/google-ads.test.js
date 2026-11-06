@@ -98,3 +98,12 @@ test('somente gestores configuram a conexão e desconectar não apaga o receptor
  assert.equal(googleAdsWebhookConfig(other,'https://atenva.com.br').key,before.key);
 });
 test.after(()=>{globalThis.fetch=originalFetch;for(const k of envKeys){if(previous[k]===undefined)delete process.env[k];else process.env[k]=previous[k];}db.close();for(const suffix of ['','-wal','-shm'])rmSync(file+suffix,{force:true});});
+
+
+test('OAuth Ads normaliza espaços e quebras de linha no callback compartilhado com Gmail',()=>{
+ const keys=['GOOGLE_ADS_REDIRECT_URI','GOOGLE_REDIRECT_URI','GOOGLE_ADS_CLIENT_ID','GOOGLE_ADS_CLIENT_SECRET'];
+ const before=Object.fromEntries(keys.map(k=>[k,process.env[k]]));
+ Object.assign(process.env,{GOOGLE_ADS_REDIRECT_URI:'',GOOGLE_REDIRECT_URI:'https://registered.test/api/integrations/google/callback\r\n',GOOGLE_ADS_CLIENT_ID:' client-trim \r\n',GOOGLE_ADS_CLIENT_SECRET:' secret-trim \r\n'});
+ try{const url=new URL(googleAdsAuthorizationUrl({id:1,companyId:other}));assert.equal(url.searchParams.get('client_id'),'client-trim');assert.equal(url.searchParams.get('redirect_uri'),'https://registered.test/api/integrations/google/callback');}
+ finally{for(const k of keys){if(before[k]===undefined)delete process.env[k];else process.env[k]=before[k];}}
+});

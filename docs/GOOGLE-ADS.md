@@ -34,3 +34,7 @@ Formulários em landing pages e sites precisam enviar os dados pela integração
 Quando a campanha leva ao WhatsApp, conecte o número no perfil correto em Integrações → WhatsApp oficial. A entrada de mensagens cria contato, conversa e a primeira oportunidade comercial, independentemente da SDR estar habilitada. Mensagens repetidas não duplicam a oportunidade. O número oficial identifica a empresa de destino; uma WABA compartilhada nunca substitui a identificação do número.
 
 A conexão Google Ads fornece métricas de campanha. A entrada de contatos acontece pelo WhatsApp nesse fluxo; não é necessário criar um formulário nativo do Google para receber essas conversas. O login Google permite escolher a própria conta e não exige o e-mail do administrador da Atenva. A aprovação do aplicativo nas plataformas continua necessária para atendimento público.
+
+## Callback OAuth compartilhado
+
+Gmail e Agenda usam exatamente `GOOGLE_REDIRECT_URI`; o domínio de entrada e o slug da empresa não substituem o endereço registrado. Google Ads também usa esse callback, a menos que `GOOGLE_ADS_REDIRECT_URI` seja explicitamente configurado. O valor precisa constar, idêntico, nos URIs autorizados do cliente OAuth no Google Cloud. Espaços e quebras de linha nas configurações são removidos antes de montar a autorização.

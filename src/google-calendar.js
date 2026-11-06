@@ -21,11 +21,11 @@ function decrypt(value) {
 }
 
 function config() {
-  const publicUrl = String(process.env.PUBLIC_URL || 'https://atenva.vercel.app').trim().replace(/\/+$/, '');
+  const publicUrl = String(process.env.PUBLIC_URL || 'https://atenva.com.br').trim().replace(/\/+$/, '');
   return {
     clientId: String(process.env.GOOGLE_CLIENT_ID || '').trim(),
     clientSecret: String(process.env.GOOGLE_CLIENT_SECRET || '').trim(),
-    redirectUri: String(process.env.GOOGLE_REDIRECT_URI || `${publicUrl}/api/integrations/google/callback`).trim()
+    redirectUri: String(process.env.GOOGLE_REDIRECT_URI || '').trim() || `${publicUrl}/api/integrations/google/callback`
   };
 }
 
@@ -63,8 +63,7 @@ export function googleAuthorizationUrl(user, redirectUriOverride = '') {
   if (!cfg.clientId || !cfg.clientSecret) throw Object.assign(new Error('A integração Google ainda não foi configurada pelo administrador.'), { statusCode: 503 });
   const redirectUri = String(redirectUriOverride || cfg.redirectUri).trim();
   const state = signedState({ userId: user.id, companyId: user.companyId, redirectUri, expires: Date.now() + 10 * 60_000, nonce: randomBytes(10).toString('hex') });
-  const params = new URLSearchParams({ client_id: cfg.clientId, redirect_uri: redirectUri, response_type: 'code', scope: scopes.join(' '), access_type: 'offline', include_granted_scopes: 'true', prompt: 'consent', state });
-  if (user.email) params.set('login_hint', user.email);
+  const params = new URLSearchParams({ client_id: cfg.clientId, redirect_uri: redirectUri, response_type: 'code', scope: scopes.join(' '), access_type: 'offline', include_granted_scopes: 'true', prompt: 'select_account consent', state });
   return `https://accounts.google.com/o/oauth2/v2/auth?${params}`;
 }
 

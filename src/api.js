@@ -1223,7 +1223,7 @@ export async function routeApi(request, response, url, body, context) {
     if((method==='GET'||method==='POST')&&path==='/api/integrations/google-ads/webhook')return googleAdsWebhookConfig(companyId,String(process.env.PUBLIC_URL||requestBaseUrl(request)),{create:method==='POST'});
   }
   if (method === 'GET' && path === '/api/integrations/google/status') return googleStatus(context.user.companyId);
-  if (method === 'GET' && path === '/api/integrations/google/start') return { url: googleAuthorizationUrl(context.user, `${oauthCallbackBaseUrl(request)}/api/integrations/google/callback`) };
+  if (method === 'GET' && path === '/api/integrations/google/start') return { url: googleAuthorizationUrl(context.user) };
   if (method === 'GET' && path === '/api/integrations/google/events') {
     const range = dateRange(url); return googleCalendarEvents(context.user.companyId, range.start, range.end);
   }
