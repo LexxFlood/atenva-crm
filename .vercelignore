@@ -1,7 +1,19 @@
-.env*
-.gcloud-config/
+# Local customer data, credentials and review artifacts are never deploy inputs.
 data/
+.env
+.env.*
+.gcloud-config/
 deploy/
+preview.png
+.deploy-admin/
+.publish-*/
+.publish-*.zip
+review-assets/
+meta-test-results.txt
+brand/
+entregas/
 docs/
 test/
-preview.png
+scripts/
+*.zip
+*.log

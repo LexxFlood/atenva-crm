@@ -32,16 +32,20 @@ function isTransientStatus(status) {
 }
 
 async function fetchWithRetry(url, options = {}) {
+  const timeout = AbortSignal.timeout(15_000);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   let lastError;
   for (let attempt = 0; attempt < retryDelays.length; attempt += 1) {
     if (retryDelays[attempt]) await wait(retryDelays[attempt]);
     try {
-      const response = await fetch(url, options);
+      signal.throwIfAborted();
+      const response = await fetch(url, { ...options, signal });
       if (!isTransientStatus(response.status) || attempt === retryDelays.length - 1) return response;
       await response.arrayBuffer().catch(() => {});
       lastError = new Error(`Serviço de persistência temporariamente indisponível (${response.status})`);
     } catch (error) {
       lastError = error;
+      if (signal.aborted) throw Object.assign(new Error('O serviço de persistência demorou para responder. Tente novamente.'), { code: 'SNAPSHOT_TIMEOUT', statusCode: 503 });
       if (attempt === retryDelays.length - 1) throw error;
     }
   }
@@ -66,14 +70,17 @@ export async function persistDatabaseSnapshot(databasePath, database) {
   const config = configuration();
   if (!config || !existsSync(databasePath)) return false;
   const operation = async () => {
-    database.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    const checkpoint = database.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
+    if (checkpoint?.busy) throw new Error('Banco ocupado durante a persistência. Tente novamente.');
+    const bytes = readFileSync(databasePath);
+    if (bytes.length > 15_000_000) throw Object.assign(new Error('O banco atingiu o limite de armazenamento. Contate o administrador para ampliar a infraestrutura.'), { code: 'SNAPSHOT_TOO_LARGE', statusCode: 507 });
     const response = await fetchWithRetry(`${config.endpoint}?company=${encodeURIComponent(config.company)}`, {
       method: 'PUT',
       headers: headers(config, {
         'content-type': 'application/octet-stream',
         ...(activeLeaseToken ? { 'x-atenva-snapshot-lease': activeLeaseToken } : {})
       }),
-      body: readFileSync(databasePath)
+      body: bytes
     });
     if (!response.ok) throw new Error(`Falha ao salvar banco persistente (${response.status})`);
     return true;
@@ -89,13 +96,15 @@ async function acquireDatabaseLease() {
   if (!config) return null;
   const owner = randomUUID();
   const delays = [0, 100, 250, 500, 1_000, 2_000, 4_000, 6_000];
+  const signal = AbortSignal.timeout(20_000);
   let lastError;
   for (const delay of delays) {
     if (delay) await wait(delay);
+    signal.throwIfAborted();
     const response = await fetch(`${config.endpoint}?action=acquire&company=${encodeURIComponent(config.company)}`, {
       method: 'POST',
       headers: headers(config, { 'content-type': 'application/json' }),
-      body: JSON.stringify({ owner })
+      body: JSON.stringify({ owner }), signal
     });
     if (response.status === 423) {
       lastError = new Error('Outro processo está atualizando os dados. Tentando novamente.');

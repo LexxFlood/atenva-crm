@@ -77,13 +77,13 @@ export function ensureAdminCredentials() {
     run('UPDATE users SET password_hash=? WHERE id=?', [hashPassword(password), user.id]);
   }
   run(`INSERT OR IGNORE INTO user_company_memberships (company_id,user_id,role,is_active)
-    SELECT 1,id,CASE WHEN role='admin' THEN 'owner' ELSE role END,1 FROM users`);
+    SELECT 1,id,CASE WHEN role='admin' THEN 'owner' ELSE role END,1 FROM users
+    WHERE active_company_id IS NULL`);
   run('UPDATE users SET active_company_id=1 WHERE active_company_id IS NULL');
 }
 
 export function promoteConfiguredMasters() {
-  const emails = String(process.env.BOOTSTRAP_MASTER_EMAILS || '')
-    .split(',')
+  const emails = [process.env.ADMIN_EMAIL || '', ...String(process.env.BOOTSTRAP_MASTER_EMAILS || '').split(',')]
     .map(value => value.trim().toLowerCase())
     .filter(value => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value))
     .slice(0, 20);
@@ -94,7 +94,7 @@ export function promoteConfiguredMasters() {
     run("UPDATE users SET role='admin',is_master=1,is_active=1,status='online' WHERE id=?", [user.id]);
     run("UPDATE user_company_memberships SET role='owner',is_active=1 WHERE user_id=?", [user.id]);
     run(`INSERT INTO security_events (user_id,event_type,details) VALUES (?, 'master_access_promoted', ?)`,
-      [user.id, JSON.stringify({ source: 'BOOTSTRAP_MASTER_EMAILS' })]);
+      [user.id, JSON.stringify({ source: email === String(process.env.ADMIN_EMAIL || '').trim().toLowerCase() ? 'ADMIN_EMAIL' : 'BOOTSTRAP_MASTER_EMAILS' })]);
     changed += 1;
   }
   return changed;
@@ -133,8 +133,10 @@ function companyAccessIsActive(user) {
 }
 
 function publicUser(user) {
+  const companyRole = user.company_role;
+  const effectiveRole = user.is_master ? 'admin' : companyRole === 'owner' ? 'admin' : companyRole || user.role;
   return {
-    id: user.user_id ?? user.id, name: user.name, email: user.email, role: user.role, avatar: user.avatar, status: user.status,
+    id: user.user_id ?? user.id, name: user.name, email: user.email, role: effectiveRole, avatar: user.avatar, status: user.status,
     isMaster: Boolean(user.is_master), isOnboardingManager: Boolean(user.is_master), companyId: user.context_company_id || user.active_company_id || null,
     companyName: user.company_name || null, companyRole: user.company_role || null,
     companySlug: user.company_slug || null, companyLogoUrl: user.company_logo_url || null,
@@ -217,7 +219,7 @@ export function authenticate(request) {
       throw Object.assign(new Error('Você não possui acesso a esta empresa.'), { statusCode: 403 });
     }
   }
-  if (!user.is_master && !companyAccessIsActive(user)) return null;
+  if (!user.is_master && (!user.company_role || !companyAccessIsActive(user))) return null;
   return { sessionId: claims.s || null, csrfToken: claims.c, user: publicUser(user) };
 }
 

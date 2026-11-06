@@ -1,7 +1,6 @@
 import './src/env.js';
 import { createServer } from 'node:http';
-import { readFileSync, statSync, existsSync } from 'node:fs';
-import { extname, join, normalize, dirname } from 'node:path';
+import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { processScheduledMessages, routeApi } from './src/api.js';
 import { seed } from './src/seed.js';
@@ -15,6 +14,10 @@ import { completeGoogleAuthorization } from './src/google-calendar.js';
 import { agentModelStatus } from './src/agent.js';
 import {syncConnectedGoogleAds} from './src/google-ads.js';
 import { runWithRequestContext } from './src/request-context.js';
+import { createStaticAssetHandler } from './src/static-assets.js';
+import { managedWhatsAppChallenge } from './src/whatsapp-verification.js';
+
+export const config = { maxDuration:120 };
 
 const root = dirname(fileURLToPath(import.meta.url));
 const publicDir = join(root, 'public');
@@ -25,6 +28,7 @@ recalculateQualifications();
 
 const rateBuckets = new Map();
 const unsafeMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+let nextRateBucketCleanup = 0;
 
 function securityHeaders(contentType = '') {
   const headers = {
@@ -49,6 +53,10 @@ function clientIp(request) {
 
 function allowRate(key, limit, windowMs) {
   const timestamp = Date.now();
+  if (timestamp >= nextRateBucketCleanup) {
+    for (const [bucketKey, value] of rateBuckets) if (timestamp >= value.resetAt) rateBuckets.delete(bucketKey);
+    nextRateBucketCleanup = timestamp + 60_000;
+  }
   const bucket = rateBuckets.get(key);
   if (!bucket || timestamp >= bucket.resetAt) {
     rateBuckets.set(key, { count: 1, resetAt: timestamp + windowMs });
@@ -64,16 +72,6 @@ function sameOrigin(request) {
   try { return new URL(origin).host === request.headers.host; }
   catch { return false; }
 }
-
-const mimeTypes = {
-  '.html': 'text/html; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.ico': 'image/x-icon'
-};
 
 function sendJson(response, status, payload, additionalHeaders = {}) {
   response.writeHead(status, { ...securityHeaders('application/json; charset=utf-8'), 'Cache-Control': 'no-store', ...additionalHeaders });
@@ -98,21 +96,7 @@ function readBody(request) {
   });
 }
 
-function serveStatic(response, pathname) {
-  const requested = pathname === '/' ? 'index.html' : pathname.slice(1);
-  const safePath = normalize(requested).replace(/^(\.\.[/\\])+/, '');
-  let filePath = join(publicDir, safePath);
-  if (!filePath.startsWith(publicDir) || !existsSync(filePath) || statSync(filePath).isDirectory()) filePath = join(publicDir, 'index.html');
-  const content = readFileSync(filePath);
-  response.writeHead(200, {
-    ...securityHeaders(mimeTypes[extname(filePath)] || 'application/octet-stream'),
-    // Os assets não possuem nomes com hash; cache poderia misturar HTML, CSS e JS de versões diferentes.
-    'Cache-Control': 'no-store, max-age=0',
-    Pragma: 'no-cache',
-    Expires: '0'
-  });
-  response.end(content);
-}
+const serveStatic = createStaticAssetHandler(publicDir, securityHeaders);
 
 async function handleRequest(request, response) {
   const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
@@ -247,16 +231,22 @@ async function handleRequest(request, response) {
     }
 
     if (request.method !== 'GET' && request.method !== 'HEAD') return sendJson(response, 405, { error: 'Método não permitido' });
-    serveStatic(response, url.pathname);
+    serveStatic(request, response, url.pathname);
   } catch (error) {
     console.error(error);
     sendJson(response, error.statusCode || 500, { error: error.message || 'Erro interno' });
   }
 }
 
-const server = createServer((request, response) => runWithRequestContext(request, async () => {
+const requestHandler = (request, response) => runWithRequestContext(request, async () => {
   const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
   if (!url.pathname.startsWith('/api/')) return handleRequest(request, response);
+  if(request.method==='GET'&&url.pathname==='/api/webhooks/whatsapp'){
+    // Meta validates the callback while the connection holds the database lease.
+    // This signed challenge must not wait behind that pending write.
+    const challenge=managedWhatsAppChallenge(Object.fromEntries(url.searchParams));
+    if(challenge!==null){response.writeHead(200,securityHeaders('text/plain; charset=utf-8'));return response.end(challenge);}
+  }
   const writesDatabase = (unsafeMethods.has(request.method) && url.pathname !== '/api/scheduled-messages/process')
     || url.pathname === '/api/cron/google-ads'
     || url.pathname === '/api/cron/scheduled-messages'
@@ -277,10 +267,13 @@ const server = createServer((request, response) => runWithRequestContext(request
     console.error(error);
     if (!response.headersSent) return sendJson(response, 503, { error: 'Dados temporariamente indisponíveis. Tente novamente.' });
   }
-}));
+});
+
+export default requestHandler;
+const server = createServer(requestHandler);
 
 const host = process.env.HOST || (process.env.VERCEL ? '0.0.0.0' : '127.0.0.1');
-server.listen(port, host, () => {
+if (!process.env.VERCEL) server.listen(port, host, () => {
   console.log(`Atenva disponível em http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`);
   console.log(`WhatsApp oficial: ${metaIsConfigured() ? 'Meta Cloud API configurada' : metaOauthStatus().configured ? 'aguardando conexão' : 'desconectado'}`);
   console.log(`IA externa: ${agentModelStatus().configured ? agentModelStatus().model : 'motor local de contingência'}`);
@@ -291,5 +284,6 @@ function shutdown() {
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+
 
 

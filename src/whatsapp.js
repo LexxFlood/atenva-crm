@@ -56,13 +56,22 @@ async function providerRequest(url,options) {
   return {simulated:false,id:result.messages[0].id,status:'sent',raw:result};
 }
 
-function config(companyId=1) {
-  const saved = metaConfig(companyId);
+function config(companyId=1, {conversationId,phoneNumberId} = {}) {
+  let replyPhone=phoneNumberId||'';
+  if(conversationId&&!replyPhone){
+    const message=get(`SELECT json_extract(m.metadata,'$.phone_number_id') AS phone FROM messages m
+      JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id
+      WHERE m.conversation_id=? AND ct.company_id=? AND m.direction='inbound'
+      AND json_extract(m.metadata,'$.phone_number_id') IS NOT NULL ORDER BY m.id DESC LIMIT 1`,[conversationId,companyId]);
+    replyPhone=message?.phone||'';
+  }
+  const saved = metaConfig(companyId,replyPhone);
   return {
     token: saved.accessToken,
     phoneNumberId: saved.phoneNumberId,
     verifyToken: saved.verifyToken || 'troque-este-token',
     appSecret: saved.appSecret,
+    connected:metaIsConfigured(companyId,replyPhone),
     apiVersion: saved.apiVersion
   };
 }
@@ -76,23 +85,26 @@ export function verifyChallenge(query) {
 
 export function verifySignature(rawBody, signatureHeader) {
   let payload={};try{payload=JSON.parse(Buffer.isBuffer(rawBody)?rawBody.toString('utf8'):String(rawBody||''));}catch{}
-  const companyId=companyForMetaWebhook(payload)||1;
-  const { appSecret } = config(companyId);
-  if (!appSecret) return process.env.ALLOW_INSECURE_WEBHOOKS === 'true' && process.env.NODE_ENV !== 'production';
+  const secrets=[];
+  for(const entry of payload.entry||[])for(const change of entry.changes||[]){
+    const companyId=companyForMetaWebhook({entry:[{id:entry.id,changes:[change]}]});
+    if(companyId){const secret=config(companyId,{phoneNumberId:change.value?.metadata?.phone_number_id}).appSecret;if(secret)secrets.push(secret);}
+  }
+  if(!secrets.length&&config(1).appSecret)secrets.push(config(1).appSecret);
+  if (!secrets.length) return process.env.ALLOW_INSECURE_WEBHOOKS === 'true' && process.env.NODE_ENV !== 'production';
   if (!signatureHeader?.startsWith('sha256=')) return false;
   const received = Buffer.from(signatureHeader.slice(7), 'hex');
-  const expected = createHmac('sha256', appSecret).update(rawBody).digest();
-  return received.length === expected.length && timingSafeEqual(received, expected);
+  return [...new Set(secrets)].every(secret=>{const expected=createHmac('sha256',secret).update(rawBody).digest();return received.length===expected.length&&timingSafeEqual(received,expected);});
 }
 
 export async function sendWhatsAppText(to, body, companyId = 1, options = {}) {
   validateRecipient(to,companyId,options);
   if(!String(body||'').trim())throw Object.assign(new Error('Mensagem vazia.'),{statusCode:400,retryable:false});
-  const cfg = config(companyId);
+  const cfg = config(companyId,options);
   if (!cfg.token || !cfg.phoneNumberId) {
     return simulationOrThrow(companyId);
   }
-  if(!metaIsConfigured(companyId))return simulationOrThrow(companyId);
+  if(!cfg.connected)return simulationOrThrow(companyId);
 
   return providerRequest(
     `https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/messages`,
@@ -114,9 +126,9 @@ export async function sendWhatsAppText(to, body, companyId = 1, options = {}) {
 
 }
 
-export async function sendWhatsAppAudio(to, audioBase64, companyId = 1, mimeType = 'audio/ogg') {
-  validateRecipient(to,companyId);
-  const cfg=config(companyId);if(!metaIsConfigured(companyId))throw Object.assign(new Error('Conecte o WhatsApp oficial antes de enviar áudio.'),{statusCode:503});
+export async function sendWhatsAppAudio(to, audioBase64, companyId = 1, mimeType = 'audio/ogg', options = {}) {
+  validateRecipient(to,companyId,options);
+  const cfg=config(companyId,options);if(!cfg.connected)throw Object.assign(new Error('Conecte o WhatsApp oficial antes de enviar áudio.'),{statusCode:503});
   const mediaType=String(mimeType).split(';')[0];
   const extensions={'audio/ogg':'ogg','audio/mp4':'m4a','audio/aac':'aac','audio/mpeg':'mp3','audio/amr':'amr'};
   if(!extensions[mediaType])throw Object.assign(new Error('Formato de áudio não suportado pelo WhatsApp. Use OGG, M4A, AAC, MP3 ou AMR.'),{statusCode:400});
@@ -126,13 +138,13 @@ export async function sendWhatsAppAudio(to, audioBase64, companyId = 1, mimeType
   return providerRequest(`https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/messages`,{method:'POST',headers:{Authorization:`Bearer ${cfg.token}`,'Content-Type':'application/json'},body:JSON.stringify({messaging_product:'whatsapp',recipient_type:'individual',to,type:'audio',audio:{id:uploaded.id}})});
 }
 
-export async function sendWhatsAppTemplate(to, template, companyId = 1) {
+export async function sendWhatsAppTemplate(to, template, companyId = 1, options = {}) {
   validateRecipient(to,companyId,{template:true});
-  const cfg = config(companyId);
+  const cfg = config(companyId,options);
   if (!cfg.token || !cfg.phoneNumberId) {
     return simulationOrThrow(companyId);
   }
-  if(!metaIsConfigured(companyId))return simulationOrThrow(companyId);
+  if(!cfg.connected)return simulationOrThrow(companyId);
   const variables = Array.isArray(template.variables) ? template.variables.filter(value => value !== undefined && value !== null).map(value => String(value)) : [];
   const payload = {
     messaging_product: 'whatsapp',
@@ -149,8 +161,8 @@ export async function sendWhatsAppTemplate(to, template, companyId = 1) {
   });
 }
 
-export async function downloadWhatsAppMedia(mediaId, companyId=1) {
-  const cfg=config(companyId);if(!cfg.token||!mediaId)return null;
+export async function downloadWhatsAppMedia(mediaId, companyId=1, phoneNumberId='') {
+  const cfg=config(companyId,{phoneNumberId});if(!cfg.token||!mediaId)return null;
   const metadataResponse=await fetch(`https://graph.facebook.com/${cfg.apiVersion}/${encodeURIComponent(mediaId)}`,{headers:{Authorization:`Bearer ${cfg.token}`}});const metadata=await metadataResponse.json();if(!metadataResponse.ok||!metadata.url)throw new Error(metadata?.error?.message||'Não foi possível localizar a mídia recebida.');
   const fileResponse=await fetch(metadata.url,{headers:{Authorization:`Bearer ${cfg.token}`}});if(!fileResponse.ok)throw new Error('Não foi possível baixar a mídia recebida.');const bytes=Buffer.from(await fileResponse.arrayBuffer());return {base64:bytes.toString('base64'),mimeType:fileResponse.headers.get('content-type')||metadata.mime_type||'application/octet-stream',sha256:metadata.sha256||null,fileSize:bytes.length};
 }

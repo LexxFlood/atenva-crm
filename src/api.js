@@ -13,6 +13,7 @@ import { sendInvitationEmail } from './email.js';
 import { googleCalendarView, googleCalendarEditor, saveGoogleCalendarEvent, createGoogleTaskEvent, deleteGoogleTaskEvent, disconnectGoogle, gmailInbox, gmailMessage, googleAuthorizationUrl, googleCalendarEvents, googleCalendars, googleStatus, markGmailRead, sendGmailMessage, syncGoogleCalendar, updateGoogleTaskEvent } from './google-calendar.js';
 import { archiveCadence, contactJourney, enrollContacts, listCadences, processCadences, recordAttribution, relationshipOverview, saveCadence, stopCadencesForContact } from './relationships.js';
 import { appendHumanSignature, existingLeadOwner, nextLeadOwner } from './team-routing.js';
+import { connectWhatsAppDirect } from './integrations.js';
 
 import {googleAdsStatus,googleAdsAuthorizationUrl,discoverGoogleAdsAccounts,selectGoogleAdsAccount,syncGoogleAds,disconnectGoogleAds,googleAdsWebhookConfig,importGoogleAdsLead} from './google-ads.js';
 
@@ -33,7 +34,33 @@ function inviteHash(token) {
 }
 
 function canAdminCompany(context) {
-  return Boolean(context?.user?.isMaster || ['owner', 'admin'].includes(context?.user?.companyRole) || context?.user?.role === 'admin');
+  const user = context?.user;
+  return Boolean(user?.isMaster || (user?.companyRole ? ['owner', 'admin'].includes(user.companyRole) : user?.role === 'admin'));
+}
+
+function validateNewPassword(password) {
+  if (password.length < 10 || password.length > 256 || !/[a-z]/.test(password) || !/[A-Z]/.test(password) || !/\d/.test(password)) {
+    throw Object.assign(new Error('A senha precisa ter pelo menos 10 caracteres e no máximo 256, com letra maiúscula, minúscula e número.'), { statusCode: 400 });
+  }
+}
+
+function companyUserLimit(value, fallback = 10) {
+  if (value === undefined || value === null || value === '') return fallback;
+  const limit = Number(value);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw Object.assign(new Error('O limite de usuários deve ser um número inteiro entre 1 e 500.'), { statusCode: 400 });
+  return limit;
+}
+
+function ensureCompanyCapacity(companyId, extraUsers = 1, replacementEmail = '') {
+  const company = get('SELECT * FROM company_profiles WHERE id=?', [companyId]);
+  const trialActive = company?.status === 'trial' && (!company.trial_ends_at || new Date(company.trial_ends_at) > new Date());
+  if (!company || !(company.status === 'active' || trialActive)) throw Object.assign(new Error('Selecione uma empresa ativa para criar o acesso.'), { statusCode: 400 });
+  const activeMembers = Number(get(`SELECT COUNT(*) AS count FROM user_company_memberships m JOIN users u ON u.id=m.user_id
+    WHERE m.company_id=? AND m.is_active=1 AND u.is_active=1 AND u.is_master=0`, [companyId]).count);
+  const pendingInvites = Number(get(`SELECT COUNT(*) AS count FROM user_invitations WHERE company_id=? AND role<>'master'
+    AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at>? AND lower(email)<>?`, [companyId, now(), replacementEmail]).count);
+  if (activeMembers + pendingInvites + extraUsers > Number(company.max_users || 10)) throw Object.assign(new Error(`O plano desta empresa permite até ${company.max_users || 10} usuários.`), { statusCode: 409 });
+  return company;
 }
 
 async function transcribeAudio(dataBase64, mimeType) {
@@ -128,7 +155,7 @@ function companyAccessUrl(request, company) {
   return `${canonical || requestBaseUrl(request)}/${encodeURIComponent(company.slug)}`;
 }
 
-async function createInvitation({ request, email, role, companyId, inviterId, inviterName }) {
+function prepareInvitation({ request, email, role, companyId, inviterId }) {
   const existingUser=get('SELECT id,is_master FROM users WHERE lower(email)=?', [email]);
   if(existingUser?.is_master||existingUser&&role==='master')throw Object.assign(new Error('Este e-mail já possui acesso de Onboarding Manager à Atenva.'),{statusCode:409});
   if(existingUser&&get('SELECT 1 FROM user_company_memberships WHERE company_id=? AND user_id=? AND is_active=1',[companyId,existingUser.id]))throw Object.assign(new Error('Este e-mail já possui acesso a esta empresa.'),{statusCode:409});
@@ -136,12 +163,9 @@ async function createInvitation({ request, email, role, companyId, inviterId, in
   if (role !== 'master') {
     const trialActive=company?.status==='trial'&&(!company.trial_ends_at||new Date(company.trial_ends_at)>new Date());
     if (!company || !(company.status==='active'||trialActive)) throw Object.assign(new Error('Selecione uma empresa ativa para o convite.'), { statusCode: 400 });
-    const activeMembers = Number(get(`SELECT COUNT(*) AS count FROM user_company_memberships m JOIN users u ON u.id=m.user_id
-      WHERE m.company_id=? AND m.is_active=1 AND u.is_master=0`, [companyId])?.count || 0);
-    const pendingInvites = Number(get(`SELECT COUNT(*) AS count FROM user_invitations WHERE company_id=? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at>?`, [companyId, now()])?.count || 0);
-    if (activeMembers + pendingInvites >= Number(company.max_users || 10)) throw Object.assign(new Error(`O plano desta empresa permite até ${company.max_users || 10} usuários.`), { statusCode: 409 });
+    ensureCompanyCapacity(companyId, 1, email);
   }
-  run(`UPDATE user_invitations SET revoked_at=? WHERE lower(email)=? AND accepted_at IS NULL AND revoked_at IS NULL`, [now(), email]);
+  run(`UPDATE user_invitations SET revoked_at=? WHERE lower(email)=? AND company_id IS ? AND accepted_at IS NULL AND revoked_at IS NULL`, [now(), email, companyId || null]);
   const token = randomBytes(32).toString('base64url');
   const expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString();
   const created = run(`INSERT INTO user_invitations (email,role,company_id,token_hash,invited_by,expires_at)
@@ -149,10 +173,20 @@ async function createInvitation({ request, email, role, companyId, inviterId, in
   const invitationId = Number(created.lastInsertRowid);
   const accessUrl = company ? companyAccessUrl(request, company) : requestBaseUrl(request);
   const inviteUrl = `${accessUrl}?invite=${encodeURIComponent(token)}`;
+  return { id: invitationId, email, role, company_id: companyId || null, expires_at: expiresAt, invite_url: inviteUrl };
+}
+
+async function deliverInvitation(invitation, inviterName) {
+  const company = invitation.company_id ? get('SELECT name FROM company_profiles WHERE id=?', [invitation.company_id]) : null;
   let emailDelivery;
-  try { emailDelivery = await sendInvitationEmail({ to: email, inviteUrl, inviterName, companyName: company?.name || 'Atenva', role, invitationId }); }
+  try { emailDelivery = await sendInvitationEmail({ to: invitation.email, inviteUrl: invitation.invite_url, inviterName, companyName: company?.name || 'Atenva', role: invitation.role, invitationId: invitation.id }); }
   catch (error) { emailDelivery = { sent: false, reason: error.message }; }
-  return { id: invitationId, email, role, company_id: companyId || null, expires_at: expiresAt, invite_url: inviteUrl, email_sent: emailDelivery.sent, email_error: emailDelivery.sent ? null : emailDelivery.reason };
+  return { ...invitation, email_sent: emailDelivery.sent, email_error: emailDelivery.sent ? null : emailDelivery.reason };
+}
+
+async function createInvitation(options) {
+  const invitation = transaction(() => prepareInvitation(options));
+  return deliverInvitation(invitation, options.inviterName);
 }
 
 function normalizedPhone(value = '') {
@@ -286,7 +320,7 @@ function getConversation(id, companyId) {
   if (!conversation) throw Object.assign(new Error('Conversa não encontrada'), { statusCode: 404 });
   const messages = all(`SELECT m.*, u.name AS sender_name, u.avatar AS sender_avatar
     FROM messages m LEFT JOIN users u ON u.id=m.sender_id
-    WHERE m.conversation_id=? ORDER BY m.created_at, m.id`, [id]).map(message => ({
+    WHERE m.conversation_id=? ORDER BY datetime(m.created_at), m.id`, [id]).map(message => ({
       ...message,
       metadata: asJson(message.metadata)
     }));
@@ -325,7 +359,7 @@ export async function processScheduledMessages(companyId = null) {
       if(item.template_id){
         const template=get("SELECT * FROM message_templates WHERE id=? AND company_id=? AND source='meta' AND status='approved'",[item.template_id,item.company_id]);
         if(!template)throw Object.assign(new Error('Modelo aprovado não encontrado para esta empresa.'),{retryable:false});
-        sent=await sendWhatsAppTemplate(whatsappRecipient(item),{name:template.provider_name||template.meta_name,language:template.language,variables:payload.variables||[]},item.company_id);
+        sent=await sendWhatsAppTemplate(whatsappRecipient(item),{name:template.provider_name||template.meta_name,language:template.language,variables:payload.variables||[]},item.company_id,{conversationId:item.conversation_id});
       }else sent=await sendWhatsAppText(whatsappRecipient(item),signedContent,item.company_id,{conversationId:item.conversation_id});
       const claimed=run("UPDATE scheduled_messages SET status='sent' WHERE id=? AND status='scheduled'",[item.id]);
       if(!claimed.changes)continue;
@@ -363,7 +397,7 @@ function createInbound(input) {
   return transaction(() => persistInbound(input));
 }
 
-function persistInbound({ phone, name, content, whatsappId, externalId, timestamp = now(), type = 'text', profilePictureUrl = null, audioData = null, companyId = 1 }) {
+function persistInbound({ phone, name, content, whatsappId, externalId, timestamp = now(), type = 'text', profilePictureUrl = null, audioData = null, companyId = 1, phoneNumberId = '' }) {
   if (!phone || !content) throw Object.assign(new Error('Telefone e mensagem são obrigatórios'), { statusCode: 400 });
   const optedOut=/^(?:pare|parar|sair|stop|cancelar mensagens)$|n[aã]o (?:quero|desejo) (?:mais )?receber|pare de (?:me )?enviar/i.test(String(content).trim());
   phone = normalizedPhone(phone);
@@ -400,7 +434,7 @@ function persistInbound({ phone, name, content, whatsappId, externalId, timestam
     (conversation_id, whatsapp_message_id, direction, sender_type, type, content, status, created_at)
     VALUES (?, ?, 'inbound', 'contact', ?, ?, 'received', ?)`,
   [conversation.id, externalId || `sim-${Date.now()}`, type, content, timestamp]);
-  if (audioData) run('UPDATE messages SET metadata=? WHERE id=?', [JSON.stringify({ audio_data: audioData, transcribed: !content.startsWith('[Áudio sem transcrição]') }), Number(result.lastInsertRowid)]);
+  if (audioData||phoneNumberId) run('UPDATE messages SET metadata=? WHERE id=?', [JSON.stringify({ ...(audioData?{audio_data:audioData,transcribed:!content.startsWith('[Áudio sem transcrição]')}:{}),...(phoneNumberId?{phone_number_id:phoneNumberId}:{}) }), Number(result.lastInsertRowid)]);
   run(`UPDATE conversations SET status='open', unread_count=unread_count+1,
     customer_window_until=?, last_message_at=?, updated_at=? WHERE id=?`,
   [windowUntil, timestamp, now(), conversation.id]);
@@ -453,13 +487,14 @@ async function processWebhook(payload) {
     if (event.kind === 'contact') { outcomes.push(syncWhatsAppContact(event,companyId)); continue; }
     if (event.kind === 'status') {
       const mapped = ['sent', 'delivered', 'read', 'failed'].includes(event.status) ? event.status : 'sent';
-      run('UPDATE messages SET status=? WHERE whatsapp_message_id=?', [mapped, event.externalId]);
+      run(`UPDATE messages SET status=? WHERE whatsapp_message_id=? AND conversation_id IN
+        (SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=?)`, [mapped, event.externalId,companyId]);
       updateCampaignDelivery(event.externalId, mapped);
       outcomes.push({ kind: 'status', id: event.externalId, status: mapped });
       continue;
     }
     if(previouslyReceived(event,companyId)){outcomes.push({kind:'duplicate',id:event.externalId});continue;}
-    let media=null;if(event.mediaId&&event.type==='audio')try{media=await downloadWhatsAppMedia(event.mediaId,companyId);}catch{}
+    let media=null;if(event.mediaId&&event.type==='audio')try{media=await downloadWhatsAppMedia(event.mediaId,companyId,event.phoneNumberId);}catch{}
     const audioBase64=media?.base64||event.audioBase64;const audioMimeType=media?.mimeType||event.audioMimeType;
     const audioContent = await inboundAudioText(audioBase64,audioMimeType,event.type==='audio'&&!audioBase64?'[Áudio sem transcrição] A equipe deve ouvir esta mensagem no WhatsApp.':event.content);
     const incoming = createInbound({
@@ -472,7 +507,7 @@ async function processWebhook(payload) {
       type: event.type,
       profilePictureUrl: event.profilePictureUrl,
       audioData: audioBase64 ? `data:${audioMimeType};base64,${audioBase64}` : null,
-      companyId
+      companyId,phoneNumberId:event.phoneNumberId
     });
     if (!incoming.duplicate) {
       queueInboundMessage(incoming.conversation.id,incoming.messageId);
@@ -563,7 +598,7 @@ export async function routeApi(request, response, url, body, context) {
     if(companyName.length<2)throw Object.assign(new Error('Informe o nome da empresa.'),{statusCode:400});
     if(name.length<2)throw Object.assign(new Error('Informe seu nome completo.'),{statusCode:400});
     if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw Object.assign(new Error('Informe um e-mail válido.'),{statusCode:400});
-    if(password.length<10||!/[a-z]/.test(password)||!/[A-Z]/.test(password)||!/[0-9]/.test(password))throw Object.assign(new Error('A senha precisa ter 10 caracteres, letra maiúscula, minúscula e número.'),{statusCode:400});
+    validateNewPassword(password);
     if(get('SELECT id FROM users WHERE lower(email)=?',[email]))throw Object.assign(new Error('Este e-mail já possui acesso. Entre com a conta existente.'),{statusCode:409});
     const slug=uniqueCompanySlug(companyName);let companyId;let userId;
     transaction(()=>{
@@ -574,8 +609,8 @@ export async function routeApi(request, response, url, body, context) {
       run('UPDATE company_profiles SET created_by=? WHERE id=?',[userId,companyId]);
       run(`INSERT INTO user_company_memberships(company_id,user_id,role,is_active,invited_by) VALUES (?,?,'owner',1,?)`,[companyId,userId,userId]);
       run(`INSERT INTO security_events(user_id,event_type,details) VALUES (?,'public_company_registered',?)`,[userId,JSON.stringify({company_id:companyId})]);
+      ensureCompanyPipelines(companyId);ensureCompanyAgentConfig(companyId);qualificationConfig(companyId);
     });
-    ensureCompanyPipelines(companyId);ensureCompanyAgentConfig(companyId);qualificationConfig(companyId);
     const company=get('SELECT * FROM company_profiles WHERE id=?',[companyId]);
     return {created:true,email,company:{...company,access_url:companyAccessUrl(request,company)}};
   }
@@ -597,20 +632,24 @@ export async function routeApi(request, response, url, body, context) {
     const name = String(body?.name || '').trim().slice(0, 120);
     const password = String(body?.password || '');
     if (name.length < 2) throw Object.assign(new Error('Informe seu nome completo.'), { statusCode: 400 });
-    if (password.length < 10 || !/[a-z]/.test(password) || !/[A-Z]/.test(password) || !/\d/.test(password)) {
-      throw Object.assign(new Error('A senha precisa ter 10 caracteres, letra maiúscula, minúscula e número.'), { statusCode: 400 });
-    }
+    validateNewPassword(password);
     const existingUser=get('SELECT * FROM users WHERE lower(email)=?', [invitation.email]);
     if(existingUser&&!verifyPassword(password,existingUser.password_hash))throw Object.assign(new Error('A senha informada não corresponde a este acesso.'),{statusCode:401});
     transaction(() => {
       const userRole = invitation.role === 'master' ? 'admin' : invitation.role;
       const companyId = invitation.company_id || get('SELECT id FROM company_profiles ORDER BY id LIMIT 1')?.id;
+      if (invitation.role !== 'master') {
+        const existingMembership = existingUser && get('SELECT is_active FROM user_company_memberships WHERE company_id=? AND user_id=?', [companyId, existingUser.id]);
+        ensureCompanyCapacity(companyId, existingMembership?.is_active && existingUser.is_active ? 0 : 1, invitation.email);
+      }
       let userId=existingUser?.id;
       if(!existingUser){
         const created = run(`INSERT INTO users (name,email,password_hash,role,avatar,status,is_active,is_master,active_company_id)
           VALUES (?,?,?,?,?,'online',1,?,?)`, [name, invitation.email, hashPassword(password), userRole, name.split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase(), invitation.role === 'master' ? 1 : 0, companyId || null]);
         userId=Number(created.lastInsertRowid);
-      }else if(companyId){run('UPDATE users SET active_company_id=? WHERE id=?',[companyId,userId]);}
+      } else {
+        run('UPDATE users SET active_company_id=COALESCE(?,active_company_id),is_active=1,is_master=CASE WHEN ? THEN 1 ELSE is_master END WHERE id=?', [companyId || null, invitation.role === 'master' ? 1 : 0, userId]);
+      }
       if (companyId) run(`INSERT INTO user_company_memberships (company_id,user_id,role,is_active,invited_by)
         VALUES (?,?,?,?,?) ON CONFLICT(company_id,user_id) DO UPDATE SET role=excluded.role,is_active=1,invited_by=excluded.invited_by`, [companyId,userId, invitation.role === 'master' ? 'owner' : invitation.role, 1, invitation.invited_by]);
       run('UPDATE user_invitations SET accepted_at=? WHERE id=?', [now(), invitation.id]);
@@ -651,6 +690,18 @@ export async function routeApi(request, response, url, body, context) {
     return { cards };
   }
   if (method === 'GET' && path === '/api/conversations') return conversationList(context.user.companyId);
+  if(method==='GET'&&path==='/api/inbox/updates'){
+    const conversations=conversationList(context.user.companyId);
+    const selectedId=url.searchParams.get('conversation_id')?parseId(url.searchParams.get('conversation_id')):null;
+    const afterId=Number(url.searchParams.get('after_id')||0);
+    if(!Number.isSafeInteger(afterId)||afterId<0)throw Object.assign(new Error('Cursor inválido.'),{statusCode:400});
+    const selected=selectedId?conversations.find(item=>item.id===selectedId):null;
+    if(selectedId&&!selected)throw Object.assign(new Error('Conversa não encontrada.'),{statusCode:404});
+    const messages=selectedId?all(`SELECT m.*,u.name AS sender_name,u.avatar AS sender_avatar FROM messages m LEFT JOIN users u ON u.id=m.sender_id
+      WHERE m.conversation_id=? AND m.id>? ORDER BY m.id LIMIT 100`,[selectedId,afterId]).map(message=>({...message,metadata:asJson(message.metadata,{})})):[];
+    const statuses=selectedId?all("SELECT id,status FROM messages WHERE conversation_id=? AND direction='outbound' AND id<=? ORDER BY id DESC LIMIT 100",[selectedId,afterId]):[];
+    return {conversations,conversation:selected,messages,statuses,cursor:Math.max(afterId,...messages.map(message=>message.id))};
+  }
   if(method==='GET'&&path==='/api/email/inbox')return gmailInbox(context.user.companyId,{query:url.searchParams.get('q')||'',maxResults:url.searchParams.get('limit')||30,folder:url.searchParams.get('folder')||'inbox',start:url.searchParams.get('start')||'',end:url.searchParams.get('end')||'',pageToken:url.searchParams.get('page_token')||''});
   let emailMessageMatch=path.match(/^\/api\/email\/messages\/([A-Za-z0-9_-]+)$/);
   if(method==='GET'&&emailMessageMatch)return gmailMessage(context.user.companyId,emailMessageMatch[1]);
@@ -737,7 +788,7 @@ export async function routeApi(request, response, url, body, context) {
   match = path.match(/^\/api\/conversations\/(\d+)\/audio$/);
   if (method === 'POST' && match) {
     const id=parseId(match[1]); const conversation=getConversation(id, context.user.companyId); const encoded=String(body?.data_base64||''); if(!encoded||encoded.length>2_600_000)throw Object.assign(new Error('O áudio deve ter no máximo 1,8 MB.'),{statusCode:400});
-    const recipient=whatsappRecipient(conversation); const transcript=await transcribeAudio(encoded,String(body?.mime_type||'audio/webm')); const sendResult=await sendWhatsAppAudio(recipient,encoded,context.user.companyId,String(body?.mime_type||'audio/ogg'));
+    const recipient=whatsappRecipient(conversation); const transcript=await transcribeAudio(encoded,String(body?.mime_type||'audio/webm')); const sendResult=await sendWhatsAppAudio(recipient,encoded,context.user.companyId,String(body?.mime_type||'audio/ogg'),{conversationId:id});
     const result=run(`INSERT INTO messages (conversation_id,whatsapp_message_id,direction,sender_type,sender_id,type,content,status,metadata) VALUES (?,?,'outbound','human',?,'audio',?,?,?)`,[id,sendResult.id,context.user.id,transcript,sendResult.status,JSON.stringify({transcribed:true,mime_type:body?.mime_type,simulated:sendResult.simulated,audio_data:`data:${body?.mime_type||'audio/webm'};base64,${encoded}`})]); run(`UPDATE conversations SET mode='human',unread_count=0,last_message_at=?,updated_at=? WHERE id=?`,[now(),now(),id]); return {id:Number(result.lastInsertRowid),transcript,...sendResult};
   }
 
@@ -1388,6 +1439,10 @@ export async function routeApi(request, response, url, body, context) {
     requirements: ['Token permanente da Meta', 'Phone Number ID', 'App Secret', 'Token de verificação', 'URL pública HTTPS']
   };
   if (method === 'GET' && path === '/api/meta/oauth/start') return {url:metaAuthorizationUrl(context.user,`${oauthCallbackBaseUrl(request)}/api/integrations/meta/callback`)};
+  if(method==='POST'&&path==='/api/meta/whatsapp/direct-connect'){
+    requireRole(context,['admin']);
+    return connectWhatsAppDirect(body||{},context.user.companyId,`${oauthCallbackBaseUrl(request)}/api/webhooks/whatsapp`);
+  }
   if (method === 'POST' && path === '/api/meta/whatsapp/embedded-signup') {
     requireRole(context, ['admin', 'manager']);
     const oauthStatus=metaOauthStatus();
@@ -1502,11 +1557,13 @@ export async function routeApi(request, response, url, body, context) {
     if (!context.user.isMaster) throw Object.assign(new Error('Somente o Onboarding Manager da Atenva pode cadastrar novos clientes.'), { statusCode: 403 });
     const name=String(body?.name||'').trim().slice(0,120); if(name.length<2)throw Object.assign(new Error('Informe o nome da empresa.'),{statusCode:400});
     const slug=uniqueCompanySlug(name);
-    const created=run(`INSERT INTO company_profiles (name,slug,status,created_by) VALUES (?,?,'active',?)`,[name,slug,context.user.id]); const companyId=Number(created.lastInsertRowid);
-    run(`INSERT INTO user_company_memberships (company_id,user_id,role,is_active,invited_by) VALUES (?,?, 'owner',1,?)`,[companyId,context.user.id,context.user.id]);
-    ensureCompanyPipelines(companyId);
-    ensureCompanyAgentConfig(companyId);
-    qualificationConfig(companyId);
+    const companyId=transaction(()=>{
+      const created=run(`INSERT INTO company_profiles (name,slug,status,created_by) VALUES (?,?,'active',?)`,[name,slug,context.user.id]);
+      const id=Number(created.lastInsertRowid);
+      run(`INSERT INTO user_company_memberships (company_id,user_id,role,is_active,invited_by) VALUES (?,?, 'owner',1,?)`,[id,context.user.id,context.user.id]);
+      ensureCompanyPipelines(id);ensureCompanyAgentConfig(id);qualificationConfig(id);
+      return id;
+    });
     const company=get('SELECT * FROM company_profiles WHERE id=?',[companyId]);
     return {...company,access_url:companyAccessUrl(request,company)};
   }
@@ -1515,27 +1572,41 @@ export async function routeApi(request, response, url, body, context) {
     const name=String(body?.name||'').trim().slice(0,120);
     const adminName=String(body?.admin_name||'').trim().slice(0,120);
     const adminEmail=String(body?.admin_email||'').trim().toLowerCase().slice(0,254);
+    const adminPassword=String(body?.admin_password||'');
     const plan=['starter','business','scale'].includes(body?.plan)?body.plan:'business';
     const status=['trial','active'].includes(body?.status)?body.status:'trial';
-    const maxUsers=Math.max(1,Math.min(500,Number(body?.max_users)||({starter:3,business:10,scale:30}[plan])));
+    const maxUsers=companyUserLimit(body?.max_users, {starter:3,business:10,scale:30}[plan]);
     if(name.length<2)throw Object.assign(new Error('Informe o nome da empresa.'),{statusCode:400});
     if(adminName.length<2)throw Object.assign(new Error('Informe o nome do administrador do cliente.'),{statusCode:400});
     if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminEmail))throw Object.assign(new Error('Informe um e-mail válido para o administrador.'),{statusCode:400});
-    if(get('SELECT is_master FROM users WHERE lower(email)=?',[adminEmail])?.is_master)throw Object.assign(new Error('Use um e-mail de cliente, não um acesso de Onboarding Manager.'),{statusCode:409});
+    const existingAdmin=get('SELECT id,is_master FROM users WHERE lower(email)=?',[adminEmail]);
+    if(existingAdmin?.is_master)throw Object.assign(new Error('Use um e-mail de cliente, não um acesso de Onboarding Manager.'),{statusCode:409});
+    if(adminPassword){
+      validateNewPassword(adminPassword);
+      if(existingAdmin)throw Object.assign(new Error('Este e-mail já possui acesso. Escolha enviar um convite para manter a senha existente.'),{statusCode:409});
+    }
     const slug=uniqueCompanySlug(body?.slug||name);
     const trialEndsAt=status==='trial'?new Date(Date.now()+14*86_400_000).toISOString():null;
-    let companyId;
+    let companyId;let invitation;let administrator={name:adminName,email:adminEmail};
     transaction(()=>{
       const created=run(`INSERT INTO company_profiles (name,slug,status,plan,max_users,trial_ends_at,created_by) VALUES (?,?,?,?,?,?,?)`,[name,slug,status,plan,maxUsers,trialEndsAt,context.user.id]);
       companyId=Number(created.lastInsertRowid);
       run(`INSERT INTO user_company_memberships (company_id,user_id,role,is_active,invited_by) VALUES (?,?,'owner',1,?)`,[companyId,context.user.id,context.user.id]);
+      ensureCompanyPipelines(companyId);ensureCompanyAgentConfig(companyId);qualificationConfig(companyId);
+      if(adminPassword){
+        const result=run(`INSERT INTO users(name,email,password_hash,role,avatar,status,is_active,is_master,active_company_id)
+          VALUES (?,?,?,'admin',?,'online',1,0,?)`,[adminName,adminEmail,hashPassword(adminPassword),adminName.split(/\s+/).slice(0,2).map(part=>part[0]).join('').toUpperCase(),companyId]);
+        const userId=Number(result.lastInsertRowid);
+        run(`INSERT INTO user_company_memberships(company_id,user_id,role,is_active,invited_by) VALUES (?,?,'owner',1,?)`,[companyId,userId,context.user.id]);
+        administrator={...administrator,id:userId,role:'admin'};
+      }else{
+        invitation=prepareInvitation({request,email:adminEmail,role:'admin',companyId,inviterId:context.user.id});
+      }
+      run(`INSERT INTO security_events(user_id,event_type,details) VALUES (?,'client_provisioned',?)`,[context.user.id,JSON.stringify({company_id:companyId,access_mode:adminPassword?'password':'invitation'})]);
     });
-    ensureCompanyPipelines(companyId);
-    ensureCompanyAgentConfig(companyId);
-    qualificationConfig(companyId);
-    const invitation=await createInvitation({request,email:adminEmail,role:'admin',companyId,inviterId:context.user.id,inviterName:context.user.name});
+    if(invitation)invitation=await deliverInvitation(invitation,context.user.name);
     const company=get('SELECT * FROM company_profiles WHERE id=?',[companyId]);
-    return {company:{...company,access_url:companyAccessUrl(request,company)},administrator:{name:adminName,email:adminEmail},invitation};
+    return {company:{...company,access_url:companyAccessUrl(request,company)},administrator,access_mode:adminPassword?'password':'invitation',invitation:invitation||null};
   }
   let companyUpdate=path.match(/^\/api\/companies\/(\d+)$/);
   if(method==='PATCH'&&companyUpdate){
@@ -1544,13 +1615,15 @@ export async function routeApi(request, response, url, body, context) {
     if(!company)throw Object.assign(new Error('Cliente não encontrado.'),{statusCode:404});
     const status=['trial','active','suspended','cancelled'].includes(body?.status)?body.status:company.status;
     const plan=['starter','business','scale'].includes(body?.plan)?body.plan:company.plan;
-    const maxUsers=body?.max_users===undefined?company.max_users:Math.max(1,Math.min(500,Number(body.max_users)||company.max_users));
+    const maxUsers=companyUserLimit(body?.max_users,company.max_users);
     run('UPDATE company_profiles SET status=?,plan=?,max_users=?,updated_at=? WHERE id=?',[status,plan,maxUsers,now(),companyId]);
     const updated=get('SELECT * FROM company_profiles WHERE id=?',[companyId]);return {...updated,access_url:companyAccessUrl(request,updated)};
   }
   let companySwitch=path.match(/^\/api\/companies\/(\d+)\/activate$/);
   if (method === 'POST' && companySwitch) {
-    const companyId=parseId(companySwitch[1]); const allowed=context.user.isMaster||get(`SELECT 1 FROM user_company_memberships m JOIN company_profiles c ON c.id=m.company_id
+    const companyId=parseId(companySwitch[1]);
+    if(!get('SELECT id FROM company_profiles WHERE id=?',[companyId]))throw Object.assign(new Error('Cliente não encontrado.'),{statusCode:404});
+    const allowed=context.user.isMaster||get(`SELECT 1 FROM user_company_memberships m JOIN company_profiles c ON c.id=m.company_id
       WHERE m.company_id=? AND m.user_id=? AND m.is_active=1 AND (c.status='active' OR (c.status='trial' AND (c.trial_ends_at IS NULL OR c.trial_ends_at>?)))`,[companyId,context.user.id,now()]);
     if(!allowed)throw Object.assign(new Error('Você não possui acesso a esta empresa.'),{statusCode:403});
     run('UPDATE users SET active_company_id=? WHERE id=?',[companyId,context.user.id]); return {active_company_id:companyId};
@@ -1594,13 +1667,15 @@ export async function routeApi(request, response, url, body, context) {
       c.name AS company_name,m.role AS company_role FROM users u
       LEFT JOIN company_profiles c ON c.id=u.active_company_id
       LEFT JOIN user_company_memberships m ON m.user_id=u.id AND m.company_id=u.active_company_id ORDER BY u.name`);
-    return all(`SELECT u.id,u.name,u.email,u.role,u.avatar,u.status,u.is_active,u.is_master,c.name AS company_name,m.role AS company_role
-      FROM users u JOIN user_company_memberships m ON m.user_id=u.id AND m.company_id=? AND m.is_active=1
-      JOIN company_profiles c ON c.id=m.company_id ORDER BY u.name`, [context.user.companyId]);
+    return all(`SELECT u.id,u.name,u.email,m.role AS role,u.avatar,u.status,
+      CASE WHEN u.is_active=1 AND m.is_active=1 THEN 1 ELSE 0 END AS is_active,u.is_master,c.name AS company_name,m.role AS company_role
+      FROM users u JOIN user_company_memberships m ON m.user_id=u.id AND m.company_id=?
+      JOIN company_profiles c ON c.id=m.company_id WHERE (?=1 OR m.is_active=1) ORDER BY u.name`, [context.user.companyId,canAdminCompany(context)?1:0]);
   }
   if (method === 'POST' && path === '/api/users') {
     if (!context.user.isMaster) throw Object.assign(new Error('Use convites para adicionar pessoas à empresa.'), { statusCode: 403 });
-    const requestedUsers = Array.isArray(body.users) && body.users.length ? body.users.slice(0, 20) : [body];
+    if(Array.isArray(body?.users)&&(body.users.length<1||body.users.length>20))throw Object.assign(new Error('Crie de 1 a 20 acessos por vez.'),{statusCode:400});
+    const requestedUsers = Array.isArray(body?.users) ? body.users : [body || {}];
     const normalized = requestedUsers.map(item => ({
       name: String(item.name || '').trim().slice(0, 120),
       email: String(item.email || '').trim().toLowerCase().slice(0, 254),
@@ -1612,9 +1687,11 @@ export async function routeApi(request, response, url, body, context) {
     const isTestAccess = item => item.email === 'teste' && item.role !== 'master' &&
       get('SELECT slug FROM company_profiles WHERE id=?', [item.companyId])?.slug === 'atenva-testes';
     if (normalized.some(item => !isTestAccess(item) && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item.email))) throw Object.assign(new Error('Informe um e-mail válido. O usuário teste está disponível apenas no ambiente Atenva Testes.'), { statusCode: 400 });
-    if (normalized.some(item => item.password.length < (isTestAccess(item) ? 8 : 10) || !/[a-z]/.test(item.password) || !/[A-Z]/.test(item.password) || !/\d/.test(item.password))) {
-      throw Object.assign(new Error('Cada senha precisa ter 10 caracteres, letra maiúscula, minúscula e número'), { statusCode: 400 });
-    }
+    normalized.forEach(item => {
+      if (isTestAccess(item)) {
+        if (item.password.length < 8 || item.password.length > 256 || !/[a-z]/.test(item.password) || !/[A-Z]/.test(item.password) || !/\d/.test(item.password)) throw Object.assign(new Error('A senha de teste precisa ter de 8 a 256 caracteres, letra maiúscula, minúscula e número.'), { statusCode: 400 });
+      } else validateNewPassword(item.password);
+    });
     if (new Set(normalized.map(item => item.email)).size !== normalized.length) throw Object.assign(new Error('Não repita o mesmo e-mail'), { statusCode: 400 });
     const existingUsers = normalized.map(item => get('SELECT id,is_master FROM users WHERE lower(email)=?', [item.email]));
     if (existingUsers.some(user => user?.is_master)) throw Object.assign(new Error('Um Onboarding Manager não pode ser redefinido por este formulário'), { statusCode: 403 });
@@ -1622,6 +1699,10 @@ export async function routeApi(request, response, url, body, context) {
     if (normalized.some(item => !get('SELECT id FROM company_profiles WHERE id=?', [item.companyId]))) throw Object.assign(new Error('Selecione uma empresa válida'), { statusCode: 400 });
     const createdIds = transaction(() => normalized.map(item => {
       const existing = get('SELECT id FROM users WHERE lower(email)=?', [item.email]);
+      if(item.role!=='master'){
+        const membership=existing&&get(`SELECT m.is_active,u.is_active AS user_active FROM user_company_memberships m JOIN users u ON u.id=m.user_id WHERE m.company_id=? AND m.user_id=?`,[item.companyId,existing.id]);
+        ensureCompanyCapacity(item.companyId,membership?.is_active&&membership.user_active?0:1,item.email);
+      }
       let userId;
       if (existing) {
         userId = Number(existing.id);
@@ -1634,7 +1715,11 @@ export async function routeApi(request, response, url, body, context) {
       }
       run(`INSERT INTO user_company_memberships (company_id,user_id,role,is_active,invited_by)
         VALUES (?,?,?,1,?) ON CONFLICT(company_id,user_id) DO UPDATE SET role=excluded.role,is_active=1,invited_by=excluded.invited_by`, [item.companyId, userId, item.role === 'master' ? 'owner' : item.role, context.user.id]);
-      if (existing) run(`INSERT INTO security_events (user_id,event_type,details) VALUES (?, 'admin_access_reset', ?)`, [context.user.id, JSON.stringify({ target_user_id:userId,company_id:item.companyId })]);
+      run(`UPDATE user_invitations SET revoked_at=? WHERE lower(email)=? AND company_id=? AND accepted_at IS NULL AND revoked_at IS NULL`,[now(),item.email,item.companyId]);
+      if (existing) {
+        run('DELETE FROM sessions WHERE user_id=?',[userId]);
+        run(`INSERT INTO security_events (user_id,event_type,details) VALUES (?, 'admin_access_reset', ?)`, [context.user.id, JSON.stringify({ target_user_id:userId,company_id:item.companyId })]);
+      }
       return userId;
     }));
     const createdUsers = createdIds.map(id => get('SELECT id,name,email,role,avatar,status,is_active FROM users WHERE id=?', [id]));
@@ -1649,14 +1734,27 @@ export async function routeApi(request, response, url, body, context) {
     const target = get('SELECT * FROM users WHERE id=?', [id]);
     if (!target) throw Object.assign(new Error('Usuário não encontrado.'), { statusCode: 404 });
     if (target.is_master && !context.user.isMaster) throw Object.assign(new Error('Somente um Onboarding Manager pode alterar outro Onboarding Manager.'), { statusCode: 403 });
+    const targetCompanyId=context.user.isMaster?(body?.company_id?parseId(body.company_id):target.active_company_id):context.user.companyId;
+    const membership=get('SELECT * FROM user_company_memberships WHERE user_id=? AND company_id=?',[id,targetCompanyId]);
+    if(!context.user.isMaster&&!membership)throw Object.assign(new Error('Usuário não encontrado nesta empresa.'),{statusCode:404});
     const role = ['admin', 'manager', 'agent'].includes(body?.role) ? body.role : null;
     const active = body?.is_active === undefined ? null : (body.is_active ? 1 : 0);
-    if (role) {
-      run('UPDATE users SET role=? WHERE id=?', [role, id]);
-      if (context.user.companyId) run('UPDATE user_company_memberships SET role=? WHERE user_id=? AND company_id=?', [role, id, context.user.companyId]);
-    }
-    if (active !== null) run('UPDATE users SET is_active=? WHERE id=?', [active, id]);
-    return get('SELECT id,name,email,role,is_active,is_master FROM users WHERE id=?', [id]);
+    transaction(()=>{
+      if (role) {
+        if(context.user.isMaster)run('UPDATE users SET role=? WHERE id=?', [role, id]);
+        if (membership) run('UPDATE user_company_memberships SET role=? WHERE user_id=? AND company_id=?', [role, id, targetCompanyId]);
+      }
+      if (active !== null) {
+        if(context.user.isMaster)run('UPDATE users SET is_active=? WHERE id=?', [active, id]);
+        else {
+          if(active&&!membership.is_active)ensureCompanyCapacity(targetCompanyId,1);
+          run('UPDATE user_company_memberships SET is_active=? WHERE user_id=? AND company_id=?',[active,id,targetCompanyId]);
+        }
+      }
+      run(`INSERT INTO security_events(user_id,event_type,details) VALUES (?,'user_access_updated',?)`,[context.user.id,JSON.stringify({target_user_id:id,company_id:targetCompanyId,role,is_active:active})]);
+    });
+    const updated=get('SELECT id,name,email,role,is_active,is_master FROM users WHERE id=?', [id]);
+    return context.user.isMaster?updated:{...updated,role:role||membership.role,is_active:active??membership.is_active};
   }
   if (method === 'DELETE' && match) {
     if (!canAdminCompany(context)) throw Object.assign(new Error('Somente administradores podem remover usuários.'), { statusCode: 403 });
@@ -1665,7 +1763,8 @@ export async function routeApi(request, response, url, body, context) {
     const target = get('SELECT * FROM users WHERE id=?', [id]);
     if (!target) throw Object.assign(new Error('Usuário não encontrado.'), { statusCode: 404 });
     if (target.is_master && !context.user.isMaster) throw Object.assign(new Error('Somente um Onboarding Manager pode remover outro Onboarding Manager.'), { statusCode: 403 });
-    run('DELETE FROM sessions WHERE user_id=?', [id]);
+    if(!context.user.isMaster&&!get('SELECT 1 FROM user_company_memberships WHERE user_id=? AND company_id=?',[id,context.user.companyId]))throw Object.assign(new Error('Usuário não encontrado nesta empresa.'),{statusCode:404});
+    if(context.user.isMaster)run('DELETE FROM sessions WHERE user_id=?', [id]);
     if (context.user.isMaster) run('DELETE FROM users WHERE id=?', [id]);
     else run('DELETE FROM user_company_memberships WHERE user_id=? AND company_id=?', [id, context.user.companyId]);
     return { deleted: true };
@@ -1683,5 +1782,6 @@ export async function routeApi(request, response, url, body, context) {
 }
 
 export { processMetaLeadWebhook, processWebhook };
+
 
 

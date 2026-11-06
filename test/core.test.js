@@ -404,8 +404,6 @@ test('Embedded Signup v4 conecta o WhatsApp Business existente e solicita sincro
   }finally{globalThis.fetch=originalFetch;for(const key of keys){if(previous[key]===undefined)delete process.env[key];else process.env[key]=previous[key];}}
 });
 
-
-
 test('Embedded Signup bloqueia clientes antes da liberação e mantém teste disponível para Master', async () => {
   const keys=['META_APP_ID','META_APP_SECRET','META_WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID','META_TECH_PROVIDER_APPROVED'];
   const previous=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
@@ -446,6 +444,7 @@ test('Embedded Signup mantém token, WABA e número isolados entre clientes', as
     if(address.includes('/222200/phone_numbers'))return {ok:true,json:async()=>({data:[{id:'222201',verified_name:'Tenant B',display_phone_number:'+55 11 92222-0201',quality_rating:'GREEN'}]})};
     if(address.includes('/111100?')||address.includes('/222200?'))return {ok:true,json:async()=>({id:address.includes('/111100?')?'111100':'222200',name:'WABA tenant'})};
     if(address.includes('/subscribed_apps')||address.includes('/register'))return {ok:true,json:async()=>({success:true})};
+    if(address.includes('/messages'))return {ok:true,json:async()=>({messages:[{id:`wamid.${address.includes('/111101/')?'a':'b'}`}]})};
     return {ok:false,json:async()=>({error:{message:'sem dados de analytics no teste'}})};
   };
   try{
@@ -1287,9 +1286,8 @@ test('interface oferece agendamento em sequência e lista lembretes da conversa'
   const snapshot=readFileSync(new URL('../src/remote-snapshot.js',import.meta.url),'utf8');
   assert.match(snapshot,/lastError\.code = 'SNAPSHOT_BUSY'/);
   const vercel=JSON.parse(readFileSync(new URL('../vercel.json',import.meta.url),'utf8'));
-  // O plano Hobby executa o fallback da Vercel diariamente. Para ciclos mais
-  // curtos, o workflow externo de cinco minutos exige ativação explícita.
-  assert.ok(vercel.crons.some(item=>item.path==='/api/cron/scheduled-messages'&&item.schedule==='0 12 * * *'));
+  // O plano Pro recupera as filas a cada cinco minutos; o Google Ads sincroniza diariamente.
+  assert.ok(vercel.crons.some(item=>item.path==='/api/cron/scheduled-messages'&&item.schedule==='*/5 * * * *'));
   assert.ok(vercel.crons.some(item=>item.path==='/api/cron/google-ads'&&item.schedule==='15 12 * * *'));
   const workflow=readFileSync(new URL('../.github/workflows/automations.yml',import.meta.url),'utf8');
   assert.match(workflow,/cron: '\*\/5 \* \* \* \*'/);
@@ -1517,4 +1515,5 @@ test('Gmail usa o callback registrado no Google em todos os domínios de entrada
     }
   }finally{for(const k of keys){if(before[k]===undefined)delete process.env[k];else process.env[k]=before[k];}}
 });
+
 

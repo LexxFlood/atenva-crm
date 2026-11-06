@@ -1,6 +1,10 @@
-import { createEmailModule } from './email.js?v=20261106.15';
+import { createEmailModule } from './email.js?v=20261106.16';
 import { createRelationshipModule } from './relationships.js';
-import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261106.14';
+import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261106.16';
+import { createRequestPool } from './request-pool.js';
+import { dateFromUtc } from './date-utils.js';
+
+const requestPool = createRequestPool();
 
 const state = {
   user: null,
@@ -43,8 +47,62 @@ const state = {
   sidebarExpanded: false
 };
 let scheduledMessageHeartbeat = null;
+let inboxLiveTimer = null;
+let inboxLivePending = false;
+
+function stopInboxLive() { clearTimeout(inboxLiveTimer); inboxLiveTimer=null; }
+
+function scheduleInboxLive(delay=5000) {
+  stopInboxLive();
+  if(state.user&&state.view==='inbox'&&!document.hidden)inboxLiveTimer=setTimeout(refreshInboxLive,delay);
+}
+
+function filteredInboxRows() {
+  const query=(document.querySelector('#conversation-search')?.value||'').toLowerCase();
+  const filter=document.querySelector('.inbox-filters .active')?.dataset.filter||'all';
+  return state.conversations.filter(item=>`${item.name} ${item.company} ${item.last_message}`.toLowerCase().includes(query)
+    &&(filter!=='unread'||item.unread_count>0)&&(filter!=='human'||item.mode==='human'));
+}
+
+async function refreshInboxLive() {
+  if(inboxLivePending||!state.user||state.view!=='inbox'||document.hidden){scheduleInboxLive();return;}
+  const companyId=state.user.companyId;const requestId=state.inboxRequestId;
+  const selectedId=state.selectedConversation?.id;
+  const afterId=Math.max(0,...(state.selectedConversation?.messages||[]).map(message=>message.id));
+  inboxLivePending=true;
+  try{
+    const query=new URLSearchParams(selectedId?{conversation_id:String(selectedId),after_id:String(afterId)}:{});
+    const result=await api(`/api/inbox/updates?${query}`,{timeoutMs:12_000});
+    if(state.view!=='inbox'||state.user?.companyId!==companyId||requestId!==state.inboxRequestId||document.hidden)return;
+    state.conversations=result.conversations;state.conversationsLoadedAt=Date.now();
+    const list=document.querySelector('#conversation-list');
+    if(list){const top=list.scrollTop;list.innerHTML=conversationRows(filteredInboxRows(),selectedId);list.scrollTop=top;list.querySelectorAll('[data-conversation]').forEach(button=>button.onclick=()=>renderInbox(Number(button.dataset.conversation)));}
+    document.querySelector('#nav-unread').textContent=state.conversations.filter(item=>item.unread_count>0).length;
+    const label=document.querySelector('[data-inbox-live]');if(label){label.textContent='Atualizado agora';label.classList.remove('is-offline');}
+    if(!selectedId||state.selectedConversation?.id!==selectedId)return;
+    const messages=state.selectedConversation.messages;
+    const byId=new Map(messages.map(message=>[message.id,message]));
+    let changed=false;
+    for(const status of result.statuses){const current=byId.get(status.id);if(current&&current.status!==status.status){current.status=status.status;changed=true;}}
+    for(const message of result.messages){if(!byId.has(message.id)){messages.push(message);byId.set(message.id,message);changed=true;}}
+    Object.assign(state.selectedConversation,result.conversation,{messages});
+    if(changed){
+      messages.sort((a,b)=>dateFromUtc(a.created_at)-dateFromUtc(b.created_at)||a.id-b.id);
+      const scroll=document.querySelector('#message-scroll');
+      if(scroll){const top=scroll.scrollTop;const atBottom=scroll.scrollHeight-scroll.clientHeight-top<100;scroll.innerHTML=`<div class="date-divider">Conversa</div>${messages.map(message=>renderMessage(message,state.selectedConversation)).join('')}`;scroll.scrollTop=atBottom?scroll.scrollHeight:top;}
+    }
+  }catch(error){
+    if(!error.staleRequest&&!error.sessionExpired&&state.view==='inbox'){const label=document.querySelector('[data-inbox-live]');if(label){label.textContent='Reconectando…';label.classList.add('is-offline');}}
+  }finally{inboxLivePending=false;scheduleInboxLive();}
+}
+
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stopInboxLive();else scheduleInboxLive(0);});
+window.addEventListener('online',()=>scheduleInboxLive(0));
 
 function resetCompanyScopedState() {
+  stopInboxLive();
+  requestPool.invalidate();
+  navigationToken += 1;
   invalidateViewData();
   state.calendarEditor=null;
   state.googleCalendar=null;
@@ -70,6 +128,10 @@ function resetCompanyScopedState() {
   state.agentCommandSessions = [];
   state.agentCommandSessionId = null;
   state.invitations = [];
+  state.companyProfile = null;
+  state.emailMessageId = null;
+  state.emailQuery = '';
+  document.querySelectorAll('.view').forEach(view => { view.replaceChildren(); });
   state.selectedCampaignId = null;
   state.selectedContacts.clear();
   state.relationshipSelected.clear();
@@ -252,24 +314,33 @@ async function refreshSession() {
   return sessionRefreshPromise;
 }
 
-async function api(path, options = {}) {
+function api(path, options = {}) {
+  const method = (options.method || 'GET').toUpperCase();
+  if (method !== 'GET' || options.signal || options.dedupe === false) return apiRequest(path, options);
+  const headers = { ...companyRequestHeaders(), ...(options.headers || {}) };
+  const key = JSON.stringify([path, headers, options.timeoutMs || 12000, Boolean(options.suppressSessionExpiry)]);
+  return requestPool.read(key, signal => apiRequest(path, { ...options, signal }));
+}
+
+async function apiRequest(path, options = {}) {
   const method = options.method || 'GET';
   const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),Number(options.timeoutMs)||12_000);
-  const {timeoutMs,_authRetried=false,suppressSessionExpiry=false,...fetchOptions}=options;
+  const {timeoutMs,dedupe,_authRetried=false,suppressSessionExpiry=false,...fetchOptions}=options;
+  const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
   let response;
+  let payload;
   try{response=await fetch(path, {
     ...fetchOptions,
     credentials:'same-origin',
-    signal:controller.signal,
+    signal,
     headers: { 'Content-Type': 'application/json', ...companyRequestHeaders(), ...(csrfToken && !['GET', 'HEAD'].includes(method) ? { 'X-CSRF-Token': csrfToken } : {}), ...(options.headers || {}) },
     body: options.body && typeof options.body !== 'string' ? JSON.stringify(options.body) : options.body
-  });}catch(error){if(error.name==='AbortError'){const timeoutError=new Error('A conexão demorou demais. Tente novamente.');timeoutError.status=408;throw timeoutError;}throw error;}finally{clearTimeout(timeout);}
-  const payload = await response.json().catch(() => ({}));
+  });payload=await response.json();}catch(error){if(error.name==='AbortError' && !options.signal?.aborted){const timeoutError=new Error('A conexão demorou demais. Tente novamente.');timeoutError.status=408;throw timeoutError;}throw error;}finally{clearTimeout(timeout);}
   if (response.status === 401 && !suppressSessionExpiry && path !== '/api/auth/login' && path !== '/api/auth/me') {
     if (!_authRetried) {
       try {
         await refreshSession();
-        return api(path, { ...options, _authRetried: true });
+        return apiRequest(path, { ...options, _authRetried: true });
       } catch {}
     }
     const error = new Error('Sua sessão expirou. Entre novamente para continuar.');
@@ -287,6 +358,7 @@ async function api(path, options = {}) {
 }
 
 function showLogin(message = '') {
+  resetCompanyScopedState();
   clearInterval(scheduledMessageHeartbeat);scheduledMessageHeartbeat=null;
   state.user = null;
   csrfToken = '';
@@ -463,7 +535,7 @@ function money(cents = 0, compact = false) {
 
 function relativeTime(date) {
   if (!date) return '—';
-  const seconds = Math.round((new Date(date).getTime() - Date.now()) / 1000);
+  const seconds = Math.round((dateFromUtc(date).getTime() - Date.now()) / 1000);
   const formatter = new Intl.RelativeTimeFormat('pt-BR', { numeric: 'auto' });
   const units = [[86400, 'day'], [3600, 'hour'], [60, 'minute']];
   for (const [amount, unit] of units) if (Math.abs(seconds) >= amount) return formatter.format(Math.round(seconds / amount), unit);
@@ -544,6 +616,7 @@ async function renderOverview() {
   const visibleCards = state.dashboardPreferences.cards?.length ? state.dashboardPreferences.cards : Object.keys(cardDefinitions).slice(0, 5);
   const maxTrend = Math.max(1, ...state.dashboard.trend.flatMap(item => [item.inbound, item.outbound]));
   document.querySelector('#view-overview').innerHTML = `
+    ${state.user?.isMaster ? `<div class="admin-welcome"><span class="admin-welcome-icon">${icon('building')}</span><div><strong>Sua central de clientes</strong><p>Crie ambientes, defina o primeiro acesso e acompanhe a configuração de cada cliente.</p></div><button class="primary-button" data-start-client>${icon('plus')} Novo cliente</button></div>` : ''}
     <div class="section-head dashboard-head"><div><h2>Bom trabalho, ${escapeHtml((state.user?.name || 'Ana').split(' ')[0])}.</h2><p>Acompanhe conversas, vendas e desempenho em um só lugar.</p></div><div class="dashboard-actions"><label>De <input id="dashboard-start" type="date" value="${state.dashboardRange.start}"></label><label>Até <input id="dashboard-end" type="date" value="${state.dashboardRange.end}"></label><button class="ghost-button" id="customize-dashboard">${icon('sliders')} Personalizar</button></div></div>
     <div class="metric-grid">
       ${visibleCards.map((key, index) => metricCard(key, ...cardDefinitions[key], index === visibleCards.length - 1)).join('')}
@@ -579,6 +652,7 @@ async function renderOverview() {
     </div>`;
   bindViewLinks();
   bindPieTooltips(document.querySelector('#view-overview'));
+  document.querySelector('[data-start-client]')?.addEventListener('click', openClientOnboarding);
   document.querySelector('#dashboard-start').addEventListener('change', updateDashboardRange);
   document.querySelector('#dashboard-end').addEventListener('change', updateDashboardRange);
   document.querySelector('#customize-dashboard').addEventListener('click', openDashboardPreferences);
@@ -682,6 +756,7 @@ function paintInbox(selectedId = null, options = {}) {
       ${selected ? renderContactDetail(selected) : ''}
     </div>`;
   bindInbox();
+  const live=document.createElement('small');live.dataset.inboxLive='';live.className='inbox-live-state';live.textContent='Atualização automática';host.querySelector('.conversation-tools-heading')?.append(live);
 }
 
 async function renderInbox(preselectedId) {
@@ -741,7 +816,7 @@ function renderMessage(message, conversation) {
   const ai = message.sender_type === 'ai';
   return `<div class="message ${outbound ? 'outbound' : ''} ${ai ? 'ai' : ''}">
     ${outbound ? `<span class="avatar ${ai ? '' : 'avatar-dark'}">${ai ? 'IA' : message.sender_avatar || 'AM'}</span>` : contactAvatar(conversation, 'avatar')}
-    <div class="message-bubble">${ai ? `<span class="ai-label">${icon('spark')} Resposta autónoma</span>` : ''}${message.type === 'audio' ? `<span class="audio-message">${icon('mic')} Áudio ${message.metadata?.transcribed?'transcrito pela IA':''}</span>${message.metadata?.audio_data?`<audio controls preload="metadata" src="${message.metadata.audio_data}"></audio>`:''}` : ''}<p>${escapeHtml(message.content)}</p>${ai?`<button type="button" class="ai-correction-button" data-correct-ai="${message.id}">${icon('settings')} Ajustar aprendizado</button>`:''}<div class="message-info"><time>${new Date(message.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</time>${outbound ? `<span class="message-status" aria-label="${message.metadata?.simulated?'Simulação':escapeHtml(message.status)}">${message.metadata?.simulated?'Simulação':({queued:'Na fila',sent:'Enviada ✓',delivered:'Entregue ✓✓',read:'Lida ✓✓',failed:'Falha no envio'})[message.status]||escapeHtml(message.status)}</span>` : ''}</div></div>
+    <div class="message-bubble">${ai ? `<span class="ai-label">${icon('spark')} Resposta autónoma</span>` : ''}${message.type === 'audio' ? `<span class="audio-message">${icon('mic')} Áudio ${message.metadata?.transcribed?'transcrito pela IA':''}</span>${message.metadata?.audio_data?`<audio controls preload="metadata" src="${message.metadata.audio_data}"></audio>`:''}` : ''}<p>${escapeHtml(message.content)}</p>${ai?`<button type="button" class="ai-correction-button" data-correct-ai="${message.id}">${icon('settings')} Ajustar aprendizado</button>`:''}<div class="message-info"><time>${dateFromUtc(message.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</time>${outbound ? `<span class="message-status" aria-label="${message.metadata?.simulated?'Simulação':escapeHtml(message.status)}">${message.metadata?.simulated?'Simulação':({queued:'Na fila',sent:'Enviada ✓',delivered:'Entregue ✓✓',read:'Lida ✓✓',failed:'Falha no envio'})[message.status]||escapeHtml(message.status)}</span>` : ''}</div></div>
   </div>`;
 }
 
@@ -777,6 +852,7 @@ function renderContactDetail(c) {
 function bindInbox() {
   document.querySelectorAll('[data-conversation]').forEach(button => button.addEventListener('click', () => renderInbox(Number(button.dataset.conversation))));
   const scroll = document.querySelector('#message-scroll'); if (scroll) scroll.scrollTop = scroll.scrollHeight;
+  if(scroll)scroll.onclick=event=>{const button=event.target.closest('[data-correct-ai]');if(button)openAiCorrection(Number(button.dataset.correctAi));};
   document.querySelector('#message-form')?.addEventListener('submit', sendMessage);
   document.querySelector('#record-audio')?.addEventListener('click', toggleAudioRecording);
   document.querySelector('#message-form textarea')?.addEventListener('keydown', event => {
@@ -797,7 +873,6 @@ function bindInbox() {
   document.querySelector('#contact-side-form')?.addEventListener('submit',async event=>{event.preventDefault();const form=event.currentTarget;const button=form.querySelector('[type=submit]');button.disabled=true;button.textContent='Salvando…';try{await api(`/api/contacts/${state.selectedConversation.contact_id}`,{method:'PATCH',body:Object.fromEntries(new FormData(form))});const conversationId=state.selectedConversation.id;state.conversations=[];state.selectedConversation=null;toast('Contato atualizado','Os novos dados já estão disponíveis para toda a equipe.');await renderInbox(conversationId);}catch(error){toast('Não foi possível salvar',error.message,'error');button.disabled=false;button.textContent='Salvar';}});
   document.querySelector('#chat-new-task')?.addEventListener('click', () => openTaskModal(state.selectedConversation));
   document.querySelectorAll('[data-cancel-schedule]').forEach(button=>button.addEventListener('click',async()=>{if(!confirm('Cancelar este follow-up agendado?'))return;await api(`/api/scheduled-messages/${button.dataset.cancelSchedule}`,{method:'DELETE'});toast('Agendamento cancelado','A mensagem não será enviada.');await renderInbox(state.selectedConversation.id);}));
-  document.querySelectorAll('[data-correct-ai]').forEach(button=>button.addEventListener('click',()=>openAiCorrection(Number(button.dataset.correctAi))));
   document.querySelector('#refresh-summary')?.addEventListener('click', async () => { await api(`/api/conversations/${state.selectedConversation.id}/summary`, { method: 'POST' }); toast('Resumo atualizado', `${agentLabel()} consolidou o progresso mais recente.`); await renderInbox(state.selectedConversation.id); });
   document.querySelector('#contact-tag-form')?.addEventListener('submit', async event => { event.preventDefault(); const data = Object.fromEntries(new FormData(event.currentTarget)); await api(`/api/contacts/${state.selectedConversation.contact_id}/tags`, { method: 'POST', body: data }); toast('Tag adicionada', 'O contato foi atualizado.'); await renderInbox(state.selectedConversation.id); });
   document.querySelector('#conversation-search')?.addEventListener('input', event => {
@@ -1467,14 +1542,17 @@ function loadFacebookSdk(appId, apiVersion = 'v26.0') {
   if (facebookSdkPromise) return facebookSdkPromise;
   facebookSdkPromise = new Promise((resolve, reject) => {
     window.fbAsyncInit = () => { window.FB.init({ appId, cookie:true, xfbml:false, version:apiVersion }); resolve(window.FB); };
-    const script=document.createElement('script');script.id='facebook-jssdk';script.async=true;script.defer=true;script.crossOrigin='anonymous';script.src='https://connect.facebook.net/pt_BR/sdk.js';script.onerror=()=>reject(new Error('Não foi possível carregar o login seguro da Meta.'));
+    const timeout=setTimeout(()=>reject(new Error('O login da Meta não carregou. Permita os scripts do Facebook neste site e tente novamente.')),12_000);
+    const initialized=window.fbAsyncInit;
+    window.fbAsyncInit=()=>{clearTimeout(timeout);initialized();};
+    const script=document.createElement('script');script.id='facebook-jssdk';script.async=true;script.defer=true;script.crossOrigin='anonymous';script.src='https://connect.facebook.net/pt_BR/sdk.js';script.onerror=()=>{clearTimeout(timeout);reject(new Error('Não foi possível carregar o login seguro da Meta.'));};
     document.head.append(script);
-  });
+  }).catch(error=>{facebookSdkPromise=null;document.querySelector('#facebook-jssdk')?.remove();throw error;});
   return facebookSdkPromise;
 }
 
-function chooseWhatsAppOnboardingMode() {
-  return new Promise(resolve=>{
+function chooseWhatsAppOnboardingMode(FB, configId) {
+  return new Promise((resolve,reject)=>{
     if(!document.querySelector('link[data-whatsapp-onboarding-style]')){
       const stylesheet=document.createElement('link');stylesheet.rel='stylesheet';stylesheet.href='/whatsapp-onboarding.css';stylesheet.dataset.whatsappOnboardingStyle='true';document.head.append(stylesheet);
     }
@@ -1489,7 +1567,7 @@ function chooseWhatsAppOnboardingMode() {
       </div>
     </section>`;
     const close=()=>{overlay.remove();resolve(null);};overlay.querySelector('.modal-close').addEventListener('click',close);overlay.addEventListener('click',event=>{if(event.target===overlay)close();});
-    overlay.querySelectorAll('[data-onboarding-mode]').forEach(button=>button.addEventListener('click',()=>{const mode=button.dataset.onboardingMode;overlay.remove();resolve(mode);}));
+    overlay.querySelectorAll('[data-onboarding-mode]').forEach(button=>button.addEventListener('click',()=>{const mode=button.dataset.onboardingMode;overlay.remove();embeddedSignupResult(FB,configId,mode).then(resolve,reject);}));
     document.body.append(overlay);
   });
 }
@@ -1500,35 +1578,39 @@ function embeddedSignupResult(FB, configId, onboardingType='cloud_api') {
     const finish=()=>{if(!settled&&authorizationCode&&signupData){settled=true;cleanup();resolve({code:authorizationCode,...signupData});}};
     const cleanup=()=>{window.removeEventListener('message',listener);clearTimeout(timeout);};
     const listener=event=>{
-      try{const host=new URL(event.origin).hostname;if(!(host==='facebook.com'||host.endsWith('.facebook.com')))return;}catch{return;}
+      try{const origin=new URL(event.origin);const host=origin.hostname;if(origin.protocol!=='https:'||!(host==='facebook.com'||host.endsWith('.facebook.com')))return;}catch{return;}
       let payload=event.data;try{if(typeof payload==='string')payload=JSON.parse(payload);}catch{return;}
       if(payload?.type!=='WA_EMBEDDED_SIGNUP')return;
       if(['FINISH','FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING'].includes(payload.event)){signupData={waba_id:String(payload.data?.waba_id||''),phone_number_id:String(payload.data?.phone_number_id||''),onboarding_type:payload.event==='FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING'?'coexistence':onboardingType};finish();}
       else if(['CANCEL','ERROR'].includes(payload.event)){settled=true;cleanup();reject(new Error(payload.event==='CANCEL'?'Conexão cancelada antes da conclusão.':payload.data?.error_message||'A Meta não concluiu a configuração do WhatsApp.'));}
     };
     window.addEventListener('message',listener);
-    const timeout=setTimeout(()=>{if(!settled){settled=true;cleanup();reject(new Error('A Meta não devolveu os dados do número. Abra a conexão novamente.'));}},90_000);
-    FB.login(response=>{
+    const timeout=setTimeout(()=>{if(!settled){settled=true;cleanup();reject(new Error('A conexão não foi concluída em 10 minutos. Abra novamente para continuar.'));}},600_000);
+    try{FB.login(response=>{
       authorizationCode=String(response?.authResponse?.code||'');
       if(!authorizationCode&&!settled){settled=true;cleanup();reject(new Error('O login foi fechado ou não autorizou o WhatsApp.'));return;}
       finish();
-    },{config_id:configId,response_type:'code',override_default_response_type:true,extras:{setup:{},...(onboardingType==='coexistence'?{featureType:'whatsapp_business_app_onboarding'}:{}),sessionInfoVersion:'3'}});
+    },{config_id:configId,response_type:'code',override_default_response_type:true,extras:{setup:{},...(onboardingType==='coexistence'?{featureType:'whatsapp_business_app_onboarding'}:{}),sessionInfoVersion:'3'}});}catch(error){settled=true;cleanup();reject(error);}
   });
 }
 
 function installOfficialWhatsAppConnect(status) {
   const setup=document.querySelector('.connection-setup');const form=document.querySelector('#meta-config-form');if(!setup)return;
   const isMaster=Boolean(state.user?.isMaster);const automaticReady=Boolean(status.oauth?.embedded_signup_configured);const productionReady=Boolean(status.oauth?.embedded_signup_production_ready);const canLaunchSignup=automaticReady&&(productionReady||isMaster);const numbers=Array.isArray(status.whatsapp_numbers)?status.whatsapp_numbers:[];const numberList=numbers.length?`<div class="whatsapp-number-list">${numbers.map(number=>`<button type="button" data-whatsapp-number="${escapeHtml(number.phone_number_id)}" class="${number.active?'active':''}"><span><b>${escapeHtml(number.verified_name||'WhatsApp Business')}</b><small>${escapeHtml(number.display_phone_number||`final ${number.phone_number_id.slice(-4)}`)}</small></span><em>${number.active?'Número de envio':'Usar para enviar'}</em></button>`).join('')}</div>`:'';const waitingForMeta=automaticReady&&!productionReady&&!isMaster;const box=document.createElement('div');box.className=`embedded-signup-box ${canLaunchSignup||status.connected?'':'is-pending'}`;box.innerHTML=`<span class="embedded-signup-icon">${icon(status.connected?'check':'whatsapp')}</span><div><strong>${status.connected?`${numbers.length||1} número(s) conectado(s)`:waitingForMeta?'Integração em liberação pela Meta':automaticReady?'Conecte seu WhatsApp Business':'Conexão oficial disponível'}</strong><p>${status.connected?`${status.coexistence?'O app WhatsApp Business continua funcionando no celular e está sincronizado com o Atenva.':'Todos recebem em tempo real. Escolha abaixo qual número será usado nos envios.'}`:waitingForMeta?'O Atenva já está preparado para conectar cada empresa com sua própria conta, número e token. A Meta ainda precisa liberar o aplicativo para integrar clientes; assim que isso ocorrer, este mesmo fluxo será habilitado automaticamente.':automaticReady?'Entre com o Facebook, escolha a empresa e conecte o número que já usa no WhatsApp Business. O Atenva configura token, webhook e sincronização.':'A configuração do Cadastro Incorporado ainda não foi informada no servidor.'}</p>${numberList}</div><button type="button" class="primary-button" id="connect-whatsapp-official" ${canLaunchSignup?'':'disabled'}>${status.connected&&canLaunchSignup?'Adicionar outro número':waitingForMeta?'Aguardando liberação da Meta':productionReady?'Conectar com Facebook':isMaster?'Testar com administrador do app':'Conectar com Facebook'}</button>${automaticReady&&!productionReady&&isMaster?'<small>Modo de teste do suporte: somente administradores e testadores adicionados ao app da Meta conseguem concluir enquanto a liberação de produção estiver pendente.</small>':''}`;
-  const officialWhatsAppIcon=box.querySelector('.embedded-signup-icon');if(officialWhatsAppIcon)officialWhatsAppIcon.innerHTML='<img src="/assets/integrations/whatsapp.svg" alt="WhatsApp">';
+  const officialWhatsAppIcon=box.querySelector('.embedded-signup-icon');if(officialWhatsAppIcon)officialWhatsAppIcon.innerHTML='<img src="https://upload.wikimedia.org/wikipedia/commons/6/6b/WhatsApp.svg" alt="WhatsApp">';
   if(form)form.before(box);else setup.append(box);
   if(form&&isMaster){const advanced=document.createElement('details');advanced.className='manual-meta-config';advanced.open=!automaticReady&&!status.connected;advanced.innerHTML='<summary>Configuração manual · suporte Atenva</summary>';form.before(advanced);advanced.append(form);}else form?.remove();
+  if(isMaster||state.user?.role==='admin'||['owner','admin'].includes(state.user?.companyRole)){
+    const direct=document.createElement('div');direct.className='whatsapp-direct-option';
+    direct.innerHTML=`<strong>Já tem uma conta na API oficial?</strong><p>Conecte o aplicativo e o número da sua empresa. O Atenva valida as permissões e configura o recebimento automaticamente.</p><button type="button" class="${canLaunchSignup?'ghost-button':'primary-button'}" id="connect-whatsapp-direct">${icon('link')} Conectar conta oficial existente</button><small>Para contas já configuradas no WhatsApp Cloud API. Não exige que o Atenva tenha sido aprovado como provedor de tecnologia.</small>`;
+    setup.append(direct);direct.querySelector('button').addEventListener('click',openWhatsAppDirectConnect);
+  }
   box.querySelector('#connect-whatsapp-official')?.addEventListener('click',async event=>{
     if(!canLaunchSignup)return;
     const button=event.currentTarget;button.disabled=true;button.textContent='Abrindo Meta…';
     try{
-      const onboardingType=await chooseWhatsAppOnboardingMode();if(!onboardingType){button.disabled=false;button.textContent=status.connected?'Adicionar outro número':productionReady?'Conectar com Facebook':'Testar com administrador do app';return;}
       const FB=await loadFacebookSdk(status.oauth.app_id,status.oauth.api_version);
-      const result=await embeddedSignupResult(FB,status.oauth.business_login_config_id,onboardingType);
+      const result=await chooseWhatsAppOnboardingMode(FB,status.oauth.business_login_config_id);if(!result){button.disabled=false;button.textContent=status.connected?'Adicionar outro número':productionReady?'Conectar com Facebook':'Testar com administrador do app';return;}
       button.textContent='Ativando webhook…';
       const connected=await api('/api/meta/whatsapp/embedded-signup',{method:'POST',body:result,timeoutMs:45_000});
       toast('WhatsApp oficial conectado',`${connected.verified_name||'Número'} está em tempo real e ${connected.initial_sync?.synced?'as métricas já foram atualizadas':'a atualização automática continuará em segundo plano'}.`);
@@ -1536,6 +1618,28 @@ function installOfficialWhatsAppConnect(status) {
     }catch(error){toast('Não foi possível conectar',error.message,'error');button.disabled=false;button.textContent=status.connected?'Reconectar número':'Entrar com Facebook';}
   });
   box.querySelectorAll('[data-whatsapp-number]').forEach(button=>button.addEventListener('click',async()=>{if(button.classList.contains('active'))return;try{await api('/api/meta/whatsapp/numbers/active',{method:'PUT',body:{phone_number_id:button.dataset.whatsappNumber}});toast('Número de envio alterado','As próximas mensagens sairão pelo número selecionado.');await renderMeta();}catch(error){toast('Não foi possível alterar o número',error.message,'error');}}));
+}
+
+function openWhatsAppDirectConnect() {
+  const host=document.querySelector('#detail-modal-content');
+  host.innerHTML=`<div class="modal-icon">${icon('whatsapp')}</div><p class="overline">WhatsApp oficial · sua conta</p><h2>Conectar o número da empresa</h2><p>Use as credenciais do aplicativo Meta que já administra esse número na Cloud API. O número precisa estar cadastrado e verificado na Meta.</p><form id="whatsapp-direct-form" class="direct-whatsapp-form">
+    <label>App ID<input name="app_id" inputmode="numeric" pattern="[0-9]+" required autocomplete="off" placeholder="ID do aplicativo da sua empresa" /></label>
+    <div class="form-grid-two"><label>ID do número<input name="phone_number_id" inputmode="numeric" pattern="[0-9]+" required autocomplete="off" placeholder="Phone Number ID" /></label><label>ID da conta WhatsApp<input name="business_account_id" inputmode="numeric" pattern="[0-9]+" required autocomplete="off" placeholder="WhatsApp Business Account ID" /></label></div>
+    <label>Token de acesso<input type="password" name="access_token" required autocomplete="new-password" placeholder="Token com as permissões do WhatsApp" /></label>
+    <label>Chave secreta do aplicativo<input type="password" name="app_secret" required autocomplete="new-password" placeholder="App Secret do mesmo aplicativo" /></label>
+    <details><summary>Onde encontro esses dados?</summary><p>No <a href="https://developers.facebook.com/apps/" target="_blank" rel="noopener noreferrer">painel de aplicativos da Meta</a>, abra seu aplicativo → WhatsApp → Configuração da API para consultar os IDs. O token deve permitir whatsapp_business_management e whatsapp_business_messaging. A chave secreta fica em Configurações → Básico. Prefira um token permanente de usuário do sistema.</p></details>
+    <div class="admin-scope-note">${icon('info')} Ao conectar, o Atenva passará a receber os eventos dessa conta WhatsApp. A IA fica pausada até você ativá-la. Credenciais são armazenadas criptografadas apenas no ambiente desta empresa.</div>
+    <p class="login-error" id="whatsapp-direct-error" role="alert" hidden></p>
+    <div class="modal-actions"><button type="button" class="ghost-button" id="cancel-whatsapp-direct">Cancelar</button><button class="primary-button" type="submit">Validar e conectar</button></div></form>`;
+  openModal('detail-modal');
+  host.querySelector('#cancel-whatsapp-direct').onclick=closeModals;
+  host.querySelector('#whatsapp-direct-form').onsubmit=async event=>{
+    event.preventDefault();const form=event.currentTarget;const button=form.querySelector('[type=submit]');const errorBox=host.querySelector('#whatsapp-direct-error');button.disabled=true;button.textContent='Validando conta e webhook…';errorBox.hidden=true;
+    try{
+      const result=await api('/api/meta/whatsapp/direct-connect',{method:'POST',body:Object.fromEntries(new FormData(form)),timeoutMs:90_000});
+      form.reset();closeModals();toast('Conta oficial conectada',result.next_step);await loadHealth();await renderMeta();
+    }catch(error){errorBox.textContent=error.message;errorBox.hidden=false;button.disabled=false;button.textContent='Validar e conectar';}
+  };
 }
 
 function qualificationPlaybook({config, stages}) {
@@ -1662,6 +1766,70 @@ async function renderKnowledge() {
   document.querySelectorAll('[data-archive-doc]').forEach(button => button.addEventListener('click', async () => { await api(`/api/knowledge/${button.dataset.archiveDoc}`, { method: 'DELETE' }); toast('Fonte arquivada', `${agentLabel()} deixou de usar este conteúdo.`); await renderKnowledge(); }));
 }
 
+async function openClientOnboarding() {
+  await navigate('administration');
+  const section = document.querySelector('#admin-clients');
+  if (!section || state.view !== 'administration') return;
+  section.open = true;
+  section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  section.querySelector('input[name=name]')?.focus({ preventScroll: true });
+}
+
+function bindClientOnboarding(form) {
+  let step = 0;
+  const sections = [...form.querySelectorAll('[data-client-step]')];
+  const next = form.querySelector('[data-client-next]');
+  const back = form.querySelector('[data-client-back]');
+  const submit = form.querySelector('[data-client-submit]');
+  const field = name => form.elements.namedItem(name);
+  form.noValidate = true;
+  function showStep(index) {
+    step = index;
+    sections.forEach((section, current) => { section.hidden = current !== step; });
+    form.querySelectorAll('.client-steps li').forEach((item, current) => {
+      if (current === step) item.setAttribute('aria-current', 'step'); else item.removeAttribute('aria-current');
+      item.classList.toggle('complete', current < step);
+    });
+    back.hidden = step === 0;
+    next.hidden = step === 2;
+    submit.hidden = step !== 2;
+    if (step === 2) {
+      const rows = [['Empresa', field('name').value], ['Plano', field('plan').selectedOptions[0].textContent], ['Usuários', field('max_users').value], ['Administrador', field('admin_name').value], ['E-mail', field('admin_email').value], ['Acesso', field('access_mode').selectedOptions[0].textContent]];
+      form.querySelector('[data-client-review]').innerHTML = `<dl>${rows.map(([label, value]) => `<div><dt>${label}</dt><dd>${escapeHtml(value)}</dd></div>`).join('')}</dl>`;
+    }
+    (sections[step].querySelector('input,select') || submit).focus({ preventScroll: true });
+  }
+  function invalidField(section) {
+    return [...section.querySelectorAll('input,select')].find(input => !input.disabled && !input.checkValidity());
+  }
+  next.addEventListener('click', () => {
+    const invalid = invalidField(sections[step]);
+    if (invalid) { invalid.reportValidity(); return; }
+    showStep(Math.min(2, step + 1));
+  });
+  back.addEventListener('click', () => showStep(Math.max(0, step - 1)));
+  field('access_mode').addEventListener('change', () => {
+    const password = field('admin_password');
+    password.disabled = field('access_mode').value !== 'password';
+    password.required = !password.disabled;
+    form.querySelector('[data-client-password]').hidden = password.disabled;
+    if (password.disabled) password.value = '';
+  });
+  field('name').addEventListener('input', () => {
+    const slug = field('name').value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    form.querySelector('[data-client-url]').textContent = `${location.origin}/${slug || 'nome-do-cliente'}`;
+  });
+  field('plan').addEventListener('change', () => { field('max_users').value = { starter: 3, business: 10, scale: 30 }[field('plan').value]; });
+  form.addEventListener('submit', event => {
+    if (step < 2) { event.preventDefault(); event.stopImmediatePropagation(); next.click(); return; }
+    for (let index = 0; index < sections.length; index++) {
+      const invalid = invalidField(sections[index]);
+      if (!invalid) continue;
+      event.preventDefault(); event.stopImmediatePropagation(); showStep(index); invalid.reportValidity(); return;
+    }
+  }, true);
+}
+
 async function renderAdministration() {
   const canManage = state.user?.isMaster || state.user?.role === 'admin' || ['owner', 'admin'].includes(state.user?.companyRole);
   if (!canManage) throw new Error('Somente administradores podem acessar esta área.');
@@ -1688,16 +1856,25 @@ async function renderAdministration() {
   const customizationPanel=`<details class="admin-section" id="admin-customization"><summary><span class="admin-section-icon">${icon('settings')}</span><span><strong>Personalização da conta</strong><small>Nome, logotipo, cores e tema desta empresa</small></span>${icon('chevron')}</summary><div class="admin-section-body"><form class="config-form" id="company-customization-form"><label class="full">Nome da conta<input name="name" maxlength="120" value="${escapeHtml(state.companyProfile.name)}" required /></label><label class="full">Logotipo<input name="logo_file" type="file" accept="image/png,image/jpeg,image/webp" /><input name="logo_url" type="hidden" value="${escapeHtml(state.companyProfile.logo_url||'')}" /><small>PNG, JPG ou WebP. A imagem é reduzida antes de salvar.</small></label><label>Cor principal<input name="primary_color" type="color" value="${escapeHtml(state.companyProfile.primary_color||'#103923')}" /></label><label>Cor de destaque<input name="accent_color" type="color" value="${escapeHtml(state.companyProfile.accent_color||'#a8ee32')}" /></label><label>Tema padrão<select name="theme_mode"><option value="light" ${state.companyProfile.theme_mode==='light'?'selected':''}>Claro</option><option value="dark" ${state.companyProfile.theme_mode==='dark'?'selected':''}>Escuro</option><option value="system" ${state.companyProfile.theme_mode==='system'?'selected':''}>Do dispositivo</option></select></label><div class="full admin-form-actions"><button class="primary-button">Salvar personalização</button></div></form></div></details>`;
   const tenantPanel = isMaster ? `<details class="admin-section client-provision-panel" id="admin-clients"><summary><span class="admin-section-icon">${icon('building')}</span><span><strong>Clientes e ambientes</strong><small>Cadastre um cliente ou gerencie plano, usuários e status</small></span><span class="stage-badge">${state.companies.length} clientes</span>${icon('chevron')}</summary><div class="admin-section-body"><div class="admin-section-heading"><h3>Novo cliente</h3><p>Crie o ambiente isolado e o primeiro acesso administrativo em uma única etapa.</p></div><button type="button" class="ghost-button" id="create-profile-only">${icon('plus')} Criar perfil com meu acesso atual</button>
     <form class="config-form client-provision-form" id="client-provision-form">
-      <label>Empresa<input name="name" required maxlength="120" placeholder="Ex.: Clínica Horizonte" /></label>
-      <label>Administrador<input name="admin_name" required maxlength="120" placeholder="Nome da pessoa responsável" /></label>
-      <label class="full">E-mail de acesso<input name="admin_email" type="email" required autocomplete="off" placeholder="admin@cliente.com" /></label>
-      <label>Plano<select name="plan"><option value="starter">Inicial · 3 usuários</option><option value="business" selected>Profissional · 10 usuários</option><option value="scale">Escala · 30 usuários</option></select></label>
-      <label>Início<select name="status"><option value="trial" selected>Teste por 14 dias</option><option value="active">Ativar agora</option></select></label>
-      <label>Limite de usuários<input name="max_users" type="number" min="1" max="500" value="10" required /></label>
-      <div class="admin-scope-note">${icon('spark')} O ambiente nasce com funis, agente, regras e integrações separados dos outros clientes.</div>
-      <div class="full admin-form-actions"><button class="primary-button" type="submit">${icon('plus')} Criar cliente e acesso</button></div>
+      <ol class="client-steps full" aria-label="Etapas do cadastro"><li aria-current="step"><b>1</b> Empresa</li><li><b>2</b> Primeiro acesso</li><li><b>3</b> Revisar</li></ol>
+      <fieldset class="client-step full" data-client-step="0"><legend>Ambiente do cliente</legend>
+        <label>Nome da empresa<input name="name" required maxlength="120" placeholder="Ex.: Clínica Horizonte" /></label>
+        <p class="client-url-preview">Endereço exclusivo: <strong data-client-url>${escapeHtml(location.origin)}/nome-do-cliente</strong></p>
+        <div class="form-grid-two"><label>Plano<select name="plan"><option value="starter">Inicial · 3 usuários</option><option value="business" selected>Profissional · 10 usuários</option><option value="scale">Escala · 30 usuários</option></select></label><label>Limite de usuários<input name="max_users" type="number" min="1" max="500" value="10" required /></label></div>
+        <label>Início<select name="status"><option value="trial" selected>Teste por 14 dias</option><option value="active">Ativar agora</option></select></label>
+      </fieldset>
+      <fieldset class="client-step full" data-client-step="1" hidden><legend>Quem vai administrar a empresa?</legend>
+        <label>Nome do administrador<input name="admin_name" required maxlength="120" placeholder="Nome da pessoa responsável" autocomplete="name" /></label>
+        <label>E-mail de acesso<input name="admin_email" type="email" required autocomplete="off" placeholder="admin@cliente.com" /></label>
+        <label>Como criar o acesso<select name="access_mode"><option value="invitation">Convite · o cliente escolhe a senha</option><option value="password">Definir uma senha provisória</option></select></label>
+        <label data-client-password hidden>Senha provisória<input name="admin_password" type="password" minlength="10" maxlength="128" autocomplete="new-password" disabled /><small>Use pelo menos 10 caracteres. Compartilhe a senha por um canal seguro.</small></label>
+        <div class="admin-scope-note">${icon('users')} Esse administrador gerencia apenas a empresa dele e pode convidar sua equipe.</div>
+      </fieldset>
+      <fieldset class="client-step full" data-client-step="2" hidden><legend>Confira antes de criar</legend><div class="client-review" data-client-review></div><div class="admin-scope-note">${icon('spark')} Funis e configurações são criados automaticamente. As contas de WhatsApp, Meta e Google são conectadas pelo cliente no próprio ambiente.</div></fieldset>
+      <div class="full client-step-error" role="alert" hidden></div>
+      <div class="full admin-form-actions"><button class="ghost-button" type="button" data-client-back hidden>Voltar</button><button class="primary-button" type="button" data-client-next>Continuar ${icon('arrow')}</button><button class="primary-button" type="submit" data-client-submit hidden>${icon('plus')} Criar cliente e acesso</button></div>
     </form>
-    <div class="invite-result client-provision-result" id="client-provision-result" hidden><strong>Cliente pronto para entrar</strong><span id="client-provision-summary"></span><label>Link do ambiente<div><input id="client-access-link" readonly /><button type="button" class="ghost-button" data-copy-client="access">Copiar</button></div></label><label>Convite do administrador<div><input id="client-invite-link" readonly /><button type="button" class="ghost-button" data-copy-client="invite">Copiar</button></div></label><small>O administrador define a própria senha e depois pode criar os acessos da equipe em Administração → Convites.</small></div>
+    <div class="invite-result client-provision-result" id="client-provision-result" role="status" tabindex="-1" hidden><strong>Cliente pronto para entrar</strong><span id="client-provision-summary"></span><label>Link do ambiente<div><input id="client-access-link" readonly /><button type="button" class="ghost-button" data-copy-client="access">Copiar</button></div></label><label data-client-invite-result>Convite do administrador<div><input id="client-invite-link" readonly /><button type="button" class="ghost-button" data-copy-client="invite">Copiar</button></div></label><small id="client-access-instructions"></small><button class="primary-button" type="button" id="open-created-client">Abrir ambiente do cliente ${icon('arrow')}</button></div>
     <div class="admin-table-wrap client-table"><table class="data-table"><thead><tr><th>Cliente</th><th>Plano</th><th>Usuários</th><th>Status</th><th>Acesso</th></tr></thead><tbody>${state.companies.map(company=>`<tr><td><strong>${escapeHtml(company.name)}</strong><small class="table-subtitle">${escapeHtml(company.slug)}</small></td><td><select data-client-plan="${company.id}"><option value="starter" ${company.plan==='starter'?'selected':''}>Inicial</option><option value="business" ${company.plan==='business'||!company.plan?'selected':''}>Profissional</option><option value="scale" ${company.plan==='scale'?'selected':''}>Escala</option></select></td><td>${Number(company.member_count||0)} / ${Number(company.max_users||10)}</td><td><select data-client-status="${company.id}"><option value="trial" ${company.status==='trial'?'selected':''}>Teste</option><option value="active" ${company.status==='active'?'selected':''}>Ativo</option><option value="suspended" ${company.status==='suspended'?'selected':''}>Suspenso</option><option value="cancelled" ${company.status==='cancelled'?'selected':''}>Cancelado</option></select></td><td><button class="table-action" data-copy-url="${escapeHtml(company.access_url||`${location.origin}/${company.slug}`)}">Copiar link</button></td></tr>`).join('')}</tbody></table></div></div></details>` : '';
   document.querySelector('#view-administration').innerHTML = `<div class="section-head"><div><h2>${isMaster ? 'Central de clientes Atenva' : 'Equipe da empresa'}</h2><p>${isMaster ? 'Escolha uma área para cadastrar clientes, convidar pessoas ou revisar acessos.' : 'Escolha uma área para gerenciar a equipe desta empresa.'}</p></div><span class="stage-badge">${state.users.length} usuários</span></div>
     <div class="admin-quick-grid"><button type="button" data-open-admin="admin-users">${icon('users')}<span><strong>Usuários</strong><small>${state.users.length} acessos ativos</small></span></button><button type="button" data-open-admin="admin-invites">${icon('send')}<span><strong>Convites</strong><small>${state.invitations.length} registros</small></span></button>${isMaster?`<button type="button" data-open-admin="admin-clients">${icon('building')}<span><strong>Clientes</strong><small>${state.companies.length} ambientes</small></span></button>`:''}<button type="button" id="admin-text-size">${icon('text')}<span><strong>Tamanho do texto</strong><small>Ajustar leitura do sistema</small></span></button></div>
@@ -1743,20 +1920,28 @@ async function renderAdministration() {
   });
   document.querySelector('#create-profile-only')?.addEventListener('click',()=>{document.querySelector('#company-form').reset();openModal('company-modal');});
   const provisionForm = document.querySelector('#client-provision-form');
+  if (provisionForm) bindClientOnboarding(provisionForm);
   provisionForm?.addEventListener('submit', async event => {
     event.preventDefault();
     const form=event.currentTarget;const button=form.querySelector('[type=submit]');button.disabled=true;
     try {
-      const result=await api('/api/clients',{method:'POST',body:Object.fromEntries(new FormData(form))});
+      const data=Object.fromEntries(new FormData(form));
+      if(data.access_mode!=='password')delete data.admin_password;
+      const result=await api('/api/clients',{method:'POST',body:data});
+      form.reset();
       await renderAdministration();
       document.querySelector('#admin-clients').open=true;
       document.querySelector('#client-access-link').value=result.company.access_url;
-      document.querySelector('#client-invite-link').value=result.invitation.invite_url;
+      document.querySelector('#client-invite-link').value=result.invitation?.invite_url||'';
+      document.querySelector('[data-client-invite-result]').hidden=!result.invitation;
+      document.querySelector('#client-access-instructions').textContent=result.invitation?'Envie o convite ao administrador para ele definir a senha. Depois, ele pode convidar a equipe em Administração → Convites.':'O acesso já está ativo com o e-mail e a senha definidos. O administrador pode convidar sua equipe em Administração → Convites.';
+      document.querySelector('#open-created-client').onclick=()=>location.assign(result.company.access_url);
       document.querySelector('#client-provision-summary').textContent=`${result.company.name} foi criado no plano ${planLabels[result.company.plan]||result.company.plan}.`;
       document.querySelector('#client-provision-result').hidden=false;
+      document.querySelector('#client-provision-result').focus();
       document.querySelectorAll('[data-copy-client]').forEach(copy=>copy.onclick=async()=>{const input=document.querySelector(copy.dataset.copyClient==='access'?'#client-access-link':'#client-invite-link');await navigator.clipboard.writeText(input.value);toast('Link copiado','Pronto para enviar ao cliente.');});
       toast('Cliente criado','O ambiente isolado e o convite do administrador estão prontos.');
-    } catch(error){toast('Não foi possível criar o cliente',error.message,'error');}
+    } catch(error){const feedback=form.querySelector('.client-step-error');feedback.textContent=error.message;feedback.hidden=false;toast('Não foi possível criar o cliente',error.message,'error');}
     finally{button.disabled=false;}
   });
   document.querySelectorAll('[data-copy-url]').forEach(button=>button.addEventListener('click',async()=>{await navigator.clipboard.writeText(button.dataset.copyUrl);toast('Link copiado','Envie este endereço para o cliente acessar.');}));
@@ -1812,6 +1997,7 @@ async function navigate(view, payload) {
   if (!renderers[view]) return;
   const token = ++navigationToken;
   state.view = view;
+  if(view!=='inbox')stopInboxLive();
   setPageHeading(view);
   closeMobileSidebar();
   const target = document.querySelector(`#view-${view}`);
@@ -1827,16 +2013,21 @@ async function navigate(view, payload) {
     bindViewLinks();
   } catch (error) {
     if (token !== navigationToken) return;
-    if (!error.sessionExpired) {
+    if (!error.sessionExpired && !error.staleRequest) {
       if(target){target.innerHTML=`<div class="view-load-error">${icon('info')}<div><h3>Esta área não pôde ser aberta</h3><p>${escapeHtml(error.message)}</p><button class="primary-button" data-retry-view="${escapeHtml(view)}">Tentar novamente</button></div></div>`;document.querySelectorAll('.view').forEach(item=>item.classList.toggle('active',item===target));document.querySelectorAll('.nav-item').forEach(item=>item.classList.toggle('active',item.dataset.view===view));target.querySelector('[data-retry-view]')?.addEventListener('click',()=>navigate(view,payload));}
       toast('Não foi possível carregar', error.message, 'error');
     }
   } finally {
     target?.classList.remove('is-loading');
+    if (token === navigationToken && target) {
+      target.classList.remove('view-enter');
+      requestAnimationFrame(() => { if(token === navigationToken) target.classList.add('view-enter'); });
+      if(view==='inbox')scheduleInboxLive();
+    }
   }
 }
 
-function bindViewLinks() { document.querySelectorAll('[data-view-link]').forEach(button => button.addEventListener('click', () => navigate(button.dataset.viewLink))); }
+function bindViewLinks() { document.querySelectorAll('[data-view-link]').forEach(button => { button.onclick = () => navigate(button.dataset.viewLink); }); }
 document.querySelectorAll('.nav-item').forEach(button => button.addEventListener('click', () => navigate(button.dataset.view)));
 document.querySelectorAll('.nav-item').forEach(button=>button.title=button.querySelector('span')?.textContent?.trim()||'');
 let sidebarPointerInside = false;
@@ -2128,7 +2319,7 @@ document.querySelector('#dashboard-form').addEventListener('submit', async event
   state.dashboardPreferences = await api('/api/dashboard/preferences', { method: 'PUT', body: { cards } }); closeModals(); toast('Dashboard personalizado', 'Sua seleção foi salva.'); await renderOverview();
 });
 
-document.querySelector('#new-company-button').addEventListener('click',async event=>{event.stopPropagation();document.querySelector('#profile-popover').hidden=true;await navigate('administration');document.querySelector('#client-provision-form input[name=name]')?.focus();});
+document.querySelector('#new-company-button').addEventListener('click',async event=>{event.stopPropagation();document.querySelector('#profile-popover').hidden=true;await openClientOnboarding();});
 document.querySelector('#company-form').addEventListener('submit',async event=>{event.preventDefault();try{const company=await api('/api/companies',{method:'POST',body:Object.fromEntries(new FormData(event.currentTarget))});await api(`/api/companies/${company.id}/activate`,{method:'POST',body:{}});location.assign(company.access_url);}catch(error){toast('Não foi possível criar',error.message,'error');}});
 document.querySelector('#template-form').addEventListener('submit',async event=>{event.preventDefault();const button=event.currentTarget.querySelector('[type=submit]');button.disabled=true;try{await api('/api/message-templates',{method:'POST',body:Object.fromEntries(new FormData(event.currentTarget))});closeModals();toast('Modelo salvo','A mensagem já pode ser selecionada em uma campanha.');await renderCampaigns(state.selectedCampaignId);}catch(error){toast('Não foi possível salvar',error.message,'error');}finally{button.disabled=false;}});
 
@@ -2262,7 +2453,7 @@ document.querySelector('#login-form').addEventListener('submit', async event => 
     showApp(state.user);
     void loadHealth();
     await navigate('overview');
-    if (!localStorage.getItem('atenva-system-tour-complete')) setTimeout(startSystemTour, 450);
+    // O tour continua disponível no cabeçalho, sem interromper o primeiro cadastro.
   } catch (error) {
     errorBox.textContent = error.message;
     errorBox.hidden = false;
@@ -2340,5 +2531,6 @@ new ResizeObserver(() => {
 }).observe(topbar);
 
 bootstrap();
+
 
 

@@ -1280,6 +1280,69 @@ html[data-theme="dark"] .learning-rule.rejected { opacity: 1; }
 .automation-hub-tabs { flex-wrap: wrap; }
 .qualification-form .form-footer { flex-wrap: wrap; gap: 10px; }
 
+/* Brief, compositor-friendly motion; reduced-motion settings apply to all of it. */
+:root { --motion-ease: cubic-bezier(.2,.8,.2,1); --motion-spring: cubic-bezier(.2,.9,.25,1.12); }
+.view-enter { animation: workspaceEnter .3s var(--motion-ease); }
+@keyframes workspaceEnter { from { opacity:.65; transform:translateY(7px); } to { opacity:1; transform:translateY(0); } }
+.profile-popover:not([hidden]) { transform-origin:top left; animation: popoverReveal .2s var(--motion-spring); }
+@keyframes popoverReveal { from { opacity:0; transform:translateY(-5px) scale(.97); } to { opacity:1; transform:translateY(0) scale(1); } }
+.modal { animation: modalIn .28s var(--motion-spring); }
+.admin-section[open] > .admin-section-body { animation: workspaceEnter .23s var(--motion-ease); }
+.primary-button,.ghost-button,.icon-button,.nav-item { transition:transform .16s var(--motion-ease),background-color .16s,border-color .16s,box-shadow .16s; }
+:is(.primary-button,.ghost-button,.icon-button):active:not(:disabled) { transform:scale(.97); }
+@media(hover:hover) and (pointer:fine) {
+  .metric-card { transition:transform .22s var(--motion-ease),box-shadow .22s; }
+  .metric-card:hover { transform:translateY(-3px); }
+  .nav-item:hover > svg { transform:translateY(-1px); }
+  .nav-item > svg { transition:transform .2s var(--motion-spring); }
+}
+.admin-welcome { display:flex; gap:16px; align-items:center; padding:20px 22px; margin-bottom:22px; border:1px solid var(--line); border-radius:18px; background:var(--surface); box-shadow:var(--shadow); }
+.admin-welcome-icon { width:46px; height:46px; flex:0 0 46px; display:grid; place-items:center; border-radius:14px; background:var(--lime-soft); color:var(--green-800); }
+.admin-welcome-icon svg { width:22px; }
+.admin-welcome > div { flex:1; min-width:0; }
+.admin-welcome strong { font-size:15px; }
+.admin-welcome p { margin:6px 0 0; font-size:12px; color:var(--muted); line-height:1.5; }
+.client-provision-form { grid-template-columns:minmax(0,1fr); }
+.client-provision-form > .full { grid-column:1 / -1; }
+.client-steps { display:flex; list-style:none; margin:0; padding:0 0 16px; gap:18px; border-bottom:1px solid var(--line); }
+.client-steps li { display:flex; align-items:center; gap:7px; color:var(--muted); font-size:12px; }
+.client-steps b { width:25px; height:25px; display:grid; place-items:center; border-radius:50%; background:var(--surface-soft); }
+.client-steps [aria-current=step] { color:var(--text); font-weight:700; }
+.client-steps [aria-current=step] b,.client-steps .complete b { background:var(--green-800); color:white; }
+.client-step { min-width:0; border:0; padding:8px 0; margin:0; display:grid; gap:16px; animation:workspaceEnter .22s var(--motion-ease); }
+.client-step[hidden],.client-provision-form [hidden] { display:none!important; }
+.client-step legend { padding:0; margin:0 0 12px; font-size:15px; font-weight:700; }
+.client-url-preview { margin:0; font-size:12px; color:var(--muted); overflow-wrap:anywhere; }
+.client-url-preview strong { color:var(--green-700); }
+.client-review dl { display:grid; margin:0; gap:0; }
+.client-review dl > div { display:grid; grid-template-columns:140px minmax(0,1fr); gap:12px; padding:12px 0; border-bottom:1px solid var(--line); }
+.client-review dt { color:var(--muted); font-size:12px; }
+.client-review dd { margin:0; font-size:13px; overflow-wrap:anywhere; }
+.client-step-error { border-radius:10px; padding:12px; color:var(--danger,#b42318); background:var(--surface-soft); }
+.client-provision-result { animation:workspaceEnter .25s var(--motion-ease); }
+.whatsapp-direct-option { margin:16px; padding:16px; border:1px solid var(--line); border-radius:14px; background:var(--surface-soft); }
+.whatsapp-direct-option strong { display:block; font-size:13px; }
+.whatsapp-direct-option p,.whatsapp-direct-option small { display:block; font-size:11px; line-height:1.55; color:var(--muted); }
+.whatsapp-direct-option small { margin-top:10px; }
+.direct-whatsapp-form { display:grid; gap:14px; }
+.direct-whatsapp-form label { display:grid; gap:6px; font-size:12px; }
+.direct-whatsapp-form input { width:100%; min-width:0; padding:11px; border:1px solid var(--line-strong); border-radius:9px; background:var(--surface); color:var(--text); }
+.direct-whatsapp-form details { font-size:12px; line-height:1.6; color:var(--muted); }
+.direct-whatsapp-form .admin-scope-note { font-size:11px; }
+.conversation-tools-heading { flex-wrap:wrap; }
+.inbox-live-state { flex:1 0 100%; color:var(--green-700); font-size:10px; font-weight:500; }
+.inbox-live-state.is-offline { color:var(--warning); }
+.mobile-menu i { display:grid; place-items:center; }
+.mobile-menu svg { display:block; width:21px; height:21px; }
+@media(max-width:600px) {
+  .admin-welcome { flex-wrap:wrap; padding:16px; }
+  .admin-welcome > .primary-button { width:100%; justify-content:center; }
+  .client-steps { gap:10px; justify-content:space-between; }
+  .client-steps li { font-size:10px; gap:5px; }
+  .client-review dl > div { grid-template-columns:1fr; gap:4px; }
+  .client-provision-form .admin-form-actions { flex-wrap:wrap; }
+}
+
 /* The contact information panel can be closed at every screen size. */
 .contact-detail-heading { position:sticky; top:0; z-index:3; display:flex; align-items:center; justify-content:space-between; gap:10px; padding:12px 14px; background:var(--surface); border-bottom:1px solid var(--line); }
 .contact-detail-heading strong { font-size:0.6875rem; }
@@ -1512,3 +1575,4 @@ button, .primary-button, .ghost-button, .soft-button, .link-button { white-space
   .email-main .email-reading .email-body { flex: 0 0 auto; min-height: 65dvh; }
   .email-main .email-reading .email-html-frame { height: 65dvh; flex: none; }
 }
+

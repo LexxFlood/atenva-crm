@@ -1,0 +1,50 @@
+import { asJson, get, run } from './db.js';
+
+// Persisted in the existing tenant settings so no destructive schema migration
+// is needed. A frequent worker is still required to honor sub-minute timings.
+export function inboundAgentTiming(companyId = 1) {
+  const settings = asJson(get('SELECT value FROM settings WHERE key=?', [`agent-runtime:${companyId}`])?.value, {});
+  const bounded = (value, fallback, min, max) => Number.isFinite(Number(value)) && value !== '' && value != null
+    ? Math.min(max, Math.max(min, Number(value))) : fallback;
+  return {
+    // Keep immediate delivery until a frequent worker has been configured.
+    // Production can opt into the recommended 7000 ms through this setting.
+    debounceMs: bounded(settings.debounce_ms ?? process.env.AI_INBOUND_DEBOUNCE_MS, 0, 0, 60_000),
+    maxWaitMs: bounded(settings.max_wait_ms ?? process.env.AI_INBOUND_MAX_WAIT_MS, 60_000, 1_000, 60_000)
+  };
+}
+
+export function queueAgentInbound(conversationId, messageId) {
+  const message = get(`SELECT m.id,ct.company_id FROM messages m
+    JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id
+    WHERE m.id=? AND m.conversation_id=? AND m.direction='inbound' AND m.sender_type='contact'`, [messageId, conversationId]);
+  if (!message) return false;
+  const inserted = run('INSERT OR IGNORE INTO inbound_agent_jobs(message_id,conversation_id) VALUES (?,?)', [messageId, conversationId]);
+  // Duplicate webhook delivery must not keep extending the same batch.
+  if (!inserted.changes) return false;
+  const { debounceMs, maxWaitMs } = inboundAgentTiming(message.company_id);
+  const oldest = get(`SELECT MIN(unixepoch(m.created_at)) AS started_at FROM inbound_agent_jobs j
+    JOIN messages m ON m.id=j.message_id WHERE j.conversation_id=? AND j.status='pending'`, [conversationId]);
+  const startedAt = oldest?.started_at == null ? NaN : Number(oldest.started_at) * 1_000;
+  const dueAt = new Date(Math.min(Date.now() + debounceMs, (Number.isFinite(startedAt) ? startedAt : Date.now()) + maxWaitMs)).toISOString();
+  run("UPDATE inbound_agent_jobs SET next_attempt_at=?,updated_at=CURRENT_TIMESTAMP WHERE conversation_id=? AND status='pending' AND attempts=0", [dueAt, conversationId]);
+  return true;
+}
+
+export function generationBlockReason(conversationId, triggerMessageId, { allowHandoff = false, expectedMode = null } = {}) {
+  const current = get(`SELECT c.mode,c.status,ct.consent_status,a.autonomy_level FROM conversations c
+    JOIN contacts ct ON ct.id=c.contact_id LEFT JOIN company_agent_config a ON a.company_id=ct.company_id WHERE c.id=?`, [conversationId]);
+  if (!current || current.status === 'closed') return 'conversation_closed';
+  if (current.consent_status === 'revoked') return 'opted_out';
+  if (current.mode === 'human' && !allowHandoff) return 'human_takeover';
+  if (expectedMode && current.autonomy_level === 0) return 'agent_disabled';
+  if (expectedMode && current.mode !== expectedMode && !(allowHandoff && current.mode === 'human')) return 'mode_changed';
+  if (get(`SELECT id FROM messages WHERE conversation_id=? AND id>? AND
+    ((direction='inbound' AND sender_type='contact') OR (direction='outbound' AND sender_type='human')) LIMIT 1`, [conversationId, triggerMessageId])) return 'newer_message';
+  return null;
+}
+
+export function cancelAgentFollowups(conversationId, reason) {
+  run(`UPDATE scheduled_messages SET status='cancelled',payload=json_set(payload,'$.cancel_reason',?)
+    WHERE conversation_id=? AND status='scheduled' AND json_extract(payload,'$.automatic')=1`, [reason, conversationId]);
+}

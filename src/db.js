@@ -15,6 +15,19 @@ await hydrateDatabaseFile(databasePath);
 export let db = new DatabaseSync(databasePath);
 const schemaSql=readFileSync(join(here, 'schema.sql'), 'utf8');
 db.exec(schemaSql);
+const preparedStatements = new Map();
+
+function statementFor(sql) {
+  let statement = preparedStatements.get(sql);
+  if (statement) {
+    preparedStatements.delete(sql);
+  } else {
+    statement = db.prepare(sql);
+    if (preparedStatements.size >= 256) preparedStatements.delete(preparedStatements.keys().next().value);
+  }
+  preparedStatements.set(sql, statement);
+  return statement;
+}
 
 // Migra bancos criados por versões anteriores sem apagar dados do cliente.
 const userColumns = new Set(db.prepare('PRAGMA table_info(users)').all().map(column => column.name));
@@ -45,7 +58,8 @@ function normalizeCanonicalCompanySlugs(database) {
 
 normalizeCanonicalCompanySlugs(db);
 db.prepare(`INSERT OR IGNORE INTO user_company_memberships (company_id,user_id,role,is_active)
-  SELECT 1,id,CASE WHEN role='admin' THEN 'owner' ELSE role END,1 FROM users`).run();
+  SELECT 1,id,CASE WHEN role='admin' THEN 'owner' ELSE role END,1 FROM users
+  WHERE active_company_id IS NULL`).run();
 db.prepare(`UPDATE users SET active_company_id=1 WHERE active_company_id IS NULL`).run();
 
 function addColumns(table, migrations) {
@@ -283,21 +297,40 @@ db.prepare("UPDATE company_agent_config SET company_name=(SELECT name FROM compa
 db.prepare("UPDATE company_agent_config SET name='Atenva' WHERE name IN ('Nia','Nina')").run();
 db.prepare("UPDATE knowledge_documents SET content=replace(content, 'Verde CRM', 'Atenva') WHERE content LIKE '%Verde CRM%'").run();
 
+function ensurePerformanceIndexes() {
+  // The inbox uses latest-message/deal subqueries per contact. Indexing only
+  // created_at forced a scan and sort for every row ordered by message id.
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_messages_conversation_id ON messages(conversation_id,id DESC);
+    CREATE INDEX IF NOT EXISTS idx_messages_conversation_direction_date ON messages(conversation_id,direction,created_at);
+    CREATE INDEX IF NOT EXISTS idx_deals_contact_latest ON deals(contact_id,id DESC);
+    CREATE INDEX IF NOT EXISTS idx_deals_stage_status ON deals(stage_id,status,contact_id);
+    CREATE INDEX IF NOT EXISTS idx_tasks_company_status_due ON tasks(company_id,status,due_at);
+    CREATE INDEX IF NOT EXISTS idx_tasks_conversation ON tasks(conversation_id,status,due_at);
+    CREATE INDEX IF NOT EXISTS idx_activities_conversation_date ON activities(conversation_id,created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_activities_contact_date ON activities(contact_id,created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_agent_runs_conversation_status ON agent_runs(conversation_id,status);
+    CREATE INDEX IF NOT EXISTS idx_agent_jobs_conversation_status ON inbound_agent_jobs(conversation_id,status,message_id);
+    CREATE INDEX IF NOT EXISTS idx_scheduled_messages_due ON scheduled_messages(status,send_at);
+    CREATE INDEX IF NOT EXISTS idx_scheduled_messages_conversation ON scheduled_messages(conversation_id,status,send_at);
+    CREATE INDEX IF NOT EXISTS idx_contacts_company_created_day ON contacts(company_id,date(created_at));`);
+}
+ensurePerformanceIndexes();
+
 function invoke(statement, method, params) {
   if (Array.isArray(params)) return statement[method](...params);
   return statement[method](params);
 }
 
 export function all(sql, params = {}) {
-  return invoke(db.prepare(sql), 'all', params);
+  return invoke(statementFor(sql), 'all', params);
 }
 
 export function get(sql, params = {}) {
-  return invoke(db.prepare(sql), 'get', params);
+  return invoke(statementFor(sql), 'get', params);
 }
 
 export function run(sql, params = {}) {
-  return invoke(db.prepare(sql), 'run', params);
+  return invoke(statementFor(sql), 'run', params);
 }
 
 export function transaction(callback) {
@@ -332,11 +365,13 @@ export function ensureCompanyPipelines(companyId, templateCompanyId = 1) {
 }
 
 export function closeDatabase() {
+  preparedStatements.clear();
   db.close();
 }
 
 export async function reloadDatabaseFromSnapshot(leaseToken = '') {
   if (!process.env.SUPABASE_SNAPSHOT_URL) return false;
+  preparedStatements.clear();
   db.close();
   try {
     const hydrated = await hydrateDatabaseFile(databasePath, leaseToken);
@@ -350,6 +385,7 @@ export async function reloadDatabaseFromSnapshot(leaseToken = '') {
     migrateCompanyContactIdentity(db);
     applyAutomationMigrations();
     normalizeCanonicalCompanySlugs(db);
+    ensurePerformanceIndexes();
     return hydrated;
   } catch (error) {
     db = new DatabaseSync(databasePath);

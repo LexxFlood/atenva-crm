@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { all, get, now, run, transaction } from './db.js';
+import { managedWhatsAppVerifyToken, managedWhatsAppChallenge } from './whatsapp-verification.js';
 
 const integrationKey = companyId => `integration:meta-whatsapp:${Number(companyId) || 1}`;
 const marketingKey = companyId => `integration:meta-marketing:${Number(companyId) || 1}`;
@@ -75,7 +76,7 @@ export function metaMarketingConfig(companyId = 1) {
   };
 }
 
-export function metaConfig(companyId = 1) {
+export function metaConfig(companyId = 1, requestedPhoneNumberId = '') {
   const stored = storedMetaConfig(companyId);
   const allowEnvironmentFallback = Number(companyId) === 1;
   const legacyNumber = stored.phoneNumberId ? [{
@@ -84,13 +85,14 @@ export function metaConfig(companyId = 1) {
     registrationPin:stored.registrationPin||null,connectedAt:stored.connectedAt||null
   }] : [];
   const numbers = Array.isArray(stored.numbers) && stored.numbers.length ? stored.numbers : legacyNumber;
-  const activeId = stored.activePhoneNumberId || stored.phoneNumberId || numbers[0]?.phoneNumberId || '';
+  const activeId = requestedPhoneNumberId || stored.activePhoneNumberId || stored.phoneNumberId || numbers[0]?.phoneNumberId || '';
+  if (requestedPhoneNumberId && !numbers.some(item => String(item.phoneNumberId) === String(requestedPhoneNumberId))) return { numbers:[], apiVersion:stored.apiVersion || 'v26.0' };
   const active = numbers.find(item=>String(item.phoneNumberId)===String(activeId)) || numbers[0] || {};
   return {
     accessToken: active.accessToken || stored.accessToken || (allowEnvironmentFallback ? String(process.env.WHATSAPP_ACCESS_TOKEN || '').trim() : ''),
     phoneNumberId: active.phoneNumberId || stored.phoneNumberId || (allowEnvironmentFallback ? String(process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim() : ''),
     businessAccountId: active.businessAccountId || stored.businessAccountId || (allowEnvironmentFallback ? String(process.env.WHATSAPP_BUSINESS_ACCOUNT_ID || '').trim() : ''),
-    appSecret: stored.appSecret || (allowEnvironmentFallback ? String(process.env.WHATSAPP_APP_SECRET || '').trim() : '') || String(process.env.META_APP_SECRET || '').trim(),
+    appSecret: active.appSecret || stored.appSecret || (allowEnvironmentFallback ? String(process.env.WHATSAPP_APP_SECRET || '').trim() : '') || String(process.env.META_APP_SECRET || '').trim(),
     verifyToken: stored.verifyToken || String(process.env.WHATSAPP_VERIFY_TOKEN || '').trim(),
     apiVersion: stored.apiVersion || String(process.env.WHATSAPP_API_VERSION || process.env.META_API_VERSION || 'v26.0').trim(),
     connectedAt: active.connectedAt || stored.connectedAt || null,
@@ -124,6 +126,13 @@ export function companyForMetaIdentifiers({phoneNumberId='',businessAccountId=''
   return matches.length===1?matches[0].companyId:null;
 }
 
+function assertWhatsAppNumberAvailable(companyId, phoneNumberId) {
+  const conflict=storedCompanyConfigs().some(item=>item.companyId!==Number(companyId)&&
+    (String(item.config.phoneNumberId||'')===String(phoneNumberId)||(item.config.numbers||[]).some(number=>String(number.phoneNumberId)===String(phoneNumberId))));
+  const primary=metaConfig(1);
+  if(conflict||(Number(companyId)!==1&&String(primary.phoneNumberId||'')===String(phoneNumberId)))throw Object.assign(new Error('Este número já está conectado a outro ambiente Atenva. Solicite a transferência ao administrador.'),{statusCode:409});
+}
+
 export function companyForMetaWebhook(payload={}) {
   for(const entry of payload.entry||[]){for(const change of entry.changes||[]){const phoneNumberId=change.value?.metadata?.phone_number_id;const companyId=companyForMetaIdentifiers({phoneNumberId,businessAccountId:entry.id});if(companyId)return companyId;}}
   return null;
@@ -131,13 +140,14 @@ export function companyForMetaWebhook(payload={}) {
 
 export function acceptsMetaVerifyToken(token) {
   const supplied=String(token||'');if(!supplied)return false;
+  if(managedWhatsAppChallenge({'hub.mode':'subscribe','hub.verify_token':supplied,'hub.challenge':'verified'})==='verified')return true;
   const environmentToken=String(process.env.WHATSAPP_VERIFY_TOKEN||'').trim();
   if(environmentToken&&supplied===environmentToken)return true;
   return storedCompanyConfigs().some(item=>item.config.verifyToken&&supplied===item.config.verifyToken)||supplied===metaConfig(1).verifyToken;
 }
 
-export function metaIsConfigured(companyId = 1) {
-  const config = metaConfig(companyId);
+export function metaIsConfigured(companyId = 1, phoneNumberId = '') {
+  const config = metaConfig(companyId,phoneNumberId);
   return Boolean(config.accessToken && config.phoneNumberId && config.businessAccountId && config.appSecret && config.verifyToken && config.connectedAt && config.webhooksSubscribed);
 }
 
@@ -211,12 +221,14 @@ export function saveMetaConfig(input, companyId = 1) {
     onboardingMethod: current.onboardingMethod || 'manual'
   };
   if (!/^\d+$/.test(next.phoneNumberId)) throw Object.assign(new Error('Phone Number ID inválido'), { statusCode: 400 });
+  assertWhatsAppNumberAvailable(companyId,next.phoneNumberId);
   if (next.businessAccountId && !/^\d+$/.test(next.businessAccountId)) throw Object.assign(new Error('Business Account ID inválido'), { statusCode: 400 });
   if (!next.accessToken || !next.appSecret || !next.verifyToken) throw Object.assign(new Error('Preencha token, App Secret e token de verificação'), { statusCode: 400 });
   next.activePhoneNumberId=next.phoneNumberId;
   const currentNumbers=Array.isArray(current.numbers)?current.numbers:[];
   next.numbers=[...currentNumbers.filter(item=>String(item.phoneNumberId)!==String(next.phoneNumberId)),{
     phoneNumberId:next.phoneNumberId,businessAccountId:next.businessAccountId,accessToken:next.accessToken,
+    appSecret:next.appSecret,
     verifiedName:next.verifiedName,displayPhoneNumber:next.displayPhoneNumber,qualityRating:next.qualityRating,
     registrationPin:next.registrationPin,connectedAt:next.connectedAt
   }];
@@ -460,10 +472,61 @@ export async function fetchMetaLead(companyId,pageId,leadgenId) {
 }
 
 async function graphJson(url, options, fallbackMessage) {
-  const response = await fetch(url, options);
+  let response;
+  try { response = await fetch(url, { ...options, signal:options?.signal || AbortSignal.timeout(15_000) }); }
+  catch { throw Object.assign(new Error('A Meta demorou para responder. Tente novamente; sua conexão anterior foi preservada.'), {statusCode:504}); }
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) throw Object.assign(new Error(payload?.error?.message || fallbackMessage), { statusCode: 400, metaError: payload?.error || null });
   return payload;
+}
+
+export async function connectWhatsAppDirect(input, companyId, callbackUrl) {
+  const appId=clean(input.app_id,40);
+  const accessToken=clean(input.access_token,4096);
+  const appSecret=clean(input.app_secret,512);
+  const phoneNumberId=clean(input.phone_number_id,40);
+  const businessAccountId=clean(input.business_account_id,40);
+  if(![appId,phoneNumberId,businessAccountId].every(value=>/^\d+$/.test(value)))throw Object.assign(new Error('Informe App ID, ID do número e ID da conta WhatsApp válidos.'),{statusCode:400});
+  if(!accessToken||!appSecret)throw Object.assign(new Error('Informe o token de acesso e a chave secreta do aplicativo da sua empresa.'),{statusCode:400});
+  const callback=new URL(callbackUrl);
+  if(callback.protocol!=='https:'&&!(process.env.NODE_ENV!=='production'&&['localhost','127.0.0.1'].includes(callback.hostname)))throw Object.assign(new Error('A conexão exige um endereço público HTTPS do Atenva.'),{statusCode:400});
+  assertWhatsAppNumberAvailable(companyId,phoneNumberId);
+  const apiVersion=metaOauthConfig().apiVersion;
+  const base=`https://graph.facebook.com/${apiVersion}`;
+  const headers={Authorization:`Bearer ${accessToken}`};
+  const appHeaders={Authorization:`Bearer ${appId}|${appSecret}`};
+  const tokenUrl=new URL(`${base}/debug_token`);tokenUrl.searchParams.set('input_token',accessToken);
+  const [debug,phones,appSubscriptions]=await Promise.all([
+    graphJson(tokenUrl.toString(),{headers:appHeaders},'Não foi possível validar o token e o aplicativo da sua empresa.'),
+    graphJson(`${base}/${businessAccountId}/phone_numbers?fields=id,display_phone_number,verified_name,quality_rating&limit=100`,{headers},'O token não tem acesso à conta WhatsApp informada.'),
+    graphJson(`${base}/${appId}/subscriptions`,{headers:appHeaders},'Não foi possível verificar os webhooks do aplicativo informado.')
+  ]);
+  if(debug.data?.is_valid!==true||String(debug.data.app_id)!==appId)throw Object.assign(new Error('O token é inválido ou pertence a outro aplicativo. Gere o token no aplicativo informado.'),{statusCode:400});
+  const missing=['whatsapp_business_management','whatsapp_business_messaging'].filter(scope=>!debug.data.scopes?.includes(scope));
+  if(missing.length)throw Object.assign(new Error(`O token precisa das permissões: ${missing.join(', ')}.`),{statusCode:400});
+  if(debug.data.expires_at&&Number(debug.data.expires_at)*1000<=Date.now())throw Object.assign(new Error('O token expirou. Gere uma nova credencial na Meta.'),{statusCode:400});
+  const phone=(phones.data||[]).find(item=>String(item.id)===phoneNumberId);
+  if(!phone)throw Object.assign(new Error('O número não pertence à conta WhatsApp autorizada. Confira os dois IDs.'),{statusCode:403});
+  if(!Array.isArray(appSubscriptions.data))throw Object.assign(new Error('A Meta não confirmou a configuração do webhook do aplicativo.'),{statusCode:502});
+  const verifyToken=managedWhatsAppVerifyToken(companyId);
+  const subscription=appSubscriptions.data.find(item=>item.object==='whatsapp_business_account');
+  const fields=(subscription?.fields||[]).map(item=>typeof item==='string'?item:item.name).filter(Boolean);
+  if(!subscription?.active||!fields.includes('messages')){
+    if(subscription?.active&&subscription.callback_url&&subscription.callback_url!==callback.toString())throw Object.assign(new Error('Esse aplicativo usa outro webhook sem o evento messages. Ative messages na configuração atual da Meta e tente novamente.'),{statusCode:409});
+    const result=await graphJson(`${base}/${appId}/subscriptions`,{method:'POST',headers:appHeaders,body:new URLSearchParams({object:'whatsapp_business_account',callback_url:callback.toString(),verify_token:verifyToken,fields:[...new Set([...fields,'messages'])].join(',')})},'A Meta não confirmou o webhook do aplicativo. Configure o produto WhatsApp nesse aplicativo e tente novamente.');
+    if(result.success!==true&&result.success!=='true')throw Object.assign(new Error('O aplicativo não confirmou a ativação dos eventos de mensagem.'),{statusCode:502});
+  }
+  // Subscribe first, then set the WABA override for the customer's account.
+  for(const body of [null,{override_callback_uri:callback.toString(),verify_token:verifyToken}]){
+    const result=await graphJson(`${base}/${businessAccountId}/subscribed_apps`,{method:'POST',headers,...(body?{body:new URLSearchParams(body)}:{})},'A Meta não confirmou o recebimento de mensagens no Atenva. Confira as permissões e a configuração do WhatsApp na Meta.');
+    if(result.success!==true&&result.success!=='true')throw Object.assign(new Error('A Meta não confirmou a assinatura do webhook da conta WhatsApp.'),{statusCode:502});
+  }
+  const current=storedMetaConfig(companyId);
+  const connectedAt=now();
+  const number={accessToken,appId,appSecret,phoneNumberId,businessAccountId,verifiedName:phone.verified_name||null,displayPhoneNumber:phone.display_phone_number||null,qualityRating:phone.quality_rating||null,connectedAt,tokenExpiresAt:debug.data.expires_at?new Date(Number(debug.data.expires_at)*1000).toISOString():null};
+  disableWhatsAppAgent(companyId);
+  persistMetaConfig(companyId,{...current,...number,verifyToken,apiVersion,activePhoneNumberId:phoneNumberId,webhooksSubscribed:true,lastCheckedAt:connectedAt,onboardingMethod:'direct_cloud_api',numbers:[...(current.numbers||[]).filter(item=>String(item.phoneNumberId)!==phoneNumberId),number]});
+  return {...publicMetaConfig(companyId),next_step:'Envie uma mensagem de outro celular para esse número e responda pela aba Conversas.',token_expires_at:number.tokenExpiresAt};
 }
 
 async function requestCoexistenceSync({ apiVersion, phoneNumberId, accessToken }) {
@@ -501,6 +564,7 @@ export async function completeWhatsAppEmbeddedSignup({ code, wabaId, phoneNumber
     : availablePhones.find(item=>item.is_on_biz_app===true)||(availablePhones.length===1?availablePhones[0]:null);
   if (!phone) throw Object.assign(new Error(phoneNumberId?'O número selecionado não pertence à conta WhatsApp autorizada.':'A conta possui mais de um número. Selecione o número novamente no fluxo da Meta.'), { statusCode: 403 });
   phoneNumberId=String(phone.id);
+  assertWhatsAppNumberAvailable(companyId,phoneNumberId);
 
   const subscription = await graphJson(`https://graph.facebook.com/${cfg.apiVersion}/${encodeURIComponent(String(wabaId))}/subscribed_apps`, { method: 'POST', headers }, 'A Meta recusou a ativação do webhook para esta conta.');
   if (!(subscription.success === true || subscription.success === 'true')) throw Object.assign(new Error('A Meta não confirmou a ativação do webhook.'), { statusCode: 400 });
@@ -518,6 +582,7 @@ export async function completeWhatsAppEmbeddedSignup({ code, wabaId, phoneNumber
   const coexistenceSync=isCoexistence?await requestCoexistenceSync({apiVersion:cfg.apiVersion,phoneNumberId:String(phoneNumberId),accessToken:token.access_token}):null;
   const connectedNumber={
     accessToken:token.access_token,phoneNumberId:String(phoneNumberId),businessAccountId:String(wabaId),
+    appSecret:cfg.appSecret,
     verifiedName:phone.verified_name||null,displayPhoneNumber:phone.display_phone_number||null,qualityRating:phone.quality_rating||null,
     registrationPin:isCoexistence?null:registrationPin,connectedAt:now(),coexistence:isCoexistence,
     platformType:phone.platform_type||null,isOnBizApp:Boolean(phone.is_on_biz_app),tokenExpiresAt:token.expires_in?new Date(Date.now()+Number(token.expires_in)*1000).toISOString():null
@@ -557,3 +622,4 @@ export async function disconnectWhatsAppOfficial(companyId = 1) {
   persistMetaConfig(companyId, { appSecret: process.env.META_APP_SECRET || process.env.WHATSAPP_APP_SECRET || '', verifyToken: process.env.WHATSAPP_VERIFY_TOKEN || randomBytes(24).toString('base64url'), apiVersion: config.apiVersion });
   return publicMetaConfig(companyId);
 }
+
