@@ -477,6 +477,7 @@ async function processMetaLeadWebhook(payload) {
         const companyId=companyForMetaPage(pageId);
         if(!companyId)throw Object.assign(new Error('Página Meta não associada a nenhuma empresa da Atenva.'),{statusCode:400});
         const lead=await fetchMetaLead(companyId,pageId,leadgenId);
+        const outcome=transaction(() => {
         const fields=metaLeadFields(lead.field_data);
         const first=fields.first_name||fields.primeiro_nome||'';const last=fields.last_name||fields.sobrenome||'';
         const name=(fields.full_name||fields.nome_completo||`${first} ${last}`.trim()||`Lead Meta ${leadgenId.slice(-6)}`).slice(0,120);
@@ -510,7 +511,9 @@ async function processMetaLeadWebhook(payload) {
         recordAttribution({companyId,contactId:contact.id,dealId:deal?.id||null,eventType:'first_touch',source:'meta_ads',medium:lead.platform||'paid_social',campaign:lead.campaign_name||lead.campaign_id||null,content:lead.ad_name||lead.ad_id||null,referrer:`meta:${pageId}`,destination:stage?'Funil de vendas · entrada':'Base de contatos',metadata:{leadgen_id:leadgenId,form_id:lead.form_id||change.value.form_id||null,campaign_id:lead.campaign_id||null,adset_id:lead.adset_id||null,ad_id:lead.ad_id||null}});
         recalculateContactQualification(contact.id);
         run("UPDATE webhook_events SET status='processed',processed_at=? WHERE external_id=?",[now(),externalId]);
-        outcomes.push({leadgenId,companyId,contactId:contact.id,dealId:deal?.id||null});
+        return {leadgenId,companyId,contactId:contact.id,dealId:deal?.id||null};
+        });
+        outcomes.push(outcome);
       }catch(error){run("UPDATE webhook_events SET status='failed',processed_at=? WHERE external_id=?",[now(),externalId]);throw error;}
     }
   }

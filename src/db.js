@@ -176,8 +176,7 @@ function cloneCompanyPipelines(companyId, templateCompanyId = 1) {
   if (!templates.length) return false;
   const pipelineMap = new Map();
   const stageMap = new Map();
-  db.exec('BEGIN');
-  try {
+  return transaction(() => {
     let nextPosition = Number(db.prepare('SELECT COALESCE(MAX(position),0) AS value FROM pipeline_stages').get().value);
     for (const pipeline of templates) {
       const created = db.prepare(`INSERT INTO pipelines(company_id,name,kind,color,is_default,created_at)
@@ -215,12 +214,8 @@ function cloneCompanyPipelines(companyId, templateCompanyId = 1) {
       db.prepare('UPDATE pipeline_automations SET target_pipeline_id=? WHERE company_id=? AND target_pipeline_id=?').run(newPipelineId,companyId,oldPipelineId);
     }
     db.prepare('DELETE FROM pipeline_stage_settings WHERE company_id=? AND stage_id IN (SELECT id FROM pipeline_stages WHERE company_id<>?)').run(companyId,companyId);
-    db.exec('COMMIT');
     return true;
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
+  });
 }
 
 // Converte, sem apagar dados, o funil único das primeiras versões em dois funis.
@@ -306,13 +301,15 @@ export function run(sql, params = {}) {
 }
 
 export function transaction(callback) {
-  db.exec('BEGIN');
+  const savepoint = `atenva_${crypto.randomUUID().replaceAll('-', '')}`;
+  db.exec(`SAVEPOINT ${savepoint}`);
   try {
     const result = callback();
-    db.exec('COMMIT');
+    db.exec(`RELEASE SAVEPOINT ${savepoint}`);
     return result;
   } catch (error) {
-    db.exec('ROLLBACK');
+    db.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+    db.exec(`RELEASE SAVEPOINT ${savepoint}`);
     throw error;
   }
 }
