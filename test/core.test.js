@@ -1038,8 +1038,8 @@ test('resumo do pipeline exibe o valor individual e possui layouts responsivos',
   assert.match(css,/@media \(max-width:820px\)/);
   assert.match(css,/\.sidebar-scrim/);
   assert.match(css,/env\(safe-area-inset-bottom\)/);
-  assert.match(app,/--ui-zoom/);
-  assert.match(css,/height: calc\(100dvh \/ var\(--ui-zoom\)\)/);
+  assert.match(app,/--text-scale/);
+  assert.match(css,/font-size: calc\(100% \* var\(--text-scale\)\)/);
   assert.match(css,/html\[data-text-size="extra"\] \.metric-grid/);
   assert.match(css,/\.metric-row \{[^}]*flex-wrap:wrap/);
 });
@@ -1073,7 +1073,7 @@ test('lateral da conversa permite editar e adicionar dados do contato sem sair d
 
 test('laterais da conversa permanecem fixas e cada coluna controla a própria rolagem',()=>{
   const css=readFileSync(new URL('../public/styles.css',import.meta.url),'utf8');
-  assert.match(css,/\.view\.inbox-view\.active \{[^}]*height: calc\(100dvh \/ var\(--ui-zoom\) - 91px\);[^}]*overflow:hidden/);
+  assert.match(css,/height: max\(320px, calc\(100dvh - var\(--topbar-height\)\)\)/);
   assert.match(css,/\.inbox-layout \{[^}]*height: 100%;[^}]*min-height:0;[^}]*overflow:hidden/);
   assert.match(css,/\.conversation-column \{[^}]*height:100%;[^}]*min-height:0;[^}]*overflow: hidden/);
   assert.match(css,/\.chat-column \{[^}]*height:100%;[^}]*min-height:0;[^}]*overflow:hidden/);
@@ -1197,7 +1197,7 @@ test('servidor permite o SDK e o popup oficiais da Meta sem relaxar o restante d
   const server=readFileSync(new URL('../server.js',import.meta.url),'utf8');
   assert.match(server,/script-src 'self' https:\/\/connect\.facebook\.net/);
   assert.match(server,/Cross-Origin-Opener-Policy': 'same-origin-allow-popups'/);
-  assert.match(server,/frame-src https:\/\/www\.facebook\.com https:\/\/web\.facebook\.com/);
+  assert.match(server,/frame-src 'self' https:\/\/www\.facebook\.com https:\/\/web\.facebook\.com/);
   assert.match(server,/frame-ancestors 'none'/);
 });
 
@@ -1352,7 +1352,7 @@ test('administrador personaliza nome, logo, cores e tema da própria conta',asyn
 test('caixa de e-mail usa OAuth Google, leitura sincronizada e envio pelo Gmail',()=>{
   const previous={GOOGLE_CLIENT_ID:process.env.GOOGLE_CLIENT_ID,GOOGLE_CLIENT_SECRET:process.env.GOOGLE_CLIENT_SECRET};Object.assign(process.env,{GOOGLE_CLIENT_ID:'gmail-test',GOOGLE_CLIENT_SECRET:'gmail-secret'});
   try{const url=new URL(googleAuthorizationUrl({id:1,companyId:1,email:'admin@atenva.test'}));assert.match(url.searchParams.get('scope'),/gmail\.modify/);}finally{for(const [key,value] of Object.entries(previous)){if(value===undefined)delete process.env[key];else process.env[key]=value;}}
-  const app=readFileSync(join(root,'public','app.js'),'utf8');const html=readFileSync(join(root,'public','index.html'),'utf8');assert.match(html,/data-view="email"/);assert.match(app,/\/api\/email\/inbox/);assert.match(app,/action:'read'/);assert.match(app,/\/api\/email\/send/);
+  const app=readFileSync(join(root,'public','app.js'),'utf8')+readFileSync(join(root,'public','email.js'),'utf8');const html=readFileSync(join(root,'public','index.html'),'utf8');assert.match(html,/data-view="email"/);assert.match(app,/\/api\/email\/inbox/);assert.match(app,/action:\s*'read'/);assert.match(app,/\/api\/email\/send/);
 });
 
 test('Insights aplica largura proporcional aos valores reais do funil',()=>{
@@ -1517,3 +1517,4 @@ test('Gmail usa o callback registrado no Google em todos os domínios de entrada
     }
   }finally{for(const k of keys){if(before[k]===undefined)delete process.env[k];else process.env[k]=before[k];}}
 });
+

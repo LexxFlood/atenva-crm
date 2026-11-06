@@ -1,3 +1,4 @@
+import { createEmailModule } from './email.js?v=20261106.15';
 import { createRelationshipModule } from './relationships.js';
 import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261106.14';
 
@@ -188,8 +189,9 @@ function applyTheme(theme) {
 
 const textSizeOptions = {
   standard: { label: 'Padrão', zoom: 1, description: 'Tamanho original da plataforma' },
-  large: { label: 'Grande', zoom: 1.12, description: 'Textos e controles 12% maiores' },
-  extra: { label: 'Muito grande', zoom: 1.22, description: 'Leitura ampliada em 22%' }
+  large: { label: 'Grande', zoom: 1.12, description: 'Textos 12% maiores' },
+  extra: { label: 'Muito grande', zoom: 1.22, description: 'Textos 22% maiores' },
+  double: { label: '200%', zoom: 2, description: 'Textos com o dobro do tamanho' }
 };
 
 function textSizeStorageKey() {
@@ -201,8 +203,7 @@ function textSizeStorageKey() {
 function applyTextSize(size = 'standard', persist = true) {
   const selected = textSizeOptions[size] ? size : 'standard';
   const zoom = textSizeOptions[selected].zoom;
-  document.documentElement.style.setProperty('--ui-zoom', String(zoom));
-  document.body.style.zoom = String(zoom);
+  document.documentElement.style.setProperty('--text-scale', String(zoom));
   document.documentElement.dataset.textSize = selected;
   if (persist) localStorage.setItem(textSizeStorageKey(), selected);
 }
@@ -214,10 +215,10 @@ function loadTextSizePreference() {
 function openTextSizeSettings() {
   const current = textSizeOptions[document.documentElement.dataset.textSize] ? document.documentElement.dataset.textSize : 'standard';
   const host = document.querySelector('#detail-modal-content');
-  host.innerHTML = `<div class="modal-icon">${icon('settings')}</div><p class="overline">Acessibilidade</p><h2>Tamanho dos textos</h2><p class="text-size-intro">Escolha o tamanho mais confortável. A preferência fica salva para este usuário e perfil de empresa.</p><div class="text-size-options">${Object.entries(textSizeOptions).map(([key,option]) => `<button type="button" class="text-size-option ${key === current ? 'active' : ''}" data-text-size="${key}"><span class="text-size-sample ${key}">Aa</span><span><strong>${option.label}</strong><small>${option.description}</small></span><i aria-hidden="true"></i></button>`).join('')}</div><div class="text-size-preview"><small>Prévia</small><strong>Assim ficará a leitura no sistema.</strong><p>Contatos, conversas, tarefas e métricas acompanham o tamanho escolhido.</p></div>`;
+  host.innerHTML = `<div class="modal-icon">${icon('settings')}</div><p class="overline">Acessibilidade</p><h2>Tamanho dos textos</h2><p class="text-size-intro">Escolha o tamanho mais confortável. A preferência fica salva para este usuário e perfil de empresa.</p><div class="text-size-options">${Object.entries(textSizeOptions).map(([key,option]) => `<button type="button" class="text-size-option ${key === current ? 'active' : ''}" data-text-size="${key}" aria-pressed="${key === current}"><span class="text-size-sample ${key}">Aa</span><span><strong>${option.label}</strong><small>${option.description}</small></span><i aria-hidden="true"></i></button>`).join('')}</div><div class="text-size-preview"><small>Prévia</small><strong>Assim ficará a leitura no sistema.</strong><p>Contatos, conversas, tarefas e métricas acompanham o tamanho escolhido.</p></div>`;
   host.querySelectorAll('[data-text-size]').forEach(button => button.addEventListener('click', () => {
     applyTextSize(button.dataset.textSize);
-    host.querySelectorAll('[data-text-size]').forEach(option => option.classList.toggle('active', option === button));
+    host.querySelectorAll('[data-text-size]').forEach(option => { option.classList.toggle('active', option === button); option.setAttribute('aria-pressed', String(option === button)); });
     toast('Tamanho atualizado', `${textSizeOptions[button.dataset.textSize].label} foi aplicado ao sistema.`);
   }));
   openModal('detail-modal');
@@ -289,8 +290,7 @@ function showLogin(message = '') {
   clearInterval(scheduledMessageHeartbeat);scheduledMessageHeartbeat=null;
   state.user = null;
   csrfToken = '';
-  document.documentElement.style.setProperty('--ui-zoom', '1');
-  document.body.style.zoom = '1';
+  document.documentElement.style.setProperty('--text-scale', '1');
   document.querySelector('#app-boot').hidden = true;
   document.querySelector('#app-shell').hidden = true;
   document.querySelector('#login-screen').hidden = false;
@@ -1783,17 +1783,7 @@ async function renderAdministration() {
 
 async function completeTask(id, completed = true) { await api(`/api/tasks/${id}`, { method: 'PATCH', body: { status: completed ? 'completed' : 'pending' } }); toast(completed?'Tarefa concluída':'Tarefa reaberta', 'O histórico e o calendário foram atualizados.'); await (state.view==='tasks'?renderTasks():renderOverview()); }
 
-async function renderEmail(){
-  setLoading('#view-email');let inbox;
-  try{inbox=await api(`/api/email/inbox${state.emailQuery?`?q=${encodeURIComponent(state.emailQuery)}`:''}`,{suppressSessionExpiry:true});}catch(error){document.querySelector('#view-email').innerHTML=`<div class="section-head"><div><h2>Caixa de entrada</h2><p>Leia e responda e-mails sem sair do Atenva.</p></div></div><div class="empty-state"><h3>Autorize o Gmail</h3><p>${escapeHtml(error.message)}</p><button class="primary-button" id="connect-gmail">Reconectar Google</button></div>`;document.querySelector('#connect-gmail').addEventListener('click',async event=>{event.currentTarget.disabled=true;try{const result=await api('/api/integrations/google/start');location.href=result.url;}catch(connectError){toast('Não foi possível conectar',connectError.message,'error');event.currentTarget.disabled=false;}});return;}
-  if(state.emailMessageId&&!inbox.messages.some(message=>message.id===state.emailMessageId))state.emailMessageId=null;
-  const selected=state.emailMessageId?await api(`/api/email/messages/${encodeURIComponent(state.emailMessageId)}`,{suppressSessionExpiry:true}):null;
-  document.querySelector('#view-email').innerHTML=`<div class="section-head"><div><h2>Caixa de entrada</h2><p>${escapeHtml(inbox.email||'Google')} · ${inbox.result_size} mensagem(ns)</p></div><button class="primary-button" id="new-email">${icon('plus')} Novo e-mail</button></div><div class="email-shell"><aside class="email-list"><form id="email-search"><input name="q" value="${escapeHtml(state.emailQuery||'')}" placeholder="Pesquisar no Gmail" /><button>${icon('search')}</button></form>${inbox.messages.map(message=>`<button class="email-list-item ${message.unread?'email-unread':''} ${message.id===state.emailMessageId?'active':''}" data-email-id="${message.id}"><span><strong>${escapeHtml(message.from)}</strong><time>${message.received_at?relativeTime(message.received_at):''}</time></span><b>${escapeHtml(message.subject)}</b><small>${escapeHtml(message.snippet)}</small></button>`).join('')||'<p class="empty-inline">Nenhuma mensagem na caixa de entrada.</p>'}</aside><section class="email-reader">${selected?`<header><div><p class="overline">${selected.unread?'Não lido':'Lido'}</p><h2>${escapeHtml(selected.subject)}</h2><span>De ${escapeHtml(selected.from)} · para ${escapeHtml(selected.to)}</span></div><button class="ghost-button" id="reply-email">Responder</button></header><pre>${escapeHtml(selected.body||selected.snippet)}</pre>`:'<div class="email-empty"><span>'+icon('send')+'</span><h3>Selecione uma mensagem</h3><p>A leitura fica sincronizada com o Gmail.</p></div>'}</section></div>`;
-  document.querySelectorAll('[data-email-id]').forEach(button=>button.addEventListener('click',async()=>{state.emailMessageId=button.dataset.emailId;await api(`/api/email/messages/${encodeURIComponent(state.emailMessageId)}`,{method:'POST',body:{action:'read'}}).catch(()=>{});renderEmail();}));
-  const openComposer=(reply=false)=>{const host=document.querySelector('#detail-modal-content');host.innerHTML=`<div class="modal-icon">${icon('send')}</div><p class="overline">E-mail</p><h2>${reply?'Responder':'Nova mensagem'}</h2><form class="config-form" id="email-compose"><label class="full">Para<input name="to" type="email" value="${escapeHtml(reply?(selected?.reply_to.match(/<([^>]+)>/)?.[1]||selected?.reply_to||''):'')}" required /></label><label class="full">Assunto<input name="subject" value="${escapeHtml(reply&&selected&&!/^re:/i.test(selected.subject)?`Re: ${selected.subject}`:reply?selected?.subject||'':'')}" required /></label><label class="full">Mensagem<textarea name="body" rows="9" required></textarea></label><button class="primary-button">Enviar e-mail</button></form>`;openModal('detail-modal');host.querySelector('#email-compose').onsubmit=async event=>{event.preventDefault();const button=event.currentTarget.querySelector('button');button.disabled=true;try{await api('/api/email/send',{method:'POST',body:{...Object.fromEntries(new FormData(event.currentTarget)),thread_id:reply?selected?.thread_id:'',in_reply_to:reply?selected?.message_id:''},suppressSessionExpiry:true});closeModals();toast('E-mail enviado','A mensagem saiu pela conta Google conectada.');await renderEmail();}catch(error){toast('Não foi possível enviar',error.message,'error');button.disabled=false;}};};
-  document.querySelector('#new-email').addEventListener('click',()=>openComposer(false));document.querySelector('#reply-email')?.addEventListener('click',()=>openComposer(true));
-  document.querySelector('#email-search').addEventListener('submit',async event=>{event.preventDefault();state.emailQuery=event.currentTarget.elements.q.value.trim();state.emailMessageId=null;renderEmail();});
-}
+const { renderEmail } = createEmailModule({ state, api, escapeHtml, icon, openModal, closeModals, toast, relativeTime });
 
 const {renderRelationships}=createRelationshipModule({state,api,escapeHtml,icon,openModal,closeModals,toast,initials,money,relativeTime,setLoading});
 async function renderAutomations(){
@@ -2343,5 +2333,12 @@ async function bootstrap() {
 
 document.querySelector('#retry-bootstrap').addEventListener('click',bootstrap);
 
+// Measure the actual header after wrapping, font changes and viewport resizing.
+const topbar = document.querySelector('.topbar');
+new ResizeObserver(() => {
+  document.documentElement.style.setProperty('--topbar-height', `${topbar.getBoundingClientRect().height}px`);
+}).observe(topbar);
+
 bootstrap();
+
 

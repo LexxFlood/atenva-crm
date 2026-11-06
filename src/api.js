@@ -651,7 +651,7 @@ export async function routeApi(request, response, url, body, context) {
     return { cards };
   }
   if (method === 'GET' && path === '/api/conversations') return conversationList(context.user.companyId);
-  if(method==='GET'&&path==='/api/email/inbox')return gmailInbox(context.user.companyId,{query:url.searchParams.get('q')||'',maxResults:url.searchParams.get('limit')||30});
+  if(method==='GET'&&path==='/api/email/inbox')return gmailInbox(context.user.companyId,{query:url.searchParams.get('q')||'',maxResults:url.searchParams.get('limit')||30,folder:url.searchParams.get('folder')||'inbox',start:url.searchParams.get('start')||'',end:url.searchParams.get('end')||'',pageToken:url.searchParams.get('page_token')||''});
   let emailMessageMatch=path.match(/^\/api\/email\/messages\/([A-Za-z0-9_-]+)$/);
   if(method==='GET'&&emailMessageMatch)return gmailMessage(context.user.companyId,emailMessageMatch[1]);
   if(method==='POST'&&emailMessageMatch&&body?.action==='read')return markGmailRead(context.user.companyId,emailMessageMatch[1]);
@@ -1683,4 +1683,5 @@ export async function routeApi(request, response, url, body, context) {
 }
 
 export { processMetaLeadWebhook, processWebhook };
+
 

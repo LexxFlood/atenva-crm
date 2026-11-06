@@ -1,3 +1,4 @@
+import { gmailContent, gmailListParameters } from './gmail-message.js';
 import { calendarEventPayload, normalizeCalendarEvent } from './calendar-event.js';
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { get, now, run } from './db.js';
@@ -119,16 +120,14 @@ async function gmailRequest(companyId,path,options={}){
   const payload=await response.json().catch(()=>({}));if(!response.ok)throw Object.assign(new Error(payload.error?.message||'Não foi possível acessar a caixa de e-mail.'),{statusCode:response.status===401||response.status===403?401:400,needsReconnect:response.status===401||response.status===403});return payload;
 }
 
-function decodeGmailData(data=''){try{return Buffer.from(String(data).replace(/-/g,'+').replace(/_/g,'/'),'base64').toString('utf8');}catch{return '';}}
 function gmailHeaders(payload){return Object.fromEntries((payload?.headers||[]).map(item=>[String(item.name||'').toLowerCase(),String(item.value||'')]));}
-function gmailBody(part){if(!part)return '';if(part.mimeType==='text/plain'&&part.body?.data)return decodeGmailData(part.body.data);const plain=(part.parts||[]).map(gmailBody).find(Boolean);if(plain)return plain;if(part.mimeType==='text/html'&&part.body?.data)return decodeGmailData(part.body.data).replace(/<style[\s\S]*?<\/style>/gi,' ').replace(/<[^>]+>/g,' ').replace(/&nbsp;/g,' ').replace(/&amp;/g,'&').replace(/\s+/g,' ').trim();return '';}
-function normalizedGmailMessage(message){const headers=gmailHeaders(message.payload);return{id:message.id,thread_id:message.threadId,from:headers.from||'',to:headers.to||'',subject:headers.subject||'(sem assunto)',date:headers.date||null,message_id:headers['message-id']||null,reply_to:headers['reply-to']||headers.from||'',snippet:message.snippet||'',body:gmailBody(message.payload).slice(0,50000),unread:(message.labelIds||[]).includes('UNREAD'),labels:message.labelIds||[],received_at:message.internalDate?new Date(Number(message.internalDate)).toISOString():null};}
+function normalizedGmailMessage(message){const headers=gmailHeaders(message.payload);const content=gmailContent(message.payload);return{id:message.id,thread_id:message.threadId,from:headers.from||'',to:headers.to||'',subject:headers.subject||'(sem assunto)',date:headers.date||null,message_id:headers['message-id']||null,reply_to:headers['reply-to']||headers.from||'',snippet:message.snippet||'',body:content.text,html_body:content.html,unread:(message.labelIds||[]).includes('UNREAD'),labels:message.labelIds||[],received_at:message.internalDate?new Date(Number(message.internalDate)).toISOString():null};}
 
-export async function gmailInbox(companyId,{query='',maxResults=30}={}){
+export async function gmailInbox(companyId,options={}){
   if(!googleStatus(companyId).gmail_connected)throw Object.assign(new Error('Reconecte o Google para liberar a caixa de e-mail.'),{statusCode:401,needsReconnect:true});
-  const params=new URLSearchParams({maxResults:String(Math.max(1,Math.min(50,Number(maxResults)||30))),labelIds:'INBOX'});if(query)params.set('q',String(query).slice(0,200));
+  const params=gmailListParameters(options);
   const list=await gmailRequest(companyId,`/messages?${params}`);const messages=await Promise.all((list.messages||[]).map(item=>gmailRequest(companyId,`/messages/${encodeURIComponent(item.id)}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=Message-ID&metadataHeaders=Reply-To`).then(normalizedGmailMessage)));
-  return{messages,result_size:Number(list.resultSizeEstimate||messages.length),email:googleStatus(companyId).email};
+  return{messages,result_size:Number(list.resultSizeEstimate||messages.length),email:googleStatus(companyId).email,next_page_token:list.nextPageToken||null};
 }
 export async function gmailMessage(companyId,id){const message=await gmailRequest(companyId,`/messages/${encodeURIComponent(String(id))}?format=full`);return normalizedGmailMessage(message);}
 export async function markGmailRead(companyId,id){await gmailRequest(companyId,`/messages/${encodeURIComponent(String(id))}/modify`,{method:'POST',body:JSON.stringify({removeLabelIds:['UNREAD']})});return{read:true};}
@@ -239,4 +238,5 @@ export async function deleteGoogleTaskEvent(companyId, eventId, calendarId = 'pr
 }
 
 export function disconnectGoogle(companyId) { run('DELETE FROM settings WHERE key=?', [storageKey(companyId)]); return { disconnected: true }; }
+
 
