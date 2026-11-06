@@ -1381,3 +1381,22 @@ test('sincroniza contatos e fotos disponíveis sem acionar IA, duplicar ou mistu
   assert.equal(get('SELECT COUNT(*) AS n FROM conversations').n,count);
   assert.equal(get('SELECT COUNT(*) AS n FROM inbound_agent_jobs').n,jobs);
 });
+
+
+test('usuário simples de teste fica restrito ao ambiente de testes com permissão de administrador', async () => {
+  const master={user:{id:1,role:'admin',isMaster:true,companyId:1}};
+  const testCompany=await routeApi({method:'POST'},null,new URL('http://local/api/companies'),{name:'Atenva Testes'},master);
+  const input={name:'Teste',email:'teste',password:'Abc12345',role:'admin',company_id:testCompany.id};
+  const created=await routeApi({method:'POST'},null,new URL('http://local/api/users'),input,master);
+  assert.equal(created.email,'teste');
+  const session=login({email:'teste',password:input.password,companySlug:testCompany.slug,ip:'local',userAgent:'test'});
+  assert.equal(session.user.companyId,testCompany.id);
+  assert.equal(session.user.isMaster,false);
+  assert.equal(session.user.role,'admin');
+  assert.equal(session.user.companySlug,'atenva-testes');
+  const otherSlug=get('SELECT slug FROM company_profiles WHERE id=1').slug;
+  assert.equal(login({email:'teste',password:input.password,companySlug:otherSlug,ip:'local',userAgent:'test'}).tenantDenied,true);
+  await assert.rejects(()=>routeApi({method:'POST'},null,new URL('http://local/api/users'),{...input,company_id:1},master),/e-mail válido/);
+  await assert.rejects(()=>routeApi({method:'POST'},null,new URL('http://local/api/users'),{...input,role:'master'},master),/e-mail válido/);
+  await assert.rejects(()=>routeApi({method:'POST'},null,new URL('http://local/api/users'),{...input,email:'regular@empresa.test',company_id:1},master),/10 caracteres/);
+});

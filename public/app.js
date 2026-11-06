@@ -1566,7 +1566,7 @@ async function renderAdministration() {
   const directAccessPanel = isMaster ? `<details class="admin-section" id="admin-direct-access"><summary><span class="admin-section-icon">${icon('user-plus')}</span><span><strong>Criar acesso direto</strong><small>Ative um administrador com senha provisória</small></span>${icon('chevron')}</summary><div class="admin-section-body">
     <form class="config-form" id="admin-direct-form">
       <label>Nome<input name="name" required maxlength="120" autocomplete="off" /></label>
-      <label>E-mail<input name="email" type="email" required autocomplete="off" /></label>
+      <label>E-mail ou usuário de teste<input name="email" type="text" required autocomplete="off" /></label>
       <label>Senha provisória<input name="password" type="password" required minlength="10" autocomplete="new-password" /></label>
       <label>Permissão<select name="role"><option value="master">Onboarding Manager Atenva</option><option value="admin" selected>Administrador</option><option value="manager">Gestor</option><option value="agent">Atendente</option></select></label>
       <label>Empresa<select name="company_id">${companyOptions}</select></label>
@@ -1616,6 +1616,17 @@ async function renderAdministration() {
   const customizationForm=document.querySelector('#company-customization-form');
   customizationForm?.elements.logo_file.addEventListener('change',async event=>{const file=event.target.files[0];if(!file)return;try{const image=await createImageBitmap(file);const scale=Math.min(1,320/Math.max(image.width,image.height));const canvas=document.createElement('canvas');canvas.width=Math.round(image.width*scale);canvas.height=Math.round(image.height*scale);canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height);customizationForm.elements.logo_url.value=canvas.toDataURL('image/webp',.82);image.close();}catch{toast('Imagem inválida','Escolha um arquivo PNG, JPG ou WebP.','error');}});
   customizationForm?.addEventListener('submit',async event=>{event.preventDefault();const button=event.currentTarget.querySelector('button');button.disabled=true;try{const data=Object.fromEntries(new FormData(event.currentTarget));delete data.logo_file;const profile=await api('/api/company/profile',{method:'PATCH',body:data});state.user={...state.user,companyName:profile.name,companyLogoUrl:profile.logo_url,companyPrimaryColor:profile.primary_color,companyAccentColor:profile.accent_color,companyThemeMode:profile.theme_mode};applyCompanyBrand(state.user);document.querySelector('#profile-name').textContent=profile.name;toast('Conta personalizada','Nome, imagem, cores e tema foram atualizados.');await renderAdministration();document.querySelector('#admin-customization').open=true;}catch(error){toast('Não foi possível personalizar',error.message,'error');button.disabled=false;}});
+  const directAccessForm = document.querySelector('#admin-direct-form');
+  if (directAccessForm) {
+    const updatePasswordMinimum = () => {
+      const company = state.companies.find(item => Number(item.id) === Number(directAccessForm.elements.company_id.value));
+      const minimum = company?.slug === 'atenva-testes' ? 8 : 10;
+      directAccessForm.elements.password.minLength = minimum;
+      directAccessForm.elements.password_2.minLength = minimum;
+    };
+    directAccessForm.elements.company_id.addEventListener('change', updatePasswordMinimum);
+    updatePasswordMinimum();
+  }
   document.querySelector('#admin-direct-form')?.addEventListener('submit', async event => {
     event.preventDefault();
     const form=event.currentTarget;const button=form.querySelector('[type=submit]');button.disabled=true;

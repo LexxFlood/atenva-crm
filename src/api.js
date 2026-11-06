@@ -1547,8 +1547,10 @@ export async function routeApi(request, response, url, body, context) {
       companyId: parseId(item.company_id || context.user.companyId)
     }));
     if (normalized.some(item => item.name.length < 2)) throw Object.assign(new Error('Informe o nome de cada usuário'), { statusCode: 400 });
-    if (normalized.some(item => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item.email))) throw Object.assign(new Error('Informe um e-mail válido para cada usuário'), { statusCode: 400 });
-    if (normalized.some(item => item.password.length < 10 || !/[a-z]/.test(item.password) || !/[A-Z]/.test(item.password) || !/\d/.test(item.password))) {
+    const isTestAccess = item => item.email === 'teste' && item.role !== 'master' &&
+      get('SELECT slug FROM company_profiles WHERE id=?', [item.companyId])?.slug === 'atenva-testes';
+    if (normalized.some(item => !isTestAccess(item) && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item.email))) throw Object.assign(new Error('Informe um e-mail válido. O usuário teste está disponível apenas no ambiente Atenva Testes.'), { statusCode: 400 });
+    if (normalized.some(item => item.password.length < (isTestAccess(item) ? 8 : 10) || !/[a-z]/.test(item.password) || !/[A-Z]/.test(item.password) || !/\d/.test(item.password))) {
       throw Object.assign(new Error('Cada senha precisa ter 10 caracteres, letra maiúscula, minúscula e número'), { statusCode: 400 });
     }
     if (new Set(normalized.map(item => item.email)).size !== normalized.length) throw Object.assign(new Error('Não repita o mesmo e-mail'), { statusCode: 400 });

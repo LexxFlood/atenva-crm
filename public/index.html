@@ -13,7 +13,7 @@
       document.documentElement.dataset.theme = localStorage.getItem('atenva-theme') || 'light';
     </script>
     <title>Atenva · Plataforma de conversão relacional</title>
-    <link rel="stylesheet" href="/styles.css?v=20261106.6" />
+    <link rel="stylesheet" href="/styles.css?v=20261106.7" />
   </head>
   <body>
     <section class="app-boot" id="app-boot" aria-live="polite">
@@ -36,7 +36,7 @@
           <h2 id="login-title">Bem-vindo de volta</h2>
           <p id="login-description">Entre para acompanhar suas conversas e oportunidades.</p>
           <div class="login-error" id="login-error" hidden></div>
-          <label>E-mail<input type="email" name="email" autocomplete="username" required /></label>
+          <label>E-mail ou usuário<input type="text" name="email" autocomplete="username" required /></label>
           <label>Senha<span class="password-field"><input type="password" name="password" autocomplete="current-password" required /><button type="button" id="toggle-password" aria-label="Mostrar senha">Mostrar</button></span></label>
           <button type="submit" class="login-button">Entrar com segurança <i data-icon="arrow"></i></button>
           <button type="button" class="link-button" id="open-register">Criar minha conta</button>
@@ -300,7 +300,7 @@
     </div>
 
     <div class="toast-region" id="toasts" aria-live="polite"></div>
-    <script type="module" src="/app.js?v=20261106.6"></script>
+    <script type="module" src="/app.js?v=20261106.7"></script>
   </body>
 </html>
 
