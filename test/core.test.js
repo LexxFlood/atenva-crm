@@ -409,6 +409,27 @@ test('qualifica Lead, MQL e SQL usando pontuação e Kanban', async () => {
   assert.ok(get("SELECT COUNT(*) AS count FROM contacts WHERE qualification='sql'").count > 0);
 });
 
+test('salva critérios e movimentação separadamente sem sobrescrever o playbook', async () => {
+  const context = { user: { id: 1, role: 'manager', companyId: 1 } };
+  const url = new URL('http://local/api/qualification/config');
+  const before = (await routeApi({ method: 'GET' }, null, url, {}, context)).config;
+  const toggled = await routeApi({ method: 'PUT' }, null, url, { auto_move: false }, context);
+  for (const key of ['mql_min_score', 'sql_min_score', 'mql_stage_id', 'sql_stage_id', 'required_fields', 'sql_required_fields']) {
+    assert.deepEqual(toggled[key], before[key], key);
+  }
+  assert.equal(toggled.auto_move, 0);
+  const criteria = await routeApi({ method: 'PUT' }, null, url, {
+    mql_min_score: 51, sql_min_score: 85, required_fields: ['phone'], sql_required_fields: ['need', 'budget']
+  }, context);
+  assert.equal(criteria.auto_move, 0);
+  assert.equal(criteria.mql_min_score, 51);
+  assert.equal(criteria.sql_min_score, 85);
+  assert.equal(criteria.mql_stage_id, before.mql_stage_id);
+  assert.deepEqual(criteria.required_fields, ['phone']);
+  assert.deepEqual(criteria.sql_required_fields, ['need', 'budget']);
+  await routeApi({ method: 'PUT' }, null, url, before, context);
+});
+
 test('importa campanha de planilha, remove duplicados e exige consentimento', async () => {
   const context = { user: { id: 1, role: 'manager' } };
   const template = get("SELECT id FROM message_templates WHERE meta_name='retomar_interesse'");

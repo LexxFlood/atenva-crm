@@ -1040,7 +1040,8 @@ export async function routeApi(request, response, url, body, context) {
   }
   if (method === 'PUT' && path === '/api/qualification/config') {
     requireRole(context, ['admin', 'manager']);
-    return saveQualificationConfig({ ...body, mql_stage_id: body.mql_stage_id ? parseId(body.mql_stage_id) : null, sql_stage_id: body.sql_stage_id ? parseId(body.sql_stage_id) : null }, context.user.companyId);
+    const input = { ...qualificationConfig(context.user.companyId), ...body };
+    return saveQualificationConfig({ ...input, mql_stage_id: input.mql_stage_id ? parseId(input.mql_stage_id) : null, sql_stage_id: input.sql_stage_id ? parseId(input.sql_stage_id) : null }, context.user.companyId);
   }
   if (method === 'POST' && path === '/api/qualification/recalculate') {
     requireRole(context, ['admin', 'manager']);

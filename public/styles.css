@@ -1272,3 +1272,9 @@ html[data-theme="dark"] .learning-rule.rejected { opacity: 1; }
   }
   .conversation-preview .conversation-meta .unread { margin:0; }
 }
+
+/* Qualification settings live with the playbook and funnel automations. */
+.qualification-playbook { margin-bottom: 24px; }
+#view-pipeline-automations > .panel + .panel { margin-top: 20px; }
+.automation-hub-tabs { flex-wrap: wrap; }
+.qualification-form .form-footer { flex-wrap: wrap; gap: 10px; }
