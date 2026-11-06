@@ -1390,7 +1390,9 @@ html[data-theme="dark"] .learning-rule.rejected { opacity: 1; }
 .view.inbox-view.active, #view-agent.active {
   height: max(320px, calc(100dvh - var(--topbar-height)));
 }
-.sidebar { max-width: 100%; }
+/* The desktop rail expands over a 72px grid track; a percentage maximum clamps it. */
+@media (max-width:820px) { .sidebar { max-width:100%; } }
+@media (min-width:821px) { .app-shell.sidebar-collapsed > .sidebar { max-width:none; } }
 .sidebar .brand, .sidebar .company-profile-area, .sidebar-bottom { flex-shrink: 0; }
 .sidebar .nav-item { flex-shrink: 0; height: auto; }
 .sidebar .nav-item span, .profile-card strong, .sidebar-user strong { overflow-wrap: anywhere; }

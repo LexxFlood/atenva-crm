@@ -1,4 +1,4 @@
-import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261106.18';
+import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261106.19';
 import { createRequestPool } from './request-pool.js';
 import { dateFromUtc } from './date-utils.js';
 
@@ -2022,13 +2022,13 @@ async function completeTask(id, completed = true) { await api(`/api/tasks/${id}`
 
 let emailModule;
 async function renderEmail(){
-  const module=await (emailModule ||= import('./email.js?v=20261106.18').then(({createEmailModule})=>createEmailModule({state,api,escapeHtml,icon,openModal,closeModals,toast,relativeTime})).catch(error=>{emailModule=null;throw error;}));
+  const module=await (emailModule ||= import('./email.js?v=20261106.19').then(({createEmailModule})=>createEmailModule({state,api,escapeHtml,icon,openModal,closeModals,toast,relativeTime})).catch(error=>{emailModule=null;throw error;}));
   if(state.view==='email')return module.renderEmail();
 }
 
 let relationshipModule;
 async function renderRelationships(){
-  const module=await (relationshipModule ||= import('./relationships.js?v=20261106.18').then(({createRelationshipModule})=>createRelationshipModule({state,api,escapeHtml,icon,openModal,closeModals,toast,initials,money,relativeTime,setLoading})).catch(error=>{relationshipModule=null;throw error;}));
+  const module=await (relationshipModule ||= import('./relationships.js?v=20261106.19').then(({createRelationshipModule})=>createRelationshipModule({state,api,escapeHtml,icon,openModal,closeModals,toast,initials,money,relativeTime,setLoading})).catch(error=>{relationshipModule=null;throw error;}));
   if(state.view==='automations'&&state.automationTab==='relationships')return module.renderRelationships();
 }
 async function renderAutomations(){
