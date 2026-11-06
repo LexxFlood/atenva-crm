@@ -1292,3 +1292,15 @@ html[data-theme="dark"] .learning-rule.rejected { opacity: 1; }
 @media (min-width:701px) and (max-width:1120px) {
   .detail-column.open { display:block; position:fixed; z-index:80; top:72px; bottom:0; right:0; width:min(340px,92vw); height:auto; box-shadow:var(--shadow-lg); }
 }
+
+.google-ads-card { margin:20px 0; min-width:0; }
+.google-ads-body { padding:18px; display:grid; gap:16px; min-width:0; }
+.google-ads-body p { margin:0; color:var(--muted); line-height:1.6; }
+.google-ads-controls { display:flex; flex-wrap:wrap; gap:12px; align-items:end; }
+.google-ads-controls label,.google-ads-lead-setup label { display:grid; gap:6px; min-width:0; flex:1; }
+.google-ads-controls input,.google-ads-controls select,.google-ads-lead-setup input { width:100%; min-width:0; border:1px solid var(--line); border-radius:10px; padding:10px; background:var(--surface); color:var(--text); }
+.google-ads-lead-setup summary { cursor:pointer; font-weight:700; }
+.google-ads-lead-setup p { margin:12px 0; }
+#google-ads-webhook-result { display:grid; gap:12px; margin-top:12px; }
+.google-ads-body .integration-error { color:var(--amber-700,#a66213); }
+@media(max-width:700px){.google-ads-controls {display:grid;grid-template-columns:minmax(0,1fr);}.google-ads-body .section-actions {flex-wrap:wrap;}}

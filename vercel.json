@@ -5,6 +5,10 @@
     {
       "path": "/api/cron/scheduled-messages",
       "schedule": "0 12 * * *"
+    },
+    {
+      "path": "/api/cron/google-ads",
+      "schedule": "15 12 * * *"
     }
   ],
   "builds": [

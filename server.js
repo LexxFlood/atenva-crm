@@ -13,6 +13,7 @@ import { db, databasePath, get, reloadDatabaseFromSnapshot } from './src/db.js';
 import { persistDatabaseSnapshot, withSynchronizedDatabase } from './src/remote-snapshot.js';
 import { completeGoogleAuthorization } from './src/google-calendar.js';
 import { agentModelStatus } from './src/agent.js';
+import {syncConnectedGoogleAds} from './src/google-ads.js';
 import { runWithRequestContext } from './src/request-context.js';
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -164,6 +165,13 @@ async function handleRequest(request, response) {
         if(!allowRate(`register:${ip}`,4,60*60_000))return sendJson(response,429,{error:'Muitas contas criadas. Aguarde uma hora.'},{'Retry-After':'3600'});
       }
 
+      if (url.pathname === '/api/cron/google-ads' && request.method === 'GET') {
+        const secret=String(process.env.CRON_SECRET||'');
+        if(!secret||request.headers.authorization!==`Bearer ${secret}`)return sendJson(response,401,{error:'Executor não autorizado.'});
+        const result=await syncConnectedGoogleAds();
+        await persistDatabaseSnapshot(databasePath,db);
+        return sendJson(response,200,result);
+      }
       if (url.pathname === '/api/cron/scheduled-messages' && request.method === 'GET') {
         const secret=String(process.env.CRON_SECRET||'');
         if(!secret)return sendJson(response,503,{error:'Executor de agendamentos não configurado.'});
@@ -184,7 +192,7 @@ async function handleRequest(request, response) {
       const auth = authenticate(request);
       if (url.pathname === '/api/integrations/google/callback' && request.method === 'GET') {
         if (!auth) { response.writeHead(302, { Location: '/?integration=google&status=login-required' }); return response.end(); }
-        try { const result=await completeGoogleAuthorization({ code: url.searchParams.get('code'), state: url.searchParams.get('state'), user: auth.user }); await persistDatabaseSnapshot(databasePath, db); const sync=result.initial_sync||{}; response.writeHead(302, { Location: `/?integration=google&status=connected&synced=${sync.synced?'1':'0'}&items=${Number(sync.events||0)}${sync.warning?`&message=${encodeURIComponent(sync.warning)}`:''}` }); return response.end(); }
+        try { const result=await completeGoogleAuthorization({ code: url.searchParams.get('code'), state: url.searchParams.get('state'), user: auth.user }); await persistDatabaseSnapshot(databasePath, db); const sync=result.initial_sync||{}; response.writeHead(302, { Location: `/${encodeURIComponent(auth.user.companySlug||'')}?integration=${result.kind==='google_ads'?'google-ads':'google'}&status=connected&synced=${sync.synced?'1':'0'}&items=${Number(sync.events||0)}${sync.warning?`&message=${encodeURIComponent(sync.warning)}`:''}` }); return response.end(); }
         catch (error) { response.writeHead(302, { Location: `/?integration=google&status=error&message=${encodeURIComponent(error.message)}` }); return response.end(); }
       }
       if (url.pathname === '/api/integrations/meta/callback' && request.method === 'GET') {
@@ -219,7 +227,7 @@ async function handleRequest(request, response) {
         });
       }
 
-      const isWebhook = url.pathname === '/api/webhooks/whatsapp' || url.pathname === '/api/webhooks/meta-leads';
+      const isWebhook = url.pathname === '/api/webhooks/whatsapp' || url.pathname === '/api/webhooks/meta-leads' || /^\/api\/webhooks\/google-ads\/\d+$/.test(url.pathname);
       const isPublicInvitation = /^\/api\/invitations\/[A-Za-z0-9_-]+(?:\/accept)?$/.test(url.pathname);
       const isPublicRegistration=url.pathname==='/api/public/register';
       if (!isWebhook && !isPublicInvitation && !isPublicRegistration && !auth) return sendJson(response, 401, { error: 'Inicie sessão para continuar.' });
@@ -250,6 +258,7 @@ const server = createServer((request, response) => runWithRequestContext(request
   const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
   if (!url.pathname.startsWith('/api/')) return handleRequest(request, response);
   const writesDatabase = (unsafeMethods.has(request.method) && url.pathname !== '/api/scheduled-messages/process')
+    || url.pathname === '/api/cron/google-ads'
     || url.pathname === '/api/cron/scheduled-messages'
     || url.pathname === '/api/integrations/google/callback'
     || url.pathname === '/api/integrations/meta/callback';
@@ -282,3 +291,4 @@ function shutdown() {
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+

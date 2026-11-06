@@ -1,0 +1,28 @@
+# Google Ads no Atenva
+
+A integração é compartilhada por todos os perfis. Autorizações, contas selecionadas, relatórios, chaves de formulário e leads pertencem a uma única empresa.
+
+## Conectar métricas
+
+1. Habilite a Google Ads API no projeto Google Cloud usado pelo OAuth da Atenva e autorize o escopo `https://www.googleapis.com/auth/adwords`. A publicação e a verificação do aplicativo podem ser necessárias conforme a configuração do Google.
+2. Cadastre o Developer Token no servidor como `GOOGLE_ADS_DEVELOPER_TOKEN`, com nível de acesso apropriado às contas usadas. Não coloque o token no frontend ou no Git.
+3. O OAuth reutiliza `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` e `GOOGLE_REDIRECT_URI`, já usados pelo Google Agenda. A URL de retorno é `/api/integrations/google/callback`. Para um aplicativo separado, use `GOOGLE_ADS_CLIENT_ID`, `GOOGLE_ADS_CLIENT_SECRET` e `GOOGLE_ADS_REDIRECT_URI`.
+4. Em Integrações → Google Ads, autorize o Google e escolha a conta de anúncios. A aplicação consulta relatórios; não cria nem modifica campanhas.
+5. A primeira sincronização consulta os últimos 30 dias. É possível escolher o período e sincronizar novamente. O cron `/api/cron/google-ads`, protegido por `CRON_SECRET`, atualiza diariamente às 12:15 UTC.
+
+Versão padrão da API: `v26`, substituível por `GOOGLE_ADS_API_VERSION`.
+
+## Receber leads dos formulários nativos
+
+Em Integrações → Google Ads → Receber leads, gere a configuração. Cadastre a URL e a chave Google na entrega por webhook de cada formulário nativo do Google Ads. Essa recepção é independente da autorização OAuth usada para relatórios.
+
+A chave é exclusiva da empresa, armazenada criptografada e nunca registrada no payload dos eventos. O receptor valida a chave, identifica o envio por `lead_id`, ignora duplicações e mantém contato, oportunidade, tarefa e atribuição na mesma transação. Envios com `is_test: true` validam a conexão sem criar contatos reais. Não são criadas conversas nem disparos de WhatsApp por essa importação. O consentimento para mensagens fica como desconhecido.
+
+Formulários em landing pages e sites precisam enviar os dados pela integração do próprio site; autorizar o Google Ads não fornece a identidade de todas as pessoas que clicaram nos anúncios. Conversões do relatório são os eventos configurados na conta Google e podem incluir ações diferentes de leads.
+
+## Referências
+
+- https://developers.google.com/google-ads/api/rest/auth
+- https://developers.google.com/google-ads/api/docs/release-notes
+- https://developers.google.com/google-ads/webhook/docs/implementation
+- https://developers.google.com/google-ads/webhook/docs/testing

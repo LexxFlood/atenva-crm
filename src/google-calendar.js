@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { get, now, run } from './db.js';
+import {completeGoogleAdsAuthorization,isGoogleAdsState} from './google-ads.js';
 
 const calendarListScope = 'https://www.googleapis.com/auth/calendar.calendarlist.readonly';
 const gmailModifyScope = 'https://www.googleapis.com/auth/gmail.modify';
@@ -68,6 +69,7 @@ export function googleAuthorizationUrl(user, redirectUriOverride = '') {
 }
 
 export async function completeGoogleAuthorization({ code, state, user }) {
+  if(isGoogleAdsState(state))return completeGoogleAdsAuthorization({code,state,user});
   const parsed = readState(state);
   if (Number(parsed.userId) !== Number(user.id) || Number(parsed.companyId) !== Number(user.companyId)) throw Object.assign(new Error('Esta autorização pertence a outro perfil.'), { statusCode: 403 });
   const cfg = config();
@@ -220,3 +222,4 @@ export async function deleteGoogleTaskEvent(companyId, eventId, calendarId = 'pr
 }
 
 export function disconnectGoogle(companyId) { run('DELETE FROM settings WHERE key=?', [storageKey(companyId)]); return { disconnected: true }; }
+

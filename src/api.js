@@ -14,6 +14,8 @@ import { createGoogleTaskEvent, deleteGoogleTaskEvent, disconnectGoogle, gmailIn
 import { archiveCadence, contactJourney, enrollContacts, listCadences, processCadences, recordAttribution, relationshipOverview, saveCadence, stopCadencesForContact } from './relationships.js';
 import { appendHumanSignature, existingLeadOwner, nextLeadOwner } from './team-routing.js';
 
+import {googleAdsStatus,googleAdsAuthorizationUrl,discoverGoogleAdsAccounts,selectGoogleAdsAccount,syncGoogleAds,disconnectGoogleAds,googleAdsWebhookConfig,importGoogleAdsLead} from './google-ads.js';
+
 function parseId(value) {
   const id = Number(value);
   if (!Number.isInteger(id) || id < 1) throw Object.assign(new Error('Identificador inválido'), { statusCode: 400 });
@@ -523,6 +525,8 @@ async function processMetaLeadWebhook(payload) {
 export async function routeApi(request, response, url, body, context) {
   const method = request.method;
   const path = url.pathname;
+  const googleAdsLeadPath=path.match(/^\/api\/webhooks\/google-ads\/(\d+)$/);
+  if(method==='POST'&&googleAdsLeadPath)return importGoogleAdsLead(Number(googleAdsLeadPath[1]),body);
   if (context?.user && !context.user.companyId) context.user.companyId = 1;
 
   if (method === 'POST' && path === '/api/public/register') {
@@ -1186,6 +1190,17 @@ export async function routeApi(request, response, url, body, context) {
     return all(`SELECT t.*, CASE WHEN t.google_event_id IS NOT NULL AND t.created_by='system' THEN 'google' ELSE 'internal' END AS source, ct.name AS contact_name, ct.company, u.name AS assigned_name
       FROM tasks t LEFT JOIN contacts ct ON ct.id=t.contact_id LEFT JOIN users u ON u.id=t.assigned_to
       ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY t.status, t.due_at`, params);
+  }
+  if (path.startsWith('/api/integrations/google-ads/')) {
+    const companyId=context.user.companyId;
+    if(method==='GET'&&path==='/api/integrations/google-ads/status')return googleAdsStatus(companyId);
+    requireRole(context,['admin','manager']);
+    if(method==='GET'&&path==='/api/integrations/google-ads/start')return {url:googleAdsAuthorizationUrl(context.user)};
+    if(method==='POST'&&path==='/api/integrations/google-ads/accounts')return discoverGoogleAdsAccounts(companyId);
+    if(method==='POST'&&path==='/api/integrations/google-ads/select')return selectGoogleAdsAccount(companyId,body.account_id);
+    if(method==='POST'&&path==='/api/integrations/google-ads/sync')return syncGoogleAds(companyId,{start:body.start,end:body.end});
+    if(method==='POST'&&path==='/api/integrations/google-ads/disconnect')return disconnectGoogleAds(companyId);
+    if((method==='GET'||method==='POST')&&path==='/api/integrations/google-ads/webhook')return googleAdsWebhookConfig(companyId,String(process.env.PUBLIC_URL||requestBaseUrl(request)),{create:method==='POST'});
   }
   if (method === 'GET' && path === '/api/integrations/google/status') return googleStatus(context.user.companyId);
   if (method === 'GET' && path === '/api/integrations/google/start') return { url: googleAuthorizationUrl(context.user, `${oauthCallbackBaseUrl(request)}/api/integrations/google/callback`) };
