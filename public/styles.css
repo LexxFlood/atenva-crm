@@ -1278,3 +1278,17 @@ html[data-theme="dark"] .learning-rule.rejected { opacity: 1; }
 #view-pipeline-automations > .panel + .panel { margin-top: 20px; }
 .automation-hub-tabs { flex-wrap: wrap; }
 .qualification-form .form-footer { flex-wrap: wrap; gap: 10px; }
+
+/* The contact information panel can be closed at every screen size. */
+.contact-detail-heading { position:sticky; top:0; z-index:3; display:flex; align-items:center; justify-content:space-between; gap:10px; padding:12px 14px; background:var(--surface); border-bottom:1px solid var(--line); }
+.contact-detail-heading strong { font-size:11px; }
+.contact-detail-heading .detail-close { position:static; display:grid; flex:0 0 31px; color:var(--text); background:var(--surface); }
+.contact-detail-heading .detail-close:hover { background:var(--surface-soft); }
+.contact-detail-heading .detail-close:focus-visible { outline:2px solid var(--green-700); outline-offset:2px; }
+#contact-detail[hidden] { display:none; }
+@media (min-width:1121px) {
+  .inbox-layout.details-hidden { grid-template-columns:340px minmax(0,1fr); }
+}
+@media (min-width:701px) and (max-width:1120px) {
+  .detail-column.open { display:block; position:fixed; z-index:80; top:72px; bottom:0; right:0; width:min(340px,92vw); height:auto; box-shadow:var(--shadow-lg); }
+}

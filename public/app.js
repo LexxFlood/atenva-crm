@@ -6,6 +6,7 @@ const state = {
   dashboard: null,
   conversations: [],
   selectedConversation: null,
+  inboxDetailsOpen: null,
   pipeline: null,
   contacts: [],
   tasks: [],
@@ -667,7 +668,7 @@ function paintInbox(selectedId = null, options = {}) {
   const host = document.querySelector('#view-inbox');
   if (!host) return;
   host.innerHTML = `
-    <div class="inbox-layout ${selectedId ? 'chat-open' : 'list-open'} ${listLoading ? 'inbox-loading' : ''}">
+    <div class="inbox-layout ${selectedId ? 'chat-open' : 'list-open'} ${listLoading ? 'inbox-loading' : ''} ${contactDetailsAreOpen() ? '' : 'details-hidden'}">
       <aside class="conversation-column">
         <div class="conversation-tools"><div class="conversation-tools-heading"><div><strong>Conversas</strong><span>${listLoading ? 'Carregando contatos…' : `${state.conversations.length} contatos`}</span></div><span class="whatsapp-channel-badge">${icon('message')} WhatsApp</span></div><div class="inbox-search">${icon('search')}<input id="conversation-search" placeholder="Pesquisar ou iniciar nova conversa" ${listLoading ? 'disabled' : ''} /></div><div class="inbox-filters"><button class="filter-chip active" data-filter="all">Todas</button><button class="filter-chip" data-filter="unread">Não lidas</button><button class="filter-chip" data-filter="human">Humano</button></div></div>
         <div class="conversation-list" id="conversation-list">${listLoading ? inboxLoadingRows() : conversationRows(state.conversations, selectedId)}</div>
@@ -724,7 +725,7 @@ function conversationRows(items, selectedId) {
 
 function renderChat(c) {
   return `<section class="chat-column">
-    <header class="chat-header"><button class="back-to-list" id="back-to-list" aria-label="Voltar para conversas">${icon('chevron')}</button>${contactAvatar(c)}<div class="chat-header-copy"><strong>${escapeHtml(contactDisplayName(c))}</strong><span>${c.mode === 'human' ? 'Atendimento humano' : c.mode === 'copilot' ? 'IA em modo copiloto' : `${escapeHtml(agentLabel())} está atendendo`}</span></div><div class="chat-header-actions"><button title="Agendar follow-up ou lembrete" id="schedule-conversation">${icon('calendar')}<span>Agendar</span></button><button title="Ligar para o contato" aria-label="Ligar para o contato">${icon('phone')}</button><button title="Dados, negócio e lembretes" aria-label="Abrir dados do contato" id="toggle-details">${icon('info')}</button></div></header>
+    <header class="chat-header"><button class="back-to-list" id="back-to-list" aria-label="Voltar para conversas">${icon('chevron')}</button>${contactAvatar(c)}<div class="chat-header-copy"><strong>${escapeHtml(contactDisplayName(c))}</strong><span>${c.mode === 'human' ? 'Atendimento humano' : c.mode === 'copilot' ? 'IA em modo copiloto' : `${escapeHtml(agentLabel())} está atendendo`}</span></div><div class="chat-header-actions"><button title="Agendar follow-up ou lembrete" id="schedule-conversation">${icon('calendar')}<span>Agendar</span></button><button title="Ligar para o contato" aria-label="Ligar para o contato">${icon('phone')}</button><button title="Dados, negócio e lembretes" aria-label="${contactDetailsAreOpen() ? 'Fechar informações do contato' : 'Abrir informações do contato'}" id="toggle-details" type="button" aria-controls="contact-detail" aria-expanded="${contactDetailsAreOpen()}" >${icon('info')}</button></div></header>
     <div class="messages" id="message-scroll"><div class="date-divider">Hoje</div>${c.messages.map(message => renderMessage(message, c)).join('')}</div>
     <form class="chat-composer" id="message-form"><div class="mode-banner">${icon(c.mode === 'human' ? 'users' : 'spark')} ${c.mode === 'human' ? 'Você assumiu esta conversa' : 'Ao responder, a conversa passa para atendimento humano'}</div><div class="composer-box"><div class="composer-leading"><button type="button" id="toggle-emoji" title="Emoji" aria-label="Escolher emoji" aria-expanded="false">${icon('smile')}</button><div class="emoji-picker" id="emoji-picker" hidden>${['😀','😂','😍','👍','🙏','🎉','❤️','✅'].map(emoji=>`<button type="button" data-chat-emoji="${emoji}" aria-label="Inserir ${emoji}">${emoji}</button>`).join('')}</div><button type="button" title="Anexar" aria-label="Anexar arquivo">${icon('paperclip')}</button></div><textarea name="content" rows="1" placeholder="Digite uma mensagem" required></textarea><div class="composer-actions"><button type="button" id="record-audio" title="Gravar áudio" aria-label="Gravar áudio">${icon('mic')}</button><span class="recording-status" id="recording-status"></span><button type="submit" class="send-button" title="Enviar mensagem" aria-label="Enviar mensagem"><span>Enviar</span>${icon('send')}</button></div></div></form>
   </section>`;
@@ -739,8 +740,26 @@ function renderMessage(message, conversation) {
   </div>`;
 }
 
+function contactDetailsAreOpen() {
+  return state.inboxDetailsOpen ?? !window.matchMedia('(max-width: 1120px)').matches;
+}
+
+function setContactDetailsOpen(open) {
+  state.inboxDetailsOpen = Boolean(open);
+  const panel = document.querySelector('#contact-detail');
+  const toggle = document.querySelector('#toggle-details');
+  if (!panel || !toggle) return;
+  panel.hidden = !state.inboxDetailsOpen;
+  panel.classList.toggle('open', state.inboxDetailsOpen);
+  document.querySelector('#view-inbox .inbox-layout')?.classList.toggle('details-hidden', !state.inboxDetailsOpen);
+  toggle.setAttribute('aria-expanded', String(state.inboxDetailsOpen));
+  toggle.setAttribute('aria-label', state.inboxDetailsOpen ? 'Fechar informações do contato' : 'Abrir informações do contato');
+  if (state.inboxDetailsOpen) panel.querySelector('#detail-close')?.focus();
+  else toggle.focus();
+}
+
 function renderContactDetail(c) {
-  return `<aside class="detail-column" id="contact-detail"><button class="detail-close" id="detail-close" aria-label="Fechar detalhes">${icon('x')}</button><div class="detail-profile">${contactAvatar(c)}<h3>${escapeHtml(contactDisplayName(c))}</h3><p>${escapeHtml(c.company || 'Sem empresa informada')}</p><div class="tags">${c.tags.map(tag => `<span class="tag">${escapeHtml(tag)}</span>`).join('')}</div></div>
+  return `<aside class="detail-column ${contactDetailsAreOpen() ? 'open' : ''}" id="contact-detail" aria-label="Informações do contato" ${contactDetailsAreOpen() ? '' : 'hidden'}><div class="contact-detail-heading"><strong>Informações do contato</strong><button type="button" class="detail-close" id="detail-close" aria-label="Fechar informações do contato" title="Fechar informações do contato">${icon('x')}</button></div><div class="detail-profile">${contactAvatar(c)}<h3>${escapeHtml(contactDisplayName(c))}</h3><p>${escapeHtml(c.company || 'Sem empresa informada')}</p><div class="tags">${c.tags.map(tag => `<span class="tag">${escapeHtml(tag)}</span>`).join('')}</div></div>
     <div class="detail-section contact-detail-section"><header><h4>Contato</h4><button type="button" class="detail-edit-button" id="edit-contact-side">${icon('sliders')} Editar dados</button></header><div id="contact-detail-values"><div class="detail-field"><span>WhatsApp</span><strong>${escapeHtml(c.phone)}</strong></div><div class="detail-field"><span>E-mail</span><strong>${escapeHtml(c.email || 'Adicionar')}</strong></div><div class="detail-field"><span>Segmento</span><strong>${escapeHtml(c.segment || 'Adicionar')}</strong></div><div class="detail-field"><span>Local</span><strong>${escapeHtml(c.location || 'Adicionar')}</strong></div></div><form class="contact-side-form" id="contact-side-form" hidden><label>Nome<input name="name" maxlength="120" value="${escapeHtml(c.name||'')}" required></label><label>Foto do cliente (URL)<input name="profile_picture_url" type="url" maxlength="1000" value="${escapeHtml(c.profile_picture_url||'')}" placeholder="https://..."></label><label>Empresa<input name="company" maxlength="120" value="${escapeHtml(c.company||'')}" placeholder="Adicionar empresa"></label><label>WhatsApp<input name="phone" maxlength="30" value="${escapeHtml(c.phone||'')}" required></label><label>E-mail<input name="email" type="email" maxlength="160" value="${escapeHtml(c.email||'')}" placeholder="Adicionar e-mail"></label><label>Segmento<input name="segment" maxlength="100" value="${escapeHtml(c.segment||'')}" placeholder="Adicionar segmento"></label><label>Local<input name="location" maxlength="160" value="${escapeHtml(c.location||'')}" placeholder="Cidade, UF"></label><label>Observações<textarea name="notes" rows="3" maxlength="1000" placeholder="Contexto e informações importantes">${escapeHtml(c.notes||'')}</textarea></label><div class="contact-side-actions"><button type="button" class="ghost-button" id="cancel-contact-side">Cancelar</button><button type="submit" class="primary-button">Salvar</button></div></form></div>
     <div class="detail-section"><h4>Oportunidade</h4><div class="deal-card"><div><strong>${escapeHtml(c.stage_name || 'Novo lead')}</strong><b>${money(c.value_cents)}</b></div><span class="qualification-badge ${c.qualification}">${String(c.qualification || 'lead').toUpperCase()}</span><p>Fit comercial: ${c.score || 0}/100</p><div class="score-bar"><span style="width:${c.score || 0}%"></span></div></div></div>
     <div class="detail-section"><h4>Resumo do ${escapeHtml(agentLabel())}</h4><div class="ai-summary"><p>${escapeHtml(c.summary || 'Ainda não há informações suficientes.')}</p><strong>Próxima ação</strong><p>${escapeHtml(c.next_action || 'Aguardar nova mensagem.')}</p><button class="link-button" id="refresh-summary">${icon('spark')} Atualizar resumo</button></div></div>
@@ -766,8 +785,8 @@ function bindInbox() {
   document.querySelector('#schedule-conversation')?.addEventListener('click', openConversationScheduler);
   document.querySelector('#schedule-conversation-side')?.addEventListener('click', openConversationScheduler);
   document.querySelector('#back-to-list')?.addEventListener('click', () => { state.selectedConversation = null; renderInbox(); });
-  document.querySelector('#toggle-details')?.addEventListener('click', () => document.querySelector('#contact-detail')?.classList.toggle('open'));
-  document.querySelector('#detail-close')?.addEventListener('click', () => document.querySelector('#contact-detail')?.classList.remove('open'));
+  document.querySelector('#toggle-details')?.addEventListener('click', () => setContactDetailsOpen(!contactDetailsAreOpen()));
+  document.querySelector('#detail-close')?.addEventListener('click', () => setContactDetailsOpen(false));
   document.querySelector('#edit-contact-side')?.addEventListener('click',()=>{document.querySelector('#contact-detail-values').hidden=true;document.querySelector('#contact-side-form').hidden=false;document.querySelector('#edit-contact-side').hidden=true;document.querySelector('#contact-side-form input[name=name]').focus();});
   document.querySelector('#cancel-contact-side')?.addEventListener('click',()=>{document.querySelector('#contact-detail-values').hidden=false;document.querySelector('#contact-side-form').hidden=true;document.querySelector('#edit-contact-side').hidden=false;});
   document.querySelector('#contact-side-form')?.addEventListener('submit',async event=>{event.preventDefault();const form=event.currentTarget;const button=form.querySelector('[type=submit]');button.disabled=true;button.textContent='Salvando…';try{await api(`/api/contacts/${state.selectedConversation.contact_id}`,{method:'PATCH',body:Object.fromEntries(new FormData(form))});const conversationId=state.selectedConversation.id;state.conversations=[];state.selectedConversation=null;toast('Contato atualizado','Os novos dados já estão disponíveis para toda a equipe.');await renderInbox(conversationId);}catch(error){toast('Não foi possível salvar',error.message,'error');button.disabled=false;button.textContent='Salvar';}});
