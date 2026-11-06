@@ -16,6 +16,7 @@ import {syncConnectedGoogleAds} from './src/google-ads.js';
 import { runWithRequestContext } from './src/request-context.js';
 import { createStaticAssetHandler } from './src/static-assets.js';
 import { managedWhatsAppChallenge } from './src/whatsapp-verification.js';
+import { verifyYCloudSignature, ycloudConfigured, ycloudStatus } from './src/ycloud.js';
 
 export const config = { maxDuration:120 };
 
@@ -120,6 +121,12 @@ async function handleRequest(request, response) {
 
     if (url.pathname.startsWith('/api/')) {
       const rawBody = ['POST', 'PUT', 'PATCH'].includes(request.method) ? await readBody(request) : Buffer.alloc(0);
+      const ycloudWebhook=url.pathname==='/api/webhooks/ycloud'||/^\/api\/webhooks\/ycloud\/[A-Za-z0-9_-]{32,100}$/.test(url.pathname);
+      if (ycloudWebhook && request.method === 'POST') {
+        const receiverId=url.pathname.startsWith('/api/webhooks/ycloud/')?url.pathname.slice('/api/webhooks/ycloud/'.length):'';
+        if (!verifyYCloudSignature(rawBody, request.headers['ycloud-signature'],Date.now(),receiverId)) return sendJson(response,401,{error:'Assinatura do webhook inválida ou expirada.'});
+        request.rawBody = rawBody;
+      }
       if (url.pathname === '/api/webhooks/whatsapp' && request.method === 'POST' && !verifySignature(rawBody, request.headers['x-hub-signature-256'])) {
         return sendJson(response, 401, { error: 'Assinatura do webhook inválida' });
       }
@@ -191,16 +198,18 @@ async function handleRequest(request, response) {
       }
       if (url.pathname === '/api/health' && request.method === 'GET') {
         const companyId=auth?.user?.companyId||1;
-        const official=metaIsConfigured(companyId);
-        const officialReady=metaOauthStatus().configured;
+        const delivery=whatsappDeliveryStatus(companyId);
+        const official=delivery.configured;
+        const hostedReady=ycloudConfigured(companyId)&&ycloudStatus(companyId).onboarding_available;
+        const officialReady=metaOauthStatus().configured||hostedReady;
         const officialState=official?'connected':'awaiting_connection';
         return sendJson(response, 200, {
           status: 'ok',
           demo: process.env.NODE_ENV !== 'production',
           authenticated: Boolean(auth),
           whatsapp: official,
-          whatsappDelivery: whatsappDeliveryStatus(companyId),
-          whatsappProvider: officialReady ? 'meta_cloud_api' : null,
+          whatsappDelivery: delivery,
+          whatsappProvider: delivery.provider || (hostedReady ? 'ycloud' : officialReady ? 'meta_cloud_api' : null),
           whatsappReachable: officialReady,
           whatsappConnected: official,
           whatsappState: officialReady ? officialState : 'not_configured',
@@ -211,7 +220,7 @@ async function handleRequest(request, response) {
         });
       }
 
-      const isWebhook = url.pathname === '/api/webhooks/whatsapp' || url.pathname === '/api/webhooks/meta-leads' || /^\/api\/webhooks\/google-ads\/\d+$/.test(url.pathname);
+      const isWebhook = url.pathname === '/api/webhooks/whatsapp' || ycloudWebhook || url.pathname === '/api/webhooks/meta-leads' || /^\/api\/webhooks\/google-ads\/\d+$/.test(url.pathname);
       const isPublicInvitation = /^\/api\/invitations\/[A-Za-z0-9_-]+(?:\/accept)?$/.test(url.pathname);
       const isPublicRegistration=url.pathname==='/api/public/register';
       if (!isWebhook && !isPublicInvitation && !isPublicRegistration && !auth) return sendJson(response, 401, { error: 'Inicie sessão para continuar.' });

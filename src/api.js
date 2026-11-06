@@ -14,6 +14,7 @@ import { googleCalendarView, googleCalendarEditor, saveGoogleCalendarEvent, crea
 import { archiveCadence, contactJourney, enrollContacts, listCadences, processCadences, recordAttribution, relationshipOverview, saveCadence, stopCadencesForContact } from './relationships.js';
 import { appendHumanSignature, existingLeadOwner, nextLeadOwner } from './team-routing.js';
 import { connectWhatsAppDirect } from './integrations.js';
+import { companyForYCloudIdentifiers, connectYCloudAccount, createYCloudOnboardingLink, processYCloudWebhook, syncYCloudNumbers, ycloudStatus } from './ycloud.js';
 
 import {googleAdsStatus,googleAdsAuthorizationUrl,discoverGoogleAdsAccounts,selectGoogleAdsAccount,syncGoogleAds,disconnectGoogleAds,googleAdsWebhookConfig,importGoogleAdsLead} from './google-ads.js';
 
@@ -36,6 +37,10 @@ function inviteHash(token) {
 function canAdminCompany(context) {
   const user = context?.user;
   return Boolean(user?.isMaster || (user?.companyRole ? ['owner', 'admin'].includes(user.companyRole) : user?.role === 'admin'));
+}
+
+function assertActiveWhatsAppCompany(companyId) {
+  if(!get("SELECT id FROM company_profiles WHERE id=? AND (status='active' OR (status='trial' AND (trial_ends_at IS NULL OR trial_ends_at>?)))",[companyId,new Date().toISOString()]))throw Object.assign(new Error('Empresa Atenva não encontrada ou inativa.'),{statusCode:404});
 }
 
 function validateNewPassword(password) {
@@ -478,23 +483,23 @@ function syncWhatsAppContact(event, companyId) {
   return {kind:'contact',contactId:Number(result.lastInsertRowid)};
 }
 
-async function processWebhook(payload) {
+async function processWebhook(payload, {resolveCompany = companyForMetaIdentifiers} = {}) {
   const events = extractWebhookEvents(payload);
   const outcomes = [];
   for (const event of events) {
-    const companyId=companyForMetaIdentifiers(event);
+    const companyId=resolveCompany(event);
     if(!companyId)throw Object.assign(new Error('Webhook recebido para um número oficial não associado a nenhuma empresa da Atenva.'),{statusCode:400});
     if (event.kind === 'contact') { outcomes.push(syncWhatsAppContact(event,companyId)); continue; }
     if (event.kind === 'status') {
       const mapped = ['sent', 'delivered', 'read', 'failed'].includes(event.status) ? event.status : 'sent';
       run(`UPDATE messages SET status=? WHERE whatsapp_message_id=? AND conversation_id IN
         (SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=?)`, [mapped, event.externalId,companyId]);
-      updateCampaignDelivery(event.externalId, mapped);
+      updateCampaignDelivery(event.externalId, mapped, companyId);
       outcomes.push({ kind: 'status', id: event.externalId, status: mapped });
       continue;
     }
     if(previouslyReceived(event,companyId)){outcomes.push({kind:'duplicate',id:event.externalId});continue;}
-    let media=null;if(event.mediaId&&event.type==='audio')try{media=await downloadWhatsAppMedia(event.mediaId,companyId,event.phoneNumberId);}catch{}
+    let media=null;if(event.type==='audio'&&(event.mediaId||event.raw?.audio?.link))try{media=await downloadWhatsAppMedia(event.mediaId,companyId,event.phoneNumberId,event.raw?.audio);}catch{}
     const audioBase64=media?.base64||event.audioBase64;const audioMimeType=media?.mimeType||event.audioMimeType;
     const audioContent = await inboundAudioText(audioBase64,audioMimeType,event.type==='audio'&&!audioBase64?'[Áudio sem transcrição] A equipe deve ouvir esta mensagem no WhatsApp.':event.content);
     const incoming = createInbound({
@@ -586,6 +591,21 @@ async function processMetaLeadWebhook(payload) {
 export async function routeApi(request, response, url, body, context) {
   const method = request.method;
   const path = url.pathname;
+  if (method === 'POST' && (path === '/api/webhooks/ycloud' || /^\/api\/webhooks\/ycloud\/[A-Za-z0-9_-]{32,100}$/.test(path))) {
+    const receiverId=path.startsWith('/api/webhooks/ycloud/')?path.slice('/api/webhooks/ycloud/'.length):'';
+    if(receiverId){
+      const owner=get("SELECT c.id FROM settings s JOIN company_profiles c ON c.id=CAST(substr(s.key,20) AS INTEGER) WHERE s.key LIKE 'integration:ycloud:%' AND json_extract(s.value,'$.hookToken')=?",[receiverId]);
+      if(owner)assertActiveWhatsAppCompany(owner.id);
+    }
+    const event = await processYCloudWebhook(request.rawBody, request.headers['ycloud-signature'],receiverId);
+    const outcomes = event.payload ? await processWebhook(event.payload, {resolveCompany: identifiers => {
+      const companyId = companyForYCloudIdentifiers(identifiers);
+      if (companyId !== event.companyId) throw Object.assign(new Error('Número do webhook não pertence à empresa vinculada.'), {statusCode:403});
+      assertActiveWhatsAppCompany(companyId);
+      return companyId;
+    }}) : [];
+    return {received:true,processed:outcomes.length};
+  }
   const googleAdsLeadPath=path.match(/^\/api\/webhooks\/google-ads\/(\d+)$/);
   if(method==='POST'&&googleAdsLeadPath)return importGoogleAdsLead(Number(googleAdsLeadPath[1]),body);
   if (context?.user && !context.user.companyId) context.user.companyId = 1;
@@ -751,7 +771,7 @@ export async function routeApi(request, response, url, body, context) {
           if(variables.length!==count||variables.some(value=>!value||value.length>1024))throw Object.assign(new Error(`Informe ${count} valor(es) para as variáveis deste modelo.`),{statusCode:400});
           content=template.body.replace(/\{\{\s*(\d+)\s*\}\}/g,(_,number)=>variables[Number(number)-1]);
         }
-        if(!templateId&&metaIsConfigured(context.user.companyId)&&!customerWindowIsOpen(conversation.customer_window_until,date.getTime()))throw Object.assign(new Error('Este horário está fora da janela de atendimento. Selecione um modelo aprovado.'),{statusCode:400});
+        if(!templateId&&whatsappDeliveryStatus(context.user.companyId).configured&&!customerWindowIsOpen(conversation.customer_window_until,date.getTime()))throw Object.assign(new Error('Este horário está fora da janela de atendimento. Selecione um modelo aprovado.'),{statusCode:400});
         const result=run(`INSERT INTO scheduled_messages(conversation_id,template_id,send_at,payload,status) VALUES (?,?,?,?,'scheduled')`,[id,templateId,sendAt,JSON.stringify({kind,content,variables,created_by:context.user.id})]);
         created.push({kind,id:Number(result.lastInsertRowid),send_at:sendAt,content,status:'scheduled'});
       }else{
@@ -1431,13 +1451,39 @@ export async function routeApi(request, response, url, body, context) {
     return { summary, next_action: nextAction };
   }
 
-  if (method === 'GET' && path === '/api/meta/status') return {
-    ...publicMetaConfig(context.user.companyId),
+  if (method === 'GET' && path === '/api/meta/status') {
+    const meta = publicMetaConfig(context.user.companyId);
+    const hosted = ycloudStatus(context.user.companyId);
+    const useHosted=whatsappDeliveryStatus(context.user.companyId).provider==='ycloud';
+    const numbers = hosted.numbers.map(number => ({phone_number_id:number.phoneNumberId,business_account_id:number.businessAccountId,verified_name:number.verifiedName,display_phone_number:number.displayPhoneNumber || number.phoneNumber,quality_rating:number.qualityRating,active:useHosted&&number.phoneNumberId===hosted.active_phone_number_id,provider:'ycloud',status:number.status}));
+    const active = numbers.find(number=>number.active) || numbers[0];
+    return {
+    ...meta,
+    ...(useHosted ? {connected:true,provider:'ycloud',verified_name:active?.verified_name,display_phone_number:active?.display_phone_number,quality_rating:active?.quality_rating,webhooks_subscribed:true,connected_at:hosted.connected_at} : {}),
+    whatsapp_onboarding: hosted,
+    whatsapp_numbers: [...numbers,...meta.whatsapp_numbers.map(number=>({...number,active:!useHosted&&number.active,provider:'meta'}))],
     oauth: metaOauthStatus(),
     webhook_url: `${String(process.env.PUBLIC_URL || `${request.headers['x-forwarded-proto'] || 'http'}://${request.headers.host || 'localhost:3210'}`).trim().replace(/\/+$/, '')}/api/webhooks/whatsapp`,
     leads_webhook_url: `${String(process.env.PUBLIC_URL || `${request.headers['x-forwarded-proto'] || 'http'}://${request.headers.host || 'localhost:3210'}`).trim().replace(/\/+$/, '')}/api/webhooks/meta-leads`,
     requirements: ['Token permanente da Meta', 'Phone Number ID', 'App Secret', 'Token de verificação', 'URL pública HTTPS']
-  };
+  }; }
+  if (method === 'POST' && path === '/api/whatsapp/onboarding-link') {
+    requireRole(context,['admin','manager']);
+    const hosted=ycloudStatus(context.user.companyId);
+    if(!hosted.onboarding_available&&!context.user.isMaster) throw Object.assign(new Error('A conexão simplificada está aguardando ativação do provedor para a Atenva.'),{statusCode:503});
+    return createYCloudOnboardingLink(context.user.companyId,{onboardingType:body?.onboarding_type || 'WHATSAPP_BUSINESS_PLATFORM'});
+  }
+  if (method === 'POST' && path === '/api/whatsapp/ycloud/connect') {
+    requireRole(context,['admin','manager']);
+    assertActiveWhatsAppCompany(context.user.companyId);
+    const result=await connectYCloudAccount(context.user.companyId,{apiKey:body?.api_key},oauthCallbackBaseUrl(request));
+    if(!result.connected)throw Object.assign(new Error('A conta YCloud ainda não tem um número WhatsApp conectado. Conclua o cadastro do número no provedor e tente novamente.'),{statusCode:409,code:'WHATSAPP_NOT_CONNECTED'});
+    return result;
+  }
+  if (method === 'POST' && path === '/api/whatsapp/numbers/sync') {
+    requireRole(context,['admin','manager']);
+    return syncYCloudNumbers(context.user.companyId);
+  }
   if (method === 'GET' && path === '/api/meta/oauth/start') return {url:metaAuthorizationUrl(context.user,`${oauthCallbackBaseUrl(request)}/api/integrations/meta/callback`)};
   if(method==='POST'&&path==='/api/meta/whatsapp/direct-connect'){
     requireRole(context,['admin']);
@@ -1453,7 +1499,20 @@ export async function routeApi(request, response, url, body, context) {
   }
   if (method === 'PUT' && path === '/api/meta/whatsapp/numbers/active') {
     requireRole(context, ['admin', 'manager']);
-    return selectWhatsAppNumber(context.user.companyId, body.phone_number_id);
+    if (companyForYCloudIdentifiers({phoneNumberId:String(body.phone_number_id||'')}) === Number(context.user.companyId)) {
+      const status=ycloudStatus(context.user.companyId);
+      const number=status.numbers.find(number=>number.phoneNumberId===String(body.phone_number_id)&&number.status==='CONNECTED');
+      if(!number)throw Object.assign(new Error('Número WhatsApp indisponível.'),{statusCode:400});
+      const key=`integration:ycloud:${context.user.companyId}`;
+      const config=asJson(get('SELECT value FROM settings WHERE key=?',[key])?.value,{});
+      config.activePhoneNumberId=number.phoneNumberId;
+      run('UPDATE settings SET value=?,updated_at=? WHERE key=?',[JSON.stringify(config),now(),key]);
+      run('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[`whatsapp:provider:${context.user.companyId}`,'ycloud',now()]);
+      return {selected:true,provider:'ycloud',phone_number_id:number.phoneNumberId};
+    }
+    const result=await selectWhatsAppNumber(context.user.companyId, body.phone_number_id);
+    run('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[`whatsapp:provider:${context.user.companyId}`,'meta',now()]);
+    return result;
   }
   if (method === 'GET' && path === '/api/message-templates') return approvedTemplates(context.user.companyId);
   if (method === 'POST' && path === '/api/message-templates') {

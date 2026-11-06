@@ -1181,12 +1181,9 @@ test('interface oferece coexistência oficial do WhatsApp Business',()=>{
   assert.match(css,/@media \(max-width: 620px\)/);
 });
 
-test('interface reserva configuração manual ao Master e não oferece teste Meta aos clientes',()=>{
+test('interface reserva o formulário interno de suporte ao Master',()=>{
   const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
   assert.match(app,/const isMaster=Boolean\(state\.user\?\.isMaster\)/);
-  assert.match(app,/const canLaunchSignup=automaticReady&&\(productionReady\|\|isMaster\)/);
-  assert.match(app,/Integração em liberação pela Meta/);
-  assert.match(app,/Aguardando liberação da Meta/);
   assert.match(app,/if\(form&&isMaster\)/);
   assert.match(app,/Configuração manual · suporte Atenva/);
   assert.match(app,/else form\?\.remove\(\)/);

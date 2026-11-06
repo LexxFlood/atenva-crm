@@ -1,8 +1,21 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { acceptsMetaVerifyToken, companyForMetaWebhook, metaConfig, metaIsConfigured } from './integrations.js';
 import { get } from './db.js';
+import { companyForYCloudIdentifiers, downloadYCloudMedia, sendYCloudAudio, sendYCloudTemplate, sendYCloudText, ycloudConfigured, ycloudStatus } from './ycloud.js';
+
+function useYCloud(companyId, options = {}) {
+  if (!ycloudConfigured(companyId)) return false;
+  let phoneNumberId = options.phoneNumberId || '';
+  if (!phoneNumberId && options.conversationId) phoneNumberId = get(`SELECT json_extract(m.metadata,'$.phone_number_id') AS phone FROM messages m
+    JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id
+    WHERE c.id=? AND ct.company_id=? AND m.direction='inbound' AND json_extract(m.metadata,'$.phone_number_id') IS NOT NULL ORDER BY m.id DESC LIMIT 1`, [options.conversationId, companyId])?.phone || '';
+  if (phoneNumberId) return companyForYCloudIdentifiers({phoneNumberId}) === Number(companyId);
+  if (get('SELECT value FROM settings WHERE key=?',[`whatsapp:provider:${companyId}`])?.value === 'meta' && metaIsConfigured(companyId)) return false;
+  return ycloudStatus(companyId).connected;
+}
 
 export function whatsappDeliveryStatus(companyId=1) {
+  if (useYCloud(companyId)) return {configured:true,provider:'ycloud',simulated:false,credentials_present:true};
   const cfg=config(companyId);
   const official=metaIsConfigured(companyId);
   const simulated=process.env.WHATSAPP_SIMULATE==='true' && process.env.NODE_ENV!=='production';
@@ -98,6 +111,7 @@ export function verifySignature(rawBody, signatureHeader) {
 }
 
 export async function sendWhatsAppText(to, body, companyId = 1, options = {}) {
+  if (useYCloud(companyId, options)) return sendYCloudText(to, body, companyId, options);
   validateRecipient(to,companyId,options);
   if(!String(body||'').trim())throw Object.assign(new Error('Mensagem vazia.'),{statusCode:400,retryable:false});
   const cfg = config(companyId,options);
@@ -127,6 +141,7 @@ export async function sendWhatsAppText(to, body, companyId = 1, options = {}) {
 }
 
 export async function sendWhatsAppAudio(to, audioBase64, companyId = 1, mimeType = 'audio/ogg', options = {}) {
+  if (useYCloud(companyId, options)) return sendYCloudAudio(to, audioBase64, companyId, mimeType, options);
   validateRecipient(to,companyId,options);
   const cfg=config(companyId,options);if(!cfg.connected)throw Object.assign(new Error('Conecte o WhatsApp oficial antes de enviar áudio.'),{statusCode:503});
   const mediaType=String(mimeType).split(';')[0];
@@ -139,6 +154,7 @@ export async function sendWhatsAppAudio(to, audioBase64, companyId = 1, mimeType
 }
 
 export async function sendWhatsAppTemplate(to, template, companyId = 1, options = {}) {
+  if (useYCloud(companyId, options)) return sendYCloudTemplate(to, template, companyId, options);
   validateRecipient(to,companyId,{template:true});
   const cfg = config(companyId,options);
   if (!cfg.token || !cfg.phoneNumberId) {
@@ -161,7 +177,8 @@ export async function sendWhatsAppTemplate(to, template, companyId = 1, options 
   });
 }
 
-export async function downloadWhatsAppMedia(mediaId, companyId=1, phoneNumberId='') {
+export async function downloadWhatsAppMedia(mediaId, companyId=1, phoneNumberId='', media=null) {
+  if (phoneNumberId && companyForYCloudIdentifiers({phoneNumberId}) === Number(companyId)) return downloadYCloudMedia(media, companyId, phoneNumberId);
   const cfg=config(companyId,{phoneNumberId});if(!cfg.token||!mediaId)return null;
   const metadataResponse=await fetch(`https://graph.facebook.com/${cfg.apiVersion}/${encodeURIComponent(mediaId)}`,{headers:{Authorization:`Bearer ${cfg.token}`}});const metadata=await metadataResponse.json();if(!metadataResponse.ok||!metadata.url)throw new Error(metadata?.error?.message||'Não foi possível localizar a mídia recebida.');
   const fileResponse=await fetch(metadata.url,{headers:{Authorization:`Bearer ${cfg.token}`}});if(!fileResponse.ok)throw new Error('Não foi possível baixar a mídia recebida.');const bytes=Buffer.from(await fileResponse.arrayBuffer());return {base64:bytes.toString('base64'),mimeType:fileResponse.headers.get('content-type')||metadata.mime_type||'application/octet-stream',sha256:metadata.sha256||null,fileSize:bytes.length};

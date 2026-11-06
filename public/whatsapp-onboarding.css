@@ -177,3 +177,12 @@ html[data-theme="dark"] .onboarding-choice > button em {
   color: var(--status-success-text);
 }
 
+
+/* Customer onboarding is provided by Atenva; credentials are an advanced path. */
+.embedded-signup-box > div{min-width:0}
+.embedded-signup-box .whatsapp-connect-steps{margin:.75rem 0;padding-left:1.25rem;display:grid;gap:.4rem;font-size:inherit;line-height:1.5}
+.embedded-signup-box .whatsapp-signup-pending{padding:.75rem;border:1px solid var(--line);border-radius:12px;background:var(--surface-soft);font-size:inherit;line-height:1.5}
+.whatsapp-direct-option > summary{cursor:pointer;font-weight:600;line-height:1.5}
+.whatsapp-direct-option[open] > p{margin:.75rem 0}
+.embedded-signup-box .primary-button{white-space:normal;max-width:100%}
+@media(max-width:1100px){.embedded-signup-box{grid-template-columns:auto minmax(0,1fr)}.embedded-signup-box > .primary-button{grid-column:1/-1;width:100%}}

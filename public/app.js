@@ -1,4 +1,5 @@
-import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261106.19';
+import { whatsAppOnboardingView } from './whatsapp-onboarding.js?v=20261106.21';
+import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261106.21';
 import { createRequestPool } from './request-pool.js';
 import { dateFromUtc } from './date-utils.js';
 
@@ -550,17 +551,24 @@ function contactDisplayName(contact = {}) {
   return digits ? `Contato • ${digits.slice(-4)}` : 'Contato do WhatsApp';
 }
 function contactAvatar(contact, className='conversation-avatar') {
-  const name = contactDisplayName(contact);
-  const image = contact?.profile_picture_url;
-  return image ? `<span class="${className} photo"><img src="${escapeHtml(image)}" alt="Foto de ${escapeHtml(name)}" referrerpolicy="no-referrer" loading="lazy" decoding="async" width="48" height="48" data-avatar-fallback="${escapeHtml(initials(name))}" /></span>` : `<span class="${className}">${initials(name)}</span>`;
+  const name = contactDisplayName(contact || {});
+  const identity = String(contact?.phone || contact?.id || name);
+  const tone = [...identity].reduce((value, character) => (value * 31 + character.codePointAt(0)) % 6, 0);
+  let image = '';
+  try { const url = new URL(String(contact?.profile_picture_url || '')); if (url.protocol === 'https:') image = url.href; } catch {}
+  return `<span class="${escapeHtml(className)} contact-avatar${image ? ' photo' : ''}" data-avatar-tone="${tone}" role="img" aria-label="${escapeHtml(name)}"><span class="contact-avatar-initials" aria-hidden="true">${escapeHtml(initials(name))}</span>${image ? `<img data-contact-photo src="${escapeHtml(image)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />` : ''}</span>`;
 }
-// CSP forbids inline handlers; broken or expired provider photos keep readable initials.
-document.addEventListener('error',event=>{
-  const image=event.target;
-  if(!(image instanceof HTMLImageElement)||!image.matches('img[data-avatar-fallback]'))return;
-  const avatar=image.parentElement;if(!avatar)return;
-  avatar.classList.remove('photo');avatar.textContent=image.dataset.avatarFallback;
-},true);
+
+// Capture image events because they do not bubble. Keep the initials visible
+// until the image loads, and avoid inline handlers blocked by the site's CSP.
+document.addEventListener('load', event => {
+  if (event.target?.matches?.('img[data-contact-photo]')) event.target.closest('.contact-avatar')?.classList.add('is-photo-ready');
+}, true);
+document.addEventListener('error', event => {
+  if (!event.target?.matches?.('img[data-contact-photo]')) return;
+  event.target.closest('.contact-avatar')?.classList.remove('photo', 'is-photo-ready');
+  event.target.remove();
+}, true);
 function robustBarHeight(value, maximum) {
   const amount = Number(value || 0);
   if (!amount) return 3;
@@ -853,7 +861,7 @@ function setContactDetailsOpen(open) {
 
 function renderContactDetail(c) {
   return `<aside class="detail-column ${contactDetailsAreOpen() ? 'open' : ''}" id="contact-detail" aria-label="Informações do contato" ${contactDetailsAreOpen() ? '' : 'hidden'}><div class="contact-detail-heading"><strong>Informações do contato</strong><button type="button" class="detail-close" id="detail-close" aria-label="Fechar informações do contato" title="Fechar informações do contato">${icon('x')}</button></div><div class="detail-profile">${contactAvatar(c)}<h3>${escapeHtml(contactDisplayName(c))}</h3><p>${escapeHtml(c.company || 'Sem empresa informada')}</p><div class="tags">${c.tags.map(tag => `<span class="tag">${escapeHtml(tag)}</span>`).join('')}</div></div>
-    <div class="detail-section contact-detail-section"><header><h4>Contato</h4><button type="button" class="detail-edit-button" id="edit-contact-side">${icon('sliders')} Editar dados</button></header><div id="contact-detail-values"><div class="detail-field"><span>WhatsApp</span><strong>${escapeHtml(c.phone)}</strong></div><div class="detail-field"><span>E-mail</span><strong>${escapeHtml(c.email || 'Adicionar')}</strong></div><div class="detail-field"><span>Segmento</span><strong>${escapeHtml(c.segment || 'Adicionar')}</strong></div><div class="detail-field"><span>Local</span><strong>${escapeHtml(c.location || 'Adicionar')}</strong></div></div><form class="contact-side-form" id="contact-side-form" hidden><label>Nome<input name="name" maxlength="120" value="${escapeHtml(c.name||'')}" required></label><label>Foto do cliente (URL)<input name="profile_picture_url" type="url" maxlength="1000" value="${escapeHtml(c.profile_picture_url||'')}" placeholder="https://..."></label><label>Empresa<input name="company" maxlength="120" value="${escapeHtml(c.company||'')}" placeholder="Adicionar empresa"></label><label>WhatsApp<input name="phone" maxlength="30" value="${escapeHtml(c.phone||'')}" required></label><label>E-mail<input name="email" type="email" maxlength="160" value="${escapeHtml(c.email||'')}" placeholder="Adicionar e-mail"></label><label>Segmento<input name="segment" maxlength="100" value="${escapeHtml(c.segment||'')}" placeholder="Adicionar segmento"></label><label>Local<input name="location" maxlength="160" value="${escapeHtml(c.location||'')}" placeholder="Cidade, UF"></label><label>Observações<textarea name="notes" rows="3" maxlength="1000" placeholder="Contexto e informações importantes">${escapeHtml(c.notes||'')}</textarea></label><div class="contact-side-actions"><button type="button" class="ghost-button" id="cancel-contact-side">Cancelar</button><button type="submit" class="primary-button">Salvar</button></div></form></div>
+    <div class="detail-section contact-detail-section"><header><h4>Contato</h4><button type="button" class="detail-edit-button" id="edit-contact-side">${icon('sliders')} Editar dados</button></header><div id="contact-detail-values"><div class="detail-field"><span>WhatsApp</span><strong>${escapeHtml(c.phone)}</strong></div><div class="detail-field"><span>E-mail</span><strong>${escapeHtml(c.email || 'Adicionar')}</strong></div><div class="detail-field"><span>Segmento</span><strong>${escapeHtml(c.segment || 'Adicionar')}</strong></div><div class="detail-field"><span>Local</span><strong>${escapeHtml(c.location || 'Adicionar')}</strong></div></div><form class="contact-side-form" id="contact-side-form" hidden><label>Nome<input name="name" maxlength="120" value="${escapeHtml(c.name||'')}" required></label><label>Foto do contato (URL HTTPS)<input name="profile_picture_url" type="url" maxlength="1000" value="${escapeHtml(c.profile_picture_url||'')}" placeholder="https://..."><small class="contact-photo-help">A Cloud API não disponibiliza a foto pessoal do WhatsApp. Use uma imagem autorizada do contato.</small></label><label>Empresa<input name="company" maxlength="120" value="${escapeHtml(c.company||'')}" placeholder="Adicionar empresa"></label><label>WhatsApp<input name="phone" maxlength="30" value="${escapeHtml(c.phone||'')}" required></label><label>E-mail<input name="email" type="email" maxlength="160" value="${escapeHtml(c.email||'')}" placeholder="Adicionar e-mail"></label><label>Segmento<input name="segment" maxlength="100" value="${escapeHtml(c.segment||'')}" placeholder="Adicionar segmento"></label><label>Local<input name="location" maxlength="160" value="${escapeHtml(c.location||'')}" placeholder="Cidade, UF"></label><label>Observações<textarea name="notes" rows="3" maxlength="1000" placeholder="Contexto e informações importantes">${escapeHtml(c.notes||'')}</textarea></label><div class="contact-side-actions"><button type="button" class="ghost-button" id="cancel-contact-side">Cancelar</button><button type="submit" class="primary-button">Salvar</button></div></form></div>
     <div class="detail-section"><h4>Oportunidade</h4><div class="deal-card"><div><strong>${escapeHtml(c.stage_name || 'Novo lead')}</strong><b>${money(c.value_cents)}</b></div><span class="qualification-badge ${c.qualification}">${String(c.qualification || 'lead').toUpperCase()}</span><p>Fit comercial: ${c.score || 0}/100</p><div class="score-bar"><span style="width:${c.score || 0}%"></span></div></div></div>
     <div class="detail-section"><h4>Resumo do ${escapeHtml(agentLabel())}</h4><div class="ai-summary"><p>${escapeHtml(c.summary || 'Ainda não há informações suficientes.')}</p><strong>Próxima ação</strong><p>${escapeHtml(c.next_action || 'Aguardar nova mensagem.')}</p><button class="link-button" id="refresh-summary">${icon('spark')} Atualizar resumo</button></div></div>
     <div class="detail-section"><h4>Agendamentos e lembretes</h4><div class="conversation-reminder-list">${c.schedules?.filter(item=>item.status==='scheduled').map(item=>`<span><i>${icon('send')}</i><span><b>Follow-up no WhatsApp</b><small>${escapeHtml(item.payload?.content||'')}</small><time>${new Date(item.send_at).toLocaleString('pt-BR')}</time></span><button type="button" data-cancel-schedule="${item.id}" title="Cancelar">${icon('x')}</button></span>`).join('')||''}${c.tasks?.filter(task=>task.status==='pending').map(task=>`<span><i>${icon('calendar')}</i><span><b>${task.google_event_id?'Google Agenda':escapeHtml(task.title)}</b><small>${escapeHtml(task.description||'Lembrete interno')}</small><time>${task.due_at?new Date(task.due_at).toLocaleString('pt-BR'):'Sem data'}</time></span></span>`).join('')||''}${!c.schedules?.some(item=>item.status==='scheduled')&&!c.tasks?.some(task=>task.status==='pending')?'<p>Nenhum agendamento pendente.</p>':''}</div><div class="conversation-reminder-actions"><button class="soft-button" id="schedule-conversation-side">${icon('calendar')} Agendar sequência</button><button class="soft-button" id="chat-new-task">${icon('plus')} Criar tarefa</button></div></div>
@@ -1157,7 +1165,7 @@ function openContactDetail(id) {
   const c=state.contacts.find(item=>item.id===id); if(!c)return;
   const fields=parseJson(c.custom_fields);const temperature=({cold:'Frio',warm:'Morno',hot:'Quente'})[fields.lead_temperature]||'Não classificado';
   document.querySelector('#detail-modal-content').innerHTML=`<div class="contact-popup-head">${contactAvatar(c,'avatar')}<div><p class="overline">Contato desde ${new Date(c.created_at).toLocaleDateString('pt-BR')}</p><h2>${escapeHtml(c.name)}</h2><p>${escapeHtml(c.company||'Sem empresa')} · ${escapeHtml(c.phone)}</p></div><button class="ghost-button" id="edit-contact">Editar</button></div><div class="detail-summary-grid"><span><small>Funil</small><strong>${escapeHtml(c.pipeline_name||'Sem funil')}</strong></span><span><small>Etapa</small><strong>${escapeHtml(c.stage_name||'Sem oportunidade')}</strong></span><span><small>Temperatura</small><strong>${escapeHtml(temperature)}</strong></span><span><small>Canal de aquisição</small><strong>${escapeHtml(c.acquisition_channel||'Cadastro manual')}</strong></span><span><small>E-mail do contato</small><strong>${escapeHtml(c.email||'—')}</strong></span><span><small>Rede social</small><strong>${escapeHtml(fields.social||'—')}</strong></span><span><small>Telefone da empresa</small><strong>${escapeHtml(c.company_phone||'—')}</strong></span><span><small>E-mail da empresa</small><strong>${escapeHtml(c.company_email||'—')}</strong></span><span><small>Redes da empresa</small><strong>${escapeHtml(c.company_socials||'—')}</strong></span><span><small>Segmento</small><strong>${escapeHtml(c.company_segment||c.segment||'—')}</strong></span><span><small>Site</small><strong>${escapeHtml(c.company_website||'—')}</strong></span><span><small>Valor</small><strong>${money(c.value_cents)}</strong></span></div><h3 class="timeline-title">Linha do tempo</h3><div class="contact-timeline"><span><i></i><div><strong>Contato criado</strong><small>${new Date(c.created_at).toLocaleString('pt-BR')}</small></div></span><span><i></i><div><strong>Última atualização</strong><small>${new Date(c.updated_at||c.created_at).toLocaleString('pt-BR')}</small></div></span><span><i></i><div><strong>${escapeHtml(c.pipeline_name||'Sem funil')} · ${escapeHtml(c.stage_name||'Sem oportunidade')}</strong><small>Canal: ${escapeHtml(c.acquisition_channel||'Cadastro manual')}</small></div></span></div>`; openModal('detail-modal');
-  document.querySelector('#edit-contact').addEventListener('click',()=>{const host=document.querySelector('#detail-modal-content');host.innerHTML=`<p class="overline">Editar pessoa</p><h2>${escapeHtml(c.name)}</h2><form id="contact-edit-form"><label>Nome<input name="name" value="${escapeHtml(c.name)}" required></label><label>Foto do cliente (URL)<input name="profile_picture_url" type="url" value="${escapeHtml(c.profile_picture_url||'')}" placeholder="https://..."></label><label>Telefone<input name="phone" value="${escapeHtml(c.phone)}" required></label><label>E-mail<input name="email" type="email" value="${escapeHtml(c.email||'')}"></label><label>Empresa<select name="organization_id"><option value="">Sem empresa</option>${state.organizations.map(org=>`<option value="${org.id}" ${Number(org.id)===Number(c.organization_id)?'selected':''}>${escapeHtml(org.name)}</option>`).join('')}</select></label><label>Segmento<input name="segment" value="${escapeHtml(c.segment||'')}"></label><label>Observações<textarea name="notes" rows="3">${escapeHtml(c.notes||'')}</textarea></label><div class="modal-actions"><button type="button" class="ghost-button" data-close-modal>Cancelar</button><button class="primary-button">Salvar</button></div></form>`;host.querySelector('[data-close-modal]').addEventListener('click',closeModals);host.querySelector('#contact-edit-form').addEventListener('submit',async event=>{event.preventDefault();const body=Object.fromEntries(new FormData(event.currentTarget));body.organization_id=body.organization_id?Number(body.organization_id):null;try{await api(`/api/contacts/${c.id}`,{method:'PATCH',body});closeModals();toast('Contato atualizado','A pessoa continua vinculada ao histórico e às oportunidades.');await renderContacts();}catch(error){toast('Não foi possível salvar',error.message,'error');}});});
+  document.querySelector('#edit-contact').addEventListener('click',()=>{const host=document.querySelector('#detail-modal-content');host.innerHTML=`<p class="overline">Editar pessoa</p><h2>${escapeHtml(c.name)}</h2><form id="contact-edit-form"><label>Nome<input name="name" value="${escapeHtml(c.name)}" required></label><label>Foto do contato (URL HTTPS)<input name="profile_picture_url" type="url" value="${escapeHtml(c.profile_picture_url||'')}" placeholder="https://..."><small class="contact-photo-help">A Cloud API não disponibiliza a foto pessoal do WhatsApp. Use uma imagem autorizada do contato.</small></label><label>Telefone<input name="phone" value="${escapeHtml(c.phone)}" required></label><label>E-mail<input name="email" type="email" value="${escapeHtml(c.email||'')}"></label><label>Empresa<select name="organization_id"><option value="">Sem empresa</option>${state.organizations.map(org=>`<option value="${org.id}" ${Number(org.id)===Number(c.organization_id)?'selected':''}>${escapeHtml(org.name)}</option>`).join('')}</select></label><label>Segmento<input name="segment" value="${escapeHtml(c.segment||'')}"></label><label>Observações<textarea name="notes" rows="3">${escapeHtml(c.notes||'')}</textarea></label><div class="modal-actions"><button type="button" class="ghost-button" data-close-modal>Cancelar</button><button class="primary-button">Salvar</button></div></form>`;host.querySelector('[data-close-modal]').addEventListener('click',closeModals);host.querySelector('#contact-edit-form').addEventListener('submit',async event=>{event.preventDefault();const body=Object.fromEntries(new FormData(event.currentTarget));body.organization_id=body.organization_id?Number(body.organization_id):null;try{await api(`/api/contacts/${c.id}`,{method:'PATCH',body});closeModals();toast('Contato atualizado','A pessoa continua vinculada ao histórico e às oportunidades.');await renderContacts();}catch(error){toast('Não foi possível salvar',error.message,'error');}});});
 }
 
 function exportSelectedContacts() { openContactExportModal(); }
@@ -1603,7 +1611,7 @@ function loadFacebookSdk(appId, apiVersion = 'v26.0') {
   return facebookSdkPromise;
 }
 
-function chooseWhatsAppOnboardingMode(FB, configId) {
+function chooseWhatsAppOnboardingMode(FB, configId, launch) {
   return new Promise((resolve,reject)=>{
     if(!document.querySelector('link[data-whatsapp-onboarding-style]')){
       const stylesheet=document.createElement('link');stylesheet.rel='stylesheet';stylesheet.href='/whatsapp-onboarding.css';stylesheet.dataset.whatsappOnboardingStyle='true';document.head.append(stylesheet);
@@ -1619,7 +1627,7 @@ function chooseWhatsAppOnboardingMode(FB, configId) {
       </div>
     </section>`;
     const close=()=>{overlay.remove();resolve(null);};overlay.querySelector('.modal-close').addEventListener('click',close);overlay.addEventListener('click',event=>{if(event.target===overlay)close();});
-    overlay.querySelectorAll('[data-onboarding-mode]').forEach(button=>button.addEventListener('click',()=>{const mode=button.dataset.onboardingMode;overlay.remove();embeddedSignupResult(FB,configId,mode).then(resolve,reject);}));
+    overlay.querySelectorAll('[data-onboarding-mode]').forEach(button=>button.addEventListener('click',()=>{const mode=button.dataset.onboardingMode;overlay.remove();(launch ? launch(mode) : embeddedSignupResult(FB,configId,mode)).then(resolve,reject);}));
     document.body.append(overlay);
   });
 }
@@ -1647,20 +1655,41 @@ function embeddedSignupResult(FB, configId, onboardingType='cloud_api') {
 }
 
 function installOfficialWhatsAppConnect(status) {
+  if(!document.querySelector('link[data-whatsapp-onboarding-style]')){const stylesheet=document.createElement('link');stylesheet.rel='stylesheet';stylesheet.href='/whatsapp-onboarding.css?v=20261106.21';stylesheet.dataset.whatsappOnboardingStyle='true';document.head.append(stylesheet);}
   const setup=document.querySelector('.connection-setup');const form=document.querySelector('#meta-config-form');if(!setup)return;
-  const isMaster=Boolean(state.user?.isMaster);const automaticReady=Boolean(status.oauth?.embedded_signup_configured);const productionReady=Boolean(status.oauth?.embedded_signup_production_ready);const canLaunchSignup=automaticReady&&(productionReady||isMaster);const numbers=Array.isArray(status.whatsapp_numbers)?status.whatsapp_numbers:[];const numberList=numbers.length?`<div class="whatsapp-number-list">${numbers.map(number=>`<button type="button" data-whatsapp-number="${escapeHtml(number.phone_number_id)}" class="${number.active?'active':''}"><span><b>${escapeHtml(number.verified_name||'WhatsApp Business')}</b><small>${escapeHtml(number.display_phone_number||`final ${number.phone_number_id.slice(-4)}`)}</small></span><em>${number.active?'Número de envio':'Usar para enviar'}</em></button>`).join('')}</div>`:'';const waitingForMeta=automaticReady&&!productionReady&&!isMaster;const box=document.createElement('div');box.className=`embedded-signup-box ${canLaunchSignup||status.connected?'':'is-pending'}`;box.innerHTML=`<span class="embedded-signup-icon">${icon(status.connected?'check':'whatsapp')}</span><div><strong>${status.connected?`${numbers.length||1} número(s) conectado(s)`:waitingForMeta?'Integração em liberação pela Meta':automaticReady?'Conecte seu WhatsApp Business':'Conexão oficial disponível'}</strong><p>${status.connected?`${status.coexistence?'O app WhatsApp Business continua funcionando no celular e está sincronizado com o Atenva.':'Todos recebem em tempo real. Escolha abaixo qual número será usado nos envios.'}`:waitingForMeta?'O Atenva já está preparado para conectar cada empresa com sua própria conta, número e token. A Meta ainda precisa liberar o aplicativo para integrar clientes; assim que isso ocorrer, este mesmo fluxo será habilitado automaticamente.':automaticReady?'Entre com o Facebook, escolha a empresa e conecte o número que já usa no WhatsApp Business. O Atenva configura token, webhook e sincronização.':'A configuração do Cadastro Incorporado ainda não foi informada no servidor.'}</p>${numberList}</div><button type="button" class="primary-button" id="connect-whatsapp-official" ${canLaunchSignup?'':'disabled'}>${status.connected&&canLaunchSignup?'Adicionar outro número':waitingForMeta?'Aguardando liberação da Meta':productionReady?'Conectar com Facebook':isMaster?'Testar com administrador do app':'Conectar com Facebook'}</button>${automaticReady&&!productionReady&&isMaster?'<small>Modo de teste do suporte: somente administradores e testadores adicionados ao app da Meta conseguem concluir enquanto a liberação de produção estiver pendente.</small>':''}`;
-  const officialWhatsAppIcon=box.querySelector('.embedded-signup-icon');if(officialWhatsAppIcon)officialWhatsAppIcon.innerHTML='<img src="https://upload.wikimedia.org/wikipedia/commons/6/6b/WhatsApp.svg" alt="WhatsApp">';
+  const isMaster=Boolean(state.user?.isMaster);const automaticReady=Boolean(status.oauth?.embedded_signup_configured);const productionReady=Boolean(status.oauth?.embedded_signup_production_ready);const onboarding=whatsAppOnboardingView(status,{isMaster});const canLaunchSignup=onboarding.canLaunchSignup;const box=document.createElement('div');box.className=`embedded-signup-box ${canLaunchSignup||status.connected?'':'is-pending'}`;box.innerHTML=onboarding.html;
   if(form)form.before(box);else setup.append(box);
   if(form&&isMaster){const advanced=document.createElement('details');advanced.className='manual-meta-config';advanced.open=!automaticReady&&!status.connected;advanced.innerHTML='<summary>Configuração manual · suporte Atenva</summary>';form.before(advanced);advanced.append(form);}else form?.remove();
+  const hostedNow=document.createElement('section');hostedNow.className='whatsapp-direct-option';
+  hostedNow.innerHTML=`<strong>Conectar agora pelo provedor oficial</strong><p>Cadastre seu WhatsApp pelo assistente da YCloud e conecte ao Atenva com uma única chave. Os números e os eventos são configurados automaticamente.</p><button type="button" class="primary-button" id="connect-whatsapp-ycloud">${icon('whatsapp')} Conectar com uma chave</button>`;
+  box.after(hostedNow);hostedNow.querySelector('button').addEventListener('click',openYCloudConnect);
   if(isMaster||state.user?.role==='admin'||['owner','admin'].includes(state.user?.companyRole)){
-    const direct=document.createElement('div');direct.className='whatsapp-direct-option';
-    direct.innerHTML=`<strong>Já tem uma conta na API oficial?</strong><p>Conecte o aplicativo e o número da sua empresa. O Atenva valida as permissões e configura o recebimento automaticamente.</p><button type="button" class="${canLaunchSignup?'ghost-button':'primary-button'}" id="connect-whatsapp-direct">${icon('link')} Conectar conta oficial existente</button><small>Para contas já configuradas no WhatsApp Cloud API. Não exige que o Atenva tenha sido aprovado como provedor de tecnologia.</small>`;
+    const direct=document.createElement('details');direct.className='whatsapp-direct-option manual-meta-config';
+    direct.innerHTML=`<summary>Configuração avançada · conta Cloud API existente</summary><p>Use somente se sua empresa já possui uma Cloud API configurada. Para cadastrar um WhatsApp novo, utilize o cadastro com Facebook acima.</p><button type="button" class="ghost-button" id="connect-whatsapp-direct">${icon('link')} Conectar conta oficial existente</button>`;
     setup.append(direct);direct.querySelector('button').addEventListener('click',openWhatsAppDirectConnect);
   }
   box.querySelector('#connect-whatsapp-official')?.addEventListener('click',async event=>{
     if(!canLaunchSignup)return;
     const button=event.currentTarget;button.disabled=true;button.textContent='Abrindo Meta…';
     try{
+      if(status.whatsapp_onboarding?.provider==='ycloud'&&(status.whatsapp_onboarding.onboarding_available||isMaster&&status.whatsapp_onboarding.configured)){
+        await chooseWhatsAppOnboardingMode(null,null,async mode=>{
+          const popup=window.open('about:blank','atenva-whatsapp-connect','popup,width=780,height=850');
+          if(!popup)throw new Error('Permita abrir a janela de conexão do WhatsApp neste site.');
+          popup.opener=null;
+          try{
+            const result=await api('/api/whatsapp/onboarding-link',{method:'POST',body:{onboarding_type:mode==='coexistence'?'WHATSAPP_BUSINESS_APP':'WHATSAPP_BUSINESS_PLATFORM'},timeoutMs:30000});
+            const link=new URL(result.onboardingUrl);
+            if(link.origin!=='https://connect.ycloud.com')throw new Error('O provedor retornou um endereço de conexão inválido.');
+            popup.location.replace(link.href);
+            watchWhatsAppBinding(status);
+            toast('Conclua a conexão na janela aberta','Autorize sua empresa e confirme seu número. O Atenva atualizará o vínculo após receber a confirmação segura do provedor.');
+            return result;
+          }catch(error){popup.close();throw error;}
+        });
+        button.disabled=false;button.textContent=status.connected?'Adicionar outro número':'Conectar com Facebook';
+        return;
+      }
       const FB=await loadFacebookSdk(status.oauth.app_id,status.oauth.api_version);
       const result=await chooseWhatsAppOnboardingMode(FB,status.oauth.business_login_config_id);if(!result){button.disabled=false;button.textContent=status.connected?'Adicionar outro número':productionReady?'Conectar com Facebook':'Testar com administrador do app';return;}
       button.textContent='Ativando webhook…';
@@ -1672,6 +1701,38 @@ function installOfficialWhatsAppConnect(status) {
   box.querySelectorAll('[data-whatsapp-number]').forEach(button=>button.addEventListener('click',async()=>{if(button.classList.contains('active'))return;try{await api('/api/meta/whatsapp/numbers/active',{method:'PUT',body:{phone_number_id:button.dataset.whatsappNumber}});toast('Número de envio alterado','As próximas mensagens sairão pelo número selecionado.');await renderMeta();}catch(error){toast('Não foi possível alterar o número',error.message,'error');}}));
 }
 
+let stopWhatsAppBindingWatch=()=>{};
+function watchWhatsAppBinding(previous) {
+  stopWhatsAppBindingWatch();
+  const companyId=state.user?.companyId;
+  const ids=new Set((previous.whatsapp_numbers||[]).map(number=>String(number.phone_number_id)));
+  const deadline=Date.now()+10*60_000;let loading=false;
+  const poll=async()=>{
+    if(Date.now()>deadline||state.user?.companyId!==companyId){stopWhatsAppBindingWatch();return;}
+    if(loading||document.hidden)return;
+    loading=true;
+    try{
+      const result=await api('/api/meta/status');
+      if(state.user?.companyId!==companyId)return;
+      if((result.whatsapp_numbers||[]).some(number=>!ids.has(String(number.phone_number_id)))){
+        stopWhatsAppBindingWatch();toast('Número vinculado','O provedor confirmou sua conexão. Envie uma mensagem de outro celular e responda pela aba Conversas para validar o atendimento.');
+        await loadHealth();if(state.view==='meta')await renderMeta();
+      }
+    }catch{}finally{loading=false;}
+  };
+  const timer=setInterval(poll,5000);window.addEventListener('focus',poll);
+  stopWhatsAppBindingWatch=()=>{clearInterval(timer);window.removeEventListener('focus',poll);};
+}
+function openYCloudConnect() {
+  const host=document.querySelector('#detail-modal-content');
+  host.innerHTML=`<div class="modal-icon">${icon('whatsapp')}</div><p class="overline">WhatsApp oficial</p><h2>Conectar WhatsApp ao Atenva</h2><ol class="whatsapp-connect-steps"><li><a href="https://www.ycloud.com/console/#/entry/register" target="_blank" rel="noopener noreferrer">Crie uma conta na YCloud</a> com o e-mail da sua empresa, ou entre na conta existente.</li><li>No <a href="https://www.ycloud.com/console/#/app/getStarted" target="_blank" rel="noopener noreferrer">painel da YCloud</a>, clique em <b>Create Channel</b>, entre com Facebook e confirme seu número. Para manter o app no celular, escolha a conexão com WhatsApp Business, quando disponível.</li><li>Abra <a href="https://www.ycloud.com/console/#/app/developers/apikey" target="_blank" rel="noopener noreferrer">Developers → API key</a>, copie a chave e cole abaixo.</li></ol><form id="ycloud-connect-form" class="direct-whatsapp-form"><label>Chave de conexão YCloud<input type="password" name="api_key" required autocomplete="off" placeholder="Cole a chave da conta da sua empresa" maxlength="512" /></label><p>O Atenva identifica seus números e configura o recebimento das conversas. A chave fica protegida no servidor, vinculada somente a esta empresa. Confira o plano e as cobranças de mensagens no provedor antes de contratar.</p><p id="ycloud-connect-error" class="login-error" role="alert" hidden></p><div class="modal-actions"><button type="button" class="ghost-button" id="cancel-ycloud-connect">Cancelar</button><button type="submit" class="primary-button">Validar e conectar</button></div></form>`;
+  openModal('detail-modal');host.querySelector('#cancel-ycloud-connect').onclick=closeModals;
+  host.querySelector('#ycloud-connect-form').onsubmit=async event=>{
+    event.preventDefault();const button=event.currentTarget.querySelector('[type="submit"]');const input=event.currentTarget.elements.api_key;const error=host.querySelector('#ycloud-connect-error');button.disabled=true;button.textContent='Identificando números…';error.hidden=true;
+    try{const connected=await api('/api/whatsapp/ycloud/connect',{method:'POST',body:{api_key:input.value.trim()},timeoutMs:60000});input.value='';if(!connected.connected)throw new Error('Cadastre e verifique um número na YCloud antes de conectar.');closeModals();toast('WhatsApp vinculado','Envie uma mensagem de outro celular para seu número e responda pela aba Conversas para confirmar o atendimento.');await loadHealth();await renderMeta();}
+    catch(failure){error.textContent=failure.message;error.hidden=false;button.disabled=false;button.textContent='Validar e conectar';}
+  };
+}
 function openWhatsAppDirectConnect() {
   const host=document.querySelector('#detail-modal-content');
   host.innerHTML=`<div class="modal-icon">${icon('whatsapp')}</div><p class="overline">WhatsApp oficial · sua conta</p><h2>Conectar o número da empresa</h2><p>Use as credenciais do aplicativo Meta que já administra esse número na Cloud API. O número precisa estar cadastrado e verificado na Meta.</p><form id="whatsapp-direct-form" class="direct-whatsapp-form">
@@ -2090,8 +2151,6 @@ async function navigate(view, payload) {
 function bindViewLinks() { document.querySelectorAll('[data-view-link]').forEach(button => { button.onclick = () => navigate(button.dataset.viewLink); }); }
 document.querySelectorAll('.nav-item').forEach(button => button.addEventListener('click', () => navigate(button.dataset.view)));
 document.querySelectorAll('.nav-item').forEach(button=>button.title=button.querySelector('span')?.textContent?.trim()||'');
-let sidebarPointerInside = false;
-let sidebarKeyboardFocus = false;
 const sidebar = document.querySelector('#sidebar');
 
 function applySidebarState() {
@@ -2106,30 +2165,6 @@ function applySidebarState() {
   button.title = expanded ? 'Recolher menu lateral' : 'Expandir menu lateral';
 }
 
-sidebar.addEventListener('pointerenter', event => {
-  if (event.pointerType === 'touch' || window.innerWidth <= 820) return;
-  sidebarPointerInside = true;
-  state.sidebarExpanded = true;
-  applySidebarState();
-});
-sidebar.addEventListener('pointerleave', event => {
-  if (event.pointerType === 'touch') return;
-  sidebarPointerInside = false;
-  state.sidebarExpanded = sidebarKeyboardFocus;
-  applySidebarState();
-});
-sidebar.addEventListener('focusin', event => {
-  if (window.innerWidth <= 820 || !event.target.matches(':focus-visible')) return;
-  sidebarKeyboardFocus = true;
-  state.sidebarExpanded = true;
-  applySidebarState();
-});
-sidebar.addEventListener('focusout', event => {
-  if (sidebar.contains(event.relatedTarget)) return;
-  sidebarKeyboardFocus = false;
-  state.sidebarExpanded = sidebarPointerInside;
-  applySidebarState();
-});
 document.querySelector('#sidebar-collapse').addEventListener('click', () => {
   if (window.innerWidth <= 820) return closeMobileSidebar();
   state.sidebarExpanded = !state.sidebarExpanded;
@@ -2141,8 +2176,6 @@ document.querySelector('#sidebar-scrim').addEventListener('click',closeMobileSid
 window.addEventListener('resize', () => {
   if (window.innerWidth > 820) closeMobileSidebar();
   else {
-    sidebarPointerInside = false;
-    sidebarKeyboardFocus = false;
     state.sidebarExpanded = false;
   }
   applySidebarState();
@@ -2525,6 +2558,10 @@ document.querySelector('#login-form').addEventListener('submit', async event => 
 
 document.querySelector('#profile-menu-button').addEventListener('click', event => {
   event.stopPropagation();
+  if (window.innerWidth > 820 && !state.sidebarExpanded) {
+    state.sidebarExpanded = true;
+    applySidebarState();
+  }
   const popover = document.querySelector('#profile-popover');
   popover.hidden = !popover.hidden;
   event.currentTarget.setAttribute('aria-expanded', String(!popover.hidden));

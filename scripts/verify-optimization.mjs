@@ -111,6 +111,7 @@ try {
   if(testWhatsApp){
     await page.locator('#mobile-menu').click();
     await page.locator('.nav-item[data-view="meta"]').click();
+    await page.locator('.whatsapp-direct-option > summary').click();
     await page.locator('#connect-whatsapp-direct').click();
     const direct=page.locator('#whatsapp-direct-form');
     for(const [name,value] of Object.entries({app_id:'123456',phone_number_id:'550001',business_account_id:'440001',access_token:'fixture-access-token',app_secret:'fixture-app-secret'}))await direct.locator(`[name="${name}"]`).fill(value);
