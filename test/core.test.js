@@ -20,7 +20,7 @@ const { agentModelStatus, classifyIntent, searchKnowledge, processInboundMessage
 const { runWithRequestContext } = await import('../src/request-context.js');
 const { extractWebhookEvents, sendWhatsAppAudio, sendWhatsAppText, verifyChallenge, verifySignature } = await import('../src/whatsapp.js');
 const { completeGoogleAuthorization, googleAuthorizationUrl, googleCalendarEvents, googleCalendars, googleStatus } = await import('../src/google-calendar.js');
-const { completeMetaAuthorization, metaAuthorizationUrl, metaOauthStatus, publicMetaConfig, verifyMetaLeadChallenge, verifyMetaLeadSignature } = await import('../src/integrations.js');
+const { completeMetaAuthorization, metaAuthorizationUrl, metaConfig, metaOauthStatus, publicMetaConfig, verifyMetaLeadChallenge, verifyMetaLeadSignature } = await import('../src/integrations.js');
 const { authenticate, ensureAdminCredentials, hashPassword, login, logout, requireRole } = await import('../src/auth.js');
 const { processMetaLeadWebhook, processScheduledMessages, processWebhook, routeApi } = await import('../src/api.js');
 const { processCadences, stopCadencesForContact } = await import('../src/relationships.js');
@@ -313,7 +313,7 @@ test('reconhece o OIDC entregue pela Vercel no contexto da requisição',async()
 });
 
 test('protege credenciais da Meta e expõe apenas dados mascarados', async () => {
-  const context = { user: { id: 1, role: 'manager' } };
+  const context = { user: { id: 1, role: 'manager', isMaster:true, companyId:1 } };
   const saved = await routeApi({ method: 'PUT', headers: { host: 'localhost:3210' } }, null, new URL('http://local/api/meta/config'), {
     access_token: 'token-super-secreto', phone_number_id: '123456789', business_account_id: '987654321', app_secret: 'app-secret', verify_token: 'verify-secret', api_version: 'v23.0'
   }, context);
@@ -329,7 +329,7 @@ test('protege credenciais da Meta e expõe apenas dados mascarados', async () =>
 test('Cloud API oficial isola empresas, roteia webhooks e envia pela Meta', async () => {
   const companyId=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Cliente Cloud','cliente-cloud','active')").lastInsertRowid);
   run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES (?,1,'owner',1)",[companyId]);
-  const context={user:{id:1,role:'admin',companyRole:'owner',companyId}};
+  const context={user:{id:1,role:'admin',companyRole:'owner',isMaster:true,companyId}};
   await routeApi({method:'PUT'},null,new URL('http://local/api/meta/config'),{access_token:'cloud-token-2',phone_number_id:'222222',business_account_id:'333333',app_secret:'shared-app-secret',verify_token:'shared-verify-token',api_version:'v23.0'},context);
   const originalFetch=globalThis.fetch;let phase='connect';const requests=[];
   globalThis.fetch=async(url,options={})=>{requests.push({url:String(url),options});if(phase==='connect')return {ok:true,json:async()=>requests.length%2?{display_phone_number:'+55 11 98888-7777',verified_name:'Cliente Cloud',quality_rating:'GREEN'}:{success:true}};if(phase==='blocked')return {ok:false,status:400,json:async()=>({error:{code:131030,message:'Recipient phone number not in allowed list'}})};if(String(url).includes('/media'))return {ok:true,json:async()=>({id:'media-1'})};return {ok:true,json:async()=>({messages:[{id:'wamid.cloud'}]})};};
@@ -348,8 +348,8 @@ test('Cloud API oficial isola empresas, roteia webhooks e envia pela Meta', asyn
 });
 
 test('Embedded Signup conecta um cliente em um fluxo e valida que o número pertence à WABA', async () => {
-  const previous={META_APP_ID:process.env.META_APP_ID,META_APP_SECRET:process.env.META_APP_SECRET,META_WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID:process.env.META_WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID};
-  Object.assign(process.env,{META_APP_ID:'embedded-app',META_APP_SECRET:'embedded-secret',META_WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID:'embedded-config'});
+  const previous={META_APP_ID:process.env.META_APP_ID,META_APP_SECRET:process.env.META_APP_SECRET,META_WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID:process.env.META_WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID,META_TECH_PROVIDER_APPROVED:process.env.META_TECH_PROVIDER_APPROVED};
+  Object.assign(process.env,{META_APP_ID:'embedded-app',META_APP_SECRET:'embedded-secret',META_WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID:'embedded-config',META_TECH_PROVIDER_APPROVED:'true'});
   const companyId=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Cliente Embedded','cliente-embedded','active')").lastInsertRowid);
   run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES (?,1,'owner',1)",[companyId]);
   const context={user:{id:1,role:'admin',companyRole:'owner',companyId}};const originalFetch=globalThis.fetch;const requests=[];
@@ -379,9 +379,9 @@ test('Embedded Signup conecta um cliente em um fluxo e valida que o número pert
 });
 
 test('Embedded Signup v4 conecta o WhatsApp Business existente e solicita sincronização', async () => {
-  const keys=['META_APP_ID','META_APP_SECRET','META_WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID','WHATSAPP_API_VERSION'];
+  const keys=['META_APP_ID','META_APP_SECRET','META_WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID','META_TECH_PROVIDER_APPROVED','WHATSAPP_API_VERSION'];
   const previous=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
-  Object.assign(process.env,{META_APP_ID:'coexistence-app',META_APP_SECRET:'coexistence-secret',META_WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID:'coexistence-config',WHATSAPP_API_VERSION:'v26.0'});
+  Object.assign(process.env,{META_APP_ID:'coexistence-app',META_APP_SECRET:'coexistence-secret',META_WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID:'coexistence-config',META_TECH_PROVIDER_APPROVED:'true',WHATSAPP_API_VERSION:'v26.0'});
   const companyId=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Cliente Coexistence','cliente-coexistence','active')").lastInsertRowid);
   run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES (?,1,'owner',1)",[companyId]);
   const context={user:{id:1,role:'admin',companyRole:'owner',companyId}};const originalFetch=globalThis.fetch;const requests=[];
@@ -404,6 +404,59 @@ test('Embedded Signup v4 conecta o WhatsApp Business existente e solicita sincro
   }finally{globalThis.fetch=originalFetch;for(const key of keys){if(previous[key]===undefined)delete process.env[key];else process.env[key]=previous[key];}}
 });
 
+
+
+test('Embedded Signup bloqueia clientes antes da liberação e mantém teste disponível para Master', async () => {
+  const keys=['META_APP_ID','META_APP_SECRET','META_WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID','META_TECH_PROVIDER_APPROVED'];
+  const previous=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
+  Object.assign(process.env,{META_APP_ID:'pending-app',META_APP_SECRET:'pending-secret',META_WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID:'pending-config'});delete process.env.META_TECH_PROVIDER_APPROVED;
+  const companyId=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Cliente Meta Pendente','cliente-meta-pendente','active')").lastInsertRowid);
+  const customer={user:{id:1,role:'admin',isMaster:false,companyRole:'admin',companyId}};
+  const master={user:{id:1,role:'admin',isMaster:true,companyRole:'owner',companyId}};
+  let fetchCalls=0;const originalFetch=globalThis.fetch;
+  globalThis.fetch=async(url,options={})=>{fetchCalls+=1;const address=String(url);
+    if(address.includes('/oauth/access_token'))return {ok:true,json:async()=>({access_token:'master-test-token'})};
+    if(address.includes('/919191/phone_numbers'))return {ok:true,json:async()=>({data:[{id:'929292',verified_name:'Teste Master',display_phone_number:'+55 11 90000-0000',quality_rating:'GREEN'}]})};
+    if(address.includes('/919191/subscribed_apps'))return {ok:true,json:async()=>({success:true})};
+    if(address.includes('/929292/register'))return {ok:true,json:async()=>({success:true})};
+    if(address.includes('/919191?'))return {ok:true,json:async()=>({id:'919191',name:'WABA Teste'})};
+    return {ok:false,json:async()=>({error:{message:'sem dados de analytics no teste'}})};
+  };
+  try{
+    await assert.rejects(()=>routeApi({method:'POST'},null,new URL('http://local/api/meta/whatsapp/embedded-signup'),{code:'customer-code',waba_id:'919191',phone_number_id:'929292'},customer),error=>error.statusCode===503&&/aguardando liberação de produção/i.test(error.message));
+    assert.equal(fetchCalls,0);
+    const connected=await routeApi({method:'POST'},null,new URL('http://local/api/meta/whatsapp/embedded-signup'),{code:'master-code',waba_id:'919191',phone_number_id:'929292'},master);
+    assert.equal(connected.connected,true);assert.equal(connected.onboarding_method,'embedded_signup');assert.ok(fetchCalls>0);
+    await assert.rejects(()=>routeApi({method:'PUT'},null,new URL('http://local/api/meta/config'),{access_token:'x'},customer),error=>error.statusCode===403&&/exclusiva do suporte Atenva/i.test(error.message));
+  }finally{globalThis.fetch=originalFetch;for(const key of keys){if(previous[key]===undefined)delete process.env[key];else process.env[key]=previous[key];}}
+});
+
+test('Embedded Signup mantém token, WABA e número isolados entre clientes', async () => {
+  const keys=['META_APP_ID','META_APP_SECRET','META_WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID','META_TECH_PROVIDER_APPROVED'];
+  const previous=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
+  Object.assign(process.env,{META_APP_ID:'tenant-app',META_APP_SECRET:'tenant-secret',META_WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID:'tenant-config',META_TECH_PROVIDER_APPROVED:'true'});
+  const companyA=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Tenant Embedded A','tenant-embedded-a','active')").lastInsertRowid);
+  const companyB=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Tenant Embedded B','tenant-embedded-b','active')").lastInsertRowid);
+  const contextA={user:{id:1,role:'admin',isMaster:false,companyRole:'admin',companyId:companyA}};
+  const contextB={user:{id:1,role:'admin',isMaster:false,companyRole:'admin',companyId:companyB}};
+  const requests=[];const originalFetch=globalThis.fetch;
+  globalThis.fetch=async(url,options={})=>{const address=String(url);requests.push({address,options});
+    if(address.includes('/oauth/access_token'))return {ok:true,json:async()=>({access_token:address.includes('code=code-a')?'tenant-token-a':'tenant-token-b'})};
+    if(address.includes('/111100/phone_numbers'))return {ok:true,json:async()=>({data:[{id:'111101',verified_name:'Tenant A',display_phone_number:'+55 11 91111-0101',quality_rating:'GREEN'}]})};
+    if(address.includes('/222200/phone_numbers'))return {ok:true,json:async()=>({data:[{id:'222201',verified_name:'Tenant B',display_phone_number:'+55 11 92222-0201',quality_rating:'GREEN'}]})};
+    if(address.includes('/111100?')||address.includes('/222200?'))return {ok:true,json:async()=>({id:address.includes('/111100?')?'111100':'222200',name:'WABA tenant'})};
+    if(address.includes('/subscribed_apps')||address.includes('/register'))return {ok:true,json:async()=>({success:true})};
+    return {ok:false,json:async()=>({error:{message:'sem dados de analytics no teste'}})};
+  };
+  try{
+    await routeApi({method:'POST'},null,new URL('http://local/api/meta/whatsapp/embedded-signup'),{code:'code-a',waba_id:'111100',phone_number_id:'111101'},contextA);
+    await routeApi({method:'POST'},null,new URL('http://local/api/meta/whatsapp/embedded-signup'),{code:'code-b',waba_id:'222200',phone_number_id:'222201'},contextB);
+    const storedA=metaConfig(companyA);const storedB=metaConfig(companyB);
+    assert.equal(storedA.accessToken,'tenant-token-a');assert.equal(storedA.businessAccountId,'111100');assert.equal(storedA.phoneNumberId,'111101');
+    assert.equal(storedB.accessToken,'tenant-token-b');assert.equal(storedB.businessAccountId,'222200');assert.equal(storedB.phoneNumberId,'222201');
+    assert.notEqual(storedA.accessToken,storedB.accessToken);assert.notEqual(storedA.businessAccountId,storedB.businessAccountId);assert.notEqual(storedA.phoneNumberId,storedB.phoneNumberId);
+  }finally{globalThis.fetch=originalFetch;for(const key of keys){if(previous[key]===undefined)delete process.env[key];else process.env[key]=previous[key];}}
+});
 test('qualifica Lead, MQL e SQL usando pontuação e Kanban', async () => {
   const context = { user: { id: 1, role: 'manager' } };
   const stages = await routeApi({ method: 'GET' }, null, new URL('http://local/api/qualification/config'), {}, context);
@@ -1127,6 +1180,17 @@ test('interface oferece coexistência oficial do WhatsApp Business',()=>{
   assert.match(app,/onboarding_type/);
   assert.match(css,/\.whatsapp-onboarding-overlay/);
   assert.match(css,/@media \(max-width: 620px\)/);
+});
+
+test('interface reserva configuração manual ao Master e não oferece teste Meta aos clientes',()=>{
+  const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+  assert.match(app,/const isMaster=Boolean\(state\.user\?\.isMaster\)/);
+  assert.match(app,/const canLaunchSignup=automaticReady&&\(productionReady\|\|isMaster\)/);
+  assert.match(app,/Integração em liberação pela Meta/);
+  assert.match(app,/Aguardando liberação da Meta/);
+  assert.match(app,/if\(form&&isMaster\)/);
+  assert.match(app,/Configuração manual · suporte Atenva/);
+  assert.match(app,/else form\?\.remove\(\)/);
 });
 
 test('servidor permite o SDK e o popup oficiais da Meta sem relaxar o restante da CSP',()=>{

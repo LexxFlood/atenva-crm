@@ -1376,6 +1376,10 @@ export async function routeApi(request, response, url, body, context) {
   if (method === 'GET' && path === '/api/meta/oauth/start') return {url:metaAuthorizationUrl(context.user,`${oauthCallbackBaseUrl(request)}/api/integrations/meta/callback`)};
   if (method === 'POST' && path === '/api/meta/whatsapp/embedded-signup') {
     requireRole(context, ['admin', 'manager']);
+    const oauthStatus=metaOauthStatus();
+    if (!oauthStatus.embedded_signup_production_ready && !context.user.isMaster) {
+      throw Object.assign(new Error('A conexão do WhatsApp está aguardando liberação de produção pela Meta. Assim que a Meta liberar o Atenva, este mesmo botão ficará disponível para sua empresa.'), { statusCode: 503 });
+    }
     return completeWhatsAppEmbeddedSignup({ code:body.code, wabaId:body.waba_id, phoneNumberId:body.phone_number_id, onboardingType:body.onboarding_type, companyId:context.user.companyId });
   }
   if (method === 'PUT' && path === '/api/meta/whatsapp/numbers/active') {
@@ -1417,10 +1421,12 @@ export async function routeApi(request, response, url, body, context) {
   }
   if (method === 'PUT' && path === '/api/meta/config') {
     requireRole(context, ['admin', 'manager']);
+    if (!context.user.isMaster) throw Object.assign(new Error('A configuração manual do WhatsApp é exclusiva do suporte Atenva. Use a conexão oficial com Facebook.'), { statusCode: 403 });
     return saveMetaConfig(body || {}, context.user.companyId);
   }
   if (method === 'POST' && path === '/api/meta/test') {
     requireRole(context, ['admin', 'manager']);
+    if (!context.user.isMaster) throw Object.assign(new Error('A validação manual do WhatsApp é exclusiva do suporte Atenva.'), { statusCode: 403 });
     return testMetaConnection(context.user.companyId);
   }
   if (method === 'POST' && path === '/api/meta/sync') {

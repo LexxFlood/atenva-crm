@@ -16,6 +16,7 @@ const {sendWhatsAppText,sendWhatsAppTemplate}=await import('../src/whatsapp.js')
 const {nextBusinessTime,validateAgentConfig}=await import('../src/automation-policy.js');
 const {routeApi,processScheduledMessages,processWebhook}=await import('../src/api.js');
 const context={user:{id:1,role:'manager',companyId:1}};
+const supportContext={user:{...context.user,isMaster:true}};
 const stages=all("SELECT s.id,s.local_position FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=1 AND p.kind='sales' ORDER BY s.local_position");
 const originalFetch=globalThis.fetch;
 let serial=0;
@@ -54,9 +55,9 @@ function modelResponse(payload,hook){
   };
 }
 async function connectOfficial(){
-  await routeApi({method:'PUT'},null,new URL('http://local/api/meta/config'),{access_token:'test-token',phone_number_id:'123123123',business_account_id:'456456456',app_secret:'test-app-secret',verify_token:'test-verify'},context);
+  await routeApi({method:'PUT'},null,new URL('http://local/api/meta/config'),{access_token:'test-token',phone_number_id:'123123123',business_account_id:'456456456',app_secret:'test-app-secret',verify_token:'test-verify'},supportContext);
   globalThis.fetch=async(url)=>({ok:true,json:async()=>String(url).endsWith('subscribed_apps')?{success:true}:{display_phone_number:'5511000000000',verified_name:'Empresa Teste'}});
-  await routeApi({method:'POST'},null,new URL('http://local/api/meta/test'),{},context);
+  await routeApi({method:'POST'},null,new URL('http://local/api/meta/test'),{},supportContext);
 }
 const answer=(updates=[],analysis={})=>({response:'Obrigado. Qual necessidade você quer resolver?',contact_updates:updates,analysis:{intent:'produto',confidence:.95,...analysis}});
 
@@ -268,7 +269,7 @@ test('retomadas automáticas respeitam limite e são canceladas quando o cliente
   await processInboundMessage(f.conversationId,inbound(f,'Como funciona?').id);
   assert.equal(get("SELECT COUNT(*) n FROM scheduled_messages WHERE conversation_id=? AND status='scheduled'",[f.conversationId]).n,1);
   // Bind the receiving number without activating a live send provider.
-  await routeApi({method:'PUT'},null,new URL('http://local/api/meta/config'),{access_token:'followup-token',phone_number_id:'789789789',business_account_id:'987987987',app_secret:'test-secret',verify_token:'test'},context);
+  await routeApi({method:'PUT'},null,new URL('http://local/api/meta/config'),{access_token:'followup-token',phone_number_id:'789789789',business_account_id:'987987987',app_secret:'test-secret',verify_token:'test'},supportContext);
   await routeApi({method:'PUT'},null,new URL('http://local/api/agent/config'),{autonomy_level:0},context);
   await processWebhook({entry:[{id:'987987987',changes:[{value:{metadata:{phone_number_id:'789789789'},messages:[{from:f.phone.slice(1),id:'wamid.reply-cancel',type:'text',text:{body:'Obrigado'}}]}}]}]});
   assert.equal(get("SELECT COUNT(*) n FROM scheduled_messages WHERE conversation_id=? AND status='scheduled'",[f.conversationId]).n,0);
