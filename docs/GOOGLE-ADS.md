@@ -28,3 +28,9 @@ Formulários em landing pages e sites precisam enviar os dados pela integração
 - https://developers.google.com/google-ads/webhook/docs/testing
 
 - https://developers.google.com/google-ads/api/docs/api-policy/developer-token
+
+## Leads recebidos no WhatsApp
+
+Quando a campanha leva ao WhatsApp, conecte o número no perfil correto em Integrações → WhatsApp oficial. A entrada de mensagens cria contato, conversa e a primeira oportunidade comercial, independentemente da SDR estar habilitada. Mensagens repetidas não duplicam a oportunidade. O número oficial identifica a empresa de destino; uma WABA compartilhada nunca substitui a identificação do número.
+
+A conexão Google Ads fornece métricas de campanha. A entrada de contatos acontece pelo WhatsApp nesse fluxo; não é necessário criar um formulário nativo do Google para receber essas conversas. O login Google permite escolher a própria conta e não exige o e-mail do administrador da Atenva. A aprovação do aplicativo nas plataformas continua necessária para atendimento público.

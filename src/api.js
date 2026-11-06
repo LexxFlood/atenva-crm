@@ -353,7 +353,11 @@ function automationStatus(companyId) {
       UNION ALL SELECT 'scheduled',sm.id,ct.name,sm.last_error FROM scheduled_messages sm JOIN conversations c ON c.id=sm.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=? AND sm.status='failed' LIMIT 20`,[companyId,companyId])};
 }
 
-function createInbound({ phone, name, content, whatsappId, externalId, timestamp = now(), type = 'text', profilePictureUrl = null, audioData = null, companyId = 1 }) {
+function createInbound(input) {
+  return transaction(() => persistInbound(input));
+}
+
+function persistInbound({ phone, name, content, whatsappId, externalId, timestamp = now(), type = 'text', profilePictureUrl = null, audioData = null, companyId = 1 }) {
   if (!phone || !content) throw Object.assign(new Error('Telefone e mensagem são obrigatórios'), { statusCode: 400 });
   const optedOut=/^(?:pare|parar|sair|stop|cancelar mensagens)$|n[aã]o (?:quero|desejo) (?:mais )?receber|pare de (?:me )?enviar/i.test(String(content).trim());
   phone = normalizedPhone(phone);
@@ -376,7 +380,7 @@ function createInbound({ phone, name, content, whatsappId, externalId, timestamp
     const owner = existingLeadOwner(contact.id,companyId) || nextLeadOwner(companyId);
     const result = run(`INSERT INTO conversations
       (contact_id, assigned_to, status, mode, customer_window_until, unread_count, last_message_at)
-      VALUES (?, ?, 'open', 'autopilot', ?, 1, ?)`, [contact.id, owner?.id||null, windowUntil, timestamp]);
+      VALUES (?, ?, 'open', ?, ?, 1, ?)`, [contact.id, owner?.id||null, Number(companyAgentConfig(companyId).autonomy_level)===0?'human':'autopilot', windowUntil, timestamp]);
     conversation = get('SELECT * FROM conversations WHERE id=?', [Number(result.lastInsertRowid)]);
   }
 
@@ -394,6 +398,22 @@ function createInbound({ phone, name, content, whatsappId, externalId, timestamp
   run(`UPDATE conversations SET status='open', unread_count=unread_count+1,
     customer_window_until=?, last_message_at=?, updated_at=? WHERE id=?`,
   [windowUntil, timestamp, now(), conversation.id]);
+  // Capturing a lead is independent of whether the SDR is allowed to respond.
+  if (!optedOut && contact.consent_status !== 'revoked' && !get('SELECT id FROM deals WHERE contact_id=? LIMIT 1',[contact.id])) {
+    ensureCompanyPipelines(companyId);
+    const stage=get(`SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id
+      LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=p.company_id
+      WHERE p.company_id=? AND s.company_id=? AND p.kind='sales' AND COALESCE(s.is_closed,0)=0
+        AND COALESCE(ps.is_visible,1)=1 ORDER BY p.is_default DESC,COALESCE(ps.local_position,s.local_position,s.position) LIMIT 1`,[companyId,companyId]);
+    if(stage){
+      const dealId=Number(run('INSERT INTO deals(contact_id,stage_id,owner_id,title,score) VALUES (?,?,?,?,0)',
+        [contact.id,stage.id,conversation.assigned_to,`${contact.company||contact.name} · WhatsApp`]).lastInsertRowid);
+      run(`INSERT INTO activities(contact_id,deal_id,actor_type,action,description)
+        VALUES (?,?,'system','whatsapp_lead_received','Lead recebido pelo WhatsApp e adicionado ao funil.')`,[contact.id,dealId]);
+      recordAttribution({companyId,contactId:contact.id,dealId,eventType:'first_touch',source:'whatsapp',medium:'messaging',destination:'Funil de vendas · entrada'});
+      recalculateContactQualification(contact.id);
+    }
+  }
   stopCadencesForContact(companyId,contact.id,'reply_received',true);
   run("UPDATE scheduled_messages SET status='cancelled' WHERE conversation_id=? AND status='scheduled' AND claimed_at IS NULL AND json_extract(payload,'$.automatic')=1",[conversation.id]);
   return { conversation, contact, messageId: Number(result.lastInsertRowid), duplicate: false };

@@ -1401,3 +1401,36 @@ test('usuário simples de teste fica restrito ao ambiente de testes com permiss�
   await assert.rejects(()=>routeApi({method:'POST'},null,new URL('http://local/api/users'),{...input,role:'master'},master),/e-mail válido/);
   await assert.rejects(()=>routeApi({method:'POST'},null,new URL('http://local/api/users'),{...input,email:'regular@empresa.test',company_id:1},master),/10 caracteres/);
 });
+
+test('WhatsApp captura oportunidade com SDR desligada e separa números da mesma WABA',async()=>{
+  const {saveMetaConfig,companyForMetaIdentifiers}=await import('../src/integrations.js');
+  const createCompany=name=>Number(run("INSERT INTO company_profiles(name,slug,status) VALUES (?,?,'active')",[name,name.toLowerCase().replaceAll(' ','-')]).lastInsertRowid);
+  const companyA=createCompany('WhatsApp Entrada A');const companyB=createCompany('WhatsApp Entrada B');
+  for(const [companyId,phoneNumber] of [[companyA,'606060601'],[companyB,'606060602']])saveMetaConfig({phone_number_id:phoneNumber,business_account_id:'606060600',access_token:'intake-test',app_secret:'intake-secret',verify_token:'intake-verify'},companyId);
+  assert.equal(companyForMetaIdentifiers({phoneNumberId:'606060602',businessAccountId:'606060600'}),companyB);
+  assert.equal(companyForMetaIdentifiers({phoneNumberId:'unknown',businessAccountId:'606060600'}),null);
+  assert.equal(companyForMetaIdentifiers({businessAccountId:'606060600'}),null);
+  const phone='5511987654321';
+  const payload=(number,id)=>({entry:[{id:'606060600',changes:[{field:'messages',value:{metadata:{phone_number_id:number},contacts:[{wa_id:phone,profile:{name:'Lead WhatsApp'}}],messages:[{id,from:phone,type:'text',text:{body:'Quero um orçamento'},timestamp:String(Math.floor(Date.now()/1000))}]}}]}]});
+  const oldFetch=globalThis.fetch;let requests=0;globalThis.fetch=async()=>{requests++;throw new Error('Não deve haver resposta automática.');};
+  try {
+    await processWebhook(payload('606060602','wamid.manual-intake-b'));
+    await processWebhook(payload('606060602','wamid.manual-intake-b'));
+    await processWebhook(payload('606060602','wamid.manual-intake-b-2'));
+    await processWebhook(payload('606060601','wamid.manual-intake-a'));
+    const a=get('SELECT * FROM contacts WHERE company_id=? AND whatsapp_id=?',[companyA,phone]);
+    const b=get('SELECT * FROM contacts WHERE company_id=? AND whatsapp_id=?',[companyB,phone]);
+    assert.ok(a&&b);assert.notEqual(a.id,b.id);
+    for(const contact of [a,b]){
+      const conversation=get('SELECT * FROM conversations WHERE contact_id=?',[contact.id]);
+      assert.equal(conversation.mode,'human');
+      assert.equal(get('SELECT COUNT(*) AS n FROM deals WHERE contact_id=?',[contact.id]).n,1);
+      assert.equal(get("SELECT COUNT(*) AS n FROM messages WHERE conversation_id=? AND direction='outbound'",[conversation.id]).n,0);
+      const deal=get('SELECT p.company_id FROM deals d JOIN pipeline_stages s ON s.id=d.stage_id JOIN pipelines p ON p.id=s.pipeline_id WHERE d.contact_id=?',[contact.id]);
+      assert.equal(deal.company_id,contact.company_id);
+      assert.ok(get("SELECT id FROM contact_attribution_events WHERE company_id=? AND contact_id=? AND source='whatsapp'",[contact.company_id,contact.id]));
+    }
+    assert.equal(get("SELECT COUNT(*) AS n FROM messages WHERE whatsapp_message_id='wamid.manual-intake-b'").n,1);
+    assert.equal(requests,0);
+  } finally {globalThis.fetch=oldFetch;}
+});

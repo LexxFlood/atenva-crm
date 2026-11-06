@@ -28,6 +28,8 @@ test('OAuth Google Ads assinado por usuário e empresa, contas autorizadas e mé
  globalThis.fetch=mockFetch;
  const url=new URL(googleAdsAuthorizationUrl(context.user));const state=url.searchParams.get('state');
  assert.equal(url.searchParams.get('scope'),'https://www.googleapis.com/auth/adwords');
+ assert.equal(url.searchParams.get('prompt'),'select_account consent');
+ assert.equal(url.searchParams.has('login_hint'),false);
  assert.match(url.searchParams.get('redirect_uri'),/\/api\/integrations\/google\/callback$/);
  await assert.rejects(()=>completeGoogleAdsAuthorization({code:'code',state,user:{...context.user,companyId:1}}),/outro perfil/);
  await assert.rejects(()=>completeGoogleAdsAuthorization({code:'code',state:state+'x',user:context.user}),/inválido/);

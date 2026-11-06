@@ -112,9 +112,16 @@ function storedCompanyConfigs() {
 
 export function companyForMetaIdentifiers({phoneNumberId='',businessAccountId=''}={}) {
   const phone=String(phoneNumberId||'');const waba=String(businessAccountId||'');
-  for(const item of storedCompanyConfigs()){const numbers=Array.isArray(item.config.numbers)?item.config.numbers:[];if((phone&&String(item.config.phoneNumberId||'')===phone)||(waba&&String(item.config.businessAccountId||'')===waba||numbers.some(number=>(phone&&String(number.phoneNumberId||'')===phone)||(waba&&String(number.businessAccountId||'')===waba))))return item.companyId;}
-  const primary=metaConfig(1);if((phone&&String(primary.phoneNumberId||'')===phone)||(waba&&String(primary.businessAccountId||'')===waba))return 1;
-  return null;
+  const configs=storedCompanyConfigs().filter(item=>item.companyId!==1);
+  configs.push({companyId:1,config:metaConfig(1)});
+  const matches=configs.filter(({config})=>{
+    const numbers=Array.isArray(config.numbers)?config.numbers:[];
+    // A WABA may contain numbers for multiple clients. A supplied phone ID must
+    // match that exact number; a shared WABA is never a routing fallback.
+    if(phone)return String(config.phoneNumberId||'')===phone||numbers.some(n=>String(n.phoneNumberId||'')===phone);
+    return waba&&(String(config.businessAccountId||'')===waba||numbers.some(n=>String(n.businessAccountId||'')===waba));
+  });
+  return matches.length===1?matches[0].companyId:null;
 }
 
 export function companyForMetaWebhook(payload={}) {
