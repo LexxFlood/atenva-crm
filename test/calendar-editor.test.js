@@ -83,7 +83,7 @@ test('Gmail draft writes use drafts endpoint, preserve MIME and never send email
   const result=await saveGmailDraft(1,{subject:'Demonstração\r\nBcc: x',body:'Apenas rascunho.'});
   assert.equal(result.sent,false);assert.equal(result.draft,true);
   const raw=Buffer.from(writes[0].message.raw,'base64url').toString('utf8');
-  assert.ok(raw.includes('Demonstração Bcc: x'));assert.ok(!raw.includes('\r\nBcc:'));assert.ok(raw.endsWith('Apenas rascunho.'));
+  const encoded=raw.match(/Subject: =\?UTF-8\?B\?([^?]+)\?=/)[1];assert.equal(Buffer.from(encoded,'base64').toString('utf8'),'Demonstração Bcc: x');assert.ok(!raw.includes('\r\nBcc:'));assert.ok(raw.endsWith('Apenas rascunho.'));
   await assert.rejects(sendGmailMessage(1,{subject:'Sem destinatário'}),{statusCode:400});
   await assert.rejects(saveGmailDraft(2,{subject:'Outro cliente'}));assert.equal(writes.length,1);
  }finally{globalThis.fetch=previous;}
