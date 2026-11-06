@@ -226,9 +226,14 @@ document.querySelectorAll('.theme-toggle').forEach(button => button.addEventList
 
 let sessionRefreshPromise = null;
 
+function companyRequestHeaders() {
+  const slug = entryProfile()?.slug || state.user?.companySlug;
+  return slug ? { 'X-Atenva-Company': slug } : {};
+}
+
 async function refreshSession() {
   if (!sessionRefreshPromise) {
-    sessionRefreshPromise = fetch('/api/auth/me', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+    sessionRefreshPromise = fetch('/api/auth/me', { credentials: 'same-origin', headers: { Accept: 'application/json', ...companyRequestHeaders() } })
       .then(async response => {
         const payload = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(payload.error || 'Sessão indisponível');
@@ -250,7 +255,7 @@ async function api(path, options = {}) {
     ...fetchOptions,
     credentials:'same-origin',
     signal:controller.signal,
-    headers: { 'Content-Type': 'application/json', ...(csrfToken && !['GET', 'HEAD'].includes(method) ? { 'X-CSRF-Token': csrfToken } : {}), ...(options.headers || {}) },
+    headers: { 'Content-Type': 'application/json', ...companyRequestHeaders(), ...(csrfToken && !['GET', 'HEAD'].includes(method) ? { 'X-CSRF-Token': csrfToken } : {}), ...(options.headers || {}) },
     body: options.body && typeof options.body !== 'string' ? JSON.stringify(options.body) : options.body
   });}catch(error){if(error.name==='AbortError'){const timeoutError=new Error('A conexão demorou demais. Tente novamente.');timeoutError.status=408;throw timeoutError;}throw error;}finally{clearTimeout(timeout);}
   const payload = await response.json().catch(() => ({}));
@@ -404,7 +409,7 @@ async function loadCompanySwitcher() {
       try {
         await api(`/api/companies/${companyId}/activate`, { method: 'POST', body: {} });
         if (company?.slug) history.replaceState({}, '', Number(company.id)===1&&state.user?.isMaster?'/':`/${company.slug}`);
-        const session = await api('/api/auth/me');
+        const session = await api('/api/auth/me', { headers: { 'X-Atenva-Company': company?.slug || '' } });
         csrfToken = session.csrfToken;
         resetCompanyScopedState();
         showApp(session.user);
@@ -426,12 +431,13 @@ async function applyEntryProfile() {
   if (!state.user) return;
   const companies = state.companies.length ? state.companies : await api('/api/companies');
   const target = profile ? companies.find(company => company.slug === profile.slug) : state.user.isMaster ? companies.find(company => Number(company.id)===1) : null;
+  if (profile && !target) throw Object.assign(new Error('Você não possui acesso à empresa deste endereço.'), { status: 403 });
   if (!target || Number(target.id) === Number(state.user.companyId)) return;
   await api(`/api/companies/${target.id}/activate`, { method: 'POST', body: {} });
-  const session = await api('/api/auth/me');
+  const session = await api('/api/auth/me', { headers: { 'X-Atenva-Company': target.slug } });
   csrfToken = session.csrfToken;
   resetCompanyScopedState();
-  showApp(session.user);
+  state.user = session.user;
 }
 
 function money(cents = 0, compact = false) {
@@ -2097,8 +2103,9 @@ document.querySelector('#login-form').addEventListener('submit', async event => 
     loginBody.company_slug = entryProfile()?.slug || '';
     const result = await api('/api/auth/login', { method: 'POST', body: loginBody });
     csrfToken = result.csrfToken;
-    showApp(result.user);
+    state.user = result.user;
     await applyEntryProfile();
+    showApp(state.user);
     void loadHealth();
     await navigate('overview');
     if (!localStorage.getItem('atenva-system-tour-complete')) setTimeout(startSystemTour, 450);
@@ -2144,7 +2151,7 @@ async function bootstrap() {
   try {
     const healthPromise = api('/api/health',{timeoutMs:5_000}).catch(()=>null);
     let session=null;let sessionError=null;
-    for(let attempt=0;attempt<2;attempt+=1){try{session=await api('/api/auth/me',{timeoutMs:6_000});break;}catch(error){sessionError=error;if(error.status===401)break;if(attempt<1)await new Promise(resolve=>setTimeout(resolve,450));}}
+    for(let attempt=0;attempt<2;attempt+=1){try{session=await api('/api/auth/me',{timeoutMs:6_000,headers:{'X-Atenva-Company':''}});break;}catch(error){sessionError=error;if(error.status===401)break;if(attempt<1)await new Promise(resolve=>setTimeout(resolve,450));}}
     void healthPromise.then(health => {
       if (health?.demo && !state.user) {
         document.querySelector('#login-form input[name=email]').value = 'ana@verdecrm.local';
@@ -2158,12 +2165,14 @@ async function bootstrap() {
       return;
     }
     csrfToken = session.csrfToken;
-    showApp(session.user);
+    state.user = session.user;
     await applyEntryProfile();
+    showApp(state.user);
     void loadHealth();
     await navigate('overview');
     const integrationParams=new URLSearchParams(location.search);if(['google','meta'].includes(integrationParams.get('integration'))){const providerKey=integrationParams.get('integration');const provider=providerKey==='google'?'Google Agenda':'Meta';const ok=integrationParams.get('status')==='connected';const synced=integrationParams.get('synced')==='1';const items=Number(integrationParams.get('items')||0);if(ok)await navigate('meta');toast(ok?`${provider} conectado`:`Falha ao conectar ${provider}`,ok?(synced?`Conexão concluída e dados atualizados automaticamente${items?` (${items} item${items===1?'':'s'})`:''}.`:`A conta foi conectada. ${integrationParams.get('message')||'A sincronização automática será repetida.'}`):integrationParams.get('message')||'Tente novamente pela área de Integrações.',ok?'success':'error');history.replaceState({},'',location.pathname);}
-  } catch {
+  } catch (error) {
+    if (error.status === 403) { showLogin(error.message); return; }
     boot.hidden=false;bootMessage.textContent='Não foi possível reconectar agora. Sua sessão continua salva.';retry.hidden=false;
   }
 }

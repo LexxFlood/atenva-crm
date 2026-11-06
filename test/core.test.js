@@ -1281,3 +1281,25 @@ test('agent workspace preserves config, learning and session data within the act
   assert.equal(empty.session, null);
   assert.deepEqual(empty.sessions, []);
 });
+
+test('cada acesso mantém o perfil do endereço mesmo quando outra aba troca a empresa', async () => {
+  const companyA = Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Acesso A','acesso-escopo-a','active')").lastInsertRowid);
+  const companyB = Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Acesso B','acesso-escopo-b','active')").lastInsertRowid);
+  const userId = Number(run(`INSERT INTO users(name,email,password_hash,role,is_active,active_company_id)
+    VALUES ('Acessos','escopo@atenva.test',?,'admin',1,?)`, [hashPassword('SenhaEscopo2026'), companyA]).lastInsertRowid);
+  for (const companyId of [companyA, companyB]) run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES (?,?,'admin',1)", [companyId, userId]);
+  const session = login({ email: 'escopo@atenva.test', password: 'SenhaEscopo2026', ip: 'local', userAgent: 'test' });
+  const cookie = session.cookie.split(';')[0];
+  const request = slug => ({ headers: { cookie, 'x-atenva-company': slug } });
+  const first = authenticate(request('acesso-escopo-a'));
+  assert.equal(first.user.companyId, companyA);
+  await routeApi({ method: 'POST' }, null, new URL(`http://local/api/companies/${companyB}/activate`), {}, first);
+  assert.equal(authenticate({ headers: { cookie } }).user.companyId, companyB);
+  assert.equal(authenticate(request('acesso-escopo-a')).user.companyId, companyA);
+  assert.equal(authenticate(request('acesso-escopo-b')).user.companyId, companyB);
+  assert.equal(authenticate(request('acesso-escopo-a')).user.companySlug, 'acesso-escopo-a');
+  run('DELETE FROM user_company_memberships WHERE company_id=? AND user_id=?', [companyA, userId]);
+  assert.throws(() => authenticate(request('acesso-escopo-a')), /não possui acesso/);
+  assert.throws(() => authenticate(request('empresa-inexistente')), /não foi encontrado/);
+  assert.equal(authenticate({ headers: { 'x-atenva-company': 'acesso-escopo-b' } }), null);
+});

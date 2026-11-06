@@ -116,7 +116,8 @@ function oauthCallbackBaseUrl(request) {
 }
 
 function companyAccessUrl(request, company) {
-  return `${requestBaseUrl(request)}/${encodeURIComponent(company.slug)}`;
+  const canonical = process.env.NODE_ENV === 'production' ? String(process.env.PUBLIC_URL || '').trim().replace(/\/+$/, '') : '';
+  return `${canonical || requestBaseUrl(request)}/${encodeURIComponent(company.slug)}`;
 }
 
 async function createInvitation({ request, email, role, companyId, inviterId, inviterName }) {
@@ -1391,7 +1392,8 @@ export async function routeApi(request, response, url, body, context) {
       LEFT JOIN users u ON u.id=m.user_id GROUP BY c.id ORDER BY c.name`)
       .map(company => ({ ...company, access_url: companyAccessUrl(request, company) }));
     return all(`SELECT c.*, m.role AS membership_role FROM company_profiles c
-      JOIN user_company_memberships m ON m.company_id=c.id WHERE m.user_id=? AND m.is_active=1 ORDER BY c.name`, [context.user.id]);
+      JOIN user_company_memberships m ON m.company_id=c.id WHERE m.user_id=? AND m.is_active=1 ORDER BY c.name`, [context.user.id])
+      .map(company => ({ ...company, access_url: companyAccessUrl(request, company) }));
   }
   if(method==='GET'&&path==='/api/company/profile'){
     return get('SELECT id,name,slug,logo_url,primary_color,accent_color,theme_mode FROM company_profiles WHERE id=?',[context.user.companyId]);

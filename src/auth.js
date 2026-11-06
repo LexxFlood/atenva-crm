@@ -115,15 +115,15 @@ function cookieValue(token, maxAge) {
   return `${sessionCookie}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}; Expires=${expires}${secure}`;
 }
 
-function userWithCompany(id) {
+function userWithCompany(id, companyId = null) {
   return get(`SELECT u.*, cp.name AS company_name, cp.status AS company_status, cp.plan AS company_plan,
     cp.trial_ends_at AS company_trial_ends_at,cp.slug AS company_slug,cp.logo_url AS company_logo_url,
     cp.primary_color AS company_primary_color,cp.accent_color AS company_accent_color,cp.theme_mode AS company_theme_mode,
-    m.role AS company_role
+    m.role AS company_role, cp.id AS context_company_id
     FROM users u
-    LEFT JOIN company_profiles cp ON cp.id=u.active_company_id
-    LEFT JOIN user_company_memberships m ON m.user_id=u.id AND m.company_id=u.active_company_id AND m.is_active=1
-    WHERE u.id=?`, [id]);
+    LEFT JOIN company_profiles cp ON cp.id=COALESCE(?,u.active_company_id)
+    LEFT JOIN user_company_memberships m ON m.user_id=u.id AND m.company_id=cp.id AND m.is_active=1
+    WHERE u.id=?`, [companyId,id]);
 }
 
 function companyAccessIsActive(user) {
@@ -135,7 +135,7 @@ function companyAccessIsActive(user) {
 function publicUser(user) {
   return {
     id: user.user_id ?? user.id, name: user.name, email: user.email, role: user.role, avatar: user.avatar, status: user.status,
-    isMaster: Boolean(user.is_master), isOnboardingManager: Boolean(user.is_master), companyId: user.active_company_id || null,
+    isMaster: Boolean(user.is_master), isOnboardingManager: Boolean(user.is_master), companyId: user.context_company_id || user.active_company_id || null,
     companyName: user.company_name || null, companyRole: user.company_role || null,
     companySlug: user.company_slug || null, companyLogoUrl: user.company_logo_url || null,
     companyPrimaryColor: user.company_primary_color || '#103923', companyAccentColor: user.company_accent_color || '#a8ee32',
@@ -204,8 +204,19 @@ export function authenticate(request) {
     WHERE id=? AND user_id=? AND token_hash=? AND csrf_token=? AND expires_at>?`,
   [claims.s, claims.u, sha256(token), claims.c, now()]);
   if (!session) return null;
-  const user = userWithCompany(claims.u);
+  let user = userWithCompany(claims.u);
   if (!user?.is_active) return null;
+  const requestedSlug = String(request.headers['x-atenva-company'] || '').trim().toLowerCase();
+  if (requestedSlug) {
+    const company = /^[a-z0-9-]{1,120}$/.test(requestedSlug)
+      ? get('SELECT id FROM company_profiles WHERE slug=?', [requestedSlug])
+      : null;
+    if (!company) throw Object.assign(new Error('O endereço desta empresa não foi encontrado.'), { statusCode: 403 });
+    user = userWithCompany(claims.u, company.id);
+    if (!user.is_master && (!user.company_role || !companyAccessIsActive(user))) {
+      throw Object.assign(new Error('Você não possui acesso a esta empresa.'), { statusCode: 403 });
+    }
+  }
   if (!user.is_master && !companyAccessIsActive(user)) return null;
   return { sessionId: claims.s || null, csrfToken: claims.c, user: publicUser(user) };
 }
@@ -230,3 +241,4 @@ export function requireRole(auth, allowed) {
     throw Object.assign(new Error('Você não tem permissão para esta ação'), { statusCode: 403 });
   }
 }
+
