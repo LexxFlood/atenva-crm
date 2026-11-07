@@ -1022,9 +1022,9 @@ test('sessão permanece salva e a inicialização não pisca a tela de login', (
   assert.match(auth,/Expires=\$\{expires\}/);
   assert.match(html,/id="app-boot"/);
   assert.match(html,/id="login-screen" hidden/);
-  assert.match(app,/for\(let attempt=0;attempt<2/);
-  assert.match(app,/timeoutMs:6_000/);
-  assert.match(app,/Sua sessão continua salva/);
+  assert.match(app,/recoverSession\(/);
+  assert.match(app,/const bootstrap=singleFlight\(runBootstrap\)/);
+  assert.match(app,/addEventListener\('online',resumeStartup\)/);
 });
 
 test('resumo do pipeline exibe o valor individual e possui layouts responsivos', () => {
@@ -1512,5 +1512,6 @@ test('Gmail usa o callback registrado no Google em todos os domínios de entrada
     }
   }finally{for(const k of keys){if(before[k]===undefined)delete process.env[k];else process.env[k]=before[k];}}
 });
+
 
 

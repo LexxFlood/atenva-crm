@@ -1,5 +1,6 @@
-import { whatsAppOnboardingView } from './whatsapp-onboarding.js?v=20261106.22';
-import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261106.22';
+import { singleFlight, recoverSession, transientSessionError } from './session-recovery.js';
+import { whatsAppOnboardingView } from './whatsapp-onboarding.js?v=20261107.1';
+import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261107.1';
 import { createRequestPool } from './request-pool.js';
 import { dateFromUtc } from './date-utils.js';
 
@@ -300,12 +301,10 @@ function companyRequestHeaders() {
 
 async function refreshSession() {
   if (!sessionRefreshPromise) {
-    sessionRefreshPromise = fetch('/api/auth/me', { credentials: 'same-origin', headers: { Accept: 'application/json', ...companyRequestHeaders() } })
-      .then(async response => {
-        const payload = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(payload.error || 'Sessão indisponível');
-        csrfToken = payload.csrfToken || '';
-        if (payload.user) state.user = payload.user;
+    sessionRefreshPromise = recoverSession(timeoutMs => apiRequest('/api/auth/me', {timeoutMs, suppressSessionExpiry:true}), {timeouts:[20_000,35_000]})
+      .then(payload => {
+        csrfToken = payload.csrfToken;
+        state.user = payload.user;
         return payload;
       })
       .finally(() => { sessionRefreshPromise = null; });
@@ -334,22 +333,28 @@ async function apiRequest(path, options = {}) {
     signal,
     headers: { 'Content-Type': 'application/json', ...companyRequestHeaders(), ...(csrfToken && !['GET', 'HEAD'].includes(method) ? { 'X-CSRF-Token': csrfToken } : {}), ...(options.headers || {}) },
     body: options.body && typeof options.body !== 'string' ? JSON.stringify(options.body) : options.body
-  });payload=await response.json();}catch(error){if(error.name==='AbortError' && !options.signal?.aborted){const timeoutError=new Error('A conexão demorou demais. Tente novamente.');timeoutError.status=408;throw timeoutError;}throw error;}finally{clearTimeout(timeout);}
+  });payload=await response.json().catch(()=>null);if(response.ok&&!payload)throw Object.assign(new Error('O servidor retornou uma resposta incompleta.'),{status:502});}catch(error){if(error.name==='AbortError' && !options.signal?.aborted){const timeoutError=new Error('A conexão demorou demais. Tente novamente.');timeoutError.status=408;throw timeoutError;}throw error;}finally{clearTimeout(timeout);}
   if (response.status === 401 && !suppressSessionExpiry && path !== '/api/auth/login' && path !== '/api/auth/me') {
     if (!_authRetried) {
       try {
         await refreshSession();
         return apiRequest(path, { ...options, _authRetried: true });
-      } catch {}
+      } catch (refreshError) {
+        // A timeout or provider outage does not revoke the authenticated session.
+        if (![401,403].includes(refreshError.status)) throw refreshError;
+      }
     }
     const error = new Error('Sua sessão expirou. Entre novamente para continuar.');
+    error.status = 401;
     error.sessionExpired = true;
     showLogin(error.message);
     throw error;
   }
   if (!response.ok) {
-    const error = new Error(payload.error || `Erro ${response.status}`);
+    const error = new Error(payload?.error || `Erro ${response.status}`);
     error.status = response.status;
+    const retryAfter=response.headers.get('Retry-After');
+    error.retryAfterMs=retryAfter?(Number.isFinite(Number(retryAfter))?Number(retryAfter)*1000:Math.max(0,Date.parse(retryAfter)-Date.now())):0;
     throw error;
   }
   if(!['GET','HEAD'].includes(method))invalidateViewData();
@@ -516,7 +521,7 @@ async function loadCompanySwitcher() {
 
 async function applyEntryProfile() {
   const profile = entryProfile();
-  if (!state.user) return;
+  if (!state.user || !profile || profile.slug === state.user.companySlug) return;
   const companies = state.companies.length ? state.companies : await api('/api/companies');
   const target = profile ? companies.find(company => company.slug === profile.slug) : companies.find(company => Number(company.id) === Number(state.user.companyId));
   if (profile && !target) throw Object.assign(new Error('Você não possui acesso à empresa deste endereço.'), { status: 403 });
@@ -1677,7 +1682,7 @@ function embeddedSignupResult(FB, configId, onboardingType='cloud_api') {
 }
 
 function installOfficialWhatsAppConnect(status) {
-  if(!document.querySelector('link[data-whatsapp-onboarding-style]')){const stylesheet=document.createElement('link');stylesheet.rel='stylesheet';stylesheet.href='/whatsapp-onboarding.css?v=20261106.22';stylesheet.dataset.whatsappOnboardingStyle='true';document.head.append(stylesheet);}
+  if(!document.querySelector('link[data-whatsapp-onboarding-style]')){const stylesheet=document.createElement('link');stylesheet.rel='stylesheet';stylesheet.href='/whatsapp-onboarding.css?v=20261107.1';stylesheet.dataset.whatsappOnboardingStyle='true';document.head.append(stylesheet);}
   const setup=document.querySelector('.connection-setup');const form=document.querySelector('#meta-config-form');if(!setup)return;
   const isMaster=Boolean(state.user?.isMaster);const automaticReady=Boolean(status.oauth?.embedded_signup_configured);const productionReady=Boolean(status.oauth?.embedded_signup_production_ready);const onboarding=whatsAppOnboardingView(status,{isMaster});const canLaunchSignup=onboarding.canLaunchSignup;const box=document.createElement('div');box.className=`embedded-signup-box ${canLaunchSignup||status.connected?'':'is-pending'}`;box.innerHTML=onboarding.html;
   if(form)form.before(box);else setup.append(box);
@@ -2105,13 +2110,13 @@ async function completeTask(id, completed = true) { await api(`/api/tasks/${id}`
 
 let emailModule;
 async function renderEmail(){
-  const module=await (emailModule ||= import('./email.js?v=20261106.22').then(({createEmailModule})=>createEmailModule({state,api,escapeHtml,icon,openModal,closeModals,toast,relativeTime})).catch(error=>{emailModule=null;throw error;}));
+  const module=await (emailModule ||= import('./email.js?v=20261107.1').then(({createEmailModule})=>createEmailModule({state,api,escapeHtml,icon,openModal,closeModals,toast,relativeTime})).catch(error=>{emailModule=null;throw error;}));
   if(state.view==='email')return module.renderEmail();
 }
 
 let relationshipModule;
 async function renderRelationships(){
-  const module=await (relationshipModule ||= import('./relationships.js?v=20261106.22').then(({createRelationshipModule})=>createRelationshipModule({state,api,escapeHtml,icon,openModal,closeModals,toast,initials,money,relativeTime,setLoading})).catch(error=>{relationshipModule=null;throw error;}));
+  const module=await (relationshipModule ||= import('./relationships.js?v=20261107.1').then(({createRelationshipModule})=>createRelationshipModule({state,api,escapeHtml,icon,openModal,closeModals,toast,initials,money,relativeTime,setLoading})).catch(error=>{relationshipModule=null;throw error;}));
   if(state.view==='automations'&&state.automationTab==='relationships')return module.renderRelationships();
 }
 async function renderAutomations(){
@@ -2565,6 +2570,7 @@ document.querySelector('#login-form').addEventListener('submit', async event => 
     csrfToken = result.csrfToken;
     state.user = result.user;
     await applyEntryProfile();
+    startupRetryDelay=5_000;
     showApp(state.user);
     void loadHealth();
     await navigate('overview');
@@ -2604,7 +2610,22 @@ async function endSession(event){
 document.querySelector('#logout-button').addEventListener('click',endSession);
 document.querySelector('#sidebar-logout-button').addEventListener('click',endSession);
 
-async function bootstrap() {
+let startupRetryTimer=null;
+let startupRetryDelay=5_000;
+const bootstrap=singleFlight(runBootstrap);
+function scheduleStartupRetry() {
+  clearTimeout(startupRetryTimer);
+  startupRetryTimer=setTimeout(()=>{startupRetryTimer=null;if(document.querySelector('#app-boot').hidden)return;if(navigator.onLine!==false&&document.visibilityState!=='hidden')void bootstrap();else scheduleStartupRetry();},startupRetryDelay);
+  startupRetryDelay=Math.min(60_000,startupRetryDelay*2);
+}
+function resumeStartup() {
+  if(document.querySelector('#app-boot').hidden||navigator.onLine===false||document.visibilityState==='hidden')return;
+  clearTimeout(startupRetryTimer);startupRetryTimer=null;void bootstrap();
+}
+addEventListener('online',resumeStartup);
+document.addEventListener('visibilitychange',resumeStartup);
+async function runBootstrap() {
+  clearTimeout(startupRetryTimer);startupRetryTimer=null;
   const invitationToken = new URLSearchParams(location.search).get('invite');
   if (invitationToken) {
     await showInvitation(invitationToken);
@@ -2613,31 +2634,32 @@ async function bootstrap() {
   const boot=document.querySelector('#app-boot');const retry=document.querySelector('#retry-bootstrap');const bootMessage=document.querySelector('#app-boot-message');
   boot.hidden=false;retry.hidden=true;bootMessage.textContent='Abrindo seu ambiente…';
   try {
-    const healthPromise = api('/api/health',{timeoutMs:5_000}).catch(()=>null);
-    let session=null;let sessionError=null;
-    for(let attempt=0;attempt<2;attempt+=1){try{session=await api('/api/auth/me',{timeoutMs:6_000,headers:{'X-Atenva-Company':''}});break;}catch(error){sessionError=error;if(error.status===401)break;if(attempt<1)await new Promise(resolve=>setTimeout(resolve,450));}}
-    void healthPromise.then(health => {
-      if (health?.demo && !state.user) {
-        document.querySelector('#login-form input[name=email]').value = 'ana@verdecrm.local';
-        document.querySelector('#login-form input[name=password]').value = 'VerdeDemo!2026';
-        document.querySelector('#demo-hint').hidden = false;
-      }
-    });
-    if (!session) {
-      if(sessionError?.status!==401)throw sessionError||new Error('Não foi possível restaurar sua sessão.');
+    let session;
+    try {
+      session=await recoverSession(timeoutMs=>api('/api/auth/me',{timeoutMs,headers:{'X-Atenva-Company':''}}),{onRetry:()=>{bootMessage.textContent='Reconectando automaticamente…';retry.hidden=false;}});
+    } catch(error) {
+      if(error.status!==401)throw error;
       showLogin();
+      void api('/api/health',{timeoutMs:5_000}).then(health=>{
+        if(health?.demo&&!state.user){document.querySelector('#login-form input[name=email]').value='ana@verdecrm.local';document.querySelector('#login-form input[name=password]').value='VerdeDemo!2026';document.querySelector('#demo-hint').hidden=false;}
+      }).catch(()=>{});
       return;
     }
     csrfToken = session.csrfToken;
     state.user = session.user;
     await applyEntryProfile();
+    startupRetryDelay=5_000;
     showApp(state.user);
     void loadHealth();
     await navigate('overview');
     const integrationParams=new URLSearchParams(location.search);if(['google','meta','google-ads','instagram'].includes(integrationParams.get('integration'))){const providerKey=integrationParams.get('integration');const provider=providerKey==='instagram'?'Instagram':providerKey==='google'?'Google Agenda':providerKey==='google-ads'?'Google Ads':'Meta';const ok=['connected','authorized'].includes(integrationParams.get('status'));const synced=integrationParams.get('synced')==='1';const items=Number(integrationParams.get('items')||0);if(ok){await navigate('meta');if(providerKey==='instagram'){const card=document.querySelector('.instagram-integration-card');if(card){card.open=true;card.scrollIntoView({block:'center'});}}}toast(ok?`${provider} conectado`:`Falha ao conectar ${provider}`,ok?(providerKey==='instagram'?'Autorização recebida. Escolha a conta do Instagram para concluir a conexão.':synced?`Conexão concluída e dados atualizados automaticamente${items?` (${items} item${items===1?'':'s'})`:''}.`:`A conta foi conectada. ${integrationParams.get('message')||'A sincronização automática será repetida.'}`):integrationParams.get('message')||'Tente novamente pela área de Integrações.',ok?'success':'error');history.replaceState({},'',location.pathname);}
   } catch (error) {
+    if(error.sessionExpired||error.status===401){showLogin(error.message);return;}
     if (error.status === 403) { showLogin(error.message); return; }
-    boot.hidden=false;bootMessage.textContent='Não foi possível reconectar agora. Sua sessão continua salva.';retry.hidden=false;
+    boot.hidden=false;retry.hidden=false;
+    bootMessage.textContent=navigator.onLine===false?'Sem conexão. O Atenva voltará automaticamente quando a internet retornar.':'A conexão está instável. O Atenva está tentando reconectar automaticamente.';
+    if(transientSessionError(error))scheduleStartupRetry();
+    else bootMessage.textContent='Não foi possível abrir o ambiente. Tente novamente.';
   }
 }
 
