@@ -24,7 +24,7 @@ export async function recoverSession(request, {
     } catch (error) {
       if (!transientSessionError(error) || attempt === timeouts.length - 1) throw error;
       onRetry(attempt + 1);
-      await sleep(Math.min(60_000, Math.max(600 * (attempt + 1), Number(error.retryAfterMs) || 0)));
+      await sleep(Math.min(300_000, Math.max(600 * (attempt + 1), Number(error.retryAfterMs) || 0)));
     }
   }
 }

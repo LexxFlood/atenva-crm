@@ -371,25 +371,26 @@ export function closeDatabase() {
 
 export async function reloadDatabaseFromSnapshot(leaseToken = '') {
   if (!process.env.SUPABASE_SNAPSHOT_URL) return false;
-  preparedStatements.clear();
-  db.close();
+  let closed=false;
   try {
-    const hydrated = await hydrateDatabaseFile(databasePath, leaseToken);
+    const hydrated=await hydrateDatabaseFile(databasePath,leaseToken,{beforeReplace:()=>{
+      preparedStatements.clear();db.close();closed=true;
+    }});
+    // Remote version was checked: keep the connection and compiled statements
+    // when no new file was transferred. No migrations need repeating on a 304.
+    if(!hydrated)return false;
     db = new DatabaseSync(databasePath);
+    closed=false;
     db.exec('PRAGMA foreign_keys=ON');
-    // O snapshot remoto pode ter sido criado por uma versão anterior. As
-    // migrações precisam rodar novamente depois que ele substitui o arquivo
-    // local, antes de qualquer consulta da requisição atual.
     db.exec(schemaSql);
     ensureCompanyProfileColumns();
     migrateCompanyContactIdentity(db);
     applyAutomationMigrations();
     normalizeCanonicalCompanySlugs(db);
     ensurePerformanceIndexes();
-    return hydrated;
+    return true;
   } catch (error) {
-    db = new DatabaseSync(databasePath);
-    db.exec('PRAGMA foreign_keys=ON');
+    if(closed){db = new DatabaseSync(databasePath);db.exec('PRAGMA foreign_keys=ON');}
     throw error;
   }
 }

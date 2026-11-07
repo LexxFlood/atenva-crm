@@ -1,6 +1,7 @@
+import { createPollingPolicy } from './polling-policy.js';
 import { singleFlight, recoverSession, transientSessionError } from './session-recovery.js';
-import { whatsAppOnboardingView } from './whatsapp-onboarding.js?v=20261107.1';
-import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261107.1';
+import { whatsAppOnboardingView } from './whatsapp-onboarding.js?v=20261107.2';
+import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261107.2';
 import { createRequestPool } from './request-pool.js';
 import { dateFromUtc } from './date-utils.js';
 
@@ -49,12 +50,13 @@ const state = {
 let scheduledMessageHeartbeat = null;
 let inboxLiveTimer = null;
 let inboxLivePending = false;
+const inboxPolling=createPollingPolicy();
 
 function stopInboxLive() { clearTimeout(inboxLiveTimer); inboxLiveTimer=null; }
 
-function scheduleInboxLive(delay=5000) {
+function scheduleInboxLive(delay=inboxPolling.delay()) {
   stopInboxLive();
-  if(state.user&&state.view==='inbox'&&!document.hidden)inboxLiveTimer=setTimeout(refreshInboxLive,delay);
+  if(state.user&&state.view==='inbox'&&!document.hidden&&navigator.onLine!==false)inboxLiveTimer=setTimeout(refreshInboxLive,delay);
 }
 
 function filteredInboxRows() {
@@ -65,7 +67,7 @@ function filteredInboxRows() {
 }
 
 async function refreshInboxLive() {
-  if(inboxLivePending||!state.user||state.view!=='inbox'||document.hidden){scheduleInboxLive();return;}
+  if(inboxLivePending||!state.user||state.view!=='inbox'||document.hidden||navigator.onLine===false){scheduleInboxLive();return;}
   const companyId=state.user.companyId;const requestId=state.inboxRequestId;
   const selectedId=state.selectedConversation?.id;
   const afterId=Math.max(0,...(state.selectedConversation?.messages||[]).map(message=>message.id));
@@ -74,6 +76,7 @@ async function refreshInboxLive() {
     const query=new URLSearchParams(selectedId?{conversation_id:String(selectedId),after_id:String(afterId)}:{});
     const result=await api(`/api/inbox/updates?${query}`,{timeoutMs:12_000});
     if(state.view!=='inbox'||state.user?.companyId!==companyId||requestId!==state.inboxRequestId||document.hidden)return;
+    inboxPolling.success(JSON.stringify(state.conversations)!==JSON.stringify(result.conversations)||result.messages?.length>0);
     state.conversations=result.conversations;state.conversationsLoadedAt=Date.now();
     const list=document.querySelector('#conversation-list');
     if(list)updateInboxList(list,filteredInboxRows(),selectedId);
@@ -92,12 +95,15 @@ async function refreshInboxLive() {
       if(scroll){const top=scroll.scrollTop;const atBottom=scroll.scrollHeight-scroll.clientHeight-top<100;scroll.innerHTML=`<div class="date-divider">Conversa</div>${messages.map(message=>renderMessage(message,state.selectedConversation)).join('')}`;scroll.scrollTop=atBottom?scroll.scrollHeight:top;}
     }
   }catch(error){
+    if(!error.staleRequest&&!error.sessionExpired)inboxPolling.failure(error.retryAfterMs);
     if(!error.staleRequest&&!error.sessionExpired&&state.view==='inbox'){const label=document.querySelector('[data-inbox-live]');if(label){label.textContent='Reconectando…';label.classList.add('is-offline');}}
   }finally{inboxLivePending=false;scheduleInboxLive();}
 }
 
 document.addEventListener('visibilitychange',()=>{if(document.hidden)stopInboxLive();else scheduleInboxLive(0);});
-window.addEventListener('online',()=>scheduleInboxLive(0));
+window.addEventListener('offline',stopInboxLive);
+window.addEventListener('online',()=>{inboxPolling.activity();scheduleInboxLive(0);});
+for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=>{if(state.view==='inbox'){inboxPolling.activity();if(!inboxLivePending)scheduleInboxLive();}},{passive:true});
 
 function resetCompanyScopedState() {
   stopInboxLive();
@@ -389,6 +395,7 @@ function syncCompanyAddress(user = state.user) {
 }
 
 function showApp(user) {
+  inboxPolling.activity();
   state.user = user;
   syncCompanyAddress(user);
   applyCompanyBrand(user);
@@ -1682,7 +1689,7 @@ function embeddedSignupResult(FB, configId, onboardingType='cloud_api') {
 }
 
 function installOfficialWhatsAppConnect(status) {
-  if(!document.querySelector('link[data-whatsapp-onboarding-style]')){const stylesheet=document.createElement('link');stylesheet.rel='stylesheet';stylesheet.href='/whatsapp-onboarding.css?v=20261107.1';stylesheet.dataset.whatsappOnboardingStyle='true';document.head.append(stylesheet);}
+  if(!document.querySelector('link[data-whatsapp-onboarding-style]')){const stylesheet=document.createElement('link');stylesheet.rel='stylesheet';stylesheet.href='/whatsapp-onboarding.css?v=20261107.2';stylesheet.dataset.whatsappOnboardingStyle='true';document.head.append(stylesheet);}
   const setup=document.querySelector('.connection-setup');const form=document.querySelector('#meta-config-form');if(!setup)return;
   const isMaster=Boolean(state.user?.isMaster);const automaticReady=Boolean(status.oauth?.embedded_signup_configured);const productionReady=Boolean(status.oauth?.embedded_signup_production_ready);const onboarding=whatsAppOnboardingView(status,{isMaster});const canLaunchSignup=onboarding.canLaunchSignup;const box=document.createElement('div');box.className=`embedded-signup-box ${canLaunchSignup||status.connected?'':'is-pending'}`;box.innerHTML=onboarding.html;
   if(form)form.before(box);else setup.append(box);
@@ -2110,13 +2117,13 @@ async function completeTask(id, completed = true) { await api(`/api/tasks/${id}`
 
 let emailModule;
 async function renderEmail(){
-  const module=await (emailModule ||= import('./email.js?v=20261107.1').then(({createEmailModule})=>createEmailModule({state,api,escapeHtml,icon,openModal,closeModals,toast,relativeTime})).catch(error=>{emailModule=null;throw error;}));
+  const module=await (emailModule ||= import('./email.js?v=20261107.2').then(({createEmailModule})=>createEmailModule({state,api,escapeHtml,icon,openModal,closeModals,toast,relativeTime})).catch(error=>{emailModule=null;throw error;}));
   if(state.view==='email')return module.renderEmail();
 }
 
 let relationshipModule;
 async function renderRelationships(){
-  const module=await (relationshipModule ||= import('./relationships.js?v=20261107.1').then(({createRelationshipModule})=>createRelationshipModule({state,api,escapeHtml,icon,openModal,closeModals,toast,initials,money,relativeTime,setLoading})).catch(error=>{relationshipModule=null;throw error;}));
+  const module=await (relationshipModule ||= import('./relationships.js?v=20261107.2').then(({createRelationshipModule})=>createRelationshipModule({state,api,escapeHtml,icon,openModal,closeModals,toast,initials,money,relativeTime,setLoading})).catch(error=>{relationshipModule=null;throw error;}));
   if(state.view==='automations'&&state.automationTab==='relationships')return module.renderRelationships();
 }
 async function renderAutomations(){

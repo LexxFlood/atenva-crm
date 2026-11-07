@@ -3,8 +3,11 @@ import {join} from 'node:path';
 import {hydrateDatabaseFile} from './src/remote-snapshot.js';
 
 let runtime;
+let retryAt=0;
+let unavailableCode='INITIALIZATION_FAILED';
 export default async function entry(request,response) {
   try {
+    if(Date.now()<retryAt)throw Object.assign(new Error('Aguardando recuperação da infraestrutura.'),{code:unavailableCode,cooldown:true});
     // A storage outage must not poison the DB module import or seed a replacement DB.
     // Keep its import untouched until the real persistent snapshot is reachable.
     runtime ||= (async()=>{
@@ -15,9 +18,13 @@ export default async function entry(request,response) {
     const server=await runtime;
     return await server.default(request,response);
   } catch(error) {
-    console.error('Atenva API temporariamente indisponível:',error.code||'INITIALIZATION_FAILED');
+    if(!error.cooldown){
+      unavailableCode=error.code||'INITIALIZATION_FAILED';
+      retryAt=Date.now()+(error.code==='SNAPSHOT_QUOTA'?300_000:10_000);
+      console.error('Atenva API temporariamente indisponível:',unavailableCode);
+    }
     if(!response.headersSent){
-      response.writeHead(503,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','Retry-After':'60','X-Content-Type-Options':'nosniff'});
+      response.writeHead(503,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','Retry-After':String(Math.max(10,Math.ceil((retryAt-Date.now())/1000))),'X-Content-Type-Options':'nosniff'});
       response.end(JSON.stringify({error:'O serviço está temporariamente indisponível. A conexão será retomada automaticamente.',code:'SERVICE_UNAVAILABLE'}));
     }
   }

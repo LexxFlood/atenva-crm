@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 
 function configuration() {
@@ -23,6 +23,8 @@ let pendingRequest = Promise.resolve();
 let activeLeaseToken = '';
 let readBatch = null;
 const downloadedVersions = new Map();
+const downloadedDigests = new Map();
+const fingerprint=bytes=>createHash('sha256').update(bytes).digest('hex');
 
 function wait(milliseconds) {
   return new Promise(resolve => setTimeout(resolve, milliseconds));
@@ -53,26 +55,27 @@ async function fetchWithRetry(url, options = {}) {
   throw lastError || new Error('Serviço de persistência indisponível');
 }
 
-export async function hydrateDatabaseFile(databasePath, leaseToken = '') {
+export async function hydrateDatabaseFile(databasePath, leaseToken = '', {beforeReplace=()=>{}} = {}) {
   const config = configuration();
   if (!config) return false;
   const identity=JSON.stringify([databasePath,config.endpoint,config.company]);
-  if(leaseToken)downloadedVersions.delete(identity);
   const known=existsSync(databasePath)?downloadedVersions.get(identity):null;
   const response = await fetchWithRetry(`${config.endpoint}?company=${encodeURIComponent(config.company)}`, {
-    headers: headers(config, leaseToken ? { 'x-atenva-snapshot-lease': leaseToken } : known?{'If-None-Match':known}:{})
+    headers: headers(config, {...(leaseToken?{'x-atenva-snapshot-lease':leaseToken}:{}),...(known?{'If-None-Match':known}:{})})
   });
   if(response.status===304){
     if(!known||!existsSync(databasePath)||response.headers.get('etag')!==known)throw new Error('Versão persistente não confirmada.');
     return false;
   }
-  if (response.status === 404) {downloadedVersions.delete(identity);return false;}
-  if (!response.ok) {downloadedVersions.delete(identity);throw Object.assign(new Error(`Falha ao carregar banco persistente (${response.status})`),{code:response.status===402?'SNAPSHOT_QUOTA':'SNAPSHOT_UNAVAILABLE',statusCode:503});}
+  if (response.status === 404) {downloadedVersions.delete(identity);downloadedDigests.delete(identity);if(existsSync(databasePath))throw Object.assign(new Error('Banco persistente não encontrado.'),{code:'SNAPSHOT_MISSING',statusCode:503});return false;}
+  if (!response.ok) {downloadedVersions.delete(identity);downloadedDigests.delete(identity);throw Object.assign(new Error(`Falha ao carregar banco persistente (${response.status})`),{code:response.status===402?'SNAPSHOT_QUOTA':'SNAPSHOT_UNAVAILABLE',statusCode:503});}
   const bytes = Buffer.from(await response.arrayBuffer());
   if (bytes.length < 100 || bytes.subarray(0, 15).toString() !== 'SQLite format 3') throw new Error('Snapshot persistente inválido');
+  beforeReplace();
   writeFileSync(databasePath, bytes);
+  downloadedDigests.set(identity,fingerprint(bytes));
   const etag=response.headers.get('etag');
-  if(etag&&!leaseToken)downloadedVersions.set(identity,etag);else downloadedVersions.delete(identity);
+  if(etag)downloadedVersions.set(identity,etag);else downloadedVersions.delete(identity);
   return true;
 }
 
@@ -85,6 +88,9 @@ export async function persistDatabaseSnapshot(databasePath, database) {
     if (checkpoint?.busy) throw new Error('Banco ocupado durante a persistência. Tente novamente.');
     const bytes = readFileSync(databasePath);
     if (bytes.length > 15_000_000) throw Object.assign(new Error('O banco atingiu o limite de armazenamento. Contate o administrador para ampliar a infraestrutura.'), { code: 'SNAPSHOT_TOO_LARGE', statusCode: 507 });
+    const identity=JSON.stringify([databasePath,config.endpoint,config.company]);
+    const digest=fingerprint(bytes);
+    if(downloadedDigests.get(identity)===digest)return false;
     const response = await fetchWithRetry(`${config.endpoint}?company=${encodeURIComponent(config.company)}`, {
       method: 'PUT',
       headers: headers(config, {
@@ -94,6 +100,7 @@ export async function persistDatabaseSnapshot(databasePath, database) {
       body: bytes
     });
     if (!response.ok) throw new Error(`Falha ao salvar banco persistente (${response.status})`);
+    downloadedDigests.set(identity,digest);
     return true;
   };
 
@@ -152,7 +159,6 @@ export function withSynchronizedDatabase({ write = false, reload }, callback) {
   if (batch) batch.pending += 1;
   else readBatch = null;
   const operation = async () => {
-    if(write)downloadedVersions.clear();
     const lease = write ? await acquireDatabaseLease() : null;
     activeLeaseToken = lease?.token || '';
     try {
@@ -162,6 +168,7 @@ export function withSynchronizedDatabase({ write = false, reload }, callback) {
       }
       return await callback();
     } finally {
+      if(write)downloadedVersions.clear();
       if (batch && --batch.pending === 0 && readBatch === batch) readBatch = null;
       activeLeaseToken = '';
       try {

@@ -28,6 +28,14 @@ test('migra snapshot antigo a cada recarga sem perder contatos ou repetir coluna
       assert.ok(database.all('PRAGMA table_info(company_qualification_config)').some(column=>column.name==='sql_required_fields'));
       assert.equal(database.all('PRAGMA table_info(scheduled_messages)').filter(column=>column.name==='claimed_at').length,1);
     }
+    globalThis.fetch=async()=>new Response(snapshot,{status:200,headers:{etag:'"snapshot-version-1"'}});
+    await database.reloadDatabaseFromSnapshot('test-lease');
+    const sameConnection=database.db;
+    globalThis.fetch=async()=>new Response(null,{status:304,headers:{etag:'"snapshot-version-1"'}});
+    assert.equal(await database.reloadDatabaseFromSnapshot('test-lease'),false);
+    assert.equal(database.db,sameConnection);
+    assert.equal(database.get("SELECT name FROM contacts WHERE phone='+5511999988877'").name,'Contato preservado');
+
   }finally{
     globalThis.fetch=originalFetch;database.closeDatabase();
     for(const key of ['SUPABASE_SNAPSHOT_URL','SUPABASE_ANON_KEY','SNAPSHOT_SYNC_KEY'])delete process.env[key];
