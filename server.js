@@ -277,7 +277,10 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
       return sendJson(response, 200, { processed: 0, sent: 0, failed: 0, skipped: 'database_busy' });
     }
     console.error(error);
-    if (!response.headersSent) return sendJson(response, 503, { error: 'Dados temporariamente indisponíveis. Tente novamente.' });
+    if (!response.headersSent) {
+      const restricted=error.code==='SNAPSHOT_QUOTA';
+      return sendJson(response,503,{error:restricted?'O Atenva está temporariamente indisponível por um limite no serviço de dados. A administração precisa regularizar o serviço. Sua sessão foi mantida.':'Dados temporariamente indisponíveis. Tente novamente.',code:restricted?'DATA_SERVICE_RESTRICTED':'SERVICE_UNAVAILABLE',retryable:!restricted});
+    }
   }
 });
 
@@ -296,6 +299,7 @@ function shutdown() {
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+
 
 
 

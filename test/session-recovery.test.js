@@ -58,3 +58,30 @@ test('an outage remains recoverable and reconnects automatically without resetti
   await scope.start();assert.equal(logins,0);assert.equal(opens,0);assert.equal(reads,3);assert.equal(timers.size,1);assert.equal(elements['#retry-bootstrap'].hidden,false);
   available=true;listeners.online();await scope.start();assert.equal(opens,1);assert.equal(logins,0);assert.equal(timers.size,0);assert.equal(elements['#app-boot'].hidden,true);
 });
+
+
+test('provider quota blocks automatic retries and preserves the verified session for an explicit retry',async()=>{
+  const error=Object.assign(failure(503),{code:'DATA_SERVICE_RESTRICTED',retryable:false});
+  let calls=0;
+  await assert.rejects(recoverSession(async()=>{calls++;throw error;},{sleep:async()=>assert.fail('restriction cannot be fixed by retries')}),e=>e===error);
+  assert.equal(calls,1);
+  const unavailable=apiFixture(async()=>new Response(JSON.stringify({error:'Serviço restrito',code:error.code,retryable:false}),{status:503}));
+  await assert.rejects(unavailable.request('/api/auth/me'),e=>e.code===error.code&&e.retryable===false);
+  assert.equal(unavailable.logouts(),0);
+});
+
+test('startup explains a quota restriction without looping; manual retry revalidates identity after release',async()=>{
+  const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+  const elements={'#app-boot':{hidden:false},'#retry-bootstrap':{hidden:true},'#app-boot-message':{textContent:''}};
+  const timers=new Map(),listeners={};let serial=0,available=false,logins=0,opens=0,reads=0;
+  const scope={singleFlight,recoverSession:(request,opts)=>recoverSession(request,{...opts,sleep:async()=>{}}),transientSessionError,
+    document:{querySelector:s=>elements[s],visibilityState:'visible',addEventListener:(name,fn)=>{listeners[name]=fn;}},navigator:{onLine:true},location:{search:''},URLSearchParams,
+    setTimeout:(callback,delay)=>{timers.set(++serial,{callback,delay});return serial;},clearTimeout:id=>timers.delete(id),addEventListener:(name,fn)=>{listeners[name]=fn;},
+    state:{user:null},csrfToken:'',api:async path=>{if(path==='/api/auth/me'){reads++;if(!available)throw Object.assign(failure(503),{code:'DATA_SERVICE_RESTRICTED',retryable:false});return session;}return {};},
+    showLogin:()=>{logins++;},applyEntryProfile:async()=>{},showApp:()=>{opens++;elements['#app-boot'].hidden=true;},loadHealth:async()=>{},navigate:async()=>{}};
+  runInNewContext(source.slice(source.indexOf('let startupRetryTimer='),source.indexOf("document.querySelector('#retry-bootstrap').addEventListener"))+'\nthis.start=bootstrap;',scope);
+  await scope.start();assert.equal(logins,0);assert.equal(reads,1);assert.equal(timers.size,0);
+  assert.match(elements['#app-boot-message'].textContent,/limite no serviço de dados/);
+  listeners.online();listeners.visibilitychange();await Promise.resolve();assert.equal(reads,1);
+  available=true;await scope.start();assert.equal(opens,1);assert.equal(logins,0);assert.equal(reads,2);
+});

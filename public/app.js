@@ -1,5 +1,5 @@
 import { createPollingPolicy } from './polling-policy.js';
-import { singleFlight, recoverSession, transientSessionError } from './session-recovery.js';
+import { singleFlight, recoverSession, transientSessionError } from './session-recovery.js?v=20261107.3';
 import { whatsAppOnboardingView } from './whatsapp-onboarding.js?v=20261107.2';
 import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261107.2';
 import { createRequestPool } from './request-pool.js';
@@ -359,6 +359,8 @@ async function apiRequest(path, options = {}) {
   if (!response.ok) {
     const error = new Error(payload?.error || `Erro ${response.status}`);
     error.status = response.status;
+    error.code = payload?.code;
+    error.retryable = payload?.retryable;
     const retryAfter=response.headers.get('Retry-After');
     error.retryAfterMs=retryAfter?(Number.isFinite(Number(retryAfter))?Number(retryAfter)*1000:Math.max(0,Date.parse(retryAfter)-Date.now())):0;
     throw error;
@@ -2619,6 +2621,7 @@ document.querySelector('#sidebar-logout-button').addEventListener('click',endSes
 
 let startupRetryTimer=null;
 let startupRetryDelay=5_000;
+let startupRestricted=false;
 const bootstrap=singleFlight(runBootstrap);
 function scheduleStartupRetry() {
   clearTimeout(startupRetryTimer);
@@ -2626,12 +2629,14 @@ function scheduleStartupRetry() {
   startupRetryDelay=Math.min(60_000,startupRetryDelay*2);
 }
 function resumeStartup() {
-  if(document.querySelector('#app-boot').hidden||navigator.onLine===false||document.visibilityState==='hidden')return;
+  if(startupRestricted||document.querySelector('#app-boot').hidden||navigator.onLine===false||document.visibilityState==='hidden')return;
   clearTimeout(startupRetryTimer);startupRetryTimer=null;void bootstrap();
 }
 addEventListener('online',resumeStartup);
 document.addEventListener('visibilitychange',resumeStartup);
 async function runBootstrap() {
+  startupRestricted=false;
+  document.querySelector('.app-boot-loader')?.removeAttribute('hidden');
   clearTimeout(startupRetryTimer);startupRetryTimer=null;
   const invitationToken = new URLSearchParams(location.search).get('invite');
   if (invitationToken) {
@@ -2664,6 +2669,12 @@ async function runBootstrap() {
     if(error.sessionExpired||error.status===401){showLogin(error.message);return;}
     if (error.status === 403) { showLogin(error.message); return; }
     boot.hidden=false;retry.hidden=false;
+    if(error.code==='DATA_SERVICE_RESTRICTED'){
+      startupRestricted=true;
+      bootMessage.textContent='O Atenva está temporariamente indisponível por um limite no serviço de dados. A administração precisa regularizar o serviço. Sua sessão foi mantida. Tente novamente após a liberação.';
+      document.querySelector('.app-boot-loader')?.setAttribute('hidden','');
+      return;
+    }
     bootMessage.textContent=navigator.onLine===false?'Sem conexão. O Atenva voltará automaticamente quando a internet retornar.':'A conexão está instável. O Atenva está tentando reconectar automaticamente.';
     if(transientSessionError(error))scheduleStartupRetry();
     else bootMessage.textContent='Não foi possível abrir o ambiente. Tente novamente.';
@@ -2679,6 +2690,7 @@ new ResizeObserver(() => {
 }).observe(topbar);
 
 bootstrap();
+
 
 
 

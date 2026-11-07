@@ -25,7 +25,9 @@ export default async function entry(request,response) {
     }
     if(!response.headersSent){
       response.writeHead(503,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','Retry-After':String(Math.max(10,Math.ceil((retryAt-Date.now())/1000))),'X-Content-Type-Options':'nosniff'});
-      response.end(JSON.stringify({error:'O serviço está temporariamente indisponível. A conexão será retomada automaticamente.',code:'SERVICE_UNAVAILABLE'}));
+      const restricted=error.code==='SNAPSHOT_QUOTA';
+      response.end(JSON.stringify({error:restricted?'O Atenva está temporariamente indisponível por um limite no serviço de dados. A administração precisa regularizar o serviço. Sua sessão foi mantida.':'O serviço está temporariamente indisponível. A conexão será retomada automaticamente.',code:restricted?'DATA_SERVICE_RESTRICTED':'SERVICE_UNAVAILABLE',retryable:!restricted}));
     }
   }
 }
+

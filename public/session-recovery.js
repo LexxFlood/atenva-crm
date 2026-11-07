@@ -5,6 +5,7 @@ export function singleFlight(operation) {
 }
 
 export function transientSessionError(error) {
+  if (error?.retryable === false || error?.code === 'DATA_SERVICE_RESTRICTED') return false;
   return error?.name === 'TypeError' || error?.name === 'AbortError'
     || [408, 425, 429].includes(error?.status) || error?.status >= 500;
 }
@@ -28,3 +29,4 @@ export async function recoverSession(request, {
     }
   }
 }
+

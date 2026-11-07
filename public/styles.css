@@ -1625,3 +1625,8 @@ button, .primary-button, .ghost-button, .soft-button, .link-button { white-space
 .instagram-integration-card{margin:0 24px 20px;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--surface)}
 .instagram-integration-card>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:12px;padding:18px}.instagram-integration-card>summary::-webkit-details-marker{display:none}.instagram-integration-card>summary>span:nth-child(2){flex:1;min-width:0}.instagram-integration-card strong,.instagram-integration-card small{display:block}.instagram-integration-card small{color:var(--muted);font-size:12px;margin-top:5px}.instagram-integration-card summary>svg{width:17px;transition:transform .2s}.instagram-integration-card[open] summary>svg{transform:rotate(180deg)}.instagram-integration-body{padding:0 18px 18px;font-size:13px;line-height:1.6}.instagram-integration-body p{margin-bottom:12px}.instagram-integration-body .section-actions{margin:16px 0}.instagram-logo{display:grid;place-items:center;width:38px;height:38px;flex:0 0 38px;border-radius:11px;background:linear-gradient(35deg,#ffb545,#e33a89,#6851c4);color:white;font-size:30px}.instagram-integration-card>summary:focus-visible{outline:3px solid var(--green-600);outline-offset:-4px}
 @media(max-width:600px){.instagram-integration-card{margin-inline:16px}.instagram-integration-card>summary{flex-wrap:wrap}.instagram-integration-card .stage-badge{margin-left:50px}}
+
+
+/* Service interruptions must remain readable on phones and with enlarged text. */
+.app-boot { padding: 24px; }
+.app-boot p { max-width: 36rem; font-size: .875rem; line-height: 1.6; }
