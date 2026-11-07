@@ -1,0 +1,9 @@
+# Direct DNS to this VPS. Add every existing custom hostname explicitly before
+# cutover. This file does not assume wildcard certificates or trusted CDN IPs.
+atenva.com.br {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:3210 {
+        # The app trusts this loopback proxy, never a user-provided forwarding IP.
+        header_up X-Forwarded-For {remote_host}
+    }
+}

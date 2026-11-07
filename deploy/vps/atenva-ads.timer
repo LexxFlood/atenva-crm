@@ -1,0 +1,10 @@
+[Unit]
+Description=Atenva Google Ads daily synchronization
+
+[Timer]
+OnCalendar=*-*-* 12:15:00 UTC
+Persistent=true
+Unit=atenva-job@google-ads.service
+
+[Install]
+WantedBy=timers.target
