@@ -22,6 +22,7 @@ let pendingPersistence = Promise.resolve();
 let pendingRequest = Promise.resolve();
 let activeLeaseToken = '';
 let readBatch = null;
+const downloadedVersions = new Map();
 
 function wait(milliseconds) {
   return new Promise(resolve => setTimeout(resolve, milliseconds));
@@ -55,20 +56,30 @@ async function fetchWithRetry(url, options = {}) {
 export async function hydrateDatabaseFile(databasePath, leaseToken = '') {
   const config = configuration();
   if (!config) return false;
+  const identity=JSON.stringify([databasePath,config.endpoint,config.company]);
+  if(leaseToken)downloadedVersions.delete(identity);
+  const known=existsSync(databasePath)?downloadedVersions.get(identity):null;
   const response = await fetchWithRetry(`${config.endpoint}?company=${encodeURIComponent(config.company)}`, {
-    headers: headers(config, leaseToken ? { 'x-atenva-snapshot-lease': leaseToken } : {})
+    headers: headers(config, leaseToken ? { 'x-atenva-snapshot-lease': leaseToken } : known?{'If-None-Match':known}:{})
   });
-  if (response.status === 404) return false;
-  if (!response.ok) throw new Error(`Falha ao carregar banco persistente (${response.status})`);
+  if(response.status===304){
+    if(!known||!existsSync(databasePath)||response.headers.get('etag')!==known)throw new Error('Versão persistente não confirmada.');
+    return false;
+  }
+  if (response.status === 404) {downloadedVersions.delete(identity);return false;}
+  if (!response.ok) {downloadedVersions.delete(identity);throw Object.assign(new Error(`Falha ao carregar banco persistente (${response.status})`),{code:response.status===402?'SNAPSHOT_QUOTA':'SNAPSHOT_UNAVAILABLE',statusCode:503});}
   const bytes = Buffer.from(await response.arrayBuffer());
   if (bytes.length < 100 || bytes.subarray(0, 15).toString() !== 'SQLite format 3') throw new Error('Snapshot persistente inválido');
   writeFileSync(databasePath, bytes);
+  const etag=response.headers.get('etag');
+  if(etag&&!leaseToken)downloadedVersions.set(identity,etag);else downloadedVersions.delete(identity);
   return true;
 }
 
 export async function persistDatabaseSnapshot(databasePath, database) {
   const config = configuration();
   if (!config || !existsSync(databasePath)) return false;
+  downloadedVersions.clear();
   const operation = async () => {
     const checkpoint = database.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
     if (checkpoint?.busy) throw new Error('Banco ocupado durante a persistência. Tente novamente.');
@@ -141,6 +152,7 @@ export function withSynchronizedDatabase({ write = false, reload }, callback) {
   if (batch) batch.pending += 1;
   else readBatch = null;
   const operation = async () => {
+    if(write)downloadedVersions.clear();
     const lease = write ? await acquireDatabaseLease() : null;
     activeLeaseToken = lease?.token || '';
     try {
