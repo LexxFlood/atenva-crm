@@ -50,7 +50,7 @@ test('create and edit synchronize Google and tenant-owned tasks; forbidden and f
 test('day/week/month changes share one month load; cache is isolated by company and invalidated on writes',async()=>{
  const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');const begin=source.indexOf('const taskWindows = new Map()');const end=source.indexOf('function localInputDate',begin);const calls=[];
  const state={user:{id:1,companyId:1},view:'tasks',taskView:'week',taskCalendarDate:new Date('2026-11-06T12:00:00'),users:[],tasks:[]};
- const context={state,calendarRange,eventBounds,Map,Date,Promise,URLSearchParams,paintTasks:()=>{},api:async path=>{calls.push(path);if(path.startsWith('/api/tasks'))return [{id:state.user.companyId,due_at:'2026-11-06T09:00:00'}];if(path==='/api/users')return [{id:1}];return {status:{connected:false},events:[],calendars:[],colors:{}};}};
+ const context={state,calendarRange,eventBounds,Map,Date,Promise,URLSearchParams,requestPool:{clearCache(){}},requestAnimationFrame:fn=>{queueMicrotask(fn);return 1;},cancelAnimationFrame(){},paintTasks:()=>{},api:async path=>{calls.push(path);if(path.startsWith('/api/tasks'))return [{id:state.user.companyId,due_at:'2026-11-06T09:00:00'}];if(path==='/api/users')return [{id:1}];return {status:{connected:false},events:[],calendars:[],colors:{}};}};
  runInNewContext(source.slice(begin,end)+'\nthis.render=renderTasks;this.invalidate=invalidateViewData;',context);
  await context.render();const initial=calls.length;
  state.taskView='day';await context.render();state.taskView='month';await context.render();assert.equal(calls.length,initial);
@@ -62,13 +62,30 @@ test('local tasks paint before a slow Google response; tenant switches discard t
  const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');const begin=source.indexOf('const taskWindows = new Map()');const end=source.indexOf('function localInputDate',begin);
  let finishGoogle;const google=new Promise(resolve=>{finishGoogle=resolve;});const frames=[];
  const state={user:{id:1,companyId:1},view:'tasks',taskView:'week',taskCalendarDate:new Date('2026-11-06T12:00:00'),users:[],tasks:[]};
- const context={state,calendarRange,eventBounds,Map,Date,Promise,URLSearchParams,paintTasks:()=>frames.push(state.tasks.map(t=>t.id)),api:async path=>path.startsWith('/api/tasks')?[{id:41,due_at:'2026-11-06T09:00:00'}]:path==='/api/users'?[{id:1}]:google};
+ const context={state,calendarRange,eventBounds,Map,Date,Promise,URLSearchParams,requestAnimationFrame:fn=>{queueMicrotask(fn);return 1;},cancelAnimationFrame(){},paintTasks:()=>frames.push(state.tasks.map(t=>t.id)),api:async path=>path.startsWith('/api/tasks')?[{id:41,due_at:'2026-11-06T09:00:00'}]:path==='/api/users'?[{id:1}]:google};
  runInNewContext(source.slice(begin,end)+'\nthis.render=renderTasks;',context);
  const loading=context.render();await new Promise(resolve=>setImmediate(resolve));
  assert.ok(frames.some(ids=>ids.includes(41)),'Local data must appear without waiting for Google');
  state.user.companyId=2;state.tasks=[];
  finishGoogle({status:{connected:true},events:[{id:'other',google_event_id:'other',due_at:'2026-11-06T10:00:00'}],calendars:[],colors:{}});
  await loading;assert.equal(state.tasks.length,0,'A late old-tenant response must not paint');
+});
+
+test('switching views while Google is pending keeps local appointments and paints the final result once',async()=>{
+ const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');const begin=source.indexOf('const taskWindows = new Map()');const end=source.indexOf('function localInputDate',begin);
+ let finishGoogle,googleCalls=0;const google=new Promise(resolve=>{finishGoogle=resolve;});const frames=[];
+ const state={user:{id:1,companyId:1},view:'tasks',taskView:'week',taskCalendarDate:new Date('2026-11-06T12:00:00'),users:[],tasks:[]};
+ const context={state,calendarRange,eventBounds,Map,Date,Promise,URLSearchParams,requestAnimationFrame:fn=>{queueMicrotask(fn);return 1;},cancelAnimationFrame(){},paintTasks:()=>frames.push([...state.tasks]),api:async path=>{
+  if(path.startsWith('/api/tasks'))return [{id:41,due_at:'2026-11-06T09:00:00'}];if(path==='/api/users')return [{id:1}];googleCalls++;return google;
+ }};
+ runInNewContext(source.slice(begin,end)+'\nthis.render=renderTasks;',context);
+ const week=context.render();await new Promise(resolve=>setImmediate(resolve));
+ state.taskView='day';const day=context.render();assert.equal(state.tasks[0].id,41);
+ state.taskView='month';const month=context.render();assert.equal(state.tasks[0].id,41);
+ const before=frames.length;
+ finishGoogle({status:{connected:true},events:[],calendars:[],colors:{}});
+ await Promise.all([week,day,month]);await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(googleCalls,1);assert.equal(frames.length-before,1);assert.equal(state.tasks[0].id,41);
 });
 
 test('Gmail draft writes use drafts endpoint, preserve MIME and never send email',async()=>{

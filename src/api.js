@@ -258,7 +258,10 @@ function dateRange(url) {
   return { start, end };
 }
 
-function conversationList(companyId) {
+function conversationList(companyId, { id = null, limit = null } = {}) {
+  const params = [companyId];
+  if (id !== null) params.push(id);
+  if (limit !== null) params.push(limit);
   return all(`SELECT
       c.id, c.status, c.mode, c.priority, c.intent, c.sentiment, c.summary, c.next_action,
       c.customer_window_until, c.unread_count, c.last_message_at, CASE WHEN ib.conversation_id IS NULL THEN 'whatsapp' ELSE 'instagram' END AS channel, ib.instagram_id,
@@ -267,7 +270,7 @@ function conversationList(companyId) {
       d.id AS deal_id, d.title AS deal_title, d.value_cents, d.score, d.status AS deal_status, d.lost_reason,
       s.id AS stage_id, COALESCE(s.display_name,s.name) AS stage_name, s.color AS stage_color,
       p.id AS pipeline_id, p.name AS pipeline_name,
-      (SELECT content FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_message,
+      (SELECT substr(content,1,300) FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_message,
       (SELECT sender_type FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_sender
     FROM conversations c
     JOIN contacts ct ON ct.id = c.contact_id
@@ -277,9 +280,9 @@ function conversationList(companyId) {
     LEFT JOIN deals d ON d.id = (SELECT id FROM deals WHERE contact_id = ct.id ORDER BY id DESC LIMIT 1)
     LEFT JOIN pipeline_stages s ON s.id = d.stage_id
     LEFT JOIN pipelines p ON p.id = s.pipeline_id
-    WHERE ct.company_id = ?
+    WHERE ct.company_id = ? ${id !== null ? 'AND c.id = ?' : ''}
     ORDER BY CASE c.priority WHEN 'urgent' THEN 1 WHEN 'high' THEN 2 WHEN 'normal' THEN 3 ELSE 4 END,
-             c.last_message_at DESC`, [companyId]);
+             c.last_message_at DESC ${limit !== null ? 'LIMIT ?' : ''}`, params);
 }
 
 function dashboard(url, companyId) {
@@ -314,21 +317,31 @@ function dashboard(url, companyId) {
     FROM tasks t LEFT JOIN contacts ct ON ct.id=t.contact_id LEFT JOIN users u ON u.id=t.assigned_to
     WHERE t.company_id=? AND t.status='pending' ORDER BY t.due_at LIMIT 8`, [companyId]);
   const trend = all(`WITH RECURSIVE dates(day) AS (
-      SELECT date(?) UNION ALL SELECT date(day,'+1 day') FROM dates WHERE day < date(?)
-    ) SELECT day,
-      (SELECT COUNT(*) FROM contacts WHERE company_id=? AND date(created_at)=day) AS contacts,
-      (SELECT COUNT(*) FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=? AND date(m.created_at)=day AND m.direction='inbound') AS inbound,
-      (SELECT COUNT(*) FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=? AND date(m.created_at)=day AND m.direction='outbound') AS outbound
-    FROM dates ORDER BY day`, [range.start, range.end, companyId, companyId, companyId]);
+      SELECT date(:start) UNION ALL SELECT date(day,'+1 day') FROM dates WHERE day < date(:end)
+    ), contact_totals AS (
+      SELECT date(created_at) AS day, COUNT(*) AS total FROM contacts
+      WHERE company_id=:companyId AND date(created_at) BETWEEN :start AND :end
+      GROUP BY date(created_at)
+    ), message_totals AS (
+      SELECT date(m.created_at) AS day,
+        SUM(CASE WHEN m.direction='inbound' THEN 1 ELSE 0 END) AS inbound,
+        SUM(CASE WHEN m.direction='outbound' THEN 1 ELSE 0 END) AS outbound
+      FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id
+      WHERE ct.company_id=:companyId AND date(m.created_at) BETWEEN :start AND :end
+      GROUP BY date(m.created_at)
+    ) SELECT dates.day, COALESCE(contact_totals.total,0) AS contacts,
+      COALESCE(message_totals.inbound,0) AS inbound, COALESCE(message_totals.outbound,0) AS outbound
+    FROM dates LEFT JOIN contact_totals USING(day) LEFT JOIN message_totals USING(day)
+    ORDER BY dates.day`, {start:range.start,end:range.end,companyId});
   const metricDetails = {
     new_contacts: all(`SELECT id, name, company, source, created_at FROM contacts
       WHERE company_id=? AND date(created_at) BETWEEN ? AND ? ORDER BY created_at DESC LIMIT 6`, [companyId, range.start, range.end]),
     open_conversations: all(`SELECT c.id, ct.name, ct.company, c.last_message_at,
-        (SELECT content FROM messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1) AS last_message
+        (SELECT substr(content,1,300) FROM messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1) AS last_message
       FROM conversations c JOIN contacts ct ON ct.id=c.contact_id
       WHERE ct.company_id=? AND c.status IN ('open','waiting') ORDER BY c.last_message_at DESC LIMIT 6`, [companyId]),
     unanswered_conversations: all(`SELECT c.id, ct.name, ct.company, c.last_message_at,
-        (SELECT content FROM messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1) AS last_message
+        (SELECT substr(content,1,300) FROM messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1) AS last_message
       FROM conversations c JOIN contacts ct ON ct.id=c.contact_id
       WHERE ct.company_id=? AND c.status IN ('open','waiting') AND
         (SELECT direction FROM messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1)='inbound'
@@ -338,11 +351,11 @@ function dashboard(url, companyId) {
       FROM deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id
       WHERE ct.company_id=? AND d.status='open' ORDER BY d.created_at DESC LIMIT 6`, [companyId])
   };
-  return { metrics, stages, recentActivities, tasks, conversations: conversationList(companyId).slice(0, 5), trend, range, metricDetails };
+  return { metrics, stages, recentActivities, tasks, conversations: conversationList(companyId, { limit: 5 }), trend, range, metricDetails };
 }
 
 function getConversation(id, companyId) {
-  const conversation = conversationList(companyId).find(item => item.id === id);
+  const conversation = conversationList(companyId, { id, limit: 1 })[0];
   if (!conversation) throw Object.assign(new Error('Conversa não encontrada'), { statusCode: 404 });
   const messages = all(`SELECT m.*, u.name AS sender_name, u.avatar AS sender_avatar
     FROM messages m LEFT JOIN users u ON u.id=m.sender_id

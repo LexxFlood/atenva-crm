@@ -1,11 +1,12 @@
 import { createPollingPolicy } from './polling-policy.js';
 import { singleFlight, recoverSession, transientSessionError } from './session-recovery.js?v=20261107.3';
 import { whatsAppOnboardingView } from './whatsapp-onboarding.js?v=20261107.2';
-import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261107.2';
-import { createRequestPool } from './request-pool.js';
+import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261108.1';
+import { createRequestPool } from './request-pool.js?v=20261108.1';
 import { dateFromUtc } from './date-utils.js';
 
 const requestPool = createRequestPool();
+const referenceReads = new Set(['/api/users', '/api/pipelines', '/api/pipeline-stages', '/api/dashboard/preferences', '/api/company/profile']);
 
 const state = {
   user: null,
@@ -323,7 +324,7 @@ function api(path, options = {}) {
   if (method !== 'GET' || options.signal || options.dedupe === false) return apiRequest(path, options);
   const headers = { ...companyRequestHeaders(), ...(options.headers || {}) };
   const key = JSON.stringify([path, headers, options.timeoutMs || 12000, Boolean(options.suppressSessionExpiry)]);
-  return requestPool.read(key, signal => apiRequest(path, { ...options, signal }));
+  return requestPool.read(key, signal => apiRequest(path, { ...options, signal }), { maxAge: referenceReads.has(path) ? 15000 : 0 });
 }
 
 async function apiRequest(path, options = {}) {
@@ -1263,7 +1264,10 @@ const taskWindows = new Map();
 const taskLoads = new Map();
 const recentViews = new Map();
 let taskLoadVersion=0;
-function invalidateViewData(){taskWindows.clear();taskLoads.clear();recentViews.clear();taskLoadVersion++;}
+let taskRenderVersion=0;
+let taskPaintFrame=null;
+function scheduleTaskPaint(){if(taskPaintFrame!==null)return;taskPaintFrame=requestAnimationFrame(()=>{taskPaintFrame=null;if(state.view==='tasks')paintTasks();});}
+function invalidateViewData(){requestPool.clearCache();taskWindows.clear();taskLoads.clear();recentViews.clear();taskLoadVersion++;taskRenderVersion++;if(taskPaintFrame!==null)cancelAnimationFrame(taskPaintFrame);taskPaintFrame=null;}
 function calendarCompanyKey(){return `${state.user?.companyId||state.user?.company_id||''}:${state.user?.id||''}:${state.taskOwnerFilter||''}`;}
 function scopedPreference(key){return `atenva:${key}:${state.user?.companyId||state.user?.company_id||state.activeCompany?.id||''}:${state.user?.id||''}`;}
 function setPageHeading(view,label=titles[view]){
@@ -1284,13 +1288,14 @@ async function loadTaskWindow(range,key,onLocal=()=>{}){
   return {range,tasks:merged,users,google,editor,at:Date.now(),key};
 }
 async function renderTasks({force=false}={}){
+  const renderVersion=++taskRenderVersion;
   const requested=state.taskView==='list'?(state.taskRange||calendarRange(state.taskCalendarDate,'month')):calendarRange(state.taskCalendarDate,state.taskView);
   state.taskRange=requested;
   const key=calendarCompanyKey();let entry=taskWindows.get(key);
   const covered=entry&&entry.range.start<=requested.start&&entry.range.end>=requested.end;
   const useData=data=>{state.tasks=data.tasks.filter(task=>{if(!task.due_at)return state.taskView==='list';const b=eventBounds(task);return b.start<new Date(`${requested.end}T23:59:59.999`)&&b.end>new Date(`${requested.start}T00:00:00`);});state.users=data.users;state.googleCalendar=data.google;state.calendarEditor=data.editor||state.calendarEditor;};
   if(covered)useData(entry);else state.tasks=[];
-  state.tasksLoading=!covered||force||Date.now()-entry.at>60000;
+  state.tasksLoading=!covered||force||entry.pending||Date.now()-entry.at>60000;
   paintTasks();
   if(!state.tasksLoading)return;
   const window=state.taskView==='list'?requested:calendarRange(state.taskCalendarDate,'month');
@@ -1298,16 +1303,19 @@ async function renderTasks({force=false}={}){
   if(force)taskLoads.delete(loadKey);
   let promise=taskLoads.get(loadKey);
   if(!promise){promise=loadTaskWindow(window,key,local=>{
-    if(covered||version!==taskLoadVersion||key!==calendarCompanyKey()||state.view!=='tasks')return;
+    if(covered||version!==taskLoadVersion||key!==calendarCompanyKey())return;
+    // Keep local appointments usable while the Google request is still pending.
+    taskWindows.set(key,{...local,range:window,key,at:0,pending:true,google:state.googleCalendar,editor:state.calendarEditor});
+    if(state.view!=='tasks')return;
     const current=state.taskView==='list'?state.taskRange:calendarRange(state.taskCalendarDate,state.taskView);
     if(current.start<window.start||current.end>window.end)return;
-    state.tasks=local.tasks.filter(task=>!task.due_at?state.taskView==='list':eventsOnDayRange(task,current));state.users=local.users;paintTasks();
+    state.tasks=local.tasks.filter(task=>!task.due_at?state.taskView==='list':eventsOnDayRange(task,current));state.users=local.users;scheduleTaskPaint();
   });taskLoads.set(loadKey,promise);promise.finally(()=>{if(taskLoads.get(loadKey)===promise)taskLoads.delete(loadKey);}).catch(()=>{});}
-  try{entry=await promise;if(version!==taskLoadVersion||key!==calendarCompanyKey())return;taskWindows.set(key,entry);if(state.view!=='tasks')return;
+  try{entry=await promise;if(version!==taskLoadVersion||key!==calendarCompanyKey())return;taskWindows.set(key,entry);if(state.view!=='tasks'||renderVersion!==taskRenderVersion)return;
     const current=state.taskView==='list'?state.taskRange:calendarRange(state.taskCalendarDate,state.taskView);
     if(current.start<entry.range.start||current.end>entry.range.end)return;
     // A newer day/week selection can reuse the same in-flight month request.
-    state.taskRange=current;state.tasks=entry.tasks.filter(task=>!task.due_at?state.taskView==='list':eventsOnDayRange(task,current));state.users=entry.users;state.googleCalendar=entry.google;state.calendarEditor=entry.editor||state.calendarEditor;state.tasksLoading=false;paintTasks();
+    state.taskRange=current;state.tasks=entry.tasks.filter(task=>!task.due_at?state.taskView==='list':eventsOnDayRange(task,current));state.users=entry.users;state.googleCalendar=entry.google;state.calendarEditor=entry.editor||state.calendarEditor;state.tasksLoading=false;scheduleTaskPaint();
   }catch(error){if(key!==calendarCompanyKey()||version!==taskLoadVersion)return;state.tasksLoading=false;state.googleCalendar={...(state.googleCalendar||{}),sync_error:error.message};if(state.view==='tasks')paintTasks();}
 }
 function eventsOnDayRange(task,range){const b=eventBounds(task);return b.start<new Date(`${range.end}T23:59:59.999`)&&b.end>new Date(`${range.start}T00:00:00`);}
@@ -1335,6 +1343,10 @@ async function openCalendarEventEditor(task=null,slot=null){
 }
 
 function paintTasks() {
+  const taskHost=document.querySelector('#view-tasks');
+  const paintKey=JSON.stringify([calendarCompanyKey(),state.taskView,state.taskRange?.start,state.taskRange?.end]);
+  const scrollTop=taskHost.dataset.calendarPaintKey===paintKey?taskHost.querySelector('.time-calendar-scroll')?.scrollTop:null;
+  taskHost.dataset.calendarPaintKey=paintKey;
   const internalTaskIds=new Set(state.tasks.filter(task=>task.source!=='google').map(task=>String(task.id)));state.selectedTasks=new Set([...state.selectedTasks].filter(id=>internalTaskIds.has(String(id))));
   const pending = state.tasks.filter(task => task.status === 'pending');
   const grouped = (state.taskView==='list'?pending:[]).reduce((groups, task) => { const day = task.due_at ? dateKey(new Date(task.due_at)) : 'Sem data'; (groups[day] ||= []).push(task); return groups; }, {});
@@ -1361,10 +1373,13 @@ function paintTasks() {
   document.querySelector('#calendar-prev')?.addEventListener('click',()=>{state.taskCalendarDate=moveCalendar(state.taskCalendarDate,state.taskView,-1);renderTasks();});
   document.querySelector('#calendar-next')?.addEventListener('click',()=>{state.taskCalendarDate=moveCalendar(state.taskCalendarDate,state.taskView,1);renderTasks();});
   document.querySelector('#calendar-today')?.addEventListener('click',()=>{state.taskCalendarDate=new Date();renderTasks();});
-  document.querySelectorAll('[data-calendar-day]').forEach(button=>button.addEventListener('click',()=>{state.taskCalendarDate=new Date(`${button.dataset.calendarDay}T12:00:00`);state.taskView='day';renderTasks();}));
-  document.querySelectorAll('[data-calendar-slot]').forEach(button=>button.addEventListener('click',()=>{const start=new Date(button.dataset.calendarSlot);if(state.googleCalendar?.connected)openCalendarEventEditor(null,start);else openTaskModal(null,null,null,start);}));
-  const timeScroll=document.querySelector('.time-calendar-scroll');if(timeScroll)timeScroll.scrollTop=8*64;
-  document.querySelectorAll('[data-calendar-task]').forEach(button=>button.addEventListener('click',()=>{if(taskDragClickSuppressed)return;const task=state.tasks.find(item=>String(item.id)===String(button.dataset.calendarTask));if(!task)return;if(task.google_event_id)return openCalendarEventEditor(task);return openTaskModal(null,task);}));
+  taskHost.onclick=event=>{
+    const button=event.target.closest('[data-calendar-day],[data-calendar-slot],[data-calendar-task]');if(!button||!taskHost.contains(button))return;
+    if(button.dataset.calendarDay){state.taskCalendarDate=new Date(`${button.dataset.calendarDay}T12:00:00`);state.taskView='day';renderTasks();return;}
+    if(button.dataset.calendarSlot){const start=new Date(button.dataset.calendarSlot);if(state.googleCalendar?.connected)openCalendarEventEditor(null,start);else openTaskModal(null,null,null,start);return;}
+    if(taskDragClickSuppressed)return;const task=state.tasks.find(item=>String(item.id)===String(button.dataset.calendarTask));if(!task)return;if(task.google_event_id)return openCalendarEventEditor(task);return openTaskModal(null,task);
+  };
+  const timeScroll=taskHost.querySelector('.time-calendar-scroll');if(timeScroll)timeScroll.scrollTop=scrollTop??8*64;
   bindTaskDragAndDrop();
 }
 
@@ -2160,8 +2175,8 @@ async function navigate(view, payload) {
   const target = document.querySelector(`#view-${view}`);
   document.querySelectorAll('.view').forEach(item => item.classList.toggle('active', item === target));
   document.querySelectorAll('.nav-item').forEach(item => item.classList.toggle('active', item.dataset.view === view));
-  const reusable=['overview','contacts','pipeline','knowledge','qualification'].includes(view)&&!payload&&Date.now()-(recentViews.get(view)||0)<15000&&target?.children.length;
-  if(reusable){target.classList.remove('view-enter');requestAnimationFrame(()=>{if(token===navigationToken)target.classList.add('view-enter');});return;}
+  const reusable=['overview','contacts','pipeline','knowledge','qualification','inbox','meta','automations','agent'].includes(view)&&!payload&&Date.now()-(recentViews.get(view)||0)<15000&&target?.children.length;
+  if(reusable){if(view==='inbox')scheduleInboxLive(0);target.classList.remove('view-enter');requestAnimationFrame(()=>{if(token===navigationToken)target.classList.add('view-enter');});return;}
   if(view!=='tasks')setLoading(`#view-${view}`);
   try {
     await renderers[view](payload);
