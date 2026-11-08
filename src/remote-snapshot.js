@@ -2,14 +2,26 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 
 function configuration() {
+  const oracleEndpoint = String(process.env.ORACLE_SNAPSHOT_URL || '').trim().replace(/\/$/, '');
+  const oracleKey = process.env.ORACLE_SNAPSHOT_KEY || '';
+  const company = process.env.SNAPSHOT_COMPANY || 'atenva-demo';
+  if (oracleEndpoint || oracleKey) {
+    let url;
+    try { url = new URL(oracleEndpoint); } catch { throw new Error('Configure a URL HTTPS da persistência Oracle.'); }
+    const loopback = ['127.0.0.1', '[::1]'].includes(url.hostname);
+    if ((url.protocol !== 'https:' && !(loopback && url.protocol === 'http:')) || url.username || url.password || url.search || url.hash || oracleKey.length < 32) {
+      throw new Error('Configuração Oracle incompleta ou sem transporte seguro.');
+    }
+    return { endpoint: oracleEndpoint, key: oracleKey, company, provider: 'oracle' };
+  }
   const endpoint = String(process.env.SUPABASE_SNAPSHOT_URL || '').replace(/\/$/, '');
   const key = process.env.SNAPSHOT_SYNC_KEY || '';
   const anonKey = process.env.SUPABASE_ANON_KEY || '';
-  const company = process.env.SNAPSHOT_COMPANY || 'atenva-demo';
-  return endpoint && key && anonKey ? { endpoint, key, anonKey, company } : null;
+  return endpoint && key && anonKey ? { endpoint, key, anonKey, company, provider: 'supabase' } : null;
 }
 
 function headers(config, additional = {}) {
+  if (config.provider === 'oracle') return { 'x-atenva-sync-key': config.key, ...additional };
   const result = { apikey: config.anonKey, 'x-atenva-sync-key': config.key, ...additional };
   // As chaves publicáveis modernas não são JWTs e não podem ser enviadas como
   // Bearer. Mantemos Authorization apenas para a chave anon legada.

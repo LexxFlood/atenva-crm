@@ -1,7 +1,20 @@
 # Validação da migração — 8 de novembro de 2026 (UTC)
 
-O código está instalado na Oracle; a produção continua desativada por falta
-dos segredos originais. Detalhamento e retomada em `ORACLE-STATUS.md`.
+O aplicativo completo está instalado na Oracle, sem produção ativa. Uma ponte
+Vercel–Oracle também foi preparada para manter os segredos na Vercel. Detalhamento
+e retomada em `ORACLE-STATUS.md` e `../oracle-snapshots/README.md`.
+
+- Candidato com a ponte: 266 testes locais aprovados, zero falhas.
+- Execução local da ponte com aplicativo real e dados sintéticos: 60 leituras,
+  concorrência 20, zero erros; mediana 13 ms, P95 28 ms. Login e edição com CSRF
+  funcionaram; sessão e edição sobreviveram ao reinício do serviço de dados e ao
+  reinício do aplicativo sem a cópia local do worker. Zero chamadas Supabase.
+- O modo VPS local também passou com os dois provedores configurados como
+  armadilhas: zero chamadas remotas, mediana 8 ms e P95 17 ms.
+- O serviço da ponte, seu HTTPS e o corte da Vercel ainda não foram validados
+  no destino. A sessão Oracle expirou antes dessa instalação.
+
+Registro anterior do aplicativo completo em modo VPS:
 
 | Verificação | Local | Oracle Micro |
 | --- | --- | --- |

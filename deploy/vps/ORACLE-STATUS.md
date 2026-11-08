@@ -1,5 +1,35 @@
 # Oracle: estado da migração do Atenva
 
+## Ligação Vercel–Oracle em preparação
+
+Para manter os segredos das integrações na Vercel, foi preparado o serviço em
+`deploy/oracle-snapshots/`. A aplicação continua na Vercel e usa a Oracle para
+persistência. Os novos campos são `ORACLE_SNAPSHOT_URL` e `ORACLE_SNAPSHOT_KEY`;
+os demais segredos, callbacks e regras por empresa ficam preservados.
+
+O candidato passou em 266 testes locais. O verificador completo em modo Oracle
+fez login, edição com CSRF e 60 leituras (20 simultâneas), sem erros, com mediana
+de 13 ms e P95 de 28 ms. Reiniciou o serviço de dados e o aplicativo, removendo
+a cópia local do worker: sessão e edição continuaram disponíveis. Houve 19
+requisições Oracle e zero ao endpoint Supabase de teste. São dados sintéticos
+locais; o novo serviço ainda precisa de instalação e validação na VM.
+
+A configuração DNS autoritativa do domínio é externa à Vercel (`dns.br`). Foi
+preparado HTTPS por IP com Caddy 2.11.9, obtido da versão oficial e fixado por
+hash, para não depender de alterar o domínio existente. Certificado público e
+renovação precisam ser efetivamente validados; não usar certificado local ou
+desativar a verificação TLS.
+
+O navegador voltou a funcionar, mas a sessão Oracle expirou e abriu o login.
+Retomar o acesso à mesma conta/VM; não recriar recursos ou chaves SSH.
+Até aqui, a ponte e as novas variáveis Oracle não foram ativadas em produção.
+
+Próximos passos desta opção: instalar e testar o serviço na VM; liberar TCP
+80/443 preservando as regras; validar HTTPS e leitura autenticada; conferir a
+versão da origem; configurar a credencial própria na Vercel e publicar a versão
+testada. Os jobs permanecem na Vercel, sem timers duplicados do aplicativo no VPS.
+Ver detalhes em `../oracle-snapshots/README.md`.
+
 ## Infraestrutura confirmada
 
 - Conta: `atenvacrm`; plano Free Trial, sem upgrade para Pay As You Go.
@@ -89,7 +119,7 @@ Uma cópia compactada da origem está fora da VM em
 após descompactação. É um ponto de recuperação manual; o backup externo
 recorrente ainda precisa ser definido antes do uso contínuo.
 
-## Configuração privada e bloqueio atual
+## Configuração privada do aplicativo completo no VPS
 
 O serviço, o drop-in Micro e os timers estão instalados, sem ativação.
 `atenva.service`: `inactive` e `disabled`. Caddy permanece desativado.
@@ -132,7 +162,7 @@ integrações. A pendência exige a cópia original dos segredos. Recriar a VM o
 gerar outra chave de criptografia não preserva as conexões existentes.
 Não incluir valores secretos no Git, nos relatórios ou no chat.
 
-## Próximas etapas
+## Etapas para uma futura execução completa no VPS
 
 1. Preencher os segredos originais no arquivo privado do servidor.
 2. Verificar descriptografia, administrador existente e acessos por empresa, sem redefinir senhas.

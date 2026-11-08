@@ -6,9 +6,12 @@ import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {performance} from 'node:perf_hooks';
 import assert from 'node:assert/strict';
+import {initializeSnapshotStore, SnapshotStore, digest} from '../deploy/oracle-snapshots/store.mjs';
+import {createSnapshotServer} from '../deploy/oracle-snapshots/server.mjs';
 
 // A new directory and explicit environment keep production data and credentials out.
 const source = resolve(process.argv[2] || join(dirname(fileURLToPath(import.meta.url)), '..'));
+const oracleMode = process.env.ATENVA_VERIFY_MODE === 'oracle';
 const qaRoot = resolve(process.env.ATENVA_QA_STORAGE_ROOT || join(source, '.runtime-qa'));
 mkdirSync(qaRoot, {recursive: true});
 const directory = mkdtempSync(join(qaRoot, 'fixture-'));
@@ -18,7 +21,7 @@ for (const path of ['src', 'public', 'deploy', 'server.js', 'package.json']) {
 mkdirSync(join(directory, 'state'));
 symlinkSync(join(source, 'node_modules'), join(directory, 'node_modules'), 'dir');
 const password = `A!${randomBytes(24).toString('hex')}9`;
-let snapshotCalls = 0, child, logs = '', peakRss = 0;
+let snapshotCalls = 0, child, logs = '', peakRss = 0, oracleStore, oracleServer, oracleRequests = 0;
 const storage = createServer((_req, res) => {
   snapshotCalls++;
   res.writeHead(503);
@@ -43,6 +46,32 @@ const seeded = spawnSync(process.execPath, ['--input-type=module', '-e',
   {cwd: directory, env, encoding: 'utf8', timeout: 45000});
 assert.equal(seeded.status, 0, seeded.stderr);
 env.SUPABASE_SNAPSHOT_URL = `http://127.0.0.1:${storage.address().port}/unwanted-snapshot`;
+const storePath = join(directory, 'state', 'snapshots.sqlite');
+async function openOracleStore() {
+  oracleStore = new SnapshotStore({path: storePath, company: 'oracle-synthetic-qa'});
+  oracleServer = createSnapshotServer({store: oracleStore, company: 'oracle-synthetic-qa', key: env.ORACLE_SNAPSHOT_KEY});
+  oracleServer.on('request', () => { oracleRequests++; });
+  await new Promise(resolve => oracleServer.listen(0, '127.0.0.1', resolve));
+  env.ORACLE_SNAPSHOT_URL = `http://127.0.0.1:${oracleServer.address().port}/snapshot`;
+}
+async function closeOracleStore() {
+  if (oracleServer) {
+    const closed = new Promise(resolve => oracleServer.close(resolve));
+    oracleServer.closeAllConnections(); await closed; oracleServer = null;
+  }
+  if (oracleStore) { oracleStore.close(); oracleStore = null; }
+}
+env.ORACLE_SNAPSHOT_KEY = randomBytes(48).toString('base64url');
+if (oracleMode) {
+  delete env.APP_STORAGE_MODE;
+  env.SNAPSHOT_COMPANY = 'oracle-synthetic-qa';
+  initializeSnapshotStore({path: storePath, sourcePath: env.DATABASE_PATH, company: env.SNAPSHOT_COMPANY,
+    version: 1, expectedSha256: digest(readFileSync(env.DATABASE_PATH))});
+  await openOracleStore();
+} else env.ORACLE_SNAPSHOT_URL = `http://127.0.0.1:${storage.address().port}/unwanted-oracle-snapshot`;
+function removeColdWorker() {
+  if (oracleMode) for (const suffix of ['', '-wal', '-shm']) rmSync(env.DATABASE_PATH + suffix, {force: true});
+}
 const base = `http://127.0.0.1:${port}`;
 const request = (path, options = {}) => fetch(base + path, {...options, signal: AbortSignal.timeout(20000)});
 const sampling = setInterval(() => {
@@ -54,7 +83,8 @@ const sampling = setInterval(() => {
 }, 100);
 async function start() {
   logs = '';
-  child = spawn(process.execPath, ['deploy/vps/start.mjs'], {cwd: directory, env, stdio: ['ignore', 'pipe', 'pipe']});
+  removeColdWorker();
+  child = spawn(process.execPath, [oracleMode ? 'server.js' : 'deploy/vps/start.mjs'], {cwd: directory, env, stdio: ['ignore', 'pipe', 'pipe']});
   child.stdout.on('data', value => { logs += value; });
   child.stderr.on('data', value => { logs += value; });
   const deadline = Date.now() + 20000;
@@ -98,20 +128,24 @@ try {
     durations.push(performance.now() - started);
   }));
   await stop();
+  if (oracleMode) { await closeOracleStore(); await openOracleStore(); }
   await start();
   assert.equal((await request('/api/auth/me', {headers})).status, 200);
   const after = await (await request('/api/contacts', {headers})).json();
   assert.ok(after.some(contact => contact.name === 'Persisted synthetic migration check'));
   assert.equal(snapshotCalls, 0);
+  if (oracleMode) { assert.ok(oracleRequests > 0); assert.ok(oracleStore.head().version > 1); }
   durations.sort((a, b) => a - b);
   console.log(JSON.stringify({environment: process.env.ATENVA_VALIDATION_LABEL || 'isolated synthetic fixture',
     node: process.version, requests: durations.length, concurrency: 20, errors: 0,
     startup_ms: Math.round(startup), p50_ms: Math.round(durations[Math.floor(durations.length * .5)]),
     p95_ms: Math.round(durations[Math.floor(durations.length * .95)]), peak_rss_mb: peakRss ? Math.round(peakRss / 1048576) : null,
-    session_survived_restart: true, edited_record_survived_restart: true, snapshot_requests: snapshotCalls}));
+    session_survived_restart: true, edited_record_survived_restart: true, snapshot_requests: snapshotCalls,
+    mode: oracleMode ? 'vercel-to-oracle' : 'local-vps', oracle_requests: oracleRequests}));
 } finally {
   clearInterval(sampling);
   await stop();
+  await closeOracleStore();
   await new Promise(resolve => storage.close(resolve));
   rmSync(directory, {recursive: true, force: true});
 }

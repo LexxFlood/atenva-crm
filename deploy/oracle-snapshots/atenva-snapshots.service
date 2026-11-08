@@ -1,0 +1,35 @@
+[Unit]
+Description=Atenva authenticated persistent snapshot service
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=atenva
+Group=atenva
+WorkingDirectory=/opt/atenva/current
+EnvironmentFile=/etc/atenva/snapshots.env
+Environment=SNAPSHOT_HOST=127.0.0.1
+Environment=SNAPSHOT_PORT=3211
+Environment=NODE_OPTIONS=--max-old-space-size=256
+ExecStart=/usr/bin/node /opt/atenva/current/deploy/oracle-snapshots/server.mjs
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=45
+StateDirectory=atenva
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/atenva
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+MemoryAccounting=true
+MemoryHigh=384M
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target
