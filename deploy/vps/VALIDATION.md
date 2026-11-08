@@ -1,51 +1,40 @@
 # Validação da migração — 8 de novembro de 2026 (UTC)
 
-O aplicativo completo está instalado na Oracle, sem produção ativa. Uma ponte
-Vercel–Oracle também foi preparada para manter os segredos na Vercel. Detalhamento
-e retomada em `ORACLE-STATUS.md` e `../oracle-snapshots/README.md`.
+## Código combinado e serviço real
 
-- Candidato com a ponte: 266 testes locais aprovados, zero falhas.
-- Execução local da ponte com aplicativo real e dados sintéticos: 60 leituras,
-  concorrência 20, zero erros; mediana 13 ms, P95 28 ms. Login e edição com CSRF
-  funcionaram; sessão e edição sobreviveram ao reinício do serviço de dados e ao
-  reinício do aplicativo sem a cópia local do worker. Zero chamadas Supabase.
-- O modo VPS local também passou com os dois provedores configurados como
-  armadilhas: zero chamadas remotas, mediana 8 ms e P95 17 ms.
-- O serviço da ponte, seu HTTPS e o corte da Vercel ainda não foram validados
-  no destino. A sessão Oracle expirou antes dessa instalação.
-
-Registro anterior do aplicativo completo em modo VPS:
+A versão integra as melhorias recentes de desempenho/IA do main e a persistência
+Oracle, mantendo os segredos originais na Vercel e o isolamento entre empresas.
 
 | Verificação | Local | Oracle Micro |
 | --- | --- | --- |
-| Suíte completa | 261 aprovados | 261 aprovados |
+| Suíte completa combinada | 274 aprovados | 274 aprovados |
 | Leituras sintéticas | 60, concorrência 20, zero erros | 60, concorrência 20, zero erros |
-| Mediana / P95 | 9 / 16 ms | 92 / 171 ms |
-| Maior RSS amostrado | Não disponível | 101 MiB |
-| Sessão e edição sintéticas após reinício | Preservadas | Preservadas |
-| Chamadas ao serviço de snapshots | Zero | Zero |
+| Mediana / P95 | 10 / 24 ms | 99 / 298 ms |
+| Maior RSS amostrado | Não disponível | 128 MiB |
+| Sessão e edição após reinício de serviço e worker | Preservadas | Preservadas |
+| Chamadas ao endpoint Supabase de teste | Zero | Zero |
 | Node.js | 24.22.1 | 24.22.2 |
 
-A suíte na VM durou aproximadamente 31,5 segundos. O teste de execução incluiu
-login e alteração de contato com CSRF em fixture privada, sem usar a base real.
-Os tempos não incluem navegação completa, integrações ou latência do usuário.
+O teste do caminho current reproduziu e corrigiu o encerramento sem início do
+servidor via symlink. O teste adicional sem configuração Supabase reproduziu
+uma leitura desatualizada após escrita de outro worker; a condição antiga em
+reloadDatabaseFromSnapshot foi removida e o teste passou. Reexecutar o verificador
+em modo Oracle após instalar esta última revisão antes de publicar.
 
-A base real versão 735 (712704 bytes) foi importada com SHA-256 idêntico ao da
-origem, integridade aprovada e zero violações de chaves estrangeiras. Preservados
-3 perfis, 5 usuários, 7 vínculos, 12 sessões armazenadas, 15 contatos, 12 conversas
-e 52 mensagens. Nenhuma senha ou chave foi redefinida.
+## Destino e dados reais
 
-Backup nativo e restauração isolada verificados por hash e contagens. Uma cópia
-compactada da origem também está no Cloud Shell, fora da VM, com hash conferido.
-O backup externo recorrente ainda está pendente.
+- Serviço habilitado, processo restrito a loopback e proxy Caddy 2.11.9 ativo.
+- HTTPS público por IP: certificado validado normalmente, health 200.
+- Sem credencial: 403. Com credencial: hash idêntico à origem, 712704 bytes.
+- Reserva e gravação idempotente reais preservaram a versão 735 e os dados.
+- Base importada: 3 perfis, 5 usuários, 7 vínculos, 12 sessões, 15 contatos,
+  12 conversas e 52 mensagens. Integridade e chaves estrangeiras aprovadas.
+- Primeiro backup externo: upload com checksum e restauração isolada conferidos.
+- Timer diário ativo; bucket privado com expiração de backups após 90 dias.
+- Chaves, senhas, callbacks e DNS originais preservados. Nenhum job duplicado na VM.
 
-O serviço e o limite Micro de memória estão instalados. Caddy e systemd passaram
-na validação; aplicação e timers permanecem inativos e desabilitados.
-O arquivo privado de ambiente recebeu as configurações recuperáveis e mantém
-15 entradas Secret vazias. Não houve alteração em DNS ou callbacks.
+Produção Vercel: novas variáveis preparadas, publicação e verificação dos acessos
+reais ainda pendentes no momento deste registro. Não confundir os testes
+sintéticos com validação ponta a ponta de Google, Meta ou WhatsApp reais.
 
-Faltam: preencher os segredos originais; validar descriptografia, acessos reais,
-HTTPS, rede web e integrações; conferir a versão da origem no corte; definir
-backup externo recorrente; impedir jobs duplicados; iniciar e validar produção.
-
-Os testes aprovados não garantem disponibilidade ou desempenho ilimitados da VM.
+Os tempos sintéticos não incluem a navegação do usuário e não garantem SLA.

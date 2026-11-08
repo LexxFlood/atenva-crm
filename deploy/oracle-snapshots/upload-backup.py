@@ -12,7 +12,8 @@ import oci
 def upload(path):
     report = json.loads(Path(str(path) + '.json').read_text())
     size = path.stat().st_size
-    if size > 16_000_000 or size != report['bytes']:
+    # The wrapper can retain free SQLite pages from previous snapshots.
+    if size > 64_000_000 or size != report['bytes']:
         raise ValueError('Backup exceeds the verified size bound')
     body = path.read_bytes()
     sha256 = hashlib.sha256(body).hexdigest()

@@ -64,8 +64,20 @@ novas escritas.
 ## Recuperação e verificação
 
 O backup usa a API nativa SQLite, inclui os dados confirmados no WAL e verifica
-o snapshot contido. Manter cópias fora da VM e conferir restauração. O timer
-preparado cobre o backup local; configurar a cópia externa antes do uso contínuo.
+o snapshot contido. O serviço diário envia o arquivo ao bucket privado por OCI
+SDK 2.190.0, instalado em /opt/atenva/backup-sdk a partir de backup-requirements.txt.
+O arquivo root:root 0600 /etc/atenva/backup.env contém BACKUP_OCI_REGION,
+BACKUP_OCI_NAMESPACE e BACKUP_OCI_BUCKET. A autenticação usa a identidade da VM,
+com permissão apenas OBJECT_CREATE no bucket/prefixo escolhido, sem chave pessoal.
+O upload exige checksum remoto, nome exclusivo e If-None-Match: *.
+
+Após upload confirmado, conserva sete cópias locais. Configurar no bucket privado
+a expiração de snapshots/ após 90 dias, autorizando somente as permissões de
+inspeção/leitura de bucket e inspeção/exclusão de objetos ao serviço regional de
+lifecycle. O tamanho máximo de backup é 64 MB, considerando páginas livres do
+wrapper; a janela diária de 90 dias fica abaixo da franquia Standard verificada.
+Restaurar uma cópia baixada do bucket em caminho novo com Node 24 e manage.mjs;
+o SQLite antigo de alguns Cloud Shells não suporta o esquema STRICT.
 
 ```sh
 node --test --test-concurrency=1

@@ -1,7 +1,8 @@
 import {createServer} from 'node:http';
 import {spawn, spawnSync} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
-import {cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync} from 'node:fs';
+import {cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {DatabaseSync} from 'node:sqlite';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {performance} from 'node:perf_hooks';
@@ -64,6 +65,7 @@ async function closeOracleStore() {
 env.ORACLE_SNAPSHOT_KEY = randomBytes(48).toString('base64url');
 if (oracleMode) {
   delete env.APP_STORAGE_MODE;
+  env.SUPABASE_SNAPSHOT_URL = '';
   env.SNAPSHOT_COMPANY = 'oracle-synthetic-qa';
   initializeSnapshotStore({path: storePath, sourcePath: env.DATABASE_PATH, company: env.SNAPSHOT_COMPANY,
     version: 1, expectedSha256: digest(readFileSync(env.DATABASE_PATH))});
@@ -127,6 +129,19 @@ try {
     await response.arrayBuffer();
     durations.push(performance.now() - started);
   }));
+  if (oracleMode) {
+    // A warm worker must reload another writer even with no legacy provider URL.
+    const otherPath = join(directory, 'state', 'independent-writer.sqlite');
+    writeFileSync(otherPath, oracleStore.read().body);
+    const independent = new DatabaseSync(otherPath);
+    independent.prepare('UPDATE contacts SET name=? WHERE id=?').run('Independent writer reloaded', contacts[1].id);
+    independent.close();
+    const lease = oracleStore.acquire('independent-writer').lease;
+    try { oracleStore.save(readFileSync(otherPath), lease); }
+    finally { oracleStore.release(lease); }
+    const refreshed = await (await request('/api/contacts', {headers})).json();
+    assert.ok(refreshed.some(contact => contact.name === 'Independent writer reloaded'), 'warm worker did not reload the independent writer');
+  }
   await stop();
   if (oracleMode) { await closeOracleStore(); await openOracleStore(); }
   await start();
@@ -141,7 +156,8 @@ try {
     startup_ms: Math.round(startup), p50_ms: Math.round(durations[Math.floor(durations.length * .5)]),
     p95_ms: Math.round(durations[Math.floor(durations.length * .95)]), peak_rss_mb: peakRss ? Math.round(peakRss / 1048576) : null,
     session_survived_restart: true, edited_record_survived_restart: true, snapshot_requests: snapshotCalls,
-    mode: oracleMode ? 'vercel-to-oracle' : 'local-vps', oracle_requests: oracleRequests}));
+    mode: oracleMode ? 'vercel-to-oracle' : 'local-vps', oracle_requests: oracleRequests,
+    external_writer_reload_verified: oracleMode}));
 } finally {
   clearInterval(sampling);
   await stop();
