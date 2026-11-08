@@ -9,11 +9,30 @@ for (const suffix of ['', '-wal', '-shm']) if (existsSync(process.env.DATABASE_P
 const {db,get,run}=await import('../src/db.js');
 const {seed}=await import('../src/seed.js');
 seed();
-const {processInboundMessage,processPendingInboundMessages,queueInboundMessage}=await import('../src/agent.js');
+const {processInboundMessage,processPendingInboundMessages,processPendingInboundMessagesWithDatabase,queueInboundMessage}=await import('../src/agent.js');
+const {processWebhook}=await import('../src/api.js');
 const {inboundAgentTiming}=await import('../src/agent-runtime.js');
+const {registerBackgroundTask}=await import('../src/background-task.js');
 const {validateLeadResponse}=await import('../src/model-request.js');
 const originalFetch=globalThis.fetch;
 let serial=0;
+
+test('o webhook pode registrar o atendimento no ciclo de vida da Function da Vercel',async()=>{
+  const symbol=Symbol.for('@vercel/request-context');
+  const previous=globalThis[symbol];
+  let pending;
+  try{
+    globalThis[symbol]={get:()=>({waitUntil:promise=>{pending=promise;}})};
+    let called=false;
+    assert.equal(registerBackgroundTask(async()=>{called=true;}),true);
+    await pending;
+    assert.equal(called,true);
+    globalThis[symbol]={get:()=>undefined};
+    assert.equal(registerBackgroundTask(async()=>{throw new Error('Não agendado');}),false);
+  }finally{
+    if(previous===undefined)delete globalThis[symbol];else globalThis[symbol]=previous;
+  }
+});
 
 beforeEach(()=>{
   for (const key of ['AI_API_URL','AI_API_KEY','AI_MODEL','AI_GATEWAY_API_KEY','VERCEL_OIDC_TOKEN','AI_INBOUND_DEBOUNCE_MS','AI_INBOUND_MAX_WAIT_MS']) delete process.env[key];
@@ -61,6 +80,58 @@ test('debounce configurado persiste, agrupa a conversa e ignora webhook duplicad
   assert.equal(result.results.filter(item=>item.message_id===second).length,1);
   assert.match(get('SELECT error FROM inbound_agent_jobs WHERE message_id=?',[first]).error,/Agrupada/);
   assert.equal(get('SELECT COUNT(*) n FROM agent_runs WHERE conversation_id=?',[f.conversationId]).n,1);
+});
+
+test('áudio do webhook não faz chamadas de rede sob o lock e chega transcrito ao histórico agrupado',async()=>{
+  let networkCalls=0;
+  const phone=`5511800${String(++serial).padStart(6,'0')}`;
+  const metaEvent=(message)=>({entry:[{id:'wa-business-test',changes:[{value:{metadata:{phone_number_id:'wa-number-test'},
+    contacts:[{profile:{name:'Cliente voz'}}],messages:[{from:phone,timestamp:String(Math.floor(Date.now()/1000)),...message}]}}]}]});
+  const queued=[];
+  const audio=metaEvent({id:`wamid.audio-test-${serial}`,type:'audio',audio:{id:'media-audio-id',mime_type:'audio/ogg'}});
+  const text=metaEvent({id:`wamid.text-test-${serial}`,type:'text',text:{body:'Quero marcar uma visita'}});
+  globalThis.fetch=async()=>{networkCalls++;throw new Error('Rede indevida ao receber o webhook');};
+  await processWebhook(audio,{resolveCompany:()=>1,deferAgent:true,onAgentQueued:job=>queued.push(job)});
+  await processWebhook(text,{resolveCompany:()=>1,deferAgent:true,onAgentQueued:job=>queued.push(job)});
+  assert.equal(networkCalls,0);
+  assert.equal(queued.length,2);
+  const incoming=get('SELECT id,content,metadata FROM messages WHERE whatsapp_message_id=?',[`wamid.audio-test-${serial}`]);
+  assert.match(incoming.content,/pendente/);
+  const metadata=JSON.parse(incoming.metadata);
+  assert.equal(metadata.audio_pending,true);
+  assert.equal(metadata.audio_media_id,'media-audio-id');
+
+  // Um áudio já fornecido pelo provedor evita depender de credenciais reais
+  // durante o teste, mas percorre o mesmo executor de transcrição.
+  run('UPDATE messages SET metadata=? WHERE id=?',[JSON.stringify({...metadata,audio_data:`data:audio/ogg;base64,${Buffer.from('audio exemplo').toString('base64')}`}),incoming.id]);
+  run("UPDATE inbound_agent_jobs SET next_attempt_at=datetime('now','-1 minute') WHERE conversation_id=?",[queued[0].conversationId]);
+  process.env.AI_API_URL='https://api.groq.com/openai/v1/chat/completions';
+  process.env.AI_API_KEY='test-only';
+  process.env.AI_MODEL='test-model';
+  let locked=false;
+  let modelSeen=false;
+  globalThis.fetch=async(url,options)=>{
+    assert.equal(locked,false,'a rede deve acontecer após liberar a reserva do banco');
+    networkCalls++;
+    if(String(url).endsWith('/audio/transcriptions')){
+      assert.ok(options.body instanceof FormData);
+      return {ok:true,json:async()=>({text:'Preciso visitar amanhã de manhã'})};
+    }
+    const body=JSON.parse(options.body);
+    assert.ok(body.messages.some(message=>message.content?.includes('Preciso visitar amanhã de manhã')));
+    assert.ok(body.messages.some(message=>message.content?.includes('Quero marcar uma visita')));
+    modelSeen=true;
+    return {ok:true,json:async()=>({choices:[{message:{content:JSON.stringify({response:'Qual horário prefere?',analysis:{intent:'agendamento',confidence:.95},contact_updates:[],source_ids:[]})}}]})};
+  };
+  const withDatabase=async callback=>{locked=true;try{return await callback();}finally{locked=false;}};
+  const result=await processPendingInboundMessagesWithDatabase(1,null,Date.now()+90_000,withDatabase);
+  assert.equal(result.failed,0);
+  assert.equal(modelSeen,true);
+  assert.equal(networkCalls,2);
+  const resolved=get('SELECT content,metadata FROM messages WHERE id=?',[incoming.id]);
+  assert.equal(resolved.content,'Preciso visitar amanhã de manhã');
+  assert.equal(JSON.parse(resolved.metadata).audio_pending,false);
+  assert.equal(JSON.parse(resolved.metadata).transcribed,true);
 });
 
 test('janela do lote tem teto de 60 segundos e configuração pertence à empresa',()=>{
@@ -123,6 +194,46 @@ test('dois executores simultâneos não geram duas respostas para o mesmo lote',
   release();await first;
   assert.equal(get('SELECT COUNT(*) n FROM agent_runs WHERE conversation_id=?',[f.conversationId]).n,1);
   assert.equal(get('SELECT attempts FROM inbound_agent_jobs WHERE message_id=?',[message]).attempts,1);
+});
+
+test('executor libera o banco enquanto Groq responde e preserva o lote e a empresa',async()=>{
+  const f=fixture();const other=fixture();
+  const first=inbound(f,'Como funciona?');queueInboundMessage(f.conversationId,first);
+  const another=inbound(other,'Não processar este contato');queueInboundMessage(other.conversationId,another);
+  let locked=false;let modelCalls=0;
+  const withDatabase=async callback=>{
+    assert.equal(locked,false,'a etapa anterior deve liberar o banco');
+    locked=true;
+    try {return await callback();} finally {locked=false;}
+  };
+  useModel(()=>{
+    modelCalls++;
+    assert.equal(locked,false,'requisição Groq não deve manter a reserva do banco');
+    assert.equal(get('SELECT status FROM inbound_agent_jobs WHERE message_id=?',[first]).status,'processing');
+    run("UPDATE conversations SET summary='Outro operador pode acessar o banco' WHERE id=?",[other.conversationId]);
+  });
+  const result=await processPendingInboundMessagesWithDatabase(1,first,Date.now()+60_000,withDatabase);
+  assert.equal(result.processed,1);
+  assert.equal(modelCalls,1);
+  assert.equal(get('SELECT status FROM inbound_agent_jobs WHERE message_id=?',[first]).status,'completed');
+  assert.equal(get('SELECT status FROM inbound_agent_jobs WHERE message_id=?',[another]).status,'pending');
+  assert.equal(get('SELECT summary FROM conversations WHERE id=?',[other.conversationId]).summary,'Outro operador pode acessar o banco');
+});
+
+test('executor libera banco durante resposta e descarta geração ultrapassada',async()=>{
+  const f=fixture();const first=inbound(f,'Como funciona?');queueInboundMessage(f.conversationId,first);
+  let locked=false;
+  const withDatabase=async callback=>{
+    assert.equal(locked,false);locked=true;
+    try{return await callback();}finally{locked=false;}
+  };
+  useModel(()=>{
+    assert.equal(locked,false);
+    inbound(f,'Na verdade, quero atendimento humano');
+  });
+  const result=await processPendingInboundMessagesWithDatabase(1,first,Date.now()+60_000,withDatabase);
+  assert.equal(result.results[0].agent.status,'superseded');
+  assert.equal(get("SELECT COUNT(*) n FROM messages WHERE conversation_id=? AND direction='outbound' AND sender_type='ai'",[f.conversationId]).n,0);
 });
 
 test('desativar a IA ou mudar para copiloto durante geração impede envio automático',async()=>{

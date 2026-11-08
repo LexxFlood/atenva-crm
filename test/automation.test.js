@@ -15,6 +15,7 @@ const {qualificationConfig,recalculateContactQualification,saveQualificationConf
 const {sendWhatsAppText,sendWhatsAppTemplate}=await import('../src/whatsapp.js');
 const {nextBusinessTime,validateAgentConfig}=await import('../src/automation-policy.js');
 const {routeApi,processScheduledMessages,processWebhook}=await import('../src/api.js');
+const {processCadences}=await import('../src/relationships.js');
 const context={user:{id:1,role:'manager',companyId:1}};
 const supportContext={user:{...context.user,isMaster:true}};
 const stages=all("SELECT s.id,s.local_position FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=1 AND p.kind='sales' ORDER BY s.local_position");
@@ -196,6 +197,32 @@ test('agendamentos simultâneos não enviam a mesma mensagem duas vezes',async()
   await Promise.all([processScheduledMessages(1),processScheduledMessages(1)]);
   assert.equal(get("SELECT COUNT(*) n FROM messages WHERE json_extract(metadata,'$.scheduled_message_id')=?",[id]).n,1);
   assert.equal(get('SELECT status FROM messages WHERE json_extract(metadata,\'$.scheduled_message_id\')=?',[id]).status,'queued');
+});
+
+test('cron libera a reserva do banco durante envios de follow-up e cadência',async()=>{
+  const f=fixture();
+  await connectOfficial();
+  const scheduledId=Number(run("INSERT INTO scheduled_messages(conversation_id,send_at,payload) VALUES (?,datetime('now','-1 minute'),?)",[f.conversationId,JSON.stringify({content:'Retomada de teste'})]).lastInsertRowid);
+  const cadence=await routeApi({method:'POST'},null,new URL('http://local/api/cadences'),{name:'Teste de reserva',status:'active',steps:[{delay_hours:0,action_type:'message',message:'Mensagem de cadência'}]},context);
+  await routeApi({method:'POST'},null,new URL(`http://local/api/cadences/${cadence.id}/enroll`),{contact_ids:[f.contactId]},context);
+  let held=false,externalCalls=0,phases=0;
+  const withDatabase=async callback=>{
+    assert.equal(held,false,'não se pode adquirir a reserva duas vezes');
+    held=true;phases++;
+    try{return await callback();}finally{held=false;}
+  };
+  globalThis.fetch=async()=>{
+    assert.equal(held,false,'a chamada ao provedor deve acontecer fora da reserva');
+    externalCalls++;
+    return {ok:true,json:async()=>({messages:[{id:`send-${externalCalls}`}]})};
+  };
+  const result=await processScheduledMessages(1,{withDatabase,inboundResult:{processed:0,failed:0,results:[]}});
+  assert.ok(result.sent>=2);
+  assert.equal(get('SELECT status FROM scheduled_messages WHERE id=?',[scheduledId]).status,'sent');
+  assert.equal(get('SELECT status FROM relationship_cadence_enrollments WHERE cadence_id=?',[cadence.id]).status,'completed');
+  assert.ok(externalCalls>=2);
+  assert.ok(phases>=4);
+  assert.equal(held,false);
 });
 
 test('consentimento revogado bloqueia texto e modelo',async()=>{

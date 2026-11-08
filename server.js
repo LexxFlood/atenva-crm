@@ -3,7 +3,7 @@ import {instagramChallenge,verifyInstagramSignature} from './src/instagram.js';
 import { createServer } from 'node:http';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { processScheduledMessages, routeApi } from './src/api.js';
+import { beginAgentCommandMessage, finishAgentCommandMessage, processScheduledMessages, routeApi } from './src/api.js';
 import { seed } from './src/seed.js';
 import { verifyChallenge, verifySignature, whatsappDeliveryStatus } from './src/whatsapp.js';
 import { authenticate, clearCookie, ensureAdminCredentials, login, logout, promoteConfiguredMasters, refreshCookie } from './src/auth.js';
@@ -12,11 +12,12 @@ import { recalculateQualifications } from './src/qualification.js';
 import { db, databasePath, get, reloadDatabaseFromSnapshot } from './src/db.js';
 import { persistDatabaseSnapshot, withSynchronizedDatabase } from './src/remote-snapshot.js';
 import { completeGoogleAuthorization } from './src/google-calendar.js';
-import { agentModelStatus } from './src/agent.js';
+import { agentModelStatus, completeAgentCommand, completeAgentPreview, prepareAgentPreview, processPendingInboundMessagesWithDatabase } from './src/agent.js';
 import {syncConnectedGoogleAds} from './src/google-ads.js';
 import { runWithRequestContext } from './src/request-context.js';
 import { createStaticAssetHandler } from './src/static-assets.js';
 import { managedWhatsAppChallenge } from './src/whatsapp-verification.js';
+import { registerBackgroundTask } from './src/background-task.js';
 import { verifyYCloudSignature, ycloudConfigured, ycloudStatus } from './src/ycloud.js';
 
 export const config = { maxDuration:120 };
@@ -249,9 +250,123 @@ async function handleRequest(request, response) {
   }
 }
 
+// O modelo pode levar vários segundos para responder. Mantemos o banco
+// sincronizado somente durante a leitura e a gravação, liberando a fila do
+// CRM e a reserva distribuída enquanto aguardamos a resposta externa.
+async function handleAgentModelRequest(request, response, url) {
+  const commandMatch = url.pathname.match(/^\/api\/agent\/command\/sessions\/(\d+)\/messages$/);
+  const isCommand = Boolean(commandMatch);
+  try {
+    if (!allowRate(`global:${clientIp(request)}`, 240, 60_000)) return sendJson(response, 429, { error:'Muitas solicitações. Aguarde um minuto.' }, { 'Retry-After':'60' });
+    const rawBody = await readBody(request);
+    let body;
+    try { body = rawBody.length ? JSON.parse(rawBody.toString('utf8')) : {}; }
+    catch { throw Object.assign(new Error('JSON inválido'), { statusCode:400 }); }
+
+    const prepared = await withSynchronizedDatabase({ write:true, reload:reloadDatabaseFromSnapshot }, async () => {
+      const auth = authenticate(request);
+      if (!auth) throw Object.assign(new Error('Inicie sessão para continuar.'), { statusCode:401 });
+      if (!sameOrigin(request)) throw Object.assign(new Error('Origem da solicitação recusada.'), { statusCode:403 });
+      if (request.headers['x-csrf-token'] !== auth.csrfToken) throw Object.assign(new Error('Proteção de sessão inválida. Atualize a página.'), { statusCode:403 });
+      const state = isCommand
+        ? beginAgentCommandMessage({ sessionId:commandMatch[1], content:body.content, context:auth })
+        : prepareAgentPreview({ companyId:auth.user.companyId, question:body.question });
+      await persistDatabaseSnapshot(databasePath,db);
+      return { state, userId:auth.user.id, companyId:auth.user.companyId };
+    });
+
+    // Somente dados já copiados para a requisição: nenhuma leitura SQLite
+    // durante a chamada de rede, mesmo que outra requisição recarregue o DB.
+    const generated = isCommand
+      ? await completeAgentCommand(prepared.state.prepared)
+      : await completeAgentPreview(prepared.state);
+    if (!isCommand) return sendJson(response, 200, generated);
+
+    const result = await withSynchronizedDatabase({ write:true, reload:reloadDatabaseFromSnapshot }, async () => {
+      const auth = authenticate(request);
+      if (!auth || auth.user.id !== prepared.userId || auth.user.companyId !== prepared.companyId) {
+        throw Object.assign(new Error('Sessão alterada durante a solicitação.'), { statusCode:403 });
+      }
+      const value = finishAgentCommandMessage({ task:prepared.state, plan:generated, context:auth });
+      await persistDatabaseSnapshot(databasePath,db);
+      return value;
+    });
+    return sendJson(response, 200, result);
+  } catch (error) {
+    console.error('[agent] falha ao processar solicitação:',error);
+    if (!response.headersSent) {
+      const restricted = error.code === 'SNAPSHOT_QUOTA';
+      const busy = error.code === 'SNAPSHOT_BUSY';
+      return sendJson(response,restricted||busy?503:error.statusCode||500,{error:restricted?'O serviço de dados atingiu o limite configurado.':'Não foi possível concluir a solicitação do agente: '+(error.message||'Erro interno.'),code:restricted?'DATA_SERVICE_RESTRICTED':busy?'SERVICE_UNAVAILABLE':undefined,retryable:busy});
+    }
+  }
+}
+
 const requestHandler = (request, response) => runWithRequestContext(request, async () => {
   const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
   if (!url.pathname.startsWith('/api/')) return handleRequest(request, response);
+  if (request.method === 'POST' && (url.pathname === '/api/agent/preview' || /^\/api\/agent\/command\/sessions\/\d+\/messages$/.test(url.pathname))) {
+    return handleAgentModelRequest(request,response,url);
+  }
+  // Receber o WhatsApp e confirmar o webhook exige apenas uma transação curta.
+  // A janela de mensagens, Groq e o envio externo acontecem sem ocupar o lock
+  // do snapshot. Se a execução for interrompida, o cron retoma jobs pendentes.
+  const inboundWebhook=request.method==='POST' &&
+    (url.pathname==='/api/webhooks/whatsapp' || url.pathname==='/api/webhooks/ycloud' || /^\/api\/webhooks\/ycloud\/[A-Za-z0-9_-]{32,100}$/.test(url.pathname));
+  if(inboundWebhook){
+    request.deferInboundAgent=true;
+    request.deferredInboundJobs=[];
+    try{
+      await withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},()=>handleRequest(request,response));
+      if(!response.headersSent || response.statusCode>=400)return;
+      const jobs=[...new Map(request.deferredInboundJobs.map(job=>[job.conversationId,job])).values()];
+      if(!jobs.length)return;
+      // Cada novo webhook renova a janela persistida. O processamento externo
+      // ocorre sem segurar a reserva de escrita do Supabase.
+      const backgroundTask=async()=>{
+        await new Promise(resolve=>setTimeout(resolve,7000));
+        const withDatabase=callback=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{
+          const value=await callback();
+          await persistDatabaseSnapshot(databasePath,db);
+          return value;
+        });
+        for(const job of jobs){
+          try{
+            await processPendingInboundMessagesWithDatabase(job.companyId,job.messageId,Date.now()+55_000,withDatabase);
+          }catch(error){
+            console.error('[agent] falha ao executar trabalho recebido; job permanece recuperável:',error);
+          }
+        }
+      };
+      // Em produção a Vercel mantém a função ativa via waitUntil; localmente
+      // aguardamos a conclusão para que os testes e logs sejam determinísticos.
+      if(!registerBackgroundTask(backgroundTask))await backgroundTask();
+    }catch(error){
+      console.error('[webhook] falha no processamento:',error);
+      if(!response.headersSent)return sendJson(response,503,{error:'Não foi possível receber a mensagem. Tente novamente.',retryable:true});
+    }
+    return;
+  }
+  if(request.method==='GET'&&url.pathname==='/api/cron/scheduled-messages'){
+    const secret=String(process.env.CRON_SECRET||'');
+    if(!secret)return sendJson(response,503,{error:'Executor de agendamentos não configurado.'});
+    if(request.headers.authorization!==`Bearer ${secret}`)return sendJson(response,401,{error:'Executor não autorizado.'});
+    const withDatabase=callback=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{
+      const result=await callback();
+      await persistDatabaseSnapshot(databasePath,db);
+      return result;
+    });
+    try{
+      // Groq e o envio da IA não bloqueiam a base durante a execução do cron.
+      const inboundResult=await processPendingInboundMessagesWithDatabase(null,null,Date.now()+85_000,withDatabase);
+      const result=await processScheduledMessages(null,{inboundResult,withDatabase});
+      return sendJson(response,200,result);
+    }catch(error){
+      if(error.code==='SNAPSHOT_BUSY')return sendJson(response,200,{processed:0,sent:0,failed:0,skipped:'database_busy'});
+      console.error('[cron] falha ao processar agendamentos:',error);
+      return sendJson(response,503,{error:'Não foi possível processar os agendamentos.',retryable:true});
+    }
+  }
   if(request.method==='GET'&&url.pathname==='/api/webhooks/instagram'){const challenge=instagramChallenge(Object.fromEntries(url.searchParams));if(challenge===null)return sendJson(response,403,{error:'Token de verificação inválido.'});response.writeHead(200,securityHeaders('text/plain; charset=utf-8'));return response.end(challenge);}
   if(request.method==='GET'&&url.pathname==='/api/webhooks/whatsapp'){
     // Meta validates the callback while the connection holds the database lease.

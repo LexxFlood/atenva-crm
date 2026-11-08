@@ -7,9 +7,9 @@ export function inboundAgentTiming(companyId = 1) {
   const bounded = (value, fallback, min, max) => Number.isFinite(Number(value)) && value !== '' && value != null
     ? Math.min(max, Math.max(min, Number(value))) : fallback;
   return {
-    // Keep immediate delivery until a frequent worker has been configured.
-    // Production can opt into the recommended 7000 ms through this setting.
-    debounceMs: bounded(settings.debounce_ms ?? process.env.AI_INBOUND_DEBOUNCE_MS, 0, 0, 60_000),
+    // Em produção o webhook registra uma tarefa de segundo plano no runtime.
+    // Fora da Vercel, os testes e os executores locais preservam envio imediato.
+    debounceMs: bounded(settings.debounce_ms ?? process.env.AI_INBOUND_DEBOUNCE_MS, process.env.VERCEL ? 7_000 : 0, 0, 60_000),
     maxWaitMs: bounded(settings.max_wait_ms ?? process.env.AI_INBOUND_MAX_WAIT_MS, 60_000, 1_000, 60_000)
   };
 }
