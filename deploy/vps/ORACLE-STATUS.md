@@ -1,14 +1,16 @@
 # Oracle: estado da migração do Atenva
 
-Atualizado em 8 de novembro de 2026 (UTC), antes da publicação da aplicação.
+Atualizado em 8 de novembro de 2026 (UTC), após publicação e validação do acesso.
 
 ## Arquitetura e estado
 
 A aplicação e os segredos originais de sessão/integrações permanecem na Vercel.
 A persistência usa o serviço autenticado de snapshots SQLite na Oracle.
-O serviço está ativo, com HTTPS público validado. As variáveis de produção
-ORACLE_SNAPSHOT_URL e ORACLE_SNAPSHOT_KEY foram criadas; o código ainda aguarda
-publicação e conferência dos acessos reais. Configurações Supabase preservadas.
+O serviço está ativo, com HTTPS público validado. ORACLE_SNAPSHOT_URL e
+ORACLE_SNAPSHOT_KEY estão ativas exclusivamente na produção Vercel.
+Publicado em atenva.com.br pelo merge e48a1cf, deployment
+dpl_49kE6g6pUgyupAZsZkfhH3vsxeAZ, READY, região gru1.
+Configurações Supabase preservadas; o runtime usa a Oracle.
 
 - Conta atenvacrm, região São Paulo, VM atenva-production, IP 129.148.17.196.
 - Ubuntu 24.04, VM.Standard.E2.1.Micro: aproximadamente 1 GB de RAM, CPU compartilhada.
@@ -22,6 +24,18 @@ publicação e conferência dos acessos reais. Configurações Supabase preserva
 A aplicação completa atenva.service e seus timers de mensagens/Ads permanecem
 desabilitados. Os jobs existentes continuam na Vercel, sem duplicação na VM.
 O código recente de desempenho/IA do commit 797e77c foi incorporado à versão.
+
+O navegador retomou a sessão existente de Teste e carregou o dashboard com os
+quatro contatos do perfil. Login e reutilização de sessão também retornaram
+200 no teste HTTP. Os endereços dos três perfis retornaram 200. A tentativa
+controlada de usar a conta de teste nas outras duas empresas retornou 403,
+confirmando o isolamento. Os dois registros de erro vistos no período eram
+essas recusas intencionais, sem erro de infraestrutura observado na janela.
+
+O primeiro backup após escrita em produção foi confirmado na versão 736:
+snapshot SHA-256 6e174d1b0718e1bad104caf32bfd8ec210a333aefdadcf01602b34ceab4f888c.
+Gateway e proxy ativos, sem reinícios por falha; memória do gateway na leitura:
+28528640 bytes. Esses números são uma observação, não uma garantia de carga.
 
 ## Origem e consistência
 
@@ -63,8 +77,8 @@ Relatório privado: /var/lib/atenva/review/external-backup-restore-verified.json
 
 ## Dados autoritativos e reversão
 
-Após a publicação e a primeira escrita, /var/lib/atenva/snapshot-store.sqlite é
-a origem autoritativa. A importação production.sqlite e a versão 735 original
+/var/lib/atenva/snapshot-store.sqlite é a origem autoritativa. A importação
+production.sqlite e a versão 735 original
 não acompanham novas escritas. Não retornar a elas por rollback de código.
 Antes de mudar o provedor, exportar o snapshot atual com manage.mjs e sincronizar
 os dados confirmados. Os arquivos de ambiente e a credencial ficam fora do Git.
