@@ -370,7 +370,6 @@ export function closeDatabase() {
 }
 
 export async function reloadDatabaseFromSnapshot(leaseToken = '') {
-  if (!process.env.SUPABASE_SNAPSHOT_URL) return false;
   let closed=false;
   try {
     const hydrated=await hydrateDatabaseFile(databasePath,leaseToken,{beforeReplace:()=>{

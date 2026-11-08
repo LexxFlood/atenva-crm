@@ -1,0 +1,29 @@
+{
+    default_sni {$ATENVA_SNAPSHOT_PUBLIC_IP}
+}
+
+https://{$ATENVA_SNAPSHOT_PUBLIC_IP} {
+    tls {
+        issuer acme {
+            dir https://acme-v02.api.letsencrypt.org/directory
+            profile shortlived
+        }
+    }
+    encode zstd gzip
+    request_body {
+        max_size 15MB
+    }
+    @service path /snapshot /healthz
+    handle @service {
+        reverse_proxy 127.0.0.1:3211 {
+            transport http {
+                dial_timeout 5s
+                response_header_timeout 20s
+                keepalive 4s
+            }
+        }
+    }
+    handle {
+        respond 404
+    }
+}
