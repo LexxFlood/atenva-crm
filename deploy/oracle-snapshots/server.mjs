@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -83,7 +84,7 @@ export function createSnapshotServer({ store, key, company }) {
   return server;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(resolve(process.argv[1]))).href) {
   const host = process.env.SNAPSHOT_HOST || '127.0.0.1';
   const port = Number(process.env.SNAPSHOT_PORT || 3211);
   if (host !== '127.0.0.1' || !Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Use uma porta local atrás do proxy HTTPS.');

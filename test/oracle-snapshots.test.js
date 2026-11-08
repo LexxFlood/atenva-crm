@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, readFileSync, rmSync, copyFileSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, copyFileSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:net';
 import { randomBytes } from 'node:crypto';
 import { initializeSnapshotStore, SnapshotStore, backupSnapshotStore, exportSnapshot, digest } from '../deploy/oracle-snapshots/store.mjs';
 import { createSnapshotServer } from '../deploy/oracle-snapshots/server.mjs';
@@ -136,4 +139,43 @@ test('Oracle adapter takes precedence without forwarding Supabase credentials or
   await assert.rejects(adapter.hydrateDatabaseFile(worker), /transporte seguro/);
   process.env.ORACLE_SNAPSHOT_URL = f.base + '/snapshot'; process.env.ORACLE_SNAPSHOT_KEY = '';
   await assert.rejects(adapter.hydrateDatabaseFile(worker), /incompleta/);
+});
+
+test('snapshot service starts and restarts through the deployment current symlink', async t => {
+  const f = await fixture(t);
+  const current = join(f.root, 'current');
+  symlinkSync(fileURLToPath(new URL('../', import.meta.url)), current, 'dir');
+  const portProbe = createServer();
+  await new Promise(resolve => portProbe.listen(0, '127.0.0.1', resolve));
+  const port = portProbe.address().port;
+  await new Promise(resolve => portProbe.close(resolve));
+  let child;
+  async function stop() {
+    if (!child || child.exitCode !== null) return;
+    const done = new Promise(resolve => child.once('exit', resolve));
+    child.kill('SIGTERM');
+    await done;
+  }
+  t.after(stop);
+  for (let restart = 0; restart < 2; restart++) {
+    child = spawn(process.execPath, [resolve(current, 'deploy/oracle-snapshots/server.mjs')], {
+      env: { ...process.env, SNAPSHOT_HOST: '127.0.0.1', SNAPSHOT_PORT: String(port),
+        SNAPSHOT_STORE_PATH: f.path, SNAPSHOT_COMPANY: f.company, SNAPSHOT_ACCESS_KEY: f.key },
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Deployment service did not become ready')), 10000);
+      child.once('error', reject);
+      child.once('exit', code => { clearTimeout(timer); reject(new Error('Deployment service exited before readiness: ' + code)); });
+      child.stdout.on('data', data => {
+        if (data.toString().includes('snapshot service ready on loopback')) { clearTimeout(timer); resolve(); }
+      });
+    });
+    const base = `http://127.0.0.1:${port}`;
+    assert.equal((await fetch(base + '/healthz')).status, 200);
+    const response = await fetch(base + '/snapshot?company=' + f.company, { headers: { 'x-atenva-sync-key': f.key } });
+    assert.equal(response.status, 200);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), f.initial);
+    await stop();
+  }
 });
