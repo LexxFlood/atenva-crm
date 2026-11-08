@@ -2,7 +2,7 @@
 
 Este pacote prepara a implantação do mesmo aplicativo Node.js 24 no VPS. Não
 provisiona nem paga um servidor, não altera DNS e não migra dados automaticamente.
-Ainda é necessário validar o ambiente OVHcloud antes da troca de produção.
+Ainda é necessário validar o servidor de destino antes da troca de produção.
 
 ## Arquitetura
 
@@ -19,7 +19,18 @@ implantação. Não configurar dois bancos de produção recebendo escritas dist
 
 ## Preparação antes de ativar
 
-1. Disponibilizar o VPS contratado e acesso administrativo autorizado. Instalar
+O script `ubuntu-bootstrap.sh` prepara Ubuntu 24.04 com Node.js 24 (pacote
+oficial com SHA-256 conferido), Caddy e usuário de serviço. Não instala a base,
+não inicia o Atenva e não altera DNS. Em máquinas sem swap, reserva 1 GB do disco
+existente para picos de memória.
+
+Para uma VM de 1 GB, instalar `atenva-micro.conf` como drop-in de systemd em
+`/etc/systemd/system/atenva.service.d/micro.conf`. Reservar heap de 384 MB e limitar
+o serviço a 768 MB. Garantir que `NODE_OPTIONS` no arquivo de ambiente não
+substitua esse limite. A capacidade precisa ser medida na VM com o aplicativo,
+incluindo acessos simultâneos; o perfil não é uma garantia de desempenho.
+
+1. Disponibilizar o servidor e acesso administrativo autorizado. Instalar
    Node.js 24 LTS em `/usr/bin/node` e Caddy a partir das fontes oficiais.
 2. Publicar uma revisão exata do repositório privado em `/opt/atenva/releases/`
    e apontar `/opt/atenva/current` para ela. Executar `npm ci --omit=dev` nessa
