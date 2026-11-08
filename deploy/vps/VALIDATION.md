@@ -1,35 +1,38 @@
-# Registro de validação — 8 de novembro de 2026 (UTC)
+# Validação da migração — 8 de novembro de 2026 (UTC)
 
-Preparação de VPS sobre a estrutura Node.js 24 e SQLite do Atenva. A infraestrutura
-Oracle está provisionada, mas o aplicativo e os dados reais ainda não foram
-migrados. O detalhamento operacional está em `ORACLE-STATUS.md`.
+O código está instalado na Oracle; a produção continua desativada por falta
+dos segredos originais. Detalhamento e retomada em `ORACLE-STATUS.md`.
 
-- Suíte sobre a cópia atual do código: 261 testes passaram, nenhum falhou.
-- O teste de edição pela lateral da conversa agora cria seu próprio contato com
-  telefone válido. Não depende da ordenação dos contatos de outros testes.
-- Inclui cinco novos testes de ambiente, recusa de banco ausente/incompleto,
-  conferência de perfis, backup com WAL/restauração e autenticação dos cron jobs.
-- Teste de execução em cópia isolada do código, com dados sintéticos: login;
-  alteração autenticada de contato com CSRF; dashboard, contatos e conversas.
-- 60 requisições de leitura em três grupos de 20 simultâneas: zero erros.
-- Neste teste local, mediana de 9 ms e percentil 95 de 16 ms. Não são tempos de
-  navegação no navegador nem representam a latência ou capacidade do VPS remoto.
-- A sessão existente continuou válida e a alteração do contato persistiu após
-  encerrar e iniciar o processo novamente.
-- Zero chamadas ao endpoint de snapshots, mesmo com uma URL legada configurada
-  antes de executar o entrypoint VPS.
-- Expressões de calendário dos três timers conferidas com systemd-analyze.
-- `ubuntu-bootstrap.sh` passou por `bash -n` e terminou com código zero na VM
-  Oracle. Node.js 24.22.2, npm 11.19.1 e Caddy 2.6.2 foram instalados; Caddy segue
-  desativado até a aplicação ser validada. O teste local usou Node.js 24.22.1.
-- A VM Micro tem cerca de 1 GB de RAM e CPU compartilhada. Aproximadamente 761 MiB
-  estavam disponíveis após a preparação, sem o aplicativo em execução. O drop-in
-  de limites de memória está preparado, mas ainda não instalado.
+| Verificação | Local | Oracle Micro |
+| --- | --- | --- |
+| Suíte completa | 261 aprovados | 261 aprovados |
+| Leituras sintéticas | 60, concorrência 20, zero erros | 60, concorrência 20, zero erros |
+| Mediana / P95 | 9 / 16 ms | 92 / 171 ms |
+| Maior RSS amostrado | Não disponível | 101 MiB |
+| Sessão e edição sintéticas após reinício | Preservadas | Preservadas |
+| Chamadas ao serviço de snapshots | Zero | Zero |
+| Node.js | 24.22.1 | 24.22.2 |
 
-Pendências para produção: restabelecer o controle autenticado do navegador para
-transferir o pacote ao servidor, instalar a aplicação, importar a cópia real
-atualizada, transferir privadamente as configurações e chaves existentes,
-validar no servidor de destino, configurar e verificar backup externo, testar as
-integrações e fazer a troca de DNS. A origem permanece preservada até esses
-critérios serem cumpridos. Os resultados locais não garantem desempenho ou
-disponibilidade da VM gratuita.
+A suíte na VM durou aproximadamente 31,5 segundos. O teste de execução incluiu
+login e alteração de contato com CSRF em fixture privada, sem usar a base real.
+Os tempos não incluem navegação completa, integrações ou latência do usuário.
+
+A base real versão 735 (712704 bytes) foi importada com SHA-256 idêntico ao da
+origem, integridade aprovada e zero violações de chaves estrangeiras. Preservados
+3 perfis, 5 usuários, 7 vínculos, 12 sessões armazenadas, 15 contatos, 12 conversas
+e 52 mensagens. Nenhuma senha ou chave foi redefinida.
+
+Backup nativo e restauração isolada verificados por hash e contagens. Uma cópia
+compactada da origem também está no Cloud Shell, fora da VM, com hash conferido.
+O backup externo recorrente ainda está pendente.
+
+O serviço e o limite Micro de memória estão instalados. Caddy e systemd passaram
+na validação; aplicação e timers permanecem inativos e desabilitados.
+O arquivo privado de ambiente recebeu as configurações recuperáveis e mantém
+15 entradas Secret vazias. Não houve alteração em DNS ou callbacks.
+
+Faltam: preencher os segredos originais; validar descriptografia, acessos reais,
+HTTPS, rede web e integrações; conferir a versão da origem no corte; definir
+backup externo recorrente; impedir jobs duplicados; iniciar e validar produção.
+
+Os testes aprovados não garantem disponibilidade ou desempenho ilimitados da VM.

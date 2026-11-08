@@ -38,42 +38,107 @@ conexão `PubkeyAcceptedKeyTypes=+ssh-ed25519`; ele não reconhece o nome mais n
 `PubkeyAcceptedAlgorithms`. O host já foi registrado em `known_hosts` e as
 conexões seguintes devem manter `StrictHostKeyChecking=yes`.
 
-## Migração ainda pendente
+## Estado atual: instalado, com produção ainda desativada
 
-O Atenva ainda **não** foi instalado nem iniciado nessa VM. A aplicação, os dados
-de produção e as configurações de integração ainda não foram transferidos.
-O domínio e a produção na Vercel continuam na estrutura anterior. Não há timers
-novos de envio/Ads ativos e nenhum callback foi alterado.
+O controle do navegador voltou. O commit `dfb6f48920d0eb3045e0cf6bd89bed5b972de2f1`
+foi instalado em `/opt/atenva/releases/dfb6f48920d0eb3045e0cf6bd89bed5b972de2f1`.
+As dependências seguem o lockfile e os 16 ativos públicos foram conferidos
+contra os blobs Git. Configurações e fixtures usadas pelos testes também estão
+no servidor. O domínio e a origem autoritativa das escritas continuam anteriores.
 
-O pacote foi preparado a partir do commit `ff137da88c29a0953c86b54a205488953b62b42c`,
-com o código principal preservado. Os arquivos do runtime foram conferidos por
-SHA de blob Git e os ativos públicos foram obtidos da produção e comparados com
-o mesmo manifesto. Os acréscimos desta preparação são o bootstrap Ubuntu, o
-perfil de memória Micro e o verificador isolado de execução.
+## Validação na Oracle
 
-A transferência parou antes de começar: as operações de controle da aba passaram
-a retornar `Chat API request failed (HTTP 401)`. A sessão Oracle continuou aberta;
-o inventário de abas e o título ainda estavam disponíveis. É necessário
-restabelecer a conexão de controle do navegador. Não refazer o cadastro Oracle,
-não recriar a VM e não gerar outra chave como solução para essa falha.
+- Suíte completa: 261 testes passaram, zero falhas; aproximadamente 31,5 s.
+- Fixture sintética isolada: login, edição com CSRF e 60 leituras, com 20 simultâneas.
+- Zero erros; mediana 92 ms, percentil 95 de 171 ms; início em aproximadamente 916 ms.
+- Maior RSS amostrado: 101 MiB. Sessão e edição sintéticas persistiram após reinício.
+- Zero chamadas ao serviço de snapshots durante o teste VPS.
+- Após encerrar o teste: aproximadamente 756 MiB de RAM disponível e swap sem uso.
 
-## Próximas verificações
+Esses resultados são de uma fixture pequena na VM. Não equivalem a testes das
+integrações reais, da navegação completa ou a garantia para qualquer carga.
 
-1. Transferir o pacote preparado e conferir SHA-256 antes de extrair.
-2. Instalar dependências pelo lockfile e conferir todos os ativos públicos.
-3. Rodar a suíte e `scripts/verify-vps-runtime.mjs` na VM, com
-   `ATENVA_QA_STORAGE_ROOT=/var/lib/atenva/review`. Esse verificador cria dados
-   sintéticos em um diretório exclusivo, não lê `.env` nem a base real e limpa
-   apenas sua própria cópia de teste.
-4. Instalar `atenva-micro.conf` como drop-in antes de iniciar o serviço real.
-5. Exportar uma cópia consistente e atualizada da base original, registrar versão,
-   tamanho e hash, e conferir integridade e contagens por empresa após importar.
-6. Preservar os segredos de sessão/criptografia e todas as integrações, sem
-   redefinir senhas ou substituir contas por dados de demonstração.
-7. Validar backup/restauração, cópia fora da VM, HTTPS, isolamento por empresa e
-   desempenho real antes de mudar DNS ou a origem autoritativa das escritas.
-8. Ativar os timers somente após impedir execução duplicada na origem.
+## Base real importada sem corte
 
-Testes locais de fixture, mesmo aprovados, não são medições de desempenho ou de
-disponibilidade da Oracle. Não garantir estabilidade ilimitada para uma VM
-gratuita; manter as restrições do Always Free e a possibilidade de recuperação.
+A versão 735 foi exportada de `app_snapshots` no projeto original. Atualização
+registrada: `2026-11-06 22:15:49.985821+00`. A leitura de metadados e o export
+confirmaram a mesma versão. Tamanho: 712704 bytes. SHA-256:
+
+`5b3640deef63c99412cd53d7562e94e92eb23ff8cb47ff077a99141ba8918b5b`
+
+O arquivo `/var/lib/atenva/production.sqlite` tem o mesmo hash. Integridade
+SQLite aprovada; zero violações de chaves estrangeiras. A origem não foi alterada.
+
+| Registro | Contagem |
+| --- | ---: |
+| Perfis | 3 |
+| Usuários | 5 |
+| Vínculos | 7 |
+| Sessões armazenadas | 12 |
+| Contatos | 15 |
+| Conversas | 12 |
+| Mensagens | 52 |
+
+Contatos por perfil: `mais-tracao` 8; `produtora-mais-tracao` 3; `atenva-testes` 4.
+As sessões reais ainda precisam ser verificadas com os segredos originais.
+
+O backup nativo SQLite foi criado e restaurado em cópia isolada, com hash e
+contagens conferidos. Relatórios privados em `/var/lib/atenva/imports/v735/`.
+Uma cópia compactada da origem está fora da VM em
+`~/atenva-recovery-v735/source.sqlite.xz` no Cloud Shell, com hash conferido
+após descompactação. É um ponto de recuperação manual; o backup externo
+recorrente ainda precisa ser definido antes do uso contínuo.
+
+## Configuração privada e bloqueio atual
+
+O serviço, o drop-in Micro e os timers estão instalados, sem ativação.
+`atenva.service`: `inactive` e `disabled`. Caddy permanece desativado.
+As configurações Caddy e systemd passaram na validação. Nenhum callback ou
+DNS foi alterado e nenhum job novo de mensagens ou Ads está em execução.
+
+`/etc/atenva/atenva.env` pertence a `root:root`, modo 0600. Recebeu 17 valores
+originais recuperáveis, sem variáveis de snapshots. As três variáveis Google
+foram normalizadas com o mesmo `trim()` já usado no aplicativo.
+`RESET_ADMIN_PASSWORD=false` permanece definido.
+
+A listagem de variáveis da Vercel retornou `decrypted=false` para os tipos
+`encrypted`: esses valores são ciphertext e não podem ser usados na aplicação.
+Os valores legíveis foram recuperados com `get_project_env` pelos IDs listados,
+conferindo `decrypted=true`. Os tipos `sensitive` continuam sem valor recuperável.
+
+Estas 15 entradas permanecem vazias; transferir os valores originais conforme
+os recursos configurados na origem:
+
+```text
+ADMIN_EMAIL
+ADMIN_PASSWORD_B64
+AI_GATEWAY_API_KEY
+CRON_SECRET
+EVOLUTION_API_KEY
+EVOLUTION_WEBHOOK_SECRET
+INTEGRATION_ENCRYPTION_KEY
+META_APP_ID
+META_APP_SECRET
+META_BUSINESS_LOGIN_CONFIG_ID
+META_OAUTH_SCOPES
+META_REDIRECT_URI
+SESSION_SECRET
+YCLOUD_API_KEY
+YCLOUD_WEBHOOK_SECRET
+```
+
+As chaves de sessão e criptografia são essenciais para manter o acesso e as
+integrações. A pendência exige a cópia original dos segredos. Recriar a VM ou
+gerar outra chave de criptografia não preserva as conexões existentes.
+Não incluir valores secretos no Git, nos relatórios ou no chat.
+
+## Próximas etapas
+
+1. Preencher os segredos originais no arquivo privado do servidor.
+2. Verificar descriptografia, administrador existente e acessos por empresa, sem redefinir senhas.
+3. Conferir novamente a versão da origem antes do corte e reimportar se mudou.
+4. Validar HTTPS, rede web, navegação e integrações reais; definir backup externo recorrente.
+5. Impedir execução duplicada dos jobs na origem antes de ativar os novos timers.
+6. Só então iniciar a produção, mudar DNS/origem e verificar os três perfis.
+
+Os dados privados, as chaves e os arquivos de ambiente não foram incluídos no Git.
