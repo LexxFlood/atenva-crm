@@ -3,6 +3,14 @@ import { calendarEventPayload, normalizeCalendarEvent } from './calendar-event.j
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { get, now, run } from './db.js';
 import {completeGoogleAdsAuthorization,isGoogleAdsState} from './google-ads.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+const detachedReads = new AsyncLocalStorage();
+function readContext(companyId) {
+  const context = detachedReads.getStore();
+  if (context && (context.closed || context.companyId !== Number(companyId))) throw Object.assign(new Error('O contexto Google foi alterado.'), {statusCode:403});
+  return context;
+}
 
 const calendarListScope = 'https://www.googleapis.com/auth/calendar.calendarlist.readonly';
 const gmailModifyScope = 'https://www.googleapis.com/auth/gmail.modify';
@@ -32,8 +40,35 @@ function config() {
 }
 
 function storageKey(companyId) { return `integration:google-calendar:${Number(companyId) || 1}`; }
-function stored(companyId) { return decrypt(get('SELECT value FROM settings WHERE key=?', [storageKey(companyId)])?.value); }
-function save(companyId, value) { run(`INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, [storageKey(companyId), encrypt(value), now()]); }
+function stored(companyId) {
+  const context=readContext(companyId);
+  return context ? structuredClone(context.value) : decrypt(get('SELECT value FROM settings WHERE key=?', [storageKey(companyId)])?.value);
+}
+function save(companyId, value) {
+  const context=readContext(companyId);
+  if(context){context.value=structuredClone(value);context.dirty=true;return;}
+  run(`INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, [storageKey(companyId), encrypt(value), now()]);
+}
+
+// Prepare/finalize run under the database queue. Only copied integration state
+// is available while waiting on Google; no open SQLite handle escapes the queue.
+export function prepareGoogleRead(companyId) {
+  const source=get('SELECT value FROM settings WHERE key=?',[storageKey(companyId)])?.value||'';
+  const value=decrypt(source);
+  return {companyId:Number(companyId),source,value,initial:structuredClone(value),dirty:false,closed:false,refreshPromise:null};
+}
+export function executeGoogleRead(context, callback) { return detachedReads.run(context,callback); }
+export function finishGoogleRead(context) {
+  if(context.closed)throw Object.assign(new Error('Leitura Google já encerrada.'),{statusCode:409});
+  context.closed=true;
+  const source=get('SELECT value FROM settings WHERE key=?',[storageKey(context.companyId)])?.value||'';
+  const current=decrypt(source);
+  const identity=value=>JSON.stringify([value.refresh_token||value.access_token||'',value.connected_at||'',value.email||'',value.revoked_at||'']);
+  if(identity(current)!==identity(context.initial))throw Object.assign(new Error('A conexão Google foi alterada. Atualize esta área.'),{statusCode:409});
+  // A concurrent refresh wins; never overwrite a newer/disconnected connection.
+  if(context.dirty && source===context.source){save(context.companyId,context.value);return true;}
+  return false;
+}
 
 function signedState(payload) {
   const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
@@ -90,9 +125,20 @@ export async function completeGoogleAuthorization({ code, state, user }) {
 }
 
 async function accessToken(companyId) {
+  const current=stored(companyId);
+  if(current.access_token && current.expires_at>Date.now()+60_000)return current.access_token;
+  const context=readContext(companyId);
+  if(context){
+    context.refreshPromise ||= refreshAccessToken(companyId).finally(()=>{context.refreshPromise=null;});
+    return context.refreshPromise;
+  }
+  return refreshAccessToken(companyId);
+}
+
+async function refreshAccessToken(companyId) {
   const current = stored(companyId); if (current.access_token && current.expires_at > Date.now() + 60_000) return current.access_token;
   if (!current.refresh_token) throw Object.assign(new Error('Conecte a Agenda Google primeiro.'), { statusCode: 401 });
-  const cfg = config(); const response = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: cfg.clientId, client_secret: cfg.clientSecret, refresh_token: current.refresh_token, grant_type: 'refresh_token' }) });
+  const cfg = config(); const response = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', signal:AbortSignal.timeout(15000), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: cfg.clientId, client_secret: cfg.clientSecret, refresh_token: current.refresh_token, grant_type: 'refresh_token' }) });
   const token = await response.json();
   if (!response.ok) {
     const message = 'A autorização do Google expirou ou foi revogada. Reconecte a conta para continuar sincronizando.';
@@ -105,7 +151,7 @@ async function accessToken(companyId) {
 async function googleGet(companyId, path, params = {}) {
   const token = await accessToken(companyId);
   const query = new URLSearchParams(params);
-  const response = await fetch(`https://www.googleapis.com/calendar/v3${path}?${query}`, { headers: { Authorization: `Bearer ${token}` } });
+  const response = await fetch(`https://www.googleapis.com/calendar/v3${path}?${query}`, { signal:AbortSignal.timeout(15000), headers: { Authorization: `Bearer ${token}` } });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
     const denied = response.status === 401 || response.status === 403;
@@ -116,7 +162,7 @@ async function googleGet(companyId, path, params = {}) {
 }
 
 async function gmailRequest(companyId,path,options={}){
-  const token=await accessToken(companyId);const response=await fetch(`https://gmail.googleapis.com/gmail/v1/users/me${path}`,{...options,headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json',...(options.headers||{})}});
+  const token=await accessToken(companyId);const response=await fetch(`https://gmail.googleapis.com/gmail/v1/users/me${path}`,{...options,signal:AbortSignal.timeout(15000),headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json',...(options.headers||{})}});
   const payload=await response.json().catch(()=>({}));if(!response.ok)throw Object.assign(new Error(payload.error?.message||'Não foi possível acessar a caixa de e-mail.'),{statusCode:response.status===401||response.status===403?401:400,needsReconnect:response.status===401||response.status===403});return payload;
 }
 

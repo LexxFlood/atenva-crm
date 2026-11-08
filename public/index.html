@@ -2,19 +2,20 @@
 <html lang="pt-BR">
   <head>
     <meta charset="UTF-8" />
-    <script>
-      if (window.location.protocol === 'file:') window.location.replace('http://localhost:3210/');
-    </script>
+    <script src="/assets/bootstrap.js?v=20261108.1"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="google-site-verification" content="qnO6cg3HPcOG_l4KjpQBwVDtAYaktX5JUiWLuWKXNvI" />
     <meta name="theme-color" content="#f6f8f3" />
     <meta name="facebook-domain-verification" content="5fbmnrhi6nqb91deg9dn7oag7d8i5t" />
     <meta name="description" content="Atenva · Plataforma de conversão relacional com CRM, WhatsApp e inteligência artificial." />
-    <script>
-      document.documentElement.dataset.theme = localStorage.getItem('atenva-theme') || 'light';
-    </script>
     <title>Atenva · Plataforma de conversão relacional</title>
     <link rel="stylesheet" href="/styles.css?v=20261107.3" />
+    <link rel="modulepreload" href="/calendar.js?v=20261108.1" />
+    <link rel="modulepreload" href="/request-pool.js?v=20261108.1" />
+    <link rel="modulepreload" href="/session-recovery.js?v=20261107.3" />
+    <link rel="modulepreload" href="/polling-policy.js" />
+    <link rel="modulepreload" href="/date-utils.js" />
+    <link rel="modulepreload" href="/whatsapp-onboarding.js?v=20261107.2" />
   </head>
   <body>
     <section class="app-boot" id="app-boot" aria-live="polite">
@@ -301,7 +302,7 @@
     </div>
 
     <div class="toast-region" id="toasts" aria-live="polite"></div>
-    <script type="module" src="/app.js?v=20261107.3"></script>
+    <script type="module" src="/app.js?v=20261108.1"></script>
   </body>
 </html>
 

@@ -11,7 +11,7 @@ import { completeMetaAuthorization, metaIsConfigured, metaOauthStatus, verifyMet
 import { recalculateQualifications } from './src/qualification.js';
 import { db, databasePath, get, reloadDatabaseFromSnapshot } from './src/db.js';
 import { persistDatabaseSnapshot, withSynchronizedDatabase } from './src/remote-snapshot.js';
-import { completeGoogleAuthorization } from './src/google-calendar.js';
+import { completeGoogleAuthorization, prepareGoogleRead, executeGoogleRead, finishGoogleRead } from './src/google-calendar.js';
 import { agentModelStatus, completeAgentCommand, completeAgentPreview, prepareAgentPreview, processPendingInboundMessagesWithDatabase } from './src/agent.js';
 import {syncConnectedGoogleAds} from './src/google-ads.js';
 import { runWithRequestContext } from './src/request-context.js';
@@ -302,9 +302,34 @@ async function handleAgentModelRequest(request, response, url) {
   }
 }
 
+const googleReadPaths=new Set(['/api/integrations/google/view','/api/integrations/google/events','/api/integrations/google/editor','/api/integrations/google/calendars','/api/email/inbox']);
+async function handleGoogleReadRequest(request,response,url) {
+  try {
+    if(!allowRate(`global:${clientIp(request)}`,240,60_000))return sendJson(response,429,{error:'Muitas solicitações. Aguarde um minuto.'},{'Retry-After':'60'});
+    const prepared=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{
+      const auth=authenticate(request);
+      if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});
+      return {auth,state:prepareGoogleRead(auth.user.companyId)};
+    });
+    let payload,failure;
+    try { payload=await executeGoogleRead(prepared.state,()=>routeApi(request,response,url,{},prepared.auth)); }
+    catch(error){failure=error;}
+    await withSynchronizedDatabase({write:prepared.state.dirty,reload:reloadDatabaseFromSnapshot},async()=>{
+      const auth=authenticate(request);
+      if(!auth||auth.user.id!==prepared.auth.user.id||auth.user.companyId!==prepared.auth.user.companyId)throw Object.assign(new Error('Sessão alterada durante a solicitação.'),{statusCode:403});
+      if(finishGoogleRead(prepared.state))await persistDatabaseSnapshot(databasePath,db);
+    });
+    if(failure)throw failure;
+    return sendJson(response,200,payload);
+  }catch(error){
+    if(!response.headersSent)return sendJson(response,error.statusCode||503,{error:error.message||'Não foi possível consultar o Google.'});
+  }
+}
+
 const requestHandler = (request, response) => runWithRequestContext(request, async () => {
   const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
   if (!url.pathname.startsWith('/api/')) return handleRequest(request, response);
+  if(request.method==='GET'&&(googleReadPaths.has(url.pathname)||/^\/api\/email\/messages\/[A-Za-z0-9_-]+$/.test(url.pathname)))return handleGoogleReadRequest(request,response,url);
   if (request.method === 'POST' && (url.pathname === '/api/agent/preview' || /^\/api\/agent\/command\/sessions\/\d+\/messages$/.test(url.pathname))) {
     return handleAgentModelRequest(request,response,url);
   }
