@@ -16,13 +16,14 @@ process.env.WHATSAPP_SIMULATE = 'true';
 
 const { db, get, run } = await import('../src/db.js');
 const { seed } = await import('../src/seed.js');
-const { agentModelStatus, classifyIntent, searchKnowledge, processInboundMessage } = await import('../src/agent.js');
+const { agentModelStatus, classifyIntent, searchKnowledge, processInboundMessage, completeAgentCommand } = await import('../src/agent.js');
 const { runWithRequestContext } = await import('../src/request-context.js');
 const { extractWebhookEvents, sendWhatsAppAudio, sendWhatsAppText, verifyChallenge, verifySignature } = await import('../src/whatsapp.js');
 const { completeGoogleAuthorization, googleAuthorizationUrl, googleCalendarEvents, googleCalendars, googleStatus } = await import('../src/google-calendar.js');
 const { completeMetaAuthorization, metaAuthorizationUrl, metaConfig, metaOauthStatus, publicMetaConfig, verifyMetaLeadChallenge, verifyMetaLeadSignature } = await import('../src/integrations.js');
 const { authenticate, ensureAdminCredentials, hashPassword, login, logout, requireRole } = await import('../src/auth.js');
-const { processMetaLeadWebhook, processScheduledMessages, processWebhook, routeApi } = await import('../src/api.js');
+const { beginAgentCommandMessage, finishAgentCommandMessage, processMetaLeadWebhook, processScheduledMessages, processWebhook, routeApi } = await import('../src/api.js');
+const { withSynchronizedDatabase } = await import('../src/remote-snapshot.js');
 const { processCadences, stopCadencesForContact } = await import('../src/relationships.js');
 const { appendHumanSignature, nextLeadOwner } = await import('../src/team-routing.js');
 
@@ -331,8 +332,8 @@ test('Cloud API oficial isola empresas, roteia webhooks e envia pela Meta', asyn
   run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES (?,1,'owner',1)",[companyId]);
   const context={user:{id:1,role:'admin',companyRole:'owner',isMaster:true,companyId}};
   await routeApi({method:'PUT'},null,new URL('http://local/api/meta/config'),{access_token:'cloud-token-2',phone_number_id:'222222',business_account_id:'333333',app_secret:'shared-app-secret',verify_token:'shared-verify-token',api_version:'v23.0'},context);
-  const originalFetch=globalThis.fetch;let phase='connect';const requests=[];
-  globalThis.fetch=async(url,options={})=>{requests.push({url:String(url),options});if(phase==='connect')return {ok:true,json:async()=>requests.length%2?{display_phone_number:'+55 11 98888-7777',verified_name:'Cliente Cloud',quality_rating:'GREEN'}:{success:true}};if(phase==='blocked')return {ok:false,status:400,json:async()=>({error:{code:131030,message:'Recipient phone number not in allowed list'}})};if(String(url).includes('/media'))return {ok:true,json:async()=>({id:'media-1'})};return {ok:true,json:async()=>({messages:[{id:'wamid.cloud'}]})};};
+  const originalFetch=globalThis.fetch;let phase='connect';let messageIndex=0;const requests=[];
+  globalThis.fetch=async(url,options={})=>{requests.push({url:String(url),options});if(phase==='connect')return {ok:true,json:async()=>requests.length%2?{display_phone_number:'+55 11 98888-7777',verified_name:'Cliente Cloud',quality_rating:'GREEN'}:{success:true}};if(phase==='blocked')return {ok:false,status:400,json:async()=>({error:{code:131030,message:'Recipient phone number not in allowed list'}})};if(String(url).includes('/media'))return {ok:true,json:async()=>({id:'media-1'})};return {ok:true,json:async()=>({messages:[{id:`wamid.cloud.${++messageIndex}`}]})};};
   try{
     const connected=await routeApi({method:'POST'},null,new URL('http://local/api/meta/test'),{},context);assert.equal(connected.connected,true);phase='send';requests.length=0;
     const serviceContact=Number(run("INSERT INTO contacts(company_id,phone,whatsapp_id,name) VALUES (?,'+551198887766','551198887700','Contato Cloud')",[companyId]).lastInsertRowid);
@@ -341,6 +342,9 @@ test('Cloud API oficial isola empresas, roteia webhooks e envia pela Meta', asyn
     requests.length=0;const manual=await routeApi({method:'POST'},null,new URL(`http://local/api/conversations/${conversationId}/messages`),{content:'Resposta manual'},context);assert.equal(manual.status,'sent');assert.equal(JSON.parse(requests[0].options.body).to,'551198887700');
     phase='blocked';await assert.rejects(()=>sendWhatsAppText('551198887700','Mensagem bloqueada',companyId,{conversationId}),error=>error.code==='WHATSAPP_RECIPIENT_NOT_ALLOWED'&&/destinatário.*autorizado/i.test(error.message));phase='send';requests.length=0;
     const audio=await sendWhatsAppAudio('551198887766',Buffer.from('audio-test').toString('base64'),companyId);assert.equal(audio.simulated,false);assert.ok(requests.some(item=>item.url.includes('/222222/media')));
+    requests.length=0;const outboundAudio=await routeApi({method:'POST'},null,new URL(`http://local/api/conversations/${conversationId}/audio`),{data_base64:Buffer.from('audio-test').toString('base64'),mime_type:'audio/ogg'},context);
+    assert.equal(outboundAudio.simulated,false);assert.equal(get('SELECT type FROM messages WHERE id=?',[outboundAudio.id]).type,'audio');
+    assert.ok(requests.some(item=>item.url.includes('/222222/media')));
     await routeApi({method:'PUT'},null,new URL('http://local/api/agent/config'),{autonomy_level:0},context);
     const payload={object:'whatsapp_business_account',entry:[{id:'333333',changes:[{field:'messages',value:{messaging_product:'whatsapp',metadata:{display_phone_number:'551198887766',phone_number_id:'222222'},contacts:[{profile:{name:'Lead Oficial'},wa_id:'551197771111'}],messages:[{from:'551197771111',id:'wamid.inbound.cloud',timestamp:'1791840000',type:'text',text:{body:'Olá pela API oficial'}}]}}]}]};
     const result=await processWebhook(payload);assert.equal(result.length,1);assert.ok(get("SELECT 1 AS found FROM contacts WHERE company_id=? AND whatsapp_id='551197771111'",[companyId]).found);
@@ -996,6 +1000,64 @@ test('Agente Atenva consulta o CRM, sugere perguntas e cria tarefa vinculada com
   } finally { for(const key of keys){if(previous[key]===undefined)delete process.env[key];else process.env[key]=previous[key];} }
 });
 
+test('quando a Groq falha, o agente ainda consulta métricas e prepara tarefas sem executar ações', async () => {
+  const company=get('SELECT id FROM company_profiles ORDER BY id LIMIT 1');
+  const context={user:{id:1,name:'Administrador',role:'admin',isMaster:false,companyId:company.id,companyRole:'admin'}};
+  const keys=['AI_GATEWAY_API_KEY','VERCEL_OIDC_TOKEN','AI_API_KEY','AI_API_URL','AI_MODEL','AI_GATEWAY_MODEL'];
+  const saved=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
+  const originalFetch=globalThis.fetch;
+  keys.forEach(key=>delete process.env[key]);
+  Object.assign(process.env,{AI_API_URL:'https://api.groq.test/openai/v1/chat/completions',AI_API_KEY:'fixture-key',AI_MODEL:'fixture-model'});
+  globalThis.fetch=async()=>{throw new Error('Provedor indisponível');};
+  try {
+    const session=await routeApi({method:'POST'},null,new URL('http://local/api/agent/command/sessions'),{},context);
+    const metrics=await routeApi({method:'POST'},null,new URL(`http://local/api/agent/command/sessions/${session.id}/messages`),{content:'Quantos contatos e tarefas temos no CRM?'},context);
+    assert.match(metrics.message.content,/No CRM há/);
+    assert.match(metrics.message.content,/modo local foi usado/);
+    assert.match(metrics.message.metadata.model.error,/Provedor indisponível/);
+    const contact=get('SELECT id,name FROM contacts WHERE company_id=? LIMIT 1',[company.id]);
+    const task=await routeApi({method:'POST'},null,new URL(`http://local/api/agent/command/sessions/${session.id}/messages`),{content:`Crie uma tarefa para retornar para ${contact.name} amanhã às 10h`},context);
+    assert.equal(task.actions[0].action_type,'create_task');
+    assert.equal(task.actions[0].status,'pending');
+    assert.equal(task.actions[0].arguments.contact_id,contact.id);
+  } finally {
+    globalThis.fetch=originalFetch;
+    for(const key of keys){if(saved[key]===undefined)delete process.env[key];else process.env[key]=saved[key];}
+  }
+});
+
+test('geração externa do agente libera o acesso ao banco e revalida o tenant na conclusão', async () => {
+  const company=get('SELECT id FROM company_profiles ORDER BY id LIMIT 1');
+  const context={user:{id:1,name:'Administrador',role:'admin',isMaster:false,companyId:company.id,companyRole:'admin'}};
+  const keys=['AI_GATEWAY_API_KEY','VERCEL_OIDC_TOKEN','AI_API_KEY','AI_API_URL','AI_MODEL','AI_GATEWAY_MODEL'];
+  const saved=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
+  const originalFetch=globalThis.fetch;
+  keys.forEach(key=>delete process.env[key]);
+  Object.assign(process.env,{AI_API_URL:'https://api.groq.test/openai/v1/chat/completions',AI_API_KEY:'fixture-key',AI_MODEL:'fixture-model'});
+  let releaseModel;
+  const modelGate=new Promise(resolve=>{releaseModel=resolve;});
+  globalThis.fetch=async()=>{await modelGate;return Response.json({model:'fixture-model',choices:[{message:{content:JSON.stringify({reply:'Resposta confirmada',actions:[],questions:[]})}}]});};
+  try {
+    const session=await routeApi({method:'POST'},null,new URL('http://local/api/agent/command/sessions'),{},context);
+    const task=await withSynchronizedDatabase({reload:async()=>{}},()=>beginAgentCommandMessage({sessionId:session.id,content:'Oi, preciso de ajuda.',context}));
+    const generating=completeAgentCommand(task.prepared);
+    const independentRead=withSynchronizedDatabase({reload:async()=>{}},()=>get('SELECT COUNT(*) AS count FROM contacts WHERE company_id=?',[company.id]).count);
+    const readResult=await Promise.race([independentRead,new Promise((_,reject)=>setTimeout(()=>reject(new Error('A leitura ficou bloqueada pela Groq')),300))]);
+    assert.ok(readResult>0);
+    releaseModel();
+    const plan=await generating;
+    const wrongTenant={user:{...context.user,companyId:company.id+999}};
+    assert.throws(()=>finishAgentCommandMessage({task,plan,context:wrongTenant}),{statusCode:403});
+    const completed=await withSynchronizedDatabase({reload:async()=>{}},()=>finishAgentCommandMessage({task,plan,context}));
+    assert.equal(completed.message.content,'Resposta confirmada');
+    assert.equal(completed.message.metadata.model.live,true);
+  } finally {
+    releaseModel();
+    globalThis.fetch=originalFetch;
+    for(const key of keys){if(saved[key]===undefined)delete process.env[key];else process.env[key]=saved[key];}
+  }
+});
+
 test('chat do agente envia o histórico da sessão ao modelo real', async () => {
   const company=get('SELECT id FROM company_profiles ORDER BY id LIMIT 1');
   const admin={user:{id:1,name:'Administrador',role:'admin',isMaster:false,companyId:company.id,companyRole:'admin'}};
@@ -1285,8 +1347,8 @@ test('interface oferece agendamento em sequência e lista lembretes da conversa'
   const snapshot=readFileSync(new URL('../src/remote-snapshot.js',import.meta.url),'utf8');
   assert.match(snapshot,/lastError\.code = 'SNAPSHOT_BUSY'/);
   const vercel=JSON.parse(readFileSync(new URL('../vercel.json',import.meta.url),'utf8'));
-  // O plano Pro recupera as filas a cada cinco minutos; o Google Ads sincroniza diariamente.
-  assert.ok(vercel.crons.some(item=>item.path==='/api/cron/scheduled-messages'&&item.schedule==='*/5 * * * *'));
+  // Cron diário permitido no Hobby; workflow externo opcional pode recuperar a fila a cada cinco minutos.
+  assert.ok(vercel.crons.some(item=>item.path==='/api/cron/scheduled-messages'&&item.schedule==='0 12 * * *'));
   assert.ok(vercel.crons.some(item=>item.path==='/api/cron/google-ads'&&item.schedule==='15 12 * * *'));
   const workflow=readFileSync(new URL('../.github/workflows/automations.yml',import.meta.url),'utf8');
   assert.match(workflow,/cron: '\*\/5 \* \* \* \*'/);

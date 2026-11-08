@@ -1,5 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { snapshotResponse } from "./snapshot-response.js";
 
 function json(status: number, payload: Record<string, unknown>) {
   return new Response(JSON.stringify(payload), { status, headers: { "content-type": "application/json; charset=utf-8" } });
@@ -16,11 +17,6 @@ function encodeBase64(bytes: Uint8Array) {
     binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
   }
   return btoa(binary);
-}
-
-function decodeBase64(value: string) {
-  const binary = atob(value);
-  return Uint8Array.from(binary, character => character.charCodeAt(0));
 }
 
 Deno.serve(async request => {
@@ -44,6 +40,9 @@ Deno.serve(async request => {
   const company = new URL(request.url).searchParams.get("company")?.trim() || "atenva-demo";
   if (!/^[a-z0-9-]{2,80}$/.test(company)) return json(400, { error: "Empresa inválida" });
   const action = new URL(request.url).searchParams.get("action") || "";
+  if ((request.method === "POST" && action !== "acquire") || (request.method === "DELETE" && action !== "release")) {
+    return json(400, { error: "Ação inválida" });
+  }
 
   if (request.method === "POST" && action === "acquire") {
     const body = await request.json().catch(() => ({}));
@@ -70,16 +69,7 @@ Deno.serve(async request => {
     return json(data ? 200 : 404, { released: Boolean(data) });
   }
 
-  if (request.method === "GET") {
-    const result = leaseToken
-      ? await client.rpc("read_snapshot_with_lease", { p_company_key: company, p_lease_token: leaseToken })
-      : await client.from("app_snapshots").select("database_base64").eq("company_key", company).maybeSingle();
-    const error = result.error;
-    const data = leaseToken ? result.data?.[0] : result.data;
-    if (error) return json(500, { error: error.message });
-    if (!data) return json(404, { error: "Snapshot ainda não criado" });
-    return new Response(decodeBase64(data.database_base64), { headers: { "content-type": "application/octet-stream", "cache-control": "no-store" } });
-  }
+  if (request.method === "GET") return snapshotResponse(client, company, request, leaseToken);
 
   const bytes = new Uint8Array(await request.arrayBuffer());
   if (bytes.length < 100 || bytes.length > 15_000_000) return json(413, { error: "Tamanho de banco inválido" });

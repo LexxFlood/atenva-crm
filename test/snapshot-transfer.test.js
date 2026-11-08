@@ -57,7 +57,7 @@ test('unchanged persistence performs no upload; real changes persist and failed 
 }));
 test('quota failures enter a cooldown without importing a substitute database and retry only after that interval',async()=>{
  let available=false,imports=0,reads=0,clock=1000;
- const source=readFileSync(new URL('../entry.js',import.meta.url),'utf8').replace(/^import .*;\n/gm,'').replace('export default async function entry','async function entry').replace("import('./server.js')",'loadServer()');
+ const source=readFileSync(new URL('../entry.js',import.meta.url),'utf8').replace(/^import .*;\r?\n/gm,'').replace('export default async function entry','async function entry').replace("import('./server.js')",'loadServer()');
  const scope={Date:{now:()=>clock},process:{env:{}},join,hydrateDatabaseFile:async()=>{reads++;if(!available)throw Object.assign(new Error('quota'),{code:'SNAPSHOT_QUOTA'});},loadServer:async()=>{imports++;return {default:async(req,res)=>{res.writeHead(200,{});res.end('verified');}};},console:{error:()=>{}}};
  runInNewContext(source+'\nthis.run=entry;',scope);const makeResponse=()=>({headersSent:false,writeHead(status,headers){this.status=status;this.headers=headers;},end(body){this.body=body;}});
  const failed=makeResponse();await scope.run({},failed);assert.equal(failed.status,503);assert.equal(JSON.parse(failed.body).code,'DATA_SERVICE_RESTRICTED');assert.equal(JSON.parse(failed.body).retryable,false);assert.equal(failed.headers['Retry-After'],'300');assert.equal(imports,0);

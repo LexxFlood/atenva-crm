@@ -183,8 +183,8 @@ export async function sendWhatsAppTemplate(to, template, companyId = 1, options 
 export async function downloadWhatsAppMedia(mediaId, companyId=1, phoneNumberId='', media=null) {
   if (phoneNumberId && companyForYCloudIdentifiers({phoneNumberId}) === Number(companyId)) return downloadYCloudMedia(media, companyId, phoneNumberId);
   const cfg=config(companyId,{phoneNumberId});if(!cfg.token||!mediaId)return null;
-  const metadataResponse=await fetch(`https://graph.facebook.com/${cfg.apiVersion}/${encodeURIComponent(mediaId)}`,{headers:{Authorization:`Bearer ${cfg.token}`}});const metadata=await metadataResponse.json();if(!metadataResponse.ok||!metadata.url)throw new Error(metadata?.error?.message||'Não foi possível localizar a mídia recebida.');
-  const fileResponse=await fetch(metadata.url,{headers:{Authorization:`Bearer ${cfg.token}`}});if(!fileResponse.ok)throw new Error('Não foi possível baixar a mídia recebida.');const bytes=Buffer.from(await fileResponse.arrayBuffer());return {base64:bytes.toString('base64'),mimeType:fileResponse.headers.get('content-type')||metadata.mime_type||'application/octet-stream',sha256:metadata.sha256||null,fileSize:bytes.length};
+  const metadataResponse=await fetch(`https://graph.facebook.com/${cfg.apiVersion}/${encodeURIComponent(mediaId)}`,{headers:{Authorization:`Bearer ${cfg.token}`},signal:AbortSignal.timeout(12_000)});const metadata=await metadataResponse.json();if(!metadataResponse.ok||!metadata.url)throw new Error(metadata?.error?.message||'Não foi possível localizar a mídia recebida.');
+  const fileResponse=await fetch(metadata.url,{headers:{Authorization:`Bearer ${cfg.token}`},signal:AbortSignal.timeout(12_000)});if(!fileResponse.ok)throw new Error('Não foi possível baixar a mídia recebida.');const bytes=Buffer.from(await fileResponse.arrayBuffer());return {base64:bytes.toString('base64'),mimeType:fileResponse.headers.get('content-type')||metadata.mime_type||'application/octet-stream',sha256:metadata.sha256||null,fileSize:bytes.length};
 }
 
 export function contactProfilePicture(contact = {}) {
