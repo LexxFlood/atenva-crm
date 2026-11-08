@@ -20,9 +20,26 @@ hash, para não depender de alterar o domínio existente. Certificado público e
 renovação precisam ser efetivamente validados; não usar certificado local ou
 desativar a verificação TLS.
 
-O navegador voltou a funcionar, mas a sessão Oracle expirou e abriu o login.
-Retomar o acesso à mesma conta/VM; não recriar recursos ou chaves SSH.
-Até aqui, a ponte e as novas variáveis Oracle não foram ativadas em produção.
+O fluxo antigo de login retornou HTTP 400. Abrir `https://cloud.oracle.com/`
+reiniciou o acesso e o console voltou a carregar a mesma VM e o mesmo IP.
+O Cloud Shell anexou o diretório da conta, com rede Public. O SSH foi validado
+novamente e o hash de `/var/lib/atenva/production.sqlite` permanece idêntico.
+
+O pacote candidato do commit `1aca85f34c7794b52c7f06bf60a785bbd0aec1d6` foi
+transferido ao Cloud Shell em `~/atenva-oracle-bridge.tar.xz`, com SHA-256
+`209a23b5c8bf16d4644d7c9817ea5129b35ade65256201f35b4be52d76e869aa` conferido.
+A tentativa seguinte de enviar ao VPS, criar a release, executar testes e
+instalar o Caddy fixado não teve confirmação: o controle do navegador retornou
+timeout, e a leitura posterior da tela também falhou por timeout.
+
+Antes de repetir comandos, conferir a existência e integridade da release
+`/opt/atenva/releases/1aca85f34c7794b52c7f06bf60a785bbd0aec1d6`, os registros
+`/var/lib/atenva/review/oracle-bridge-unit-tests.log` e
+`/var/lib/atenva/review/oracle-bridge-runtime.json`, e o binário
+`/opt/atenva/bin/caddy-2.11.9`. A execução desse lote permanece não confirmada.
+Nenhuma variável Oracle foi criada na Vercel, nenhum corte foi feito e o lote
+não inicia o serviço de snapshots. A seleção atual de empresa na Vercel foi
+conferida como `mais-tracao-production`.
 
 Próximos passos desta opção: instalar e testar o serviço na VM; liberar TCP
 80/443 preservando as regras; validar HTTPS e leitura autenticada; conferir a
