@@ -1,4 +1,4 @@
-import { morphFunnel } from './assets/funnel-morph.js?v=20261109.13';
+import { morphFunnel } from './assets/funnel-morph.js?v=20261109.14';
 import { readThemePreference, writeThemePreference, preferredTheme } from './assets/theme-preference.js?v=20261109.10';
 import { bindContactViews } from './assets/contact-views.js?v=20261109.5';
 import { createPollingPolicy } from './polling-policy.js';
@@ -496,8 +496,8 @@ async function refreshNotifications(renderPanel=true){
    if(!valid())return;
    const base=[],unread=dashboard.conversations.filter(item=>Number(item.unread_count)>0),shown=unread.slice(0,4);
    const preview=text=>({'[unsupported]':'Mensagem em formato ainda não disponível','[image]':'Imagem recebida','[sticker]':'Figurinha recebida'})[text]||text||'Nova conversa';
-   shown.forEach(item=>base.push({iconName:'message',title:item.name,text:`${item.unread_count} mensagem(ns) não lida(s) · ${preview(item.last_message)}`,view:'inbox',conversationId:item.id,kind:'conversation'}));
-   const extra=Math.max(0,Number(dashboard.metrics.unread_conversations||0)-shown.length);if(extra)base.push({iconName:'message',title:`Mais ${extra} conversa(s) não lida(s)`,text:'Abra a caixa de entrada para revisar.',view:'inbox',kind:'conversation'});
+   shown.forEach(item=>base.push({iconName:'message',title:item.name,text:`${item.unread_count} mensagem${Number(item.unread_count)===1?'':'s'} não lida${Number(item.unread_count)===1?'':'s'} · ${preview(item.last_message)}`,view:'inbox',conversationId:item.id,kind:'conversation'}));
+   const extra=Math.max(0,Number(dashboard.metrics.unread_conversations||0)-shown.length);if(extra)base.push({iconName:'message',title:`Mais ${extra} conversa${extra===1?'':'s'} não lida${extra===1?'':'s'}`,text:'Abra a caixa de entrada para revisar.',view:'inbox',kind:'conversation'});
    if(!health.whatsappReachable)base.push({iconName:'whatsapp',title:'WhatsApp indisponível',text:'Revise a conexão do WhatsApp.',view:'meta',tone:'urgent',kind:'integration'});
    else if(!health.whatsappConnected)base.push({iconName:'link',title:'WhatsApp ainda não conectado',text:'Confira a integração para receber as mensagens.',view:'meta',kind:'integration'});
    if(google.configured&&!google.connected)base.push({iconName:'calendar',title:'Google Agenda desconectado',text:'Conecte a agenda para acompanhar suas reuniões.',view:'meta',kind:'integration'});
