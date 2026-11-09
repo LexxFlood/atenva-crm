@@ -84,3 +84,5 @@
  #view-email .email-list-toolbar>strong { font-size:.6875rem; }
  #view-email .email-list-toolbar>span[title] { font-size:.625rem; }
 }
+
+#view-email mark.email-search-match { background:var(--lime); color:var(--green-950); border-radius:3px; padding:0 .04em; box-decoration-break:clone; -webkit-box-decoration-break:clone; }

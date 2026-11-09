@@ -1,6 +1,7 @@
+import { emailHighlight, markEmailDocument } from './assets/email-highlight.js?v=20261109.7';
 import { gmailPageInfo } from './assets/gmail-page.js?v=20261109.5';
 import { emailPaneShare } from './assets/email-layout.js?v=20261109.4';
-export function emailDocument(html, { showImages = true, scale = 1 } = {}) {
+export function emailDocument(html, { showImages = true, scale = 1, search = '' } = {}) {
   const template = document.createElement('template');
   template.innerHTML = String(html);
   const doc = template.content;
@@ -16,10 +17,11 @@ export function emailDocument(html, { showImages = true, scale = 1 } = {}) {
       element.setAttribute('rel', 'noopener noreferrer');
     }
   }
+  markEmailDocument(doc, search);
   const policy = `default-src 'none'; style-src 'unsafe-inline'; img-src data: ${showImages ? 'https:' : ''}; font-src data:; base-uri 'none'; form-action 'none'`;
   const safeScale = Math.max(1, Math.min(3, Number(scale) || 1));
   // Templates are inert: sender resources cannot load before sanitizing and isolating the document.
-  const style = `html{background:#fff;color:#202124}body{margin:0;padding:24px;font-family:Arial,sans-serif;font-size:14px;line-height:1.5;overflow-wrap:anywhere;zoom:${safeScale}}img{max-width:100%;height:auto}pre{white-space:pre-wrap}a{color:#1a73e8}@media(max-width:600px){body{padding:14px}}`;
+  const style = `html{background:#fff;color:#202124}body{margin:0;padding:24px;font-family:Arial,sans-serif;font-size:14px;line-height:1.5;overflow-wrap:anywhere;zoom:${safeScale}}img{max-width:100%;height:auto}pre{white-space:pre-wrap}a{color:#1a73e8}mark.email-search-match{background:#b8f24a!important;color:#142a1a!important;border-radius:3px;padding:0 .04em;box-decoration-break:clone;-webkit-box-decoration-break:clone}@media(max-width:600px){body{padding:14px}}`;
   return `<!doctype html><html><head><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="${policy}"><style>${style}</style></head><body>${template.innerHTML}</body></html>`;
 }
 
@@ -43,8 +45,9 @@ export function createEmailModule({ state, api, escapeHtml: esc, icon, openModal
     const date = message.received_at || message.date;
     return date && Number.isFinite(Date.parse(date)) ? new Date(date).toLocaleString('pt-BR', { dateStyle: 'medium', timeStyle: 'short' }) : '';
   };
+  const highlight = text => emailHighlight(text,query,esc);
   function rows() {
-    return inbox.messages.map(m => `<button type="button" class="email-list-item ${m.unread ? 'email-unread' : 'email-read'} ${selected?.id === m.id ? 'active' : ''}" data-email-id="${esc(m.id)}" aria-pressed="${selected?.id === m.id}"><span class="email-sender"><strong>${esc(m.from)}</strong><time title="${esc(dateLabel(m))}">${esc(relativeTime(m.received_at || m.date))}</time></span><b>${esc(m.subject)}</b><small>${esc(m.snippet)}</small><span class="email-read-status">${m.unread ? 'Não lido' : 'Lido'}</span></button>`).join('') || '<div class="email-empty"><h3>Nenhuma mensagem</h3><p>Tente outra pasta ou período.</p></div>';
+    return inbox.messages.map(m => `<button type="button" class="email-list-item ${m.unread ? 'email-unread' : 'email-read'} ${selected?.id === m.id ? 'active' : ''}" data-email-id="${esc(m.id)}" aria-pressed="${selected?.id === m.id}"><span class="email-sender"><strong>${highlight(m.from)}</strong><time title="${esc(dateLabel(m))}">${esc(relativeTime(m.received_at || m.date))}</time></span><b>${highlight(m.subject)}</b><small>${highlight(m.snippet)}</small><span class="email-read-status">${m.unread ? 'Não lido' : 'Lido'}</span></button>`).join('') || '<div class="email-empty"><h3>Nenhuma mensagem</h3><p>Tente outra pasta ou período.</p></div>';
   }
   function renderRows() {
     const host = document.querySelector('#email-message-list');
@@ -77,12 +80,12 @@ export function createEmailModule({ state, api, escapeHtml: esc, icon, openModal
       frame.title = `Mensagem: ${selected.subject}`;
       frame.setAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox');
       frame.referrerPolicy = 'no-referrer';
-      frame.srcdoc = emailDocument(selected.html_body, { showImages, scale: getComputedStyle(document.documentElement).fontSize.replace('px', '') / 16 });
+      frame.srcdoc = emailDocument(selected.html_body, { showImages, search: query, scale: getComputedStyle(document.documentElement).fontSize.replace('px', '') / 16 });
       host.append(frame);
     } else {
       const text = document.createElement('div');
       text.className = 'email-plain-body';
-      text.textContent = selected.body || selected.snippet || 'Mensagem sem conteúdo de texto.';
+      text.innerHTML = highlight(selected.body || selected.snippet || 'Mensagem sem conteúdo de texto.');
       host.append(text);
     }
   }
@@ -90,7 +93,7 @@ export function createEmailModule({ state, api, escapeHtml: esc, icon, openModal
     const reader = document.querySelector('#email-reader');
     if (!reader || !selected) return;
     reader.setAttribute('aria-busy', 'false');
-    reader.innerHTML = `<div class="email-reader-toolbar"><span class="email-folder-badge">${esc(folders[folder])}</span><button class="ghost-button" type="button" id="reply-email">${icon('send')} Responder</button><button class="email-close-icon email-back" type="button" id="email-back" aria-label="Fechar mensagem" title="Fechar mensagem">${icon('x')}</button></div><header class="email-message-header"><div><h2 tabindex="-1">${esc(selected.subject)}</h2><p><strong>${esc(selected.from)}</strong></p><details><summary>para ${esc(selected.to || inbox.email)}</summary><dl><dt>De</dt><dd>${esc(selected.from)}</dd><dt>Para</dt><dd>${esc(selected.to)}</dd><dt>Data</dt><dd>${esc(dateLabel(selected))}</dd></dl></details></div><time>${esc(dateLabel(selected))}</time></header>${selected.html_body ? '<div class="email-image-notice"><span>Imagens automáticas.</span><button class="link-button" type="button" id="email-show-images">Ocultar imagens</button></div>' : ''}<div class="email-body" id="email-body"></div><footer class="email-reply-footer"><button class="ghost-button" type="button" id="reply-email-bottom">${icon('send')} Responder</button></footer>`;
+    reader.innerHTML = `<div class="email-reader-toolbar"><span class="email-folder-badge">${esc(folders[folder])}</span><button class="ghost-button" type="button" id="reply-email">${icon('send')} Responder</button><button class="email-close-icon email-back" type="button" id="email-back" aria-label="Fechar mensagem" title="Fechar mensagem">${icon('x')}</button></div><header class="email-message-header"><div><h2 tabindex="-1">${highlight(selected.subject)}</h2><p><strong>${highlight(selected.from)}</strong></p><details><summary>para ${esc(selected.to || inbox.email)}</summary><dl><dt>De</dt><dd>${esc(selected.from)}</dd><dt>Para</dt><dd>${esc(selected.to)}</dd><dt>Data</dt><dd>${esc(dateLabel(selected))}</dd></dl></details></div><time>${esc(dateLabel(selected))}</time></header>${selected.html_body ? '<div class="email-image-notice"><span>Imagens automáticas.</span><button class="link-button" type="button" id="email-show-images">Ocultar imagens</button></div>' : ''}<div class="email-body" id="email-body"></div><footer class="email-reply-footer"><button class="ghost-button" type="button" id="reply-email-bottom">${icon('send')} Responder</button></footer>`;
     reader.querySelector('#email-back').onclick = closeMessage;
     reader.querySelector('#reply-email').onclick = reader.querySelector('#reply-email-bottom').onclick = () => openComposer(true);
     reader.querySelector('#email-show-images')?.addEventListener('click', () => { showImages = !showImages; drawBody(); const button=reader.querySelector('#email-show-images');button.textContent=showImages?'Ocultar imagens':'Mostrar imagens';reader.querySelector('.email-image-notice span').textContent=showImages?'Imagens automáticas.':'Imagens ocultas nesta mensagem.'; });
