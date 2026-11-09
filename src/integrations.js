@@ -391,8 +391,8 @@ function metaOauthConfig(){
   // para o aplicativo. Mantemos a conexão básica funcional e habilitamos leads
   // somente após a aprovação explícita no painel da Meta.
   const allowLeadRetrieval=process.env.META_ENABLE_LEADS_RETRIEVAL==='true';
-  const guarded=new Set(['leads_retrieval','pages_manage_metadata']);
-  const scopes=[...new Set(requested.filter(scope=>!guarded.has(scope)||allowLeadRetrieval).concat(allowLeadRetrieval?['leads_retrieval','pages_manage_metadata']:[]))].join(',');
+  const guarded=new Set(['leads_retrieval','pages_manage_metadata','pages_manage_ads']);
+  const scopes=[...new Set(requested.filter(scope=>!guarded.has(scope)||allowLeadRetrieval).concat(allowLeadRetrieval?['leads_retrieval','pages_manage_metadata','pages_manage_ads']:[]))].join(',');
   const legacyConfigId=String(process.env.META_BUSINESS_LOGIN_CONFIG_ID||'').trim();
   const publicUrl=String(process.env.PUBLIC_URL||'https://atenva.vercel.app').trim().replace(/\/+$/,'');
   return {
@@ -407,7 +407,7 @@ function metaOauthConfig(){
     whatsappEmbeddedSignupConfigId:String(process.env.META_WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID||'').trim(),
     techProviderApproved:process.env.META_TECH_PROVIDER_APPROVED==='true',
     scopes,
-    leadRetrievalEnabled:allowLeadRetrieval&&requested.includes('leads_retrieval')
+    leadRetrievalEnabled:allowLeadRetrieval
   };
 }
 export function metaOauthStatus(){const cfg=metaOauthConfig();return {
