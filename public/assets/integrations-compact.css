@@ -29,3 +29,13 @@
  #view-meta .integration-collapsed-heading>svg { margin-left:auto; }
 }
 @media(max-width:560px) { #view-meta .whatsapp-provider-heading>.integration-status-badge { grid-column:2; margin-left:0; justify-self:start; } }
+/* Reserve separate rows for provider name and status on a narrow card. */
+@media(max-width:560px) {
+ #view-meta :is(.integration-collapsed-heading,.google-ads-card>summary.panel-header,.official-meta-details>.whatsapp-provider-heading) { display:grid; grid-template-columns:48px minmax(0,1fr) 18px; align-items:center; gap:8px 12px; }
+ #view-meta .google-ads-card>summary>.integration-brand-heading { display:contents; }
+ #view-meta :is(.integration-collapsed-heading,.google-ads-card>summary,.whatsapp-provider-heading) .integration-brand-logo { grid-column:1; grid-row:1/3; }
+ #view-meta .integration-collapsed-heading>span:nth-child(2),#view-meta .whatsapp-provider-heading>span:nth-child(2),#view-meta .google-ads-card>summary .integration-brand-heading>div { grid-column:2; grid-row:1; min-width:0; }
+ #view-meta :is(.integration-collapsed-heading,.google-ads-card>summary,.whatsapp-provider-heading)>.integration-status-badge { grid-column:2; grid-row:2; margin:0; justify-self:start; }
+ #view-meta :is(.integration-collapsed-heading,.google-ads-card>summary,.whatsapp-provider-heading)>svg { grid-column:3; grid-row:1/3; margin:0; }
+ #view-meta .integration-collapsed-heading :is(strong,small),#view-meta .google-ads-card>summary :is(h3,span),#view-meta .whatsapp-provider-heading :is(strong,small) { overflow-wrap:normal; word-break:normal; }
+}

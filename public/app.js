@@ -1750,7 +1750,7 @@ function organizeIntegrationProviders({status,google,adsStatus}) {
   for(const [key,label,logo,selector] of providers){let card=root.querySelector(selector);if(!card)continue;
     if(card.tagName!=='DETAILS'){
       const content=card,details=document.createElement('details');details.className='panel integration-provider-disclosure';
-      const subtitle=key==='agenda'?(content.querySelector('h3')?.textContent||'Reuniões e compromissos'):key==='meta'?'Facebook, Instagram e formulários':'Campanhas, investimento e conversões';
+      const subtitle=key==='agenda'?'Reuniões e compromissos':key==='meta'?'Facebook, Instagram e formulários':'Campanhas, investimento e conversões';
       details.innerHTML=`<summary class="integration-collapsed-heading"><span class="integration-brand-logo"><img src="/assets/integrations/${logo}" alt="" width="40" height="40"></span><span><strong>${label==='Agenda'?'Google Agenda':label}</strong><small>${escapeHtml(subtitle)}</small></span>${icon('chevron')}</summary><div class="integration-disclosure-body"></div>`;
       details.querySelector('.integration-disclosure-body').append(content);card=details;
     }
