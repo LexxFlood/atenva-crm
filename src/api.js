@@ -1,3 +1,4 @@
+import { agendaNotices } from './agenda-notices.js';
 import { contactBrowser, contactRecord, searchRecords, dealRecord, taskRecord } from './record-browser.js';
 import {instagramStatus,instagramAccounts,connectInstagram,disconnectInstagram,instagramBinding,sendInstagramText,configureInstagramWebhook,processInstagramWebhook} from './instagram.js';
 import { createHash, randomBytes } from 'node:crypto';
@@ -770,6 +771,7 @@ export async function routeApi(request, response, url, body, context) {
     run(`INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,[key,body.theme,now()]);
     return {theme:body.theme};
   }
+  if(method==='GET'&&path==='/api/notifications/agenda')return agendaNotices(context.user.companyId);
   if (method === 'GET' && path === '/api/dashboard') return dashboard(url, context.user.companyId);
   if (method === 'GET' && path === '/api/dashboard/preferences') {
     return asJson(get('SELECT value FROM settings WHERE key=?', [`dashboard:${context.user.id}`])?.value, { cards: ['new_contacts', 'open_conversations', 'unanswered_conversations', 'response_minutes', 'pipeline_value'] });
@@ -1376,8 +1378,12 @@ export async function routeApi(request, response, url, body, context) {
 
   if (method === 'GET' && path === '/api/tasks') {
     const where = ['t.company_id=?']; const params = [context.user.companyId];
-    if (url.searchParams.get('start')) { where.push('date(t.due_at)>=?'); params.push(url.searchParams.get('start')); }
-    if (url.searchParams.get('end')) { where.push('date(t.due_at)<=?'); params.push(url.searchParams.get('end')); }
+    const undated=url.searchParams.get('include_undated')==='1';
+    if(url.searchParams.get('internal_only')==='1')where.push("(t.google_event_id IS NULL OR t.created_by!='system')");
+    if(url.searchParams.get('all_dates')!=='1'){
+      if(url.searchParams.get('start')){where.push(undated?'(t.due_at IS NULL OR date(t.due_at)>=?)':'date(t.due_at)>=?');params.push(url.searchParams.get('start'));}
+      if(url.searchParams.get('end')){where.push(undated?'(t.due_at IS NULL OR date(t.due_at)<=?)':'date(t.due_at)<=?');params.push(url.searchParams.get('end'));}
+    }
     if (url.searchParams.get('assigned_to')) { where.push('t.assigned_to=?'); params.push(parseId(url.searchParams.get('assigned_to'))); }
     return all(`SELECT t.*, CASE WHEN t.google_event_id IS NOT NULL AND t.created_by='system' THEN 'google' ELSE 'internal' END AS source, ct.name AS contact_name, ct.company, u.name AS assigned_name
       FROM tasks t LEFT JOIN contacts ct ON ct.id=t.contact_id LEFT JOIN users u ON u.id=t.assigned_to

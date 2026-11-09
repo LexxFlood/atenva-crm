@@ -22,6 +22,7 @@
       <link rel="stylesheet" href="/assets/email-workspace.css?v=20261109.7" />
       <link rel="stylesheet" href="/assets/record-search.css?v=20261109.5" />
     <link rel="stylesheet" href="/assets/page-layout.css?v=20261109.12" />
+    <link rel="stylesheet" href="/assets/funnel-tasks-notices.css?v=20261109.13" />
   </head>
   <body>
     <section class="app-boot" id="app-boot" aria-live="polite">
@@ -106,7 +107,7 @@
           <button class="nav-item" data-view="qualification"><i data-icon="trend"></i><span>Insights</span></button>
           <button class="nav-item" data-view="contacts"><i data-icon="users"></i><span>Contatos</span></button>
           <button class="nav-item" data-view="automations"><i data-icon="spark"></i><span>Automações</span></button>
-          <button class="nav-item" data-view="tasks"><i data-icon="calendar"></i><span>Tarefas</span></button>
+          <button class="nav-item" data-view="tasks"><i data-icon="calendar"></i><span>Tarefas</span><b id="nav-task-pending" hidden>0</b></button>
           <div class="nav-label">Inteligência</div>
           <button class="nav-item" data-view="agent"><i data-icon="spark"></i><span id="agent-nav-name">Agente Atenva</span><em>Verificando</em></button>
           <button class="nav-item" data-view="knowledge"><i data-icon="book"></i><span>Conhecimento</span></button>
@@ -308,7 +309,7 @@
     </div>
 
     <div class="toast-region" id="toasts" aria-live="polite"></div>
-    <script type="module" src="/app.js?v=20261109.10"></script>
+    <script type="module" src="/app.js?v=20261109.13"></script>
   </body>
 </html>
 

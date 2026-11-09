@@ -1,3 +1,4 @@
+import { morphFunnel } from './assets/funnel-morph.js?v=20261109.13';
 import { readThemePreference, writeThemePreference, preferredTheme } from './assets/theme-preference.js?v=20261109.10';
 import { bindContactViews } from './assets/contact-views.js?v=20261109.5';
 import { createPollingPolicy } from './polling-policy.js';
@@ -44,6 +45,7 @@ const state = {
   automationTab: 'relationships',
   selectedTasks: new Set(),
   taskView: 'week',
+  taskListAllDates: true,
   taskCalendarDate: new Date(),
   trafficChart: 'bars',
   funnelOrientation: 'vertical',
@@ -388,7 +390,7 @@ async function apiRequest(path, options = {}) {
     error.retryAfterMs=retryAfter?(Number.isFinite(Number(retryAfter))?Number(retryAfter)*1000:Math.max(0,Date.parse(retryAfter)-Date.now())):0;
     throw error;
   }
-  if(!['GET','HEAD'].includes(method))invalidateViewData();
+  if(!['GET','HEAD'].includes(method)){invalidateViewData();if(state.user&&/^\/api\/tasks(?:\/|$)/.test(path))queueMicrotask(()=>refreshNotifications(false));}
   return payload;
 }
 
@@ -461,48 +463,50 @@ function applyCompanyBrand(user=state.user){
   if(preference?.pending)saveUserTheme(preference.theme);else if(user?.themePreference)writeThemePreference(themeStorage,user.id,mode,false);
 }
 
-function notificationItem({ iconName='info', title, text, view, conversationId='', tone='' }) {
-  return `<button type="button" class="notification-item ${tone}" data-notification-view="${escapeHtml(view)}" ${conversationId ? `data-notification-conversation="${Number(conversationId)}"` : ''}><span class="notification-item-icon">${icon(iconName)}</span><span><strong>${escapeHtml(title)}</strong><small>${escapeHtml(text)}</small></span>${icon('chevron')}</button>`;
+let notificationFilter='all',notificationVersion=0;
+const noticeKinds={conversation:'Conversas',task:'Tarefas',meeting:'Reuniões',integration:'Integrações'};
+function notificationItem({iconName='info',title,text,view,conversationId='',tone='',kind='integration',dueAt='',taskId='',status=''}) {
+  return `<button type="button" class="notification-item ${tone}" data-notification-view="${escapeHtml(view)}" data-notification-kind="${kind}" ${conversationId?`data-notification-conversation="${Number(conversationId)}"`:''} ${dueAt?`data-notification-date="${escapeHtml(dueAt)}"`:''} ${taskId?`data-notification-task="${escapeHtml(taskId)}"`:''}><span class="notification-item-icon">${icon(iconName)}</span><span><span class="notice-tags"><span class="notice-tag ${kind}">${noticeKinds[kind]}</span>${status?`<span class="notice-tag ${tone==='urgent'?'late':'soon'}">${escapeHtml(status)}</span>`:''}</span><strong>${escapeHtml(title)}</strong><small>${escapeHtml(text)}</small></span>${icon('chevron')}</button>`;
 }
-
-async function refreshNotifications(renderPanel = true) {
-  const badge = document.querySelector('#notification-badge');
-  const list = document.querySelector('#notification-list');
-  if (!state.user || !badge || !list) return;
-  if (renderPanel) list.innerHTML = '<p class="notification-loading">Carregando notificações…</p>';
-  try {
-    const [dashboard, health, google] = await Promise.all([
-      api('/api/dashboard'),
-      api('/api/health').catch(() => ({ whatsappReachable:false, whatsappConnected:false, whatsappState:'unavailable' })),
-      api('/api/integrations/google/status').catch(() => ({ configured:false, connected:false }))
-    ]);
-    const items = [];
-    const unread = dashboard.conversations.filter(item => Number(item.unread_count) > 0);
-    unread.slice(0, 4).forEach(item => items.push({ iconName:'message', title:item.name, text:`${item.unread_count} mensagem${Number(item.unread_count)===1?'':'s'} não lida${Number(item.unread_count)===1?'':'s'} · ${item.last_message || 'Nova conversa'}`, view:'inbox', conversationId:item.id }));
-    const hiddenUnread = Math.max(0, Number(dashboard.metrics.unread_conversations || 0) - unread.length);
-    if (hiddenUnread) items.push({ iconName:'message', title:`Mais ${hiddenUnread} conversa${hiddenUnread===1?'':'s'} não lida${hiddenUnread===1?'':'s'}`, text:'Abra a caixa de entrada para revisar.', view:'inbox' });
-    const nowTime = Date.now(); const nextDay = nowTime + 24 * 60 * 60 * 1000;
-    dashboard.tasks.filter(task => task.due_at && new Date(task.due_at).getTime() <= nextDay).slice(0, 4).forEach(task => {
-      const due = new Date(task.due_at); const overdue = due.getTime() < nowTime;
-      items.push({ iconName:'calendar', title:task.title, text:overdue ? `Tarefa vencida ${relativeTime(task.due_at)}` : `Prazo ${relativeTime(task.due_at)}`, view:'tasks', tone:overdue?'urgent':'' });
-    });
-    if (!health.whatsappReachable) items.push({ iconName:'whatsapp', title:'WhatsApp indisponível', text:'Conecte e valide a WhatsApp Cloud API oficial.', view:'meta', tone:'urgent' });
-    else if (!health.whatsappConnected) items.push({ iconName:'link', title:'WhatsApp ainda não conectado', text:'Valide as credenciais e ative o webhook oficial.', view:'meta' });
-    if (google.configured && !google.connected) items.push({ iconName:'calendar', title:'Google Agenda desconectado', text:'Entre com o Google para sincronizar tarefas e reuniões.', view:'meta' });
-    const count = Math.min(99, items.length);
-    badge.hidden = count === 0; badge.textContent = count > 9 ? '9+' : String(count);
-    badge.classList.toggle('has-count', count > 0);
-    if (renderPanel) {
-      list.innerHTML = items.length ? items.map(notificationItem).join('') : `<div class="notification-empty">${icon('check')}<strong>Tudo em dia</strong><span>Não há pendências no momento.</span></div>`;
-      list.querySelectorAll('[data-notification-view]').forEach(button => button.addEventListener('click', async () => {
-        closeNotifications();
-        const conversationId = button.dataset.notificationConversation ? Number(button.dataset.notificationConversation) : undefined;
-        await navigate(button.dataset.notificationView, conversationId);
-      }));
-    }
-  } catch (error) {
-    if (renderPanel) list.innerHTML = `<div class="notification-empty error">${icon('info')}<strong>Não foi possível carregar</strong><span>${escapeHtml(error.message)}</span></div>`;
-  }
+function paintNotifications(items,pendingCount,loading=false,syncError=false){
+ const badge=document.querySelector('#notification-badge'),list=document.querySelector('#notification-list'),tasksBadge=document.querySelector('#nav-task-pending');
+ badge.hidden=!items.length;badge.textContent=items.length>9?'9+':String(items.length);badge.classList.toggle('has-count',Boolean(items.length));
+ tasksBadge.hidden=!pendingCount;tasksBadge.textContent=pendingCount>99?'99+':String(pendingCount);
+ if(document.querySelector('#notification-panel').hidden)return;
+ const selected=notificationFilter==='all'?items:items.filter(item=>item.kind===notificationFilter);
+ list.innerHTML=`<div class="notice-filters" role="group" aria-label="Filtrar avisos">${[['all','Todos'],...Object.entries(noticeKinds)].map(([key,label])=>`<button type="button" data-notice-filter="${key}" aria-pressed="${notificationFilter===key}">${label}<b>${key==='all'?items.length:items.filter(item=>item.kind===key).length}</b></button>`).join('')}</div>${loading?'<p class="notice-sync" role="status">Verificando próximas reuniões…</p>':''}${syncError?'<p class="notice-sync" role="status">Não foi possível atualizar as reuniões. Os avisos de tarefas continuam disponíveis.</p>':''}${selected.length?selected.map(notificationItem).join(''):`<div class="notification-empty">${icon('check')}<strong>${notificationFilter==='all'?'Tudo em dia':'Nenhum aviso nesta categoria'}</strong><span>Os avisos incluem tarefas com prazo e reuniões nas próximas 24 horas.</span></div>`}`;
+ list.querySelectorAll('[data-notice-filter]').forEach(button=>button.onclick=()=>{notificationFilter=button.dataset.noticeFilter;paintNotifications(items,pendingCount,loading,syncError);});
+ list.querySelectorAll('[data-notification-view]').forEach(button=>button.onclick=async()=>{
+   closeNotifications();
+   if(button.dataset.notificationView==='tasks'){
+     state.taskView=button.dataset.notificationKind==='meeting'?'day':'list';state.taskListAllDates=true;
+     if(button.dataset.notificationDate)state.taskCalendarDate=dateFromUtc(button.dataset.notificationDate);
+   }
+   await navigate(button.dataset.notificationView,button.dataset.notificationConversation?Number(button.dataset.notificationConversation):undefined,{force:true});
+ });
+}
+async function refreshNotifications(renderPanel=true){
+ if(!state.user)return;
+ const version=++notificationVersion,scope=scopedPreference('notifications');
+ const valid=()=>version===notificationVersion&&scope===scopedPreference('notifications');
+ const agenda=api('/api/notifications/agenda',{timeoutMs:20000,suppressSessionExpiry:true}).catch(()=>null);
+ if(renderPanel)document.querySelector('#notification-list').innerHTML='<p class="notification-loading">Carregando avisos…</p>';
+ try{
+   const [dashboard,health,google]=await Promise.all([api('/api/dashboard'),api('/api/health').catch(()=>({whatsappReachable:false,whatsappConnected:false})),api('/api/integrations/google/status').catch(()=>({configured:false,connected:false}))]);
+   if(!valid())return;
+   const base=[],unread=dashboard.conversations.filter(item=>Number(item.unread_count)>0),shown=unread.slice(0,4);
+   const preview=text=>({'[unsupported]':'Mensagem em formato ainda não disponível','[image]':'Imagem recebida','[sticker]':'Figurinha recebida'})[text]||text||'Nova conversa';
+   shown.forEach(item=>base.push({iconName:'message',title:item.name,text:`${item.unread_count} mensagem(ns) não lida(s) · ${preview(item.last_message)}`,view:'inbox',conversationId:item.id,kind:'conversation'}));
+   const extra=Math.max(0,Number(dashboard.metrics.unread_conversations||0)-shown.length);if(extra)base.push({iconName:'message',title:`Mais ${extra} conversa(s) não lida(s)`,text:'Abra a caixa de entrada para revisar.',view:'inbox',kind:'conversation'});
+   if(!health.whatsappReachable)base.push({iconName:'whatsapp',title:'WhatsApp indisponível',text:'Revise a conexão do WhatsApp.',view:'meta',tone:'urgent',kind:'integration'});
+   else if(!health.whatsappConnected)base.push({iconName:'link',title:'WhatsApp ainda não conectado',text:'Confira a integração para receber as mensagens.',view:'meta',kind:'integration'});
+   if(google.configured&&!google.connected)base.push({iconName:'calendar',title:'Google Agenda desconectado',text:'Conecte a agenda para acompanhar suas reuniões.',view:'meta',kind:'integration'});
+   const convert=items=>items.map(item=>({iconName:item.kind==='meeting'?'calendar':'check',title:item.title,text:item.overdue?`Prazo vencido ${relativeTime(item.due_at)}`:item.ongoing?'Compromisso em andamento':`Começa ou vence ${relativeTime(item.due_at)}`,view:'tasks',kind:item.kind,dueAt:item.due_at,taskId:item.kind==='task'?item.id:'',tone:item.overdue?'urgent':'',status:item.overdue?'Vencida':item.ongoing?'Em andamento':'Próximas 24h'}));
+   const preliminary=dashboard.tasks.filter(task=>task.due_at&&dateFromUtc(task.due_at).getTime()<=Date.now()+86400000).map(task=>({...task,kind:['meeting','reuniao'].includes(task.type)?'meeting':'task',overdue:dateFromUtc(task.due_at).getTime()<Date.now()}));
+   paintNotifications([...convert(preliminary),...base],dashboard.tasks.length,true);
+   const result=await agenda;if(!valid())return;
+   paintNotifications([...convert(result?.items||preliminary),...base],result?.pending_count??dashboard.tasks.length,false,Boolean(result?.sync_error||!result));
+ }catch(error){if(valid()&&renderPanel)document.querySelector('#notification-list').innerHTML=`<div class="notification-empty error">${icon('info')}<strong>Não foi possível carregar</strong><span>${escapeHtml(error.message)}</span></div>`;}
 }
 
 function closeNotifications() {
@@ -1367,16 +1371,16 @@ let taskRenderVersion=0;
 let taskPaintFrame=null;
 function scheduleTaskPaint(){if(taskPaintFrame!==null)return;taskPaintFrame=requestAnimationFrame(()=>{taskPaintFrame=null;if(state.view==='tasks')paintTasks();});}
 function invalidateViewData(){requestPool.clearCache();taskWindows.clear();taskLoads.clear();recentViews.clear();taskLoadVersion++;taskRenderVersion++;if(taskPaintFrame!==null)cancelAnimationFrame(taskPaintFrame);taskPaintFrame=null;}
-function calendarCompanyKey(){return `${state.user?.companyId||state.user?.company_id||''}:${state.user?.id||''}:${state.taskOwnerFilter||''}`;}
+function calendarCompanyKey(){return `${state.user?.companyId||state.user?.company_id||''}:${state.user?.id||''}:${state.taskOwnerFilter||''}:${state.taskView==='list'?'tasks':'calendar'}`;}
 function scopedPreference(key){return `atenva:${key}:${state.user?.companyId||state.user?.company_id||state.activeCompany?.id||''}:${state.user?.id||''}`;}
 function setPageHeading(view,label=titles[view]){
   const symbols={overview:'home',inbox:'message',email:'send',pipeline:'flag',qualification:'trend',contacts:'users',automations:'sparkles',tasks:'calendar',agent:'sparkles',knowledge:'file','meta-ads':'chart',meta:'link',administration:'settings'};
   document.querySelector('#page-title').innerHTML=`<span class="page-title-icon" aria-hidden="true">${document.querySelector(`.nav-item[data-view="${view}"] i`)?.innerHTML||icon(symbols[view]||'home')}</span><span>${escapeHtml(label)}</span>`;
 }
 async function loadTaskWindow(range,key,onLocal=()=>{}){
-  const query=new URLSearchParams({start:range.start,end:range.end});if(state.taskOwnerFilter)query.set('assigned_to',state.taskOwnerFilter);
+  const query=new URLSearchParams({start:range.start,end:range.end});const listOnly=state.taskView==='list';if(listOnly){query.set('internal_only','1');query.set('include_undated','1');if(state.taskListAllDates)query.set('all_dates','1');}if(state.taskOwnerFilter)query.set('assigned_to',state.taskOwnerFilter);
   const local=Promise.all([api(`/api/tasks?${query}`),state.users.length?state.users:api('/api/users')]);
-  const remote=api(`/api/integrations/google/view?start=${range.start}&end=${range.end}`,{timeoutMs:30000,suppressSessionExpiry:true}).catch(error=>({status:{connected:false,sync_error:error.message},events:[],calendars:[],colors:{}}));
+  const remote=listOnly?Promise.resolve({status:{connected:Boolean(state.googleCalendar?.connected)},events:[]}):api(`/api/integrations/google/view?start=${range.start}&end=${range.end}`,{timeoutMs:30000,suppressSessionExpiry:true}).catch(error=>({status:{connected:false,sync_error:error.message},events:[],calendars:[],colors:{}}));
   const [tasks,users]=await local;
   onLocal({tasks,users});
   const view=await remote;
@@ -1388,7 +1392,7 @@ async function loadTaskWindow(range,key,onLocal=()=>{}){
 }
 async function renderTasks({force=false}={}){
   const renderVersion=++taskRenderVersion;
-  const requested=state.taskView==='list'?(state.taskRange||calendarRange(state.taskCalendarDate,'month')):calendarRange(state.taskCalendarDate,state.taskView);
+  const requested=state.taskView==='list'?(state.taskListAllDates?{start:'0001-01-01',end:'9999-12-31'}:state.taskRange||calendarRange(state.taskCalendarDate,'month')):calendarRange(state.taskCalendarDate,state.taskView);
   state.taskRange=requested;
   const key=calendarCompanyKey();let entry=taskWindows.get(key);
   const covered=entry&&entry.range.start<=requested.start&&entry.range.end>=requested.end;
@@ -1447,16 +1451,18 @@ function paintTasks() {
   const scrollTop=taskHost.dataset.calendarPaintKey===paintKey?taskHost.querySelector('.time-calendar-scroll')?.scrollTop:null;
   taskHost.dataset.calendarPaintKey=paintKey;
   const internalTaskIds=new Set(state.tasks.filter(task=>task.source!=='google').map(task=>String(task.id)));state.selectedTasks=new Set([...state.selectedTasks].filter(id=>internalTaskIds.has(String(id))));
-  const pending = state.tasks.filter(task => task.status === 'pending');
+  const visibleTasks=state.taskView==='list'?state.tasks.filter(task=>task.source!=='google'):state.tasks;
+  const pending = visibleTasks.filter(task => task.status === 'pending');
   const grouped = (state.taskView==='list'?pending:[]).reduce((groups, task) => { const day = task.due_at ? dateKey(new Date(task.due_at)) : 'Sem data'; (groups[day] ||= []).push(task); return groups; }, {});
   const taskGroups = Object.entries(grouped).sort(([a],[b]) => a.localeCompare(b));
   const taskMarkup = task => `<article style="${eventStyle(task)}" class="calendar-task ${eventStyle(task)?'has-event-color':''} ${task.source==='google'?'google-event':''} ${task.status==='completed'?'completed':''} ${state.selectedTasks.has(String(task.id))?'selected':''}" ${task.source==='google'?'':`draggable="true" data-task-drag="${task.id}" data-edit-task="${task.id}"`}>${task.source==='google'?`<span class="google-event-mark">G</span>`:`<input type="checkbox" class="task-select" data-select-task="${task.id}" aria-label="Selecionar ${escapeHtml(task.title)}" ${state.selectedTasks.has(String(task.id))?'checked':''}>`}<div><span class="priority-badge ${task.priority||'normal'}">${task.source==='google'?'Google Agenda':({urgent:'Urgente',high:'Alta',normal:'Média',low:'Baixa'})[task.priority||'normal']}</span><span class="task-type">${escapeHtml(task.type)}</span><h3>${escapeHtml(task.title)}</h3><p>${escapeHtml(task.location || task.contact_name || 'Tarefa interna')} · ${escapeHtml(task.assigned_name || (task.source==='google'?'Agenda conectada':'Sem responsável'))}</p>${task.description?`<p class="task-description">${escapeHtml(task.description)}</p>`:''}</div><div class="task-card-actions"><time>${task.due_at ? new Date(task.due_at).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}) : '—'}</time>${task.source==='google'?'':`<div class="task-item-actions" role="group" aria-label="Ações de ${escapeHtml(task.title)}"><button type="button" class="task-action-button edit" data-task-edit-button="${task.id}">${icon('sliders')} Editar</button><button type="button" class="task-action-button delete" data-task-delete-button="${task.id}">${icon('trash')} Excluir</button><button type="button" class="task-action-button complete" data-task-complete-button="${task.id}">${icon(task.status==='completed'?'refresh':'check')} ${task.status==='completed'?'Reabrir':'Concluir'}</button></div>`}</div></article>`;
-  const listMarkup = state.taskView!=='list'?'':`<div class="calendar-grid list">${taskGroups.map(([day, items]) => `<section class="calendar-day"><header><strong>${day === 'Sem data' ? day : new Date(`${day}T12:00:00`).toLocaleDateString('pt-BR',{weekday:'short',day:'2-digit',month:'long'})}</strong><b>${items.length}</b></header>${items.map(taskMarkup).join('')}</section>`).join('') || '<div class="empty-state"><h3>Agenda livre</h3><p>Crie uma tarefa para começar.</p></div>'}</div>`;
+  const listMarkup = state.taskView!=='list'?'':`<div class="calendar-grid list">${taskGroups.map(([day, items]) => `<section class="calendar-day"><header><strong>${day === 'Sem data' ? day : new Date(`${day}T12:00:00`).toLocaleDateString('pt-BR',{weekday:'short',day:'2-digit',month:'long'})}</strong><b>${items.length}</b></header>${items.map(taskMarkup).join('')}</section>`).join('') || '<div class="empty-state"><h3>Nenhuma tarefa pendente</h3><p>Esta lista mostra apenas tarefas da equipe, sem os eventos do Google Agenda.</p></div>'}</div>`;
   const calendarMarkup=state.taskView==='list'?'':renderCalendar(pending,state.taskCalendarDate,state.taskView);
-  const completed=state.tasks.filter(task=>task.status==='completed');
-  document.querySelector('#view-tasks').innerHTML = `<div class="section-head"><div><h2>Calendário e tarefas</h2><p>Organize seus compromissos por dia, semana, mês ou lista. As cores acompanham o Google Agenda.</p></div><div class="section-actions task-head-actions"><div class="task-date-range" ${state.taskView==='list'?'':'hidden'}><label>De <input id="task-start" type="date" value="${state.taskRange.start}"></label><label>Até <input id="task-end" type="date" value="${state.taskRange.end}"></label></div><div class="view-switch calendar-views" role="group" aria-label="Visualização da agenda">${[['day','Dia'],['week','Semana'],['month','Mês'],['list','Lista']].map(([view,label])=>`<button type="button" data-task-view="${view}" aria-pressed="${state.taskView===view}" class="${state.taskView===view?'active':''}">${label}</button>`).join('')}</div><button class="ghost-button" id="refresh-calendar">${icon('refresh')} Atualizar</button><button class="primary-button" id="new-task">${icon('plus')} Nova tarefa</button></div></div><div class="calendar-load-status" role="status">${state.tasksLoading?'Atualizando agenda…':''}</div><div class="task-summary"><span><b>${pending.length}</b> pendentes</span><span><b>${completed.length}</b> concluídas</span><label>Responsável<select id="task-owner-filter"><option value="">Toda a equipe</option>${state.users.map(user => `<option value="${user.id}" ${String(user.id) === String(state.taskOwnerFilter) ? 'selected' : ''}>${escapeHtml(user.name)}</option>`).join('')}</select></label></div>${state.googleCalendar?.sync_error?`<p class="calendar-sync-warning" role="status">Não foi possível atualizar o Google Agenda: ${escapeHtml(state.googleCalendar.sync_error)}</p>`:''}${state.taskView==='list'&&internalTaskIds.size?`<div class="task-selection-guide"><label><input type="checkbox" id="select-visible-tasks" ${state.selectedTasks.size===internalTaskIds.size?'checked':''}> Selecionar todas as tarefas exibidas</label><span>Depois de selecionar, escolha uma ação na barra abaixo.</span></div>`:''}<div class="task-bulk-toolbar" id="task-bulk-toolbar" ${state.selectedTasks.size?'':'hidden'}><strong id="task-selection-count">${state.selectedTasks.size} selecionada${state.selectedTasks.size===1?'':'s'}</strong><div><button data-task-bulk="complete">${icon('check')} Concluir</button><button data-task-bulk="edit">${icon('sliders')} Responsável/data</button><button data-task-bulk="reschedule">${icon('calendar')} Reagendar</button><button data-task-bulk="move">${icon('arrow')} Mover</button><button class="danger" data-task-bulk="delete">${icon('trash')} Excluir</button><button class="quiet" data-task-bulk="clear">Limpar seleção</button></div></div>${state.taskView==='list'?listMarkup:calendarMarkup}${state.taskView==='list'&&completed.length?`<details class="completed-tasks"><summary>Concluídas (${completed.length})</summary>${completed.map(taskMarkup).join('')}</details>`:''}<div class="task-drop-actions" aria-label="Ações rápidas para tarefa"><div class="delete" data-task-drop="delete">${icon('trash')}<strong>Excluir</strong><small>Apagar tarefa</small></div><div data-task-drop="tomorrow">${icon('calendar')}<strong>Amanhã</strong><small>Manter horário</small></div><div data-task-drop="two-days">${icon('clock')}<strong>Em dois dias</strong><small>Manter horário</small></div><div data-task-drop="next-monday">${icon('calendar')}<strong>Próxima segunda</strong><small>Reagendar</small></div><div data-task-drop="next-month">${icon('calendar')}<strong>Próximo mês</strong><small>Mesmo dia</small></div><div class="done" data-task-drop="done">${icon('check')}<strong>Feito</strong><small>Marcar concluída</small></div></div>`;
+  const completed=visibleTasks.filter(task=>task.status==='completed');
+  document.querySelector('#view-tasks').innerHTML = `<div class="section-head"><div><h2>Calendário e tarefas</h2><p>Organize seus compromissos por dia, semana, mês ou lista. As cores acompanham o Google Agenda.</p></div><div class="section-actions task-head-actions"><div class="task-date-range" ${state.taskView==='list'?'':'hidden'}><label class="task-all-dates"><input id="task-all-dates" type="checkbox" ${state.taskListAllDates?'checked':''}> Todas as datas</label><label>De <input id="task-start" type="date" value="${state.taskListAllDates?'':state.taskRange.start}" ${state.taskListAllDates?'disabled':''}></label><label>Até <input id="task-end" type="date" value="${state.taskListAllDates?'':state.taskRange.end}" ${state.taskListAllDates?'disabled':''}></label></div><div class="view-switch calendar-views" role="group" aria-label="Visualização da agenda">${[['day','Dia'],['week','Semana'],['month','Mês'],['list','Lista de tarefas']].map(([view,label])=>`<button type="button" data-task-view="${view}" aria-pressed="${state.taskView===view}" class="${state.taskView===view?'active':''}">${label}</button>`).join('')}</div><button class="ghost-button" id="refresh-calendar">${icon('refresh')} Atualizar</button><button class="primary-button" id="new-task">${icon('plus')} Nova tarefa</button></div></div><div class="calendar-load-status" role="status">${state.tasksLoading?'Atualizando agenda…':''}</div><div class="task-summary"><span><b>${pending.length}</b> pendentes</span><span><b>${completed.length}</b> concluídas</span><label>Responsável<select id="task-owner-filter"><option value="">Toda a equipe</option>${state.users.map(user => `<option value="${user.id}" ${String(user.id) === String(state.taskOwnerFilter) ? 'selected' : ''}>${escapeHtml(user.name)}</option>`).join('')}</select></label></div>${state.googleCalendar?.sync_error?`<p class="calendar-sync-warning" role="status">Não foi possível atualizar o Google Agenda: ${escapeHtml(state.googleCalendar.sync_error)}</p>`:''}${state.taskView==='list'&&internalTaskIds.size?`<div class="task-selection-guide"><label><input type="checkbox" id="select-visible-tasks" ${state.selectedTasks.size===internalTaskIds.size?'checked':''}> Selecionar todas as tarefas exibidas</label><span>Depois de selecionar, escolha uma ação na barra abaixo.</span></div>`:''}<div class="task-bulk-toolbar" id="task-bulk-toolbar" ${state.selectedTasks.size?'':'hidden'}><strong id="task-selection-count">${state.selectedTasks.size} selecionada${state.selectedTasks.size===1?'':'s'}</strong><div><button data-task-bulk="complete">${icon('check')} Concluir</button><button data-task-bulk="edit">${icon('sliders')} Responsável/data</button><button data-task-bulk="reschedule">${icon('calendar')} Reagendar</button><button data-task-bulk="move">${icon('arrow')} Mover</button><button class="danger" data-task-bulk="delete">${icon('trash')} Excluir</button><button class="quiet" data-task-bulk="clear">Limpar seleção</button></div></div>${state.taskView==='list'?listMarkup:calendarMarkup}${state.taskView==='list'&&completed.length?`<details class="completed-tasks"><summary>Concluídas (${completed.length})</summary>${completed.map(taskMarkup).join('')}</details>`:''}<div class="task-drop-actions" aria-label="Ações rápidas para tarefa"><div class="delete" data-task-drop="delete">${icon('trash')}<strong>Excluir</strong><small>Apagar tarefa</small></div><div data-task-drop="tomorrow">${icon('calendar')}<strong>Amanhã</strong><small>Manter horário</small></div><div data-task-drop="two-days">${icon('clock')}<strong>Em dois dias</strong><small>Manter horário</small></div><div data-task-drop="next-monday">${icon('calendar')}<strong>Próxima segunda</strong><small>Reagendar</small></div><div data-task-drop="next-month">${icon('calendar')}<strong>Próximo mês</strong><small>Mesmo dia</small></div><div class="done" data-task-drop="done">${icon('check')}<strong>Feito</strong><small>Marcar concluída</small></div></div>`;
   document.querySelector('#refresh-calendar').addEventListener('click',()=>renderTasks({force:true}));
   document.querySelector('#new-task').addEventListener('click', () => openTaskModal());
+  document.querySelector('#task-all-dates').onchange=event=>{state.taskListAllDates=event.target.checked;state.taskRange=calendarRange(state.taskCalendarDate,'month');renderTasks();};
   const updateTaskRange=async()=>{const start=document.querySelector('#task-start').value,end=document.querySelector('#task-end').value;if(!start||!end||start>end){toast('Período inválido','A data inicial precisa ser anterior à data final.','error');return;}state.taskRange={start,end};state.taskCalendarDate=new Date(`${start}T12:00:00`);await renderTasks();};
   document.querySelector('#task-start').addEventListener('change',updateTaskRange);document.querySelector('#task-end').addEventListener('change',updateTaskRange);
   document.querySelector('#task-owner-filter').addEventListener('change', async event => { state.taskOwnerFilter = event.target.value; await renderTasks(); });
@@ -1919,7 +1925,7 @@ async function renderQualification() {
   const entryValue=Number(funnel[0]?.value||0);document.querySelectorAll('#view-qualification .dynamic-funnel article').forEach((element,index)=>{const value=Number(funnel[index]?.value||0);const width=entryValue?value/entryValue*100:(index?0:100);element.style.setProperty('--funnel-width',`${Math.max(8,Math.min(100,width))}%`);});
   const insightHost=document.querySelector('#view-qualification'); const maxLoss=Math.max(1,...state.insights.loss_reasons.map(item=>item.value));
   insightHost.insertAdjacentHTML('beforeend',`<div class="insights-grid"><section class="panel"><div class="panel-header"><div><h3>Motivos de perda</h3><span>Estatísticas das oportunidades encerradas</span></div></div><div class="insight-bars">${state.insights.loss_reasons.map(item=>`<div><span>${escapeHtml(item.label)}</span><i><b style="width:${item.value/maxLoss*100}%"></b></i><strong>${item.value}</strong></div>`).join('')||'<p class="empty-inline">Nenhuma perda registrada.</p>'}</div></section><section class="panel"><div class="panel-header"><div><h3>Retomada x remarketing</h3><span>Tratamento dado aos não clientes</span></div></div><div class="recovery-stats">${state.insights.recovery.map(item=>`<article><strong>${item.value}</strong><span>${escapeHtml(({retomada:'Retomada comercial',remarketing:'Remarketing',arquivar:'Arquivados'})[item.label]||item.label)}</span></article>`).join('')||'<p class="empty-inline">Nenhum histórico ainda.</p>'}</div></section></div>`);
-  document.querySelectorAll('[data-funnel-orientation]').forEach(button=>button.addEventListener('click',()=>{const orientation=button.dataset.funnelOrientation;localStorage.setItem('atenva-funnel-orientation',orientation);document.querySelector('#view-qualification .dynamic-funnel').classList.toggle('horizontal',orientation==='horizontal');document.querySelector('#view-qualification .dynamic-funnel').classList.toggle('vertical',orientation==='vertical');document.querySelectorAll('[data-funnel-orientation]').forEach(control=>{control.classList.toggle('active',control===button);control.setAttribute('aria-pressed',String(control===button));});}));
+  document.querySelectorAll('[data-funnel-orientation]').forEach(button=>button.addEventListener('click',()=>{const orientation=button.dataset.funnelOrientation;localStorage.setItem('atenva-funnel-orientation',orientation);morphFunnel(document.querySelector('#view-qualification .dynamic-funnel'),orientation);document.querySelectorAll('[data-funnel-orientation]').forEach(control=>{control.classList.toggle('active',control===button);control.setAttribute('aria-pressed',String(control===button));});}));
   document.querySelector('#edit-insights-funnel').addEventListener('click',async()=>{state.selectedPipelineId=state.qualification.pipeline?.id||state.selectedPipelineId;await navigate('pipeline');await openPipelineEditor();});
 }
 
