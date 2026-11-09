@@ -1,0 +1,63 @@
+/* Shared workspace reflow: keep scrolling inside data panes and labels intact. */
+.contact-cell>.contact-avatar { margin:0; font-size:.75rem; }
+.contact-cell>.contact-avatar>.contact-avatar-initials { display:grid; margin:0; font:inherit; color:inherit; }
+html:has(.modal-backdrop:not([hidden])) { overflow:hidden; scrollbar-gutter:stable; }
+.modal-backdrop { overscroll-behavior:contain; }
+.modal { overscroll-behavior:contain; scroll-padding-block:20px 80px; }
+.calendar-kind-filters button { white-space:nowrap; overflow-wrap:normal; min-width:0; }
+.calendar-kind-filters svg { flex-shrink:0; }
+#view-email.active { min-height:0; }
+#view-email .email-shell { min-height:0; }
+@media(max-width:900px) {
+ #view-email .email-shell.email-reading .email-reader { height:100%; min-height:0; overflow:hidden; }
+ #view-email .email-shell.email-reading .email-body { flex:1 1 0; min-height:0; }
+ #view-email .email-shell.email-reading .email-html-frame { height:100%; min-height:0; flex:1 1 auto; }
+ .table-toolbar .bulk-actions { flex-wrap:wrap; gap:8px; }
+ .table-toolbar .bulk-actions>button { flex:1 0 auto; width:auto; white-space:nowrap; overflow-wrap:normal; }
+ .saved-contact-views { width:100%; }
+ .saved-contact-views select { flex:1 1 180px; max-width:100%; }
+ .saved-contact-views button { flex:1 1 auto; white-space:nowrap; overflow-wrap:normal; }
+}
+@media(max-width:560px) {
+ .modal-backdrop { padding:8px; align-items:end; }
+ .modal-backdrop>.modal { max-height:calc(100dvh - 16px); border-radius:18px; padding:20px 16px max(16px,env(safe-area-inset-bottom)); }
+ .modal-close { width:40px; height:40px; right:10px; top:10px; }
+ .modal-actions { gap:8px; padding-block:12px 4px; }
+ .modal-actions>button { flex:1 1 96px; min-height:44px; }
+ .modal :is(input:not([type=checkbox]):not([type=radio]),select,textarea),
+ .view :is(input:not([type=checkbox]):not([type=radio]),select,textarea) { font-size:16px!important; }
+ .view :is(input:not([type=checkbox]):not([type=radio]),select) { min-height:44px; }
+ .table-toolbar { padding:14px; }
+ .table-toolbar .bulk-actions>button { min-height:44px; padding:9px 10px; font-size:.75rem; }
+ .saved-contact-views button { min-height:44px; }
+ .contact-filter-disclosure .contact-filter-grid label>span:first-child { font-size:.75rem; }
+ .calendar-kind-filters { gap:2px; }
+ .calendar-kind-filters button { gap:4px; padding:8px 6px; min-height:40px; font-size:.75rem; }
+ .calendar-kind-filters svg { width:14px; height:14px; }
+ .task-head-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; align-items:stretch; }
+ .task-head-actions>.calendar-views,.task-head-actions>.task-date-range { grid-column:1/-1; }
+ .task-head-actions .calendar-views { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:3px; }
+ .calendar-views button { min-width:0; padding:9px 6px; white-space:nowrap; overflow-wrap:normal; }
+ .calendar-views [data-task-view=list] { grid-column:1/-1; }
+ .task-head-actions :is(#refresh-calendar,#new-task) { min-height:44px; width:100%; justify-content:center; white-space:nowrap; }
+ .calendar-toolbar .calendar-navigation { display:flex; gap:6px; }
+ .calendar-navigation :is(button,.icon-button) { min-height:40px; }
+ .task-summary>label { display:flex; align-items:center; gap:8px; font-size:.75rem; }
+ .task-summary>label select { flex:1; width:0; margin:0; }
+ .chat-header-actions button { width:40px; min-width:40px; height:40px; }
+ .chat-header-copy { min-width:0; flex:1 1 70px; }
+ .chat-header strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+ .composer-actions button { width:40px; height:42px; }
+ .composer-box textarea { padding-inline:10px; }
+ #view-email .email-list-toolbar>strong { font-size:.75rem; }
+ #view-email .email-list-toolbar button { min-height:40px; }
+ #view-email .email-search-submit,#view-email .email-search-options>summary { min-width:40px; height:42px; }
+ #view-email .email-date-options { grid-template-columns:minmax(0,1fr); }
+ #view-email .email-date-options>div { flex-wrap:wrap; }
+ #view-email .email-date-options button { min-height:40px; }
+}
+@media(max-height:500px) and (min-width:561px) {
+ .modal-backdrop>.modal { max-height:calc(100dvh - 16px); }
+ #view-email .email-workspace-header { margin-bottom:6px; }
+ .view.inbox-view.active,#view-agent.active { min-height:0; height:calc(100dvh - var(--topbar-height)); }
+}
