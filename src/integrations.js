@@ -458,7 +458,14 @@ export function verifyMetaLeadChallenge(query={}) {
 
 export function companyForMetaPage(pageId) {
   const target=String(pageId||'');
-  return storedMarketingConfigs().find(item=>item.config.pages?.some(page=>String(page.id)===target))?.companyId||null;
+  if(!target)return null;
+  // A Page may be visible to an agency in several profiles. Its webhook does
+  // not identify the destination tenant, so an ambiguous binding must never
+  // route personal lead data to whichever profile happened to be stored first.
+  const owners=new Set(storedMarketingConfigs()
+    .filter(item=>item.config.pages?.some(page=>String(page.id)===target))
+    .map(item=>item.companyId));
+  return owners.size===1?[...owners][0]:null;
 }
 
 export async function activateMetaLeadRetrieval(companyId = 1) {
