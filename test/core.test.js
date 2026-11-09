@@ -18,7 +18,7 @@ const { db, get, run } = await import('../src/db.js');
 const { seed } = await import('../src/seed.js');
 const { agentModelStatus, classifyIntent, searchKnowledge, processInboundMessage, completeAgentCommand } = await import('../src/agent.js');
 const { runWithRequestContext } = await import('../src/request-context.js');
-const { extractWebhookEvents, sendWhatsAppAudio, sendWhatsAppText, verifyChallenge, verifySignature } = await import('../src/whatsapp.js');
+const { metaTestRecipient, extractWebhookEvents, sendWhatsAppAudio, sendWhatsAppText, verifyChallenge, verifySignature } = await import('../src/whatsapp.js');
 const { completeGoogleAuthorization, googleAuthorizationUrl, googleCalendarEvents, googleCalendars, googleStatus } = await import('../src/google-calendar.js');
 const { completeMetaAuthorization, metaAuthorizationUrl, metaConfig, metaOauthStatus, publicMetaConfig, verifyMetaLeadChallenge, verifyMetaLeadSignature } = await import('../src/integrations.js');
 const { authenticate, ensureAdminCredentials, hashPassword, login, logout, requireRole } = await import('../src/auth.js');
@@ -1579,3 +1579,13 @@ test('Gmail usa o callback registrado no Google em todos os domínios de entrada
 
 
 
+
+test('sandbox normaliza celular brasileiro sem alterar produção ou outros países', () => {
+ const cfg={verifiedName:'Test Number',displayPhoneNumber:'+1 (555) 151-6755'};
+ assert.equal(metaTestRecipient('556196267091',cfg),'5561996267091');
+ assert.equal(metaTestRecipient('5561996267091',cfg),'5561996267091');
+ assert.equal(metaTestRecipient('556132627091',cfg),'556132627091');
+ assert.equal(metaTestRecipient('14155552671',cfg),'14155552671');
+ assert.equal(metaTestRecipient('556196267091',{...cfg,verifiedName:'Cliente'}),'556196267091');
+ assert.equal(metaTestRecipient('556196267091',{...cfg,displayPhoneNumber:'+5511999990000'}),'556196267091');
+});
