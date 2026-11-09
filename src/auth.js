@@ -142,6 +142,7 @@ function publicUser(user) {
     companySlug: user.company_slug || null, companyLogoUrl: user.company_logo_url || null,
     companyPrimaryColor: user.company_primary_color || '#103923', companyAccentColor: user.company_accent_color || '#a8ee32',
     companyThemeMode: user.company_theme_mode || 'light',
+    themePreference: (()=>{const value=get('SELECT value FROM settings WHERE key=?',[`user-theme:${user.user_id ?? user.id}`])?.value;return ['light','dark'].includes(value)?value:null;})(),
     companyStatus: user.company_status || null, companyPlan: user.company_plan || null,
     companyTrialEndsAt: user.company_trial_ends_at || null
   };

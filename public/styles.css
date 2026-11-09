@@ -1,9 +1,9 @@
 :root {
   --text-scale: 1;
   font-size: calc(100% * var(--text-scale));
-  --bg: #f6f8f3;
-  --surface: #ffffff;
-  --surface-soft: #f9fbf7;
+  --bg: #efefe7;
+  --surface: #f9f7f0;
+  --surface-soft: #f2f0e7;
   --lime: #b8f24a;
   --lime-hover: #a8e23d;
   --lime-soft: #effbd7;
@@ -16,8 +16,8 @@
   --text: #172019;
   --muted: #6c756e;
   --muted-2: #929a94;
-  --line: #e4e9e1;
-  --line-strong: #d6ded3;
+  --line: #dfdfd3;
+  --line-strong: #d2d5c6;
   --danger: #d34b4b;
   --warning: #d99027;
   --shadow: 0 1px 2px rgba(20, 42, 26, .04), 0 8px 28px rgba(20, 42, 26, .05);

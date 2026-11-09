@@ -762,6 +762,14 @@ export async function routeApi(request, response, url, body, context) {
     run("INSERT INTO security_events(user_id,event_type,details) VALUES (?,'automation_retry_reviewed',?)",[context.user.id,JSON.stringify({kind:retryAutomation[1],id,company_id:context.user.companyId})]);
     return {queued:true};
   }
+  if(path==='/api/user/preferences/theme'&&['GET','PUT'].includes(method)){
+    const key=`user-theme:${context.user.id}`;
+    if(method==='GET'){const value=get('SELECT value FROM settings WHERE key=?',[key])?.value;return {theme:['light','dark'].includes(value)?value:null};}
+    if(body?.user_id!==undefined&&Number(body.user_id)!==Number(context.user.id))throw Object.assign(Error('A preferência pertence a outro usuário.'),{statusCode:403});
+    if(!['light','dark'].includes(body?.theme))throw Object.assign(Error('Tema inválido.'),{statusCode:400});
+    run(`INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,[key,body.theme,now()]);
+    return {theme:body.theme};
+  }
   if (method === 'GET' && path === '/api/dashboard') return dashboard(url, context.user.companyId);
   if (method === 'GET' && path === '/api/dashboard/preferences') {
     return asJson(get('SELECT value FROM settings WHERE key=?', [`dashboard:${context.user.id}`])?.value, { cards: ['new_contacts', 'open_conversations', 'unanswered_conversations', 'response_minutes', 'pipeline_value'] });

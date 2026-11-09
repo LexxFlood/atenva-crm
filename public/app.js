@@ -1,3 +1,4 @@
+import { readThemePreference, writeThemePreference, preferredTheme } from './assets/theme-preference.js?v=20261109.10';
 import { bindContactViews } from './assets/contact-views.js?v=20261109.5';
 import { createPollingPolicy } from './polling-policy.js';
 import { singleFlight, recoverSession, transientSessionError } from './session-recovery.js?v=20261107.3';
@@ -248,8 +249,8 @@ document.querySelectorAll('[data-icon]').forEach(element => { element.innerHTML 
 function applyTheme(theme) {
   const selected = theme === 'dark' ? 'dark' : 'light';
   document.documentElement.dataset.theme = selected;
-  localStorage.setItem('atenva-theme', selected);
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', selected === 'dark' ? '#0b1510' : '#f6f8f3');
+  try{localStorage.setItem('atenva-theme',selected);}catch{}
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', selected === 'dark' ? '#0b1510' : '#efefe7');
   document.querySelectorAll('.theme-toggle').forEach(button => {
     const nextLabel = selected === 'dark' ? 'Ativar modo claro' : 'Ativar modo escuro';
     button.setAttribute('aria-label', nextLabel);
@@ -257,6 +258,25 @@ function applyTheme(theme) {
     button.innerHTML = icon(selected === 'dark' ? 'sun' : 'moon');
   });
 }
+
+const themeStorage={getItem:key=>localStorage.getItem(key),setItem:(key,value)=>localStorage.setItem(key,value)};
+let themeSaveChain=Promise.resolve();
+function saveUserTheme(theme) {
+  const userId=state.user?.id;if(!userId)return;
+  state.user.themePreference=theme;
+  const revision=crypto.randomUUID();writeThemePreference(themeStorage,userId,theme,true,revision);
+  themeSaveChain=themeSaveChain.catch(()=>{}).then(async()=>{
+    if(state.user?.id!==userId)return;
+    try{
+      await api('/api/user/preferences/theme',{method:'PUT',body:{theme,user_id:userId},suppressSessionExpiry:true});
+      const current=readThemePreference(themeStorage,userId);
+      if(current?.revision===revision)writeThemePreference(themeStorage,userId,theme,false,revision);
+    }catch{
+      if(state.user?.id===userId)toast('Tema mantido neste navegador','A preferência será sincronizada quando a conexão retornar.','error');
+    }
+  });
+}
+window.addEventListener('online',()=>{const preference=readThemePreference(themeStorage,state.user?.id);if(preference?.pending)saveUserTheme(preference.theme);});
 
 const textSizeOptions = {
   standard: { label: 'Padrão', zoom: 1, description: 'Tamanho original da plataforma' },
@@ -298,7 +318,7 @@ function openTextSizeSettings() {
 applyTheme(document.documentElement.dataset.theme);
 applyEntryProfileBranding().catch(() => {});
 document.querySelectorAll('.theme-toggle').forEach(button => button.addEventListener('click', () => {
-  applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+  const theme=document.documentElement.dataset.theme==='dark'?'light':'dark';applyTheme(theme);saveUserTheme(theme);
 }));
 
 let sessionRefreshPromise = null;
@@ -436,7 +456,9 @@ function applyCompanyBrand(user=state.user){
   const root=document.documentElement;const primary=user?.companyPrimaryColor||'#103923';const accent=user?.companyAccentColor||'#a8ee32';
   root.style.setProperty('--green-950',primary);root.style.setProperty('--lime',accent);
   document.querySelectorAll('.brand-mark-image').forEach(image=>{image.src=user?.companyLogoUrl||'/assets/atenva-mark-green.png';});
-  const mode=user?.companyThemeMode==='system'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):(user?.companyThemeMode||'light');applyTheme(mode);
+  const preference=readThemePreference(themeStorage,user?.id);
+  const mode=preferredTheme(user,preference,matchMedia('(prefers-color-scheme: dark)').matches);applyTheme(mode);
+  if(preference?.pending)saveUserTheme(preference.theme);else if(user?.themePreference)writeThemePreference(themeStorage,user.id,mode,false);
 }
 
 function notificationItem({ iconName='info', title, text, view, conversationId='', tone='' }) {

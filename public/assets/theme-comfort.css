@@ -1,0 +1,7 @@
+/* Warm neutral surfaces use the existing green and lime palette. */
+html:not([data-theme="dark"]) { color-scheme:light; }
+html:not([data-theme="dark"]) :is(.sidebar,.panel,.table-panel,.modal,.connection-card,.login-screen,.inbox-layout,.conversation-column,.conversation-tools,.conversation-row,.detail-column,.task-check,.back-to-list,.date-divider) { background-color:var(--surface); }
+html:not([data-theme="dark"]) :is(.ghost-button,.icon-button,.search-button,.soft-button,.login-card input:focus) { background-color:var(--surface); }
+html:not([data-theme="dark"]) :is(.conversation-row:hover,.conversation-row.active,.chat-header,.assumed-notice,.inbox-search input,.inbox-search input:focus) { background-color:var(--surface-soft); }
+html:not([data-theme="dark"]) .topbar { background:rgba(239,239,231,.94); }
+html:not([data-theme="dark"]) :is(.modal,.config-form,.contact-side-form) :is(input,textarea,select) { background-color:var(--surface-soft); }
