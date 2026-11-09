@@ -1,3 +1,4 @@
+import { calendarEntryKind } from './assets/calendar-kind.js?v=20261109.15';
 // Reuse formatters: building Intl objects for every half-hour cell blocks navigation.
 const timeFormat=new Intl.DateTimeFormat('pt-BR',{hour:'2-digit',minute:'2-digit'});
 const dateFormat=new Intl.DateTimeFormat('pt-BR');
@@ -48,8 +49,9 @@ export function layoutDay(tasks, date, dayTasks = null) {
 }
 function eventButton(task, className='month-event', position='') {
   const time=task.all_day?'Dia inteiro':timeFormat.format(new Date(task.due_at));
-  const style=eventStyle(task);const label=`${time} · ${task.title}${task.calendar_name?' · '+task.calendar_name:''}`;
-  return `<button type="button" class="${className} ${task.source==='google'?'google':''} ${style?'has-event-color':''}" style="${style}${position}" ${task.source==='google'?'':`draggable="true" data-task-drag="${escape(task.id)}"`} data-calendar-task="${escape(task.id)}" title="${escape(label)}" aria-label="${escape(label)}"><b>${escape(time)}</b><span>${escape(task.title)}</span></button>`;
+  const kind=calendarEntryKind(task),kindLabel=kind==='task'?'Tarefa':task.all_day?'Agenda':'Reunião';
+  const style=eventStyle(task);const label=`${kindLabel} · ${time} · ${task.title}${task.calendar_name?' · '+task.calendar_name:''}`;
+  return `<button type="button" class="${className} calendar-entry-${kind} ${task.source==='google'?'google':''} ${style?'has-event-color':''}" style="${style}${position}" ${task.source==='google'?'':`draggable="true" data-task-drag="${escape(task.id)}"`} data-calendar-task="${escape(task.id)}" title="${escape(label)}" aria-label="${escape(label)}"><b>${escape(time)}</b><span><em class="calendar-event-kind" aria-hidden="true">${kind==='task'?'✓ Tarefa':task.all_day?'Agenda':'Reunião'}</em> ${escape(task.title)}</span></button>`;
 }
 // Calculate event bounds once per render; never retain client data across renders.
 export function indexCalendarDays(tasks, dates) {

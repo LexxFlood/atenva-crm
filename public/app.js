@@ -1,10 +1,13 @@
+import { calendarEntryKind, filterCalendarEntries } from './assets/calendar-kind.js?v=20261109.15';
+import { bindInboxResize } from './assets/inbox-resize.js?v=20261109.15';
+import { bindDisclosureMotion, setAnimatedContactPanel } from './assets/disclosure-motion.js?v=20261109.15';
 import { morphFunnel } from './assets/funnel-morph.js?v=20261109.14';
 import { readThemePreference, writeThemePreference, preferredTheme } from './assets/theme-preference.js?v=20261109.10';
 import { bindContactViews } from './assets/contact-views.js?v=20261109.5';
 import { createPollingPolicy } from './polling-policy.js';
 import { singleFlight, recoverSession, transientSessionError } from './session-recovery.js?v=20261107.3';
 import { whatsAppOnboardingView } from './whatsapp-onboarding.js?v=20261107.2';
-import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261108.1';
+import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261109.15';
 import { createRequestPool } from './request-pool.js?v=20261108.1';
 import { dateFromUtc } from './date-utils.js';
 import { bindSidebarHover } from './assets/sidebar.js?v=20261109.3';
@@ -45,6 +48,8 @@ const state = {
   automationTab: 'relationships',
   selectedTasks: new Set(),
   taskView: 'week',
+  taskCalendarKind:'all',
+  taskCalendarKindScope:'',
   taskListAllDates: true,
   taskCalendarDate: new Date(),
   trafficChart: 'bars',
@@ -317,6 +322,7 @@ function openTextSizeSettings() {
   openModal('detail-modal');
 }
 
+bindDisclosureMotion();
 applyTheme(document.documentElement.dataset.theme);
 applyEntryProfileBranding().catch(() => {});
 document.querySelectorAll('.theme-toggle').forEach(button => button.addEventListener('click', () => {
@@ -804,6 +810,7 @@ function inboxLoadingRows() {
   return Array.from({ length: 7 }, () => '<div class="conversation-row-skeleton"><i></i><span><b></b><small></small></span></div>').join('');
 }
 
+let inboxResize=null;
 function paintInbox(selectedId = null, options = {}) {
   const { listLoading = false, detailLoading = false } = options;
   const selected = Number(state.selectedConversation?.id) === Number(selectedId) ? state.selectedConversation : null;
@@ -812,13 +819,15 @@ function paintInbox(selectedId = null, options = {}) {
   host.innerHTML = `
     <div class="inbox-layout ${selectedId ? 'chat-open' : 'list-open'} ${listLoading ? 'inbox-loading' : ''} ${contactDetailsAreOpen() ? '' : 'details-hidden'}">
       <aside class="conversation-column">
-        <div class="conversation-tools"><div class="conversation-tools-heading"><div><strong>Conversas</strong><span>${listLoading ? 'Carregando contatos…' : `${state.conversations.length} contatos`}</span></div><span class="whatsapp-channel-badge">${icon('message')} ${state.conversations.some(c=>c.channel==='instagram')?'WhatsApp e Instagram':'WhatsApp'}</span></div><div class="inbox-search">${icon('search')}<input id="conversation-search" placeholder="Pesquisar ou iniciar nova conversa" ${listLoading ? 'disabled' : ''} /></div><div class="inbox-filters"><button class="filter-chip active" data-filter="all">Todas</button><button class="filter-chip" data-filter="unread">Não lidas</button><button class="filter-chip" data-filter="human">Humano</button></div></div>
+        <div class="conversation-tools"><div class="conversation-tools-heading"><div><strong>Caixa de entrada</strong><span>${listLoading ? 'Carregando contatos…' : `${state.conversations.length} contatos`}</span></div><span class="whatsapp-channel-badge">${icon('message')} ${state.conversations.some(c=>c.channel==='instagram')?'WhatsApp e Instagram':'WhatsApp'}</span></div><div class="inbox-search">${icon('search')}<input id="conversation-search" placeholder="Pesquisar ou iniciar nova conversa" ${listLoading ? 'disabled' : ''} /></div><div class="inbox-filters"><button class="filter-chip active" data-filter="all">Todas</button><button class="filter-chip" data-filter="unread">Não lidas</button><button class="filter-chip" data-filter="human">Humano</button></div></div>
         <div class="conversation-list" id="conversation-list">${listLoading ? inboxLoadingRows() : conversationRows(state.conversations, selectedId)}</div>
       </aside>
+      <div class="inbox-divider" role="separator" tabindex="0" aria-label="Ajustar largura da caixa de entrada" aria-orientation="vertical" aria-controls="conversation-list" title="Arraste para ajustar a conversa. Clique duas vezes para restaurar."></div>
       ${selected ? renderChat(selected) : detailLoading ? '<section class="chat-column chat-loading"><div class="chat-loading-header"><i></i><span><b></b><small></small></span></div><div class="chat-loading-body"><span></span><span></span><span></span></div></section>' : '<div class="empty-state inbox-empty"><h3>Selecione uma conversa</h3><p>Escolha um contato para abrir o atendimento.</p></div>'}
       ${selected ? renderContactDetail(selected) : ''}
     </div>`;
   bindInbox();
+  inboxResize?.destroy();const scope=scopedPreference('inbox-width');inboxResize=bindInboxResize({root:host.querySelector('.inbox-layout'),key:scope,isCurrent:()=>scope===scopedPreference('inbox-width')});
   const live=document.createElement('small');live.dataset.inboxLive='';live.className='inbox-live-state';live.textContent='Atualização automática';host.querySelector('.conversation-tools-heading')?.append(live);
 }
 
@@ -933,9 +942,8 @@ function setContactDetailsOpen(open) {
   const panel = document.querySelector('#contact-detail');
   const toggle = document.querySelector('#toggle-details');
   if (!panel || !toggle) return;
-  panel.hidden = !state.inboxDetailsOpen;
-  panel.classList.toggle('open', state.inboxDetailsOpen);
-  document.querySelector('#view-inbox .inbox-layout')?.classList.toggle('details-hidden', !state.inboxDetailsOpen);
+  const layout=document.querySelector('#view-inbox .inbox-layout');
+  setAnimatedContactPanel({layout,panel,open:state.inboxDetailsOpen,reflow:()=>inboxResize?.reflow()});
   toggle.setAttribute('aria-expanded', String(state.inboxDetailsOpen));
   toggle.setAttribute('aria-label', state.inboxDetailsOpen ? 'Fechar informações do contato' : 'Abrir informações do contato');
   if (state.inboxDetailsOpen) panel.querySelector('#detail-close')?.focus();
@@ -1450,8 +1458,9 @@ function paintTasks() {
   const paintKey=JSON.stringify([calendarCompanyKey(),state.taskView,state.taskRange?.start,state.taskRange?.end]);
   const scrollTop=taskHost.dataset.calendarPaintKey===paintKey?taskHost.querySelector('.time-calendar-scroll')?.scrollTop:null;
   taskHost.dataset.calendarPaintKey=paintKey;
-  const internalTaskIds=new Set(state.tasks.filter(task=>task.source!=='google').map(task=>String(task.id)));state.selectedTasks=new Set([...state.selectedTasks].filter(id=>internalTaskIds.has(String(id))));
-  const visibleTasks=state.taskView==='list'?state.tasks.filter(task=>task.source!=='google'):state.tasks;
+  const filterScope=scopedPreference('calendar-kind');if(state.taskCalendarKindScope!==filterScope){state.taskCalendarKindScope=filterScope;try{const saved=localStorage.getItem(filterScope);state.taskCalendarKind=['all','meeting','task'].includes(saved)?saved:'all';}catch{state.taskCalendarKind='all';}}
+  const visibleTasks=state.taskView==='list'?state.tasks.filter(task=>task.source!=='google'&&calendarEntryKind(task)==='task'):filterCalendarEntries(state.tasks,state.taskCalendarKind);
+  const internalTaskIds=new Set(visibleTasks.filter(task=>task.source!=='google').map(task=>String(task.id)));state.selectedTasks=new Set([...state.selectedTasks].filter(id=>internalTaskIds.has(String(id))));
   const pending = visibleTasks.filter(task => task.status === 'pending');
   const grouped = (state.taskView==='list'?pending:[]).reduce((groups, task) => { const day = task.due_at ? dateKey(new Date(task.due_at)) : 'Sem data'; (groups[day] ||= []).push(task); return groups; }, {});
   const taskGroups = Object.entries(grouped).sort(([a],[b]) => a.localeCompare(b));
@@ -1459,7 +1468,8 @@ function paintTasks() {
   const listMarkup = state.taskView!=='list'?'':`<div class="calendar-grid list">${taskGroups.map(([day, items]) => `<section class="calendar-day"><header><strong>${day === 'Sem data' ? day : new Date(`${day}T12:00:00`).toLocaleDateString('pt-BR',{weekday:'short',day:'2-digit',month:'long'})}</strong><b>${items.length}</b></header>${items.map(taskMarkup).join('')}</section>`).join('') || '<div class="empty-state"><h3>Nenhuma tarefa pendente</h3><p>Esta lista mostra apenas tarefas da equipe, sem os eventos do Google Agenda.</p></div>'}</div>`;
   const calendarMarkup=state.taskView==='list'?'':renderCalendar(pending,state.taskCalendarDate,state.taskView);
   const completed=visibleTasks.filter(task=>task.status==='completed');
-  document.querySelector('#view-tasks').innerHTML = `<div class="section-head"><div><h2>Calendário e tarefas</h2><p>Organize seus compromissos por dia, semana, mês ou lista. As cores acompanham o Google Agenda.</p></div><div class="section-actions task-head-actions"><div class="task-date-range" ${state.taskView==='list'?'':'hidden'}><label class="task-all-dates"><input id="task-all-dates" type="checkbox" ${state.taskListAllDates?'checked':''}> Todas as datas</label><label>De <input id="task-start" type="date" value="${state.taskListAllDates?'':state.taskRange.start}" ${state.taskListAllDates?'disabled':''}></label><label>Até <input id="task-end" type="date" value="${state.taskListAllDates?'':state.taskRange.end}" ${state.taskListAllDates?'disabled':''}></label></div><div class="view-switch calendar-views" role="group" aria-label="Visualização da agenda">${[['day','Dia'],['week','Semana'],['month','Mês'],['list','Lista de tarefas']].map(([view,label])=>`<button type="button" data-task-view="${view}" aria-pressed="${state.taskView===view}" class="${state.taskView===view?'active':''}">${label}</button>`).join('')}</div><button class="ghost-button" id="refresh-calendar">${icon('refresh')} Atualizar</button><button class="primary-button" id="new-task">${icon('plus')} Nova tarefa</button></div></div><div class="calendar-load-status" role="status">${state.tasksLoading?'Atualizando agenda…':''}</div><div class="task-summary"><span><b>${pending.length}</b> pendentes</span><span><b>${completed.length}</b> concluídas</span><label>Responsável<select id="task-owner-filter"><option value="">Toda a equipe</option>${state.users.map(user => `<option value="${user.id}" ${String(user.id) === String(state.taskOwnerFilter) ? 'selected' : ''}>${escapeHtml(user.name)}</option>`).join('')}</select></label></div>${state.googleCalendar?.sync_error?`<p class="calendar-sync-warning" role="status">Não foi possível atualizar o Google Agenda: ${escapeHtml(state.googleCalendar.sync_error)}</p>`:''}${state.taskView==='list'&&internalTaskIds.size?`<div class="task-selection-guide"><label><input type="checkbox" id="select-visible-tasks" ${state.selectedTasks.size===internalTaskIds.size?'checked':''}> Selecionar todas as tarefas exibidas</label><span>Depois de selecionar, escolha uma ação na barra abaixo.</span></div>`:''}<div class="task-bulk-toolbar" id="task-bulk-toolbar" ${state.selectedTasks.size?'':'hidden'}><strong id="task-selection-count">${state.selectedTasks.size} selecionada${state.selectedTasks.size===1?'':'s'}</strong><div><button data-task-bulk="complete">${icon('check')} Concluir</button><button data-task-bulk="edit">${icon('sliders')} Responsável/data</button><button data-task-bulk="reschedule">${icon('calendar')} Reagendar</button><button data-task-bulk="move">${icon('arrow')} Mover</button><button class="danger" data-task-bulk="delete">${icon('trash')} Excluir</button><button class="quiet" data-task-bulk="clear">Limpar seleção</button></div></div>${state.taskView==='list'?listMarkup:calendarMarkup}${state.taskView==='list'&&completed.length?`<details class="completed-tasks"><summary>Concluídas (${completed.length})</summary>${completed.map(taskMarkup).join('')}</details>`:''}<div class="task-drop-actions" aria-label="Ações rápidas para tarefa"><div class="delete" data-task-drop="delete">${icon('trash')}<strong>Excluir</strong><small>Apagar tarefa</small></div><div data-task-drop="tomorrow">${icon('calendar')}<strong>Amanhã</strong><small>Manter horário</small></div><div data-task-drop="two-days">${icon('clock')}<strong>Em dois dias</strong><small>Manter horário</small></div><div data-task-drop="next-monday">${icon('calendar')}<strong>Próxima segunda</strong><small>Reagendar</small></div><div data-task-drop="next-month">${icon('calendar')}<strong>Próximo mês</strong><small>Mesmo dia</small></div><div class="done" data-task-drop="done">${icon('check')}<strong>Feito</strong><small>Marcar concluída</small></div></div>`;
+  document.querySelector('#view-tasks').innerHTML = `<div class="section-head"><div><h2>Calendário e tarefas</h2><p>Organize seus compromissos por dia, semana, mês ou lista. As cores acompanham o Google Agenda.</p></div><div class="section-actions task-head-actions"><div class="task-date-range" ${state.taskView==='list'?'':'hidden'}><label class="task-all-dates"><input id="task-all-dates" type="checkbox" ${state.taskListAllDates?'checked':''}> Todas as datas</label><label>De <input id="task-start" type="date" value="${state.taskListAllDates?'':state.taskRange.start}" ${state.taskListAllDates?'disabled':''}></label><label>Até <input id="task-end" type="date" value="${state.taskListAllDates?'':state.taskRange.end}" ${state.taskListAllDates?'disabled':''}></label></div><div class="view-switch calendar-views" role="group" aria-label="Visualização da agenda">${[['day','Dia'],['week','Semana'],['month','Mês'],['list','Lista de tarefas']].map(([view,label])=>`<button type="button" data-task-view="${view}" aria-pressed="${state.taskView===view}" class="${state.taskView===view?'active':''}">${label}</button>`).join('')}</div><button class="ghost-button" id="refresh-calendar">${icon('refresh')} Atualizar</button><button class="primary-button" id="new-task">${icon('plus')} Nova tarefa</button></div></div><div class="calendar-load-status" role="status">${state.tasksLoading?'Atualizando agenda…':''}</div><div class="task-summary">${state.taskView!=='list'?`<div class="calendar-kind-filters" role="group" aria-label="Filtrar calendário">${[['all','Tudo'],['meeting','Reuniões'],['task','Tarefas']].map(([kind,label])=>`<button type="button" data-calendar-kind="${kind}" aria-pressed="${state.taskCalendarKind===kind}">${kind==='task'?icon('check'):kind==='meeting'?icon('calendar'):''} ${label}</button>`).join('')}</div>`:''}<span><b>${pending.length}</b> pendentes</span><span><b>${completed.length}</b> concluídas</span><label>Responsável<select id="task-owner-filter"><option value="">Toda a equipe</option>${state.users.map(user => `<option value="${user.id}" ${String(user.id) === String(state.taskOwnerFilter) ? 'selected' : ''}>${escapeHtml(user.name)}</option>`).join('')}</select></label></div>${state.googleCalendar?.sync_error?`<p class="calendar-sync-warning" role="status">Não foi possível atualizar o Google Agenda: ${escapeHtml(state.googleCalendar.sync_error)}</p>`:''}${state.taskView==='list'&&internalTaskIds.size?`<div class="task-selection-guide"><label><input type="checkbox" id="select-visible-tasks" ${state.selectedTasks.size===internalTaskIds.size?'checked':''}> Selecionar todas as tarefas exibidas</label><span>Depois de selecionar, escolha uma ação na barra abaixo.</span></div>`:''}<div class="task-bulk-toolbar" id="task-bulk-toolbar" ${state.selectedTasks.size?'':'hidden'}><strong id="task-selection-count">${state.selectedTasks.size} selecionada${state.selectedTasks.size===1?'':'s'}</strong><div><button data-task-bulk="complete">${icon('check')} Concluir</button><button data-task-bulk="edit">${icon('sliders')} Responsável/data</button><button data-task-bulk="reschedule">${icon('calendar')} Reagendar</button><button data-task-bulk="move">${icon('arrow')} Mover</button><button class="danger" data-task-bulk="delete">${icon('trash')} Excluir</button><button class="quiet" data-task-bulk="clear">Limpar seleção</button></div></div>${state.taskView==='list'?listMarkup:calendarMarkup}${state.taskView==='list'&&completed.length?`<details class="completed-tasks"><summary>Concluídas (${completed.length})</summary>${completed.map(taskMarkup).join('')}</details>`:''}<div class="task-drop-actions" aria-label="Ações rápidas para tarefa"><div class="delete" data-task-drop="delete">${icon('trash')}<strong>Excluir</strong><small>Apagar tarefa</small></div><div data-task-drop="tomorrow">${icon('calendar')}<strong>Amanhã</strong><small>Manter horário</small></div><div data-task-drop="two-days">${icon('clock')}<strong>Em dois dias</strong><small>Manter horário</small></div><div data-task-drop="next-monday">${icon('calendar')}<strong>Próxima segunda</strong><small>Reagendar</small></div><div data-task-drop="next-month">${icon('calendar')}<strong>Próximo mês</strong><small>Mesmo dia</small></div><div class="done" data-task-drop="done">${icon('check')}<strong>Feito</strong><small>Marcar concluída</small></div></div>`;
+  document.querySelectorAll('[data-calendar-kind]').forEach(button=>button.onclick=()=>{state.taskCalendarKind=button.dataset.calendarKind;try{localStorage.setItem(scopedPreference('calendar-kind'),state.taskCalendarKind);}catch{}paintTasks();});
   document.querySelector('#refresh-calendar').addEventListener('click',()=>renderTasks({force:true}));
   document.querySelector('#new-task').addEventListener('click', () => openTaskModal());
   document.querySelector('#task-all-dates').onchange=event=>{state.taskListAllDates=event.target.checked;state.taskRange=calendarRange(state.taskCalendarDate,'month');renderTasks();};
