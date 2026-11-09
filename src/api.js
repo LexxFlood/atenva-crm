@@ -300,7 +300,7 @@ function dashboard(url, companyId) {
     (SELECT COUNT(*) FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=:companyId AND c.mode = 'human' AND c.status != 'closed') AS handoffs,
     (SELECT COALESCE(SUM(d.value_cents),0) FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ct.company_id=:companyId AND d.status='open') AS pipeline_value,
     (SELECT COUNT(*) FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ct.company_id=:companyId AND d.status='won') AS won_deals,
-    (SELECT COALESCE(AVG((julianday((SELECT MIN(o.created_at) FROM messages o WHERE o.conversation_id=i.conversation_id AND o.direction='outbound' AND o.created_at>i.created_at))-julianday(i.created_at))*1440),0)
+    (SELECT AVG((julianday((SELECT MIN(o.created_at) FROM messages o WHERE o.conversation_id=i.conversation_id AND o.direction='outbound' AND o.created_at>i.created_at))-julianday(i.created_at))*1440)
       FROM messages i JOIN conversations c ON c.id=i.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=:companyId AND i.direction='inbound' AND date(i.created_at) BETWEEN :start AND :end AND EXISTS (SELECT 1 FROM messages o WHERE o.conversation_id=i.conversation_id AND o.direction='outbound' AND o.created_at>i.created_at)) AS response_minutes,
     (SELECT COUNT(*) FROM agent_runs r JOIN conversations c ON c.id=r.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=:companyId AND r.status='completed') AS ai_resolutions,
     (SELECT COUNT(*) FROM agent_runs r JOIN conversations c ON c.id=r.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=:companyId) AS total_runs`, { companyId, start: range.start, end: range.end });

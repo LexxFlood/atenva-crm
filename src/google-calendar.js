@@ -1,3 +1,4 @@
+import { mapLimited } from './limited-map.js';
 import { gmailContent, gmailListParameters } from './gmail-message.js';
 import { calendarEventPayload, normalizeCalendarEvent } from './calendar-event.js';
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -172,7 +173,7 @@ function normalizedGmailMessage(message){const headers=gmailHeaders(message.payl
 export async function gmailInbox(companyId,options={}){
   if(!googleStatus(companyId).gmail_connected)throw Object.assign(new Error('Reconecte o Google para liberar a caixa de e-mail.'),{statusCode:401,needsReconnect:true});
   const params=gmailListParameters(options);
-  const list=await gmailRequest(companyId,`/messages?${params}`);const messages=await Promise.all((list.messages||[]).map(item=>gmailRequest(companyId,`/messages/${encodeURIComponent(item.id)}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=Message-ID&metadataHeaders=Reply-To`).then(normalizedGmailMessage)));
+  const list=await gmailRequest(companyId,`/messages?${params}`);const messages=await mapLimited(list.messages||[],3,item=>gmailRequest(companyId,`/messages/${encodeURIComponent(item.id)}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=Message-ID&metadataHeaders=Reply-To`).then(normalizedGmailMessage));
   return{messages,result_size:Number(list.resultSizeEstimate||messages.length),email:googleStatus(companyId).email,next_page_token:list.nextPageToken||null};
 }
 export async function gmailMessage(companyId,id){const message=await gmailRequest(companyId,`/messages/${encodeURIComponent(String(id))}?format=full`);return normalizedGmailMessage(message);}

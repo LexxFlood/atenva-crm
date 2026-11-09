@@ -1630,3 +1630,24 @@ button, .primary-button, .ghost-button, .soft-button, .link-button { white-space
 /* Service interruptions must remain readable on phones and with enlarged text. */
 .app-boot { padding: 24px; }
 .app-boot p { max-width: 36rem; font-size: .875rem; line-height: 1.6; }
+
+/* A stable inner layout: only the rail's outer edge moves. */
+@media(min-width:821px){
+ .app-shell.sidebar-collapsed .sidebar{transition:width 260ms cubic-bezier(.22,1,.36,1),box-shadow 200ms ease}
+ .app-shell.sidebar-collapsed .sidebar .brand{height:max(78px,5rem);min-height:max(78px,5rem);flex-shrink:0}
+ .app-shell.sidebar-collapsed .sidebar .brand>div{white-space:nowrap}
+ .app-shell.sidebar-collapsed .sidebar .company-profile-card{width:calc(var(--sidebar-expanded-width) - 20px);height:max(76px,4.75rem);min-height:max(76px,4.75rem);grid-template-columns:34px minmax(0,1fr) 14px;transition:border-color 160ms ease}
+ .app-shell.sidebar-collapsed .sidebar .company-profile-card strong,.app-shell.sidebar-collapsed .sidebar .company-profile-card small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ .app-shell.sidebar-collapsed .sidebar .nav-item{width:calc(var(--sidebar-expanded-width) - 20px);height:max(44px,2.75rem);min-height:max(44px,2.75rem);padding:0 16px;white-space:nowrap;line-height:1.3;transition:background-color 160ms ease,color 160ms ease}
+ .app-shell.sidebar-collapsed .sidebar .nav-item>span{flex:1 1 auto;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+ .app-shell.sidebar-collapsed .sidebar .nav-item>b{position:absolute;left:30px;top:1px;margin:0}
+ .app-shell.sidebar-collapsed .sidebar .nav-item>em{flex-shrink:0}
+ .app-shell.sidebar-collapsed .sidebar :is(.brand>div,.nav-item>span,.nav-item>em,.nav-label,.sidebar-user>span:nth-child(2),.sidebar-logout-button>span){transform:none;transition:opacity 120ms ease;transition-delay:0ms}
+}
+@media(max-width:560px){
+ .topbar{display:grid;grid-template-columns:36px minmax(0,1fr) auto;padding:10px 12px;gap:8px;min-height:64px}
+ .topbar .mobile-menu{margin:0}.topbar-title{min-width:0}.topbar-title span{display:none}
+ .topbar-title h1{font-size:1rem;margin:0}.topbar-actions{width:auto;gap:4px;flex-wrap:nowrap}.topbar-actions .tour-launch{display:none}
+ .data-table td{font-size:.875rem}.data-table td strong{font-size:.875rem}.data-table td small{font-size:.75rem}.section-head p{font-size:.8125rem}
+}
+@media(prefers-reduced-motion:reduce){.app-shell.sidebar-collapsed .sidebar,.app-shell.sidebar-collapsed .sidebar *{transition:none!important}}
