@@ -32,6 +32,8 @@
 #view-email.email-expanded .email-main { display:flex; flex-direction:column; min-height:0; }
 #view-email.email-expanded .email-shell { flex:1; height:auto; min-height:0; }
 #view-email.email-expanded .email-folders { max-height:100%; overflow:auto; }
+#view-email.email-expanded:has(.email-shell[data-layout=reader]) .email-workspace { grid-template-columns:minmax(0,1fr); }
+#view-email.email-expanded:has(.email-shell[data-layout=reader]) :is(.email-folders,.email-filter-disclosure,.email-list-toolbar) { display:none; }
 #view-email :is(button,summary):focus-visible { outline:2px solid var(--green-600); outline-offset:2px; }
 @media(max-width:900px) {
  #view-email .email-workspace { grid-template-columns:minmax(0,1fr); }
@@ -50,6 +52,7 @@
  #view-email.email-expanded .email-workspace { display:flex; flex-direction:column; }
  #view-email.email-expanded .email-main { flex:1; }
  #view-email.email-expanded .email-shell { height:auto; min-height:0; }
+ #view-email.email-expanded:has(.email-shell.email-reading) :is(.email-folders,.email-filter-disclosure,.email-list-toolbar) { display:none; }
 }
 @media(prefers-reduced-motion:no-preference) {
  #view-email .email-pane-controls button { transition:background-color 160ms ease,transform 120ms ease; }
