@@ -69,6 +69,15 @@ async function providerRequest(url,options) {
   return {simulated:false,id:result.messages[0].id,status:'sent',raw:result};
 }
 
+export function metaTestRecipient(to, cfg) {
+  // Meta's test allowlist expects the dialable Brazilian mobile number, while
+  // inbound wa_id may omit the ninth digit. Never rewrite production recipients.
+  const sandbox = cfg.verifiedName === 'Test Number'
+    && /^1555\d{7}$/.test(String(cfg.displayPhoneNumber || '').replace(/\D/g, ''));
+  return sandbox && /^55[1-9]\d[6-9]\d{7}$/.test(String(to))
+    ? String(to).slice(0, 4) + '9' + String(to).slice(4) : to;
+}
+
 function config(companyId=1, {conversationId,phoneNumberId} = {}) {
   let replyPhone=phoneNumberId||'';
   if(conversationId&&!replyPhone){
@@ -81,6 +90,8 @@ function config(companyId=1, {conversationId,phoneNumberId} = {}) {
   const saved = metaConfig(companyId,replyPhone);
   return {
     token: saved.accessToken,
+    verifiedName: saved.verifiedName,
+    displayPhoneNumber: saved.displayPhoneNumber,
     phoneNumberId: saved.phoneNumberId,
     verifyToken: saved.verifyToken || 'troque-este-token',
     appSecret: saved.appSecret,
@@ -132,7 +143,7 @@ export async function sendWhatsAppText(to, body, companyId = 1, options = {}) {
       body: JSON.stringify({
         messaging_product: 'whatsapp',
         recipient_type: 'individual',
-        to,
+        to: metaTestRecipient(to, cfg),
         type: 'text',
         text: { preview_url: false, body }
       })
@@ -152,7 +163,7 @@ export async function sendWhatsAppAudio(to, audioBase64, companyId = 1, mimeType
   const raw=String(audioBase64||'').replace(/^data:[^;]+;base64,/,'');const bytes=Buffer.from(raw,'base64');if(!bytes.length)throw Object.assign(new Error('Áudio vazio.'),{statusCode:400});
   const form=new FormData();form.set('messaging_product','whatsapp');form.set('type',mediaType);form.set('file',new Blob([bytes],{type:mediaType}),`audio.${extensions[mediaType]}`);
   const upload=await fetch(`https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/media`,{method:'POST',headers:{Authorization:`Bearer ${cfg.token}`},body:form});const uploaded=await upload.json();if(!upload.ok||!uploaded.id)throw new Error(uploaded?.error?.message||'Falha ao enviar o áudio para a Meta.');
-  return providerRequest(`https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/messages`,{method:'POST',headers:{Authorization:`Bearer ${cfg.token}`,'Content-Type':'application/json'},body:JSON.stringify({messaging_product:'whatsapp',recipient_type:'individual',to,type:'audio',audio:{id:uploaded.id}})});
+  return providerRequest(`https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/messages`,{method:'POST',headers:{Authorization:`Bearer ${cfg.token}`,'Content-Type':'application/json'},body:JSON.stringify({messaging_product:'whatsapp',recipient_type:'individual',to:metaTestRecipient(to,cfg),type:'audio',audio:{id:uploaded.id}})});
 }
 
 export async function sendWhatsAppTemplate(to, template, companyId = 1, options = {}) {
@@ -168,7 +179,7 @@ export async function sendWhatsAppTemplate(to, template, companyId = 1, options 
   const payload = {
     messaging_product: 'whatsapp',
     recipient_type: 'individual',
-    to,
+    to: metaTestRecipient(to, cfg),
     type: 'template',
     template: { name: template.name, language: { code: template.language || 'pt_BR' } }
   };
