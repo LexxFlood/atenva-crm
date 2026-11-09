@@ -45,11 +45,11 @@ try {
       const sidebar=page.locator('#sidebar');
       const toggle=page.locator('#sidebar-collapse');
       if(desktop) {
+        await page.mouse.move(700,100);
         if(await toggle.getAttribute('aria-expanded')==='true')await toggle.click();
         await page.waitForFunction(()=>Math.abs(document.querySelector('#sidebar').getBoundingClientRect().width-72)<1);
         await sidebar.hover();
-        assert.equal(await toggle.getAttribute('aria-expanded'),'false','Hover must not expand the rail');
-        await toggle.click();
+        assert.equal(await toggle.getAttribute('aria-expanded'),'true','Hover opens the desktop rail');
         await page.waitForFunction(()=>document.querySelector('#sidebar').getBoundingClientRect().width>=Math.min(360,Math.max(238,parseFloat(getComputedStyle(document.documentElement).fontSize)*14.875))-1);
         const layout=await sidebar.evaluate(element=>{
           const bounds=element.getBoundingClientRect();
@@ -62,12 +62,17 @@ try {
         assert.equal(layout.maxWidth,'none','Expanded rail must not be constrained to its grid column');
         assert.equal(layout.arrowFits,true,'Toggle icon must fit inside its button');
         await page.screenshot({path:join(folder,`desktop-${width}-${scale}.png`)});
-        await toggle.click();
+        await page.locator('.nav-item[data-view=overview]').click();
+        await page.mouse.move(700,100);
         await page.waitForFunction(()=>Math.abs(document.querySelector('#sidebar').getBoundingClientRect().width-72)<1);
+        assert.equal(await toggle.getAttribute('aria-expanded'),'false','Leaving closes the rail after a navigation click');
         await page.locator('#profile-menu-button').click();
         await page.waitForFunction(()=>document.querySelector('#sidebar').getBoundingClientRect().width>=Math.min(360,Math.max(238,parseFloat(getComputedStyle(document.documentElement).fontSize)*14.875))-1);
         assert.equal(await page.locator('#profile-popover').isVisible(),true);
-        await page.locator('#profile-menu-button').click();
+        await page.mouse.move(700,100);
+        await page.waitForFunction(()=>Math.abs(document.querySelector('#sidebar').getBoundingClientRect().width-72)<1);
+        assert.equal(await page.locator('#profile-popover').isVisible(),false,'Leaving also closes the company selector');
+        assert.equal(await page.locator('#profile-menu-button').getAttribute('aria-expanded'),'false');
         results.push({width,scale,expandedWidth:layout.width});
       } else {
         await page.locator('#mobile-menu').click();
@@ -91,3 +96,4 @@ try {
   await browser?.close();
   server.kill();
 }
+

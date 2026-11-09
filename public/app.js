@@ -4,6 +4,7 @@ import { whatsAppOnboardingView } from './whatsapp-onboarding.js?v=20261107.2';
 import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261108.1';
 import { createRequestPool } from './request-pool.js?v=20261108.1';
 import { dateFromUtc } from './date-utils.js';
+import { bindSidebarHover } from './assets/sidebar.js?v=20261109.1';
 
 const requestPool = createRequestPool();
 const referenceReads = new Set(['/api/users', '/api/pipelines', '/api/pipeline-stages', '/api/dashboard/preferences', '/api/company/profile']);
@@ -406,6 +407,7 @@ function showApp(user) {
   loadTextSizePreference();
   document.querySelector('#login-screen').hidden = true;
   document.querySelector('#app-shell').hidden = false;
+  state.sidebarExpanded = false;
   applySidebarState();
   const role = user.isMaster ? 'Onboarding Manager' : { admin: 'Administradora', manager: 'Gestora', agent: 'Atendente' }[user.role] || user.role;
   document.querySelector('#sidebar-user-name').textContent = user.name;
@@ -2204,6 +2206,24 @@ document.querySelectorAll('.nav-item').forEach(button => button.addEventListener
 document.querySelectorAll('.nav-item').forEach(button=>button.title=button.querySelector('span')?.textContent?.trim()||'');
 const sidebar = document.querySelector('#sidebar');
 
+function closeProfilePopover() {
+  document.querySelector('#profile-popover').hidden = true;
+  document.querySelector('#profile-menu-button').setAttribute('aria-expanded', 'false');
+}
+
+function setSidebarExpanded(expanded) {
+  if (!expanded) closeProfilePopover();
+  if (state.sidebarExpanded === expanded) return;
+  state.sidebarExpanded = expanded;
+  applySidebarState();
+}
+
+bindSidebarHover({
+  sidebar, viewport: window, document,
+  expand: () => setSidebarExpanded(true),
+  collapse: () => setSidebarExpanded(false),
+});
+
 function applySidebarState() {
   const desktop = window.innerWidth > 820;
   const expanded = desktop && state.sidebarExpanded;
@@ -2218,8 +2238,7 @@ function applySidebarState() {
 
 document.querySelector('#sidebar-collapse').addEventListener('click', () => {
   if (window.innerWidth <= 820) return closeMobileSidebar();
-  state.sidebarExpanded = !state.sidebarExpanded;
-  applySidebarState();
+  setSidebarExpanded(!state.sidebarExpanded);
 });
 function closeMobileSidebar(){document.querySelector('#sidebar').classList.remove('open');document.querySelector('#sidebar-scrim').hidden=true;document.body.classList.remove('mobile-menu-open');document.querySelector('#mobile-menu').setAttribute('aria-expanded','false');}
 document.querySelector('#mobile-menu').addEventListener('click', event => {const open=!document.querySelector('#sidebar').classList.contains('open');document.querySelector('#sidebar').classList.toggle('open',open);document.querySelector('#sidebar-scrim').hidden=!open;document.body.classList.toggle('mobile-menu-open',open);event.currentTarget.setAttribute('aria-expanded',String(open));});
@@ -2611,8 +2630,7 @@ document.querySelector('#login-form').addEventListener('submit', async event => 
 document.querySelector('#profile-menu-button').addEventListener('click', event => {
   event.stopPropagation();
   if (window.innerWidth > 820 && !state.sidebarExpanded) {
-    state.sidebarExpanded = true;
-    applySidebarState();
+    setSidebarExpanded(true);
   }
   const popover = document.querySelector('#profile-popover');
   popover.hidden = !popover.hidden;
