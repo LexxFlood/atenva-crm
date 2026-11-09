@@ -2142,7 +2142,7 @@ async function completeTask(id, completed = true) { await api(`/api/tasks/${id}`
 
 let emailModule;
 async function renderEmail(){
-  const module=await (emailModule ||= import('./email.js?v=20261107.2').then(({createEmailModule})=>createEmailModule({state,api,escapeHtml,icon,openModal,closeModals,toast,relativeTime})).catch(error=>{emailModule=null;throw error;}));
+  const module=await (emailModule ||= import('./email.js?v=20261109.4').then(({createEmailModule})=>createEmailModule({state,api,escapeHtml,icon,openModal,closeModals,toast,relativeTime,onExit:()=>navigate('overview')})).catch(error=>{emailModule=null;throw error;}));
   if(state.view==='email')return module.renderEmail();
 }
 
