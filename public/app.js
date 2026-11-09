@@ -76,7 +76,7 @@ function filteredInboxRows() {
  return filterInboxConversations(state.conversations,{query:state.inboxQuery,unread:state.inboxFilter==='unread',tag:state.inboxTag});
 }
 function inboxTagOptions(){
- return '<option value="">Todas as tags do funil</option>'+inboxFunnelGroups(state.conversations,state.inboxStages).map(group=>`<optgroup label="${escapeHtml(group.name)}"><option value="pipeline:${escapeHtml(group.id)}" ${state.inboxTag===`pipeline:${group.id}`?'selected':''}>${escapeHtml(group.name)} · todas as etapas</option>${group.stages.map(stage=>`<option value="stage:${escapeHtml(stage.id)}" ${state.inboxTag===`stage:${stage.id}`?'selected':''}>${escapeHtml(stage.name)}</option>`).join('')}</optgroup>`).join('');
+ return '<option value="">Tags</option>'+inboxFunnelGroups(state.conversations,state.inboxStages).map(group=>`<optgroup label="${escapeHtml(group.name)}"><option value="pipeline:${escapeHtml(group.id)}" ${state.inboxTag===`pipeline:${group.id}`?'selected':''}>${escapeHtml(group.name)} · todas as etapas</option>${group.stages.map(stage=>`<option value="stage:${escapeHtml(stage.id)}" ${state.inboxTag===`stage:${stage.id}`?'selected':''}>${escapeHtml(stage.name)}</option>`).join('')}</optgroup>`).join('');
 }
 
 async function refreshInboxLive() {
