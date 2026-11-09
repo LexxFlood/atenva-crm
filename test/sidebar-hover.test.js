@@ -99,3 +99,16 @@ test('removing the bindings does not leave global hover handlers behind', () => 
   sidebar.fire('pointerenter');
   assert.equal(state.expanded, false);
 });
+
+test('mouse movement recovers hover after returning to a window without another entry event', () => {
+  const { sidebar, viewport, state } = fixture();
+  sidebar.fire('pointerenter', { pointerType: 'mouse' });
+  viewport.fire('blur');
+  assert.equal(state.expanded, false);
+  sidebar.fire('pointermove', { pointerType: 'touch' });
+  assert.equal(state.expanded, false);
+  sidebar.fire('pointermove', { pointerType: 'mouse' });
+  assert.equal(state.expanded, true);
+  sidebar.fire('pointerleave', { pointerType: 'mouse' });
+  assert.equal(state.expanded, false);
+});

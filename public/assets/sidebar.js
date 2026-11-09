@@ -8,9 +8,12 @@ export function bindSidebarHover({ sidebar, viewport, document, expand, collapse
     listeners.push(() => target.removeEventListener(name, handler));
   };
 
-  listen(sidebar, 'pointerenter', event => {
+  const openOnHover = event => {
     if (desktop() && event.pointerType !== 'touch') expand();
-  });
+  };
+  listen(sidebar, 'pointerenter', openOnHover);
+  // A tab/window change may retain :hover without another pointerenter.
+  listen(sidebar, 'pointermove', openOnHover);
   listen(sidebar, 'pointerleave', event => {
     if (desktop() && event.pointerType !== 'touch') collapse();
   });

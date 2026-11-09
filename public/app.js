@@ -4,7 +4,7 @@ import { whatsAppOnboardingView } from './whatsapp-onboarding.js?v=20261107.2';
 import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261108.1';
 import { createRequestPool } from './request-pool.js?v=20261108.1';
 import { dateFromUtc } from './date-utils.js';
-import { bindSidebarHover } from './assets/sidebar.js?v=20261109.1';
+import { bindSidebarHover } from './assets/sidebar.js?v=20261109.2';
 
 const requestPool = createRequestPool();
 const referenceReads = new Set(['/api/users', '/api/pipelines', '/api/pipeline-stages', '/api/dashboard/preferences', '/api/company/profile']);
