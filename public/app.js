@@ -436,7 +436,7 @@ function applyCompanyBrand(user=state.user){
   const root=document.documentElement;const primary=user?.companyPrimaryColor||'#103923';const accent=user?.companyAccentColor||'#a8ee32';
   root.style.setProperty('--green-950',primary);root.style.setProperty('--lime',accent);
   document.querySelectorAll('.brand-mark-image').forEach(image=>{image.src=user?.companyLogoUrl||'/assets/atenva-mark-green.png';});
-  const mode=user?.companyThemeMode==='system'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):(user?.companyThemeMode||'light');root.dataset.theme=mode;localStorage.setItem('atenva-theme',mode);
+  const mode=user?.companyThemeMode==='system'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):(user?.companyThemeMode||'light');applyTheme(mode);
 }
 
 function notificationItem({ iconName='info', title, text, view, conversationId='', tone='' }) {
