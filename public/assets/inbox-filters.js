@@ -1,0 +1,13 @@
+export function filterInboxConversations(items,{query='',unread=false,tag=''}={}){
+ const needle=String(query).toLocaleLowerCase('pt-BR'),[kind,id]=String(tag).split(':');
+ return items.filter(item=>`${item.name||''} ${item.company||''} ${item.last_message||''}`.toLocaleLowerCase('pt-BR').includes(needle)&&(!unread||Number(item.unread_count)>0)&&(!tag||(kind==='stage'&&String(item.stage_id)===id)||(kind==='pipeline'&&String(item.pipeline_id)===id)));
+}
+export function inboxFunnelGroups(conversations,stages=[]){
+ const groups=new Map();
+ for(const item of [...stages.map(s=>({pipeline_id:s.pipeline_id,pipeline_name:s.pipeline_name,stage_id:s.id,stage_name:s.name})),...conversations]){
+  if(item.pipeline_id==null||item.stage_id==null)continue;
+  const key=String(item.pipeline_id);if(!groups.has(key))groups.set(key,{id:key,name:item.pipeline_name||'Funil',stages:[]});
+  const group=groups.get(key);if(!group.stages.some(s=>s.id===String(item.stage_id)))group.stages.push({id:String(item.stage_id),name:item.stage_name||'Etapa'});
+ }
+ return [...groups.values()];
+}

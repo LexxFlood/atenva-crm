@@ -602,7 +602,7 @@ test('regressão 3/4: WhatsApp usa exclusivamente a integração oficial da Meta
   const server=readFileSync(join(root,'server.js'),'utf8');
   const api=readFileSync(join(root,'src','api.js'),'utf8');
   const whatsapp=readFileSync(join(root,'src','whatsapp.js'),'utf8');
-  assert.match(integrationView,/WhatsApp oficial/);assert.match(integrationView,/\/api\/meta\/businesses/);
+  assert.match(integrationView,/official-meta-details/);assert.match(integrationView,/installOfficialWhatsAppConnect\(status\)/);assert.match(integrationView,/\/api\/meta\/businesses/);
   assert.doesNotMatch([app,server,api,whatsapp].join('\n'),/evolution/i);
 });
 

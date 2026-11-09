@@ -17,3 +17,15 @@
 #view-meta .official-meta-details>.meta-layout>section+section { margin-top:16px; }
 @media(max-width:560px) { .integration-collapsed-heading { padding:18px; gap:12px; } .integration-collapsed-heading strong { font-size:.9375rem; } }
 @media(prefers-reduced-motion:reduce) { .integration-collapsed-heading>svg { transition:none; } }
+.integration-status-badge { display:inline-flex; align-items:center; gap:6px; flex:0 0 auto; padding:6px 10px; border-radius:99px; font-size:.6875rem; line-height:1.4; font-weight:600; white-space:nowrap; }
+.integration-status-badge::before { content:''; width:6px; height:6px; flex-shrink:0; border-radius:50%; background:currentColor; }
+.integration-status-badge.is-connected { color:var(--green-700); background:var(--lime-soft); }
+.integration-status-badge.is-disconnected { color:var(--muted); background:var(--surface-soft); border:1px solid var(--line); }
+#view-meta .integration-brand-logo img[src$="meta.svg"],#view-meta .meta-login-icon img[src$="meta.svg"] { width:36px; height:36px; object-fit:contain; }
+@media(max-width:560px) {
+ #view-meta .integration-collapsed-heading { flex-wrap:wrap; }
+ #view-meta .integration-collapsed-heading .integration-status-badge { margin-left:60px; }
+ #view-meta :is(.google-ads-card>.panel-header,.whatsapp-provider-heading)>.integration-status-badge { margin-left:60px; }
+ #view-meta .integration-collapsed-heading>svg { margin-left:auto; }
+}
+@media(max-width:560px) { #view-meta .whatsapp-provider-heading>.integration-status-badge { grid-column:2; margin-left:0; justify-self:start; } }

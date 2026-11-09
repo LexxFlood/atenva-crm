@@ -1,0 +1,7 @@
+#view-inbox .inbox-filters { align-items:center; gap:6px; }
+.inbox-tag-filter { display:grid; gap:5px; flex:1 0 100%; padding-top:4px; min-width:0; }
+.inbox-tag-filter>span { color:var(--muted); font-size:.6875rem; }
+.inbox-tag-filter select { width:100%; min-width:0; max-width:100%; min-height:38px; border:1px solid var(--line); border-radius:10px; padding:8px 10px; background:var(--surface-soft); color:var(--text); font:inherit; font-size:.75rem; }
+.inbox-tag-filter select:focus-visible { outline:2px solid var(--green-600); outline-offset:2px; }
+.inbox-filter-empty { padding:24px 16px; font-size:.8125rem; color:var(--muted); line-height:1.6; text-align:center; }
+@media(max-width:560px) { .inbox-tag-filter select { min-height:44px; } #view-inbox .inbox-filters .filter-chip { min-height:36px; } }
