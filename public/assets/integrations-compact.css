@@ -1,0 +1,19 @@
+#view-meta .integration-provider-disclosure { padding:0; overflow:hidden; }
+.integration-collapsed-heading { display:flex; align-items:center; gap:16px; padding:24px; cursor:pointer; list-style:none; }
+.integration-collapsed-heading::-webkit-details-marker { display:none; }
+.integration-collapsed-heading>span:nth-child(2) { flex:1; min-width:0; }
+.integration-collapsed-heading strong,.integration-collapsed-heading small { display:block; }
+.integration-collapsed-heading strong { font-size:1rem; font-weight:650; color:var(--text); }
+.integration-collapsed-heading small { margin-top:5px; color:var(--muted); font-size:.75rem; line-height:1.5; }
+.integration-collapsed-heading>svg { width:18px; height:18px; flex-shrink:0; transition:transform .25s ease; }
+.integration-provider-disclosure[open]>.integration-collapsed-heading>svg { transform:rotate(90deg); }
+.integration-collapsed-heading:focus-visible { outline:2px solid var(--green-600); outline-offset:-4px; border-radius:16px; }
+.integration-disclosure-body { border-top:1px solid var(--line); }
+#view-meta .integration-disclosure-body>.panel { margin:0; border:0; border-radius:0; box-shadow:none; }
+#view-meta .integration-provider-list .integration-disclosure-body>.google-integration-card { display:grid; }
+#view-meta .instagram-logo { display:grid; place-items:center; overflow:hidden; background:transparent; }
+#view-meta .instagram-logo img { display:block; width:38px; height:38px; object-fit:contain; }
+#view-meta .official-meta-details>.meta-layout { display:block; }
+#view-meta .official-meta-details>.meta-layout>section+section { margin-top:16px; }
+@media(max-width:560px) { .integration-collapsed-heading { padding:18px; gap:12px; } .integration-collapsed-heading strong { font-size:.9375rem; } }
+@media(prefers-reduced-motion:reduce) { .integration-collapsed-heading>svg { transition:none; } }
