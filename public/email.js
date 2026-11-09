@@ -1,5 +1,5 @@
 import { gmailPageInfo } from './assets/gmail-page.js?v=20261109.5';
-import { emailPaneMode, emailPaneShare } from './assets/email-layout.js?v=20261109.4';
+import { emailPaneShare } from './assets/email-layout.js?v=20261109.4';
 export function emailDocument(html, { showImages = true, scale = 1 } = {}) {
   const template = document.createElement('template');
   template.innerHTML = String(html);
@@ -27,7 +27,7 @@ export function createEmailModule({ state, api, escapeHtml: esc, icon, openModal
   const folders = { inbox: 'Caixa de entrada', starred: 'Com estrela', sent: 'Enviados', drafts: 'Rascunhos', spam: 'Spam', trash: 'Lixeira', all: 'Todos os e-mails' };
   let scope = '', folder = 'inbox', query = '', start = '', end = '', pageToken = '', pageStack = [];
   let inbox = null, selected = null, requestId = 0, showImages = true;
-  let paneMode = 'split', paneShare = 38, expanded = false;
+  let paneShare = 38;
   const cache = new Map();
   const pending = new Map();
   let listRequest = 0;
@@ -35,7 +35,9 @@ export function createEmailModule({ state, api, escapeHtml: esc, icon, openModal
   function ensureScope() {
     if (scope === scopeKey()) return;
     scope = scopeKey(); folder = 'inbox'; query = ''; start = ''; end = ''; pageToken = ''; pageStack = [];
-    inbox = null; selected = null; paneMode='split';paneShare=38;expanded=false;cache.clear(); pending.clear(); requestId++; listRequest++;
+    inbox = null; selected = null; paneShare=38;
+    try{paneShare=emailPaneShare(localStorage.getItem(`atenva:email-pane:${scope}`)||38);}catch{}
+    cache.clear(); pending.clear(); requestId++; listRequest++;
   }
   const dateLabel = message => {
     const date = message.received_at || message.date;
@@ -88,7 +90,7 @@ export function createEmailModule({ state, api, escapeHtml: esc, icon, openModal
     const reader = document.querySelector('#email-reader');
     if (!reader || !selected) return;
     reader.setAttribute('aria-busy', 'false');
-    reader.innerHTML = `<div class="email-reader-toolbar"><button class="ghost-button email-back" type="button" id="email-back" aria-label="Fechar mensagem">${icon('x')} Fechar mensagem</button><span class="email-folder-badge">${esc(folders[folder])}</span><button class="ghost-button" type="button" id="reply-email">${icon('send')} Responder</button></div><header class="email-message-header"><div><h2 tabindex="-1">${esc(selected.subject)}</h2><p><strong>${esc(selected.from)}</strong></p><details><summary>para ${esc(selected.to || inbox.email)}</summary><dl><dt>De</dt><dd>${esc(selected.from)}</dd><dt>Para</dt><dd>${esc(selected.to)}</dd><dt>Data</dt><dd>${esc(dateLabel(selected))}</dd></dl></details></div><time>${esc(dateLabel(selected))}</time></header>${selected.html_body ? '<div class="email-image-notice"><span>Imagens automáticas.</span><button class="link-button" type="button" id="email-show-images">Ocultar imagens</button></div>' : ''}<div class="email-body" id="email-body"></div><footer class="email-reply-footer"><button class="ghost-button" type="button" id="reply-email-bottom">${icon('send')} Responder</button></footer>`;
+    reader.innerHTML = `<div class="email-reader-toolbar"><span class="email-folder-badge">${esc(folders[folder])}</span><button class="ghost-button" type="button" id="reply-email">${icon('send')} Responder</button><button class="email-close-icon email-back" type="button" id="email-back" aria-label="Fechar mensagem" title="Fechar mensagem">${icon('x')}</button></div><header class="email-message-header"><div><h2 tabindex="-1">${esc(selected.subject)}</h2><p><strong>${esc(selected.from)}</strong></p><details><summary>para ${esc(selected.to || inbox.email)}</summary><dl><dt>De</dt><dd>${esc(selected.from)}</dd><dt>Para</dt><dd>${esc(selected.to)}</dd><dt>Data</dt><dd>${esc(dateLabel(selected))}</dd></dl></details></div><time>${esc(dateLabel(selected))}</time></header>${selected.html_body ? '<div class="email-image-notice"><span>Imagens automáticas.</span><button class="link-button" type="button" id="email-show-images">Ocultar imagens</button></div>' : ''}<div class="email-body" id="email-body"></div><footer class="email-reply-footer"><button class="ghost-button" type="button" id="reply-email-bottom">${icon('send')} Responder</button></footer>`;
     reader.querySelector('#email-back').onclick = closeMessage;
     reader.querySelector('#reply-email').onclick = reader.querySelector('#reply-email-bottom').onclick = () => openComposer(true);
     reader.querySelector('#email-show-images')?.addEventListener('click', () => { showImages = !showImages; drawBody(); const button=reader.querySelector('#email-show-images');button.textContent=showImages?'Ocultar imagens':'Mostrar imagens';reader.querySelector('.email-image-notice span').textContent=showImages?'Imagens automáticas.':'Imagens ocultas nesta mensagem.'; });
@@ -99,13 +101,12 @@ export function createEmailModule({ state, api, escapeHtml: esc, icon, openModal
     const token = ++requestId, currentScope = scope;
     selected = inbox.messages.find(m => m.id === id);
     showImages = true;
-    if(paneMode==='list')paneMode='reader';
     renderRows();
     applyLayout();
     const shell = document.querySelector('.email-shell');
     shell?.classList.add('email-reading');
     const reader = document.querySelector('#email-reader');
-    reader.innerHTML = `<div class="email-reader-toolbar"><button class="ghost-button" type="button" id="email-back-loading">Voltar</button></div><div class="email-message-loading" role="status"><h2>${esc(selected?.subject || 'Mensagem')}</h2><p>Carregando mensagem…</p></div>`;
+    reader.innerHTML = `<div class="email-reader-toolbar"><button class="email-close-icon" type="button" id="email-back-loading" aria-label="Fechar mensagem" title="Fechar mensagem">${icon('x')}</button></div><div class="email-message-loading" role="status"><h2>${esc(selected?.subject || 'Mensagem')}</h2><p>Carregando mensagem…</p></div>`;
     reader.setAttribute('aria-busy', 'true');
     reader.querySelector('button').onclick = closeMessage;
     try {
@@ -136,26 +137,19 @@ export function createEmailModule({ state, api, escapeHtml: esc, icon, openModal
   }
   function applyLayout() {
     const root=document.querySelector('#view-email');
-    if(!root)return;
-    root.classList.toggle('email-expanded',expanded);
-    const shell=root.querySelector('.email-shell');
+    const shell=root?.querySelector('.email-shell');
     if(!shell)return;
-    const mode=emailPaneMode(paneMode,Boolean(selected));
-    shell.dataset.layout=mode;
+    shell.classList.toggle('email-reading',Boolean(selected));
     shell.style.setProperty('--email-list-share',`${paneShare}%`);
-    root.querySelectorAll('[data-email-layout]').forEach(button=>{
-      button.setAttribute('aria-pressed',String(button.dataset.emailLayout===mode));
-      button.disabled=button.dataset.emailLayout==='reader'&&!selected;
-    });
-    const toggle=root.querySelector('#email-expand');
-    if(toggle){toggle.textContent=expanded?'Restaurar área':'Ampliar área';toggle.setAttribute('aria-pressed',String(expanded));}
-    root.querySelector('#email-pane-divider')?.setAttribute('aria-valuenow',String(Math.round(paneShare)));
+    const divider=root.querySelector('#email-pane-divider');
+    divider?.setAttribute('aria-valuenow',String(Math.round(paneShare)));
+    divider?.setAttribute('aria-valuetext',`${Math.round(paneShare)}% para a caixa de entrada`);
   }
+  function savePaneShare(){try{localStorage.setItem(`atenva:email-pane:${scope}`,String(paneShare));}catch{}}
   function closeMessage() {
     const id=selected?.id;
     requestId++;
     selected=null;
-    paneMode='list';
     const root=document.querySelector('#view-email');
     root.querySelector('.email-shell')?.classList.remove('email-reading');
     const reader=root.querySelector('#email-reader');
@@ -165,28 +159,34 @@ export function createEmailModule({ state, api, escapeHtml: esc, icon, openModal
   }
   function bindLayout() {
     const root=document.querySelector('#view-email');
-    root.querySelector('#email-exit').onclick=()=>{requestId++;expanded=false;applyLayout();onExit?.();};
-    root.querySelector('#email-expand').onclick=()=>{expanded=!expanded;applyLayout();};
-    root.querySelectorAll('[data-email-layout]').forEach(button=>button.onclick=()=>{paneMode=button.dataset.emailLayout;applyLayout();});
+    root.querySelector('#email-exit').onclick=()=>{requestId++;listRequest++;onExit?.();};
     root.onkeydown=event=>{
-      if(event.key!=='Escape'||event.target.closest('.modal-backdrop'))return;
-      if(expanded){expanded=false;applyLayout();}
-      else if(selected)closeMessage();
-      else return;
-      event.preventDefault();event.stopPropagation();
+      if(event.key!=='Escape'||event.target.closest('.modal-backdrop')||!selected)return;
+      closeMessage();event.preventDefault();event.stopPropagation();
     };
     const divider=root.querySelector('#email-pane-divider');
     divider.onkeydown=event=>{
       if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
-      event.preventDefault();paneShare=emailPaneShare(event.key==='Home'?25:event.key==='End'?65:paneShare+(event.key==='ArrowRight'?3:-3));applyLayout();
+      event.preventDefault();paneShare=emailPaneShare(event.key==='Home'?25:event.key==='End'?65:paneShare+(event.key==='ArrowRight'?3:-3));applyLayout();savePaneShare();
     };
+    divider.ondblclick=()=>{paneShare=38;applyLayout();savePaneShare();};
     divider.onpointerdown=event=>{
-      if(event.button!==0)return;
-      const shell=divider.parentElement;const bounds=shell.getBoundingClientRect();
+      if(event.button!==0||event.isPrimary===false)return;
+      const shell=divider.parentElement,bounds=shell.getBoundingClientRect(),currentScope=scope;
+      if(!bounds.width)return;
       divider.setPointerCapture(event.pointerId);event.preventDefault();
-      divider.onpointermove=move=>{paneShare=emailPaneShare((move.clientX-bounds.left)/bounds.width*100);applyLayout();};
-      const finish=()=>{divider.onpointermove=null;divider.onpointerup=null;divider.onpointercancel=null;};
-      divider.onpointerup=finish;divider.onpointercancel=finish;
+      shell.classList.add('email-resizing');
+      divider.onpointermove=move=>{
+        if(move.pointerId!==event.pointerId||!divider.isConnected||currentScope!==scopeKey())return;
+        paneShare=emailPaneShare((move.clientX-bounds.left)/bounds.width*100);applyLayout();
+      };
+      const finish=()=>{
+        divider.onpointermove=null;divider.onpointerup=null;divider.onpointercancel=null;divider.onlostpointercapture=null;
+        shell.classList.remove('email-resizing');
+        if(divider.hasPointerCapture(event.pointerId))divider.releasePointerCapture(event.pointerId);
+        if(currentScope===scopeKey())savePaneShare();
+      };
+      divider.onpointerup=finish;divider.onpointercancel=finish;divider.onlostpointercapture=finish;
     };
   }
   function openComposer(reply = false) {
@@ -229,8 +229,7 @@ export function createEmailModule({ state, api, escapeHtml: esc, icon, openModal
       return;
     }
     selected = null;
-    if(paneMode==='reader')paneMode='split';
-    root.innerHTML = `<div class="section-head"><div><h2>Gmail</h2><p>${esc(inbox.email || 'Conta Google conectada')}</p></div><div class="section-actions"><button class="ghost-button" id="email-exit" type="button">${icon('arrow')} Sair do e-mail</button><button class="ghost-button" id="email-expand" type="button">Ampliar área</button><button class="primary-button" id="new-email">${icon('plus')} Novo e-mail</button></div></div><div class="email-workspace"><nav class="email-folders" aria-label="Pastas do Gmail">${Object.entries(folders).map(([key, label]) => `<button type="button" data-email-folder="${key}" ${folder === key ? 'aria-current="page"' : ''}>${icon(key === 'spam' ? 'shield' : key === 'sent' ? 'send' : key === 'trash' ? 'trash' : 'message')}<span>${label}</span></button>`).join('')}</nav><div class="email-main"><details class="email-filter-disclosure"><summary>Pesquisar e filtrar${query||start||end?' · filtros aplicados':''}</summary><form class="email-filters" id="gmail-search"><label class="email-query">Pesquisar no Gmail<input name="q" value="${esc(query)}" placeholder="Remetente, assunto ou palavra-chave" /></label><label>De<input name="start" type="date" value="${esc(start)}" /></label><label>Até<input name="end" type="date" value="${esc(end)}" /></label><button class="ghost-button" type="submit">${icon('search')} Filtrar</button><button class="link-button" id="email-clear" type="button">Limpar</button></form></details><div class="email-list-toolbar"><strong>${esc(folders[folder])}</strong><span title="Estimativa informada pelo Gmail">Cerca de ${Number(inbox.result_size)} mensagem(ns)</span><button class="link-button" id="email-refresh" type="button">Atualizar</button><span class="email-page-indicator" role="status" aria-live="polite">${gmailPageInfo(pageStack.length,inbox.messages.length)}</span><button class="ghost-button" id="email-prev" type="button" ${!pageStack.length ? 'disabled' : ''} aria-label="Página anterior">Anterior</button><button class="ghost-button" id="email-next" type="button" ${!inbox.next_page_token ? 'disabled' : ''} aria-label="Próxima página">Próxima</button></div><div class="email-pane-controls" role="group" aria-label="Visualização do e-mail"><button type="button" data-email-layout="list">Expandir caixa de entrada</button><button type="button" data-email-layout="split">Lista e mensagem</button><button type="button" data-email-layout="reader">Expandir mensagem</button></div><div class="email-shell"><aside class="email-list" aria-label="Mensagens"><div id="email-message-list"></div></aside><div class="email-pane-divider" id="email-pane-divider" role="separator" tabindex="0" aria-label="Ajustar largura da caixa de entrada" aria-orientation="vertical" aria-valuemin="25" aria-valuemax="65"></div><section class="email-reader" id="email-reader" aria-label="Leitura da mensagem"><div class="email-empty">${icon('send')}<h3>Selecione uma mensagem</h3><p>Leia o e-mail com sua formatação original.</p></div></section></div></div></div>`;
+    root.innerHTML = `<header class="email-workspace-header"><div class="email-account"><h2>Gmail</h2><p title="${esc(inbox.email || 'Conta Google conectada')}">${esc(inbox.email || 'Conta Google conectada')}</p></div><form class="email-search-form" id="gmail-search" role="search" aria-label="Pesquisar no Gmail"><input type="search" name="q" aria-label="Pesquisar no Gmail" value="${esc(query)}" placeholder="Pesquisar no Gmail" /><button class="email-search-submit" type="submit" aria-label="Pesquisar e-mails" title="Pesquisar e-mails">${icon('search')}</button><details class="email-search-options"><summary aria-label="Filtrar por período" title="Filtrar por período" ${start||end?'class="filters-applied"':''}>${icon('sliders')}</summary><div class="email-date-options"><label>De<input name="start" type="date" value="${esc(start)}" /></label><label>Até<input name="end" type="date" value="${esc(end)}" /></label><div><button class="link-button" id="email-clear" type="button">Limpar</button><button class="primary-button" type="submit">Aplicar filtros</button></div></div></details></form><div class="email-header-actions"><button class="primary-button" id="new-email">${icon('plus')} Novo e-mail</button><button class="email-close-icon" id="email-exit" type="button" aria-label="Fechar e-mail" title="Fechar e-mail">${icon('x')}</button></div></header><div class="email-workspace"><nav class="email-folders" aria-label="Pastas do Gmail">${Object.entries(folders).map(([key, label]) => `<button type="button" data-email-folder="${key}" ${folder === key ? 'aria-current="page"' : ''}>${icon(key === 'spam' ? 'shield' : key === 'sent' ? 'send' : key === 'trash' ? 'trash' : 'message')}<span>${label}</span></button>`).join('')}</nav><div class="email-main"><div class="email-list-toolbar"><strong>${esc(folders[folder])}</strong><span title="Estimativa informada pelo Gmail">Cerca de ${Number(inbox.result_size)} mensagem(ns)</span><button class="link-button" id="email-refresh" type="button">Atualizar</button><span class="email-page-indicator" role="status" aria-live="polite">${gmailPageInfo(pageStack.length,inbox.messages.length)}</span><button class="ghost-button" id="email-prev" type="button" ${!pageStack.length ? 'disabled' : ''} aria-label="Página anterior">Anterior</button><button class="ghost-button" id="email-next" type="button" ${!inbox.next_page_token ? 'disabled' : ''} aria-label="Próxima página">Próxima</button></div><div class="email-shell"><aside class="email-list" aria-label="Mensagens"><div id="email-message-list"></div></aside><div class="email-pane-divider" id="email-pane-divider" role="separator" tabindex="0" aria-label="Ajustar largura da caixa de entrada" title="Arraste para ajustar a caixa de entrada. Clique duas vezes para restaurar." aria-orientation="vertical" aria-controls="email-message-list email-reader" aria-valuemin="25" aria-valuemax="65"></div><section class="email-reader" id="email-reader" aria-label="Leitura da mensagem"><div class="email-empty">${icon('send')}<h3>Selecione uma mensagem</h3><p>Leia o e-mail com sua formatação original.</p></div></section></div></div></div>`;
     renderRows();
     bindLayout();
     applyLayout();
