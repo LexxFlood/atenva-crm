@@ -1,0 +1,28 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createContext,runInContext} from 'node:vm';
+const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+const code=app.slice(app.indexOf('let modalOrigin='),app.indexOf("document.querySelectorAll('[data-close-modal]')"));
+test('modal focus wraps in both directions and returns to its origin on close',()=>{
+ const document={};
+ const control=()=>({isConnected:true,tabIndex:0,getClientRects:()=>[{}],focus(){document.activeElement=this;}});
+ const origin=control(),first=control(),last=control(),fallback=control();
+ const title={id:''},attrs={};
+ const dialog={setAttribute:(k,v)=>attrs[k]=v,querySelector:()=>title};
+ const overlay={hidden:true,firstElementChild:dialog,contains:x=>[first,last].includes(x),querySelector:s=>s==='.modal'?dialog:first,querySelectorAll:()=>[first,last]};
+ document.activeElement=origin;
+ document.querySelector=s=>s==='#detail-modal'?overlay:s==='#global-search'?fallback:overlay.hidden?null:overlay;
+ document.querySelectorAll=s=>s==='.modal-backdrop'?[overlay]:overlay.hidden?[]:[overlay];
+ document.addEventListener=()=>{};
+ const ctx=createContext({document,stopTutorial(){}});runInContext(code,ctx);
+ runInContext("openModal('detail-modal')",ctx);
+ assert.equal(document.activeElement,first);assert.equal(attrs.role,'dialog');assert.equal(attrs['aria-modal'],'true');
+ last.focus();let prevented=false;
+ ctx.event={key:'Tab',shiftKey:false,preventDefault(){prevented=true;}};runInContext('trapModalFocus(event)',ctx);
+ assert.equal(prevented,true);assert.equal(document.activeElement,first);
+ ctx.event.shiftKey=true;runInContext('trapModalFocus(event)',ctx);assert.equal(document.activeElement,last);
+ runInContext('closeModals()',ctx);assert.equal(overlay.hidden,true);assert.equal(document.activeElement,origin);
+ origin.focus();runInContext("openModal('detail-modal')",ctx);origin.isConnected=false;
+ runInContext('closeModals()',ctx);assert.equal(document.activeElement,fallback);
+});

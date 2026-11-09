@@ -1,3 +1,4 @@
+import { contactBrowser, contactRecord, searchRecords, dealRecord, taskRecord } from './record-browser.js';
 import {instagramStatus,instagramAccounts,connectInstagram,disconnectInstagram,instagramBinding,sendInstagramText,configureInstagramWebhook,processInstagramWebhook} from './instagram.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { all, asJson, db, databasePath, ensureCompanyPipelines, get, now, run, transaction } from './db.js';
@@ -315,7 +316,7 @@ function dashboard(url, companyId) {
     WHERE ct.company_id=? ORDER BY a.created_at DESC LIMIT 8`, [companyId]);
   const tasks = all(`SELECT t.*, ct.name AS contact_name, ct.company, u.name AS assigned_name
     FROM tasks t LEFT JOIN contacts ct ON ct.id=t.contact_id LEFT JOIN users u ON u.id=t.assigned_to
-    WHERE t.company_id=? AND t.status='pending' ORDER BY t.due_at LIMIT 8`, [companyId]);
+    WHERE t.company_id=? AND t.status='pending' AND (t.google_event_id IS NULL OR t.created_by!='system') ORDER BY t.due_at LIMIT 8`, [companyId]);
   const trend = all(`WITH RECURSIVE dates(day) AS (
       SELECT date(:start) UNION ALL SELECT date(day,'+1 day') FROM dates WHERE day < date(:end)
     ), contact_totals AS (
@@ -354,15 +355,16 @@ function dashboard(url, companyId) {
   return { metrics, stages, recentActivities, tasks, conversations: conversationList(companyId, { limit: 5 }), trend, range, metricDetails };
 }
 
-function getConversation(id, companyId) {
+function getConversation(id, companyId, window = null) {
   const conversation = conversationList(companyId, { id, limit: 1 })[0];
   if (!conversation) throw Object.assign(new Error('Conversa não encontrada'), { statusCode: 404 });
-  const messages = all(`SELECT m.*, u.name AS sender_name, u.avatar AS sender_avatar
-    FROM messages m LEFT JOIN users u ON u.id=m.sender_id
-    WHERE m.conversation_id=? ORDER BY datetime(m.created_at), m.id`, [id]).map(message => ({
-      ...message,
-      metadata: asJson(message.metadata)
-    }));
+  const select=`SELECT m.*,u.name AS sender_name,u.avatar AS sender_avatar FROM messages m LEFT JOIN users u ON u.id=m.sender_id WHERE m.conversation_id=?`;
+  const params=[id];if(window?.before){params.push(window.before);}
+  const query=window?`SELECT * FROM (${select}${window.before?' AND m.id<?':''} ORDER BY m.id DESC LIMIT ?) ORDER BY datetime(created_at),id`:`${select} ORDER BY datetime(m.created_at),m.id`;
+  if(window)params.push(window.limit);
+  const messages=all(query,params).map(message=>({...message,metadata:asJson(message.metadata)}));
+  const oldest=messages.length?Math.min(...messages.map(m=>m.id)):null;
+  const messagePage=window?{oldest_id:oldest,has_older:Boolean(oldest&&get('SELECT 1 FROM messages WHERE conversation_id=? AND id<? LIMIT 1',[id,oldest]))}:null;
   const tags = all('SELECT tag FROM contact_tags WHERE contact_id=? ORDER BY tag', [conversation.contact_id]).map(row => row.tag);
   const activities = all('SELECT * FROM activities WHERE conversation_id=? ORDER BY created_at DESC LIMIT 20', [id]);
   const tasks = all(`SELECT t.*, u.name AS assigned_name FROM tasks t LEFT JOIN users u ON u.id=t.assigned_to
@@ -370,7 +372,7 @@ function getConversation(id, companyId) {
   const schedules = all(`SELECT sm.* FROM scheduled_messages sm JOIN conversations c ON c.id=sm.conversation_id
     JOIN contacts ct ON ct.id=c.contact_id WHERE sm.conversation_id=? AND ct.company_id=? ORDER BY sm.send_at,sm.id`, [id,companyId])
     .map(item=>({...item,payload:asJson(item.payload,{})}));
-  return { ...conversation, messages, tags, activities, tasks, schedules };
+  return { ...conversation, messages, tags, activities, tasks, schedules, ...(messagePage?{message_page:messagePage}:{}) };
 }
 
 export async function processScheduledMessages(companyId = null, { inboundResult = null, withDatabase = null } = {}) {
@@ -795,7 +797,15 @@ export async function routeApi(request, response, url, body, context) {
   if (method === 'POST' && path === '/api/scheduled-messages/process') return { processed:0, sent:0, failed:0, executor:'cron' };
 
   let match = path.match(/^\/api\/conversations\/(\d+)$/);
-  if (method === 'GET' && match) return getConversation(parseId(match[1]), context.user.companyId);
+  if (method === 'GET' && match) {
+    let window=null;
+    if(url.searchParams.has('message_limit')){
+      const limit=Number(url.searchParams.get('message_limit'));
+      if(!Number.isSafeInteger(limit)||limit<1||limit>100)throw Object.assign(Error('Limite de mensagens inválido.'),{statusCode:400});
+      window={limit,before:url.searchParams.has('before_id')?parseId(url.searchParams.get('before_id')):null};
+    }
+    return getConversation(parseId(match[1]),context.user.companyId,window);
+  }
   if (method === 'PATCH' && match) {
     const id = parseId(match[1]);
     const owned=getConversation(id,context.user.companyId);
@@ -1106,6 +1116,13 @@ export async function routeApi(request, response, url, body, context) {
     return get(`SELECT d.*,ct.name AS contact_name,COALESCE(o.name,ct.company) AS company,ct.phone,ct.email,ct.source,ct.segment,ct.notes AS sdr_notes,COALESCE(s.display_name,s.name) AS stage_name,s.pipeline_id,u.name AS owner_name,u.avatar AS owner_avatar FROM deals d JOIN contacts ct ON ct.id=d.contact_id LEFT JOIN organizations o ON o.id=ct.organization_id LEFT JOIN users u ON u.id=d.owner_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.id=?`, [id]);
   }
 
+  if(method==='GET'&&path==='/api/contacts/page')return contactBrowser(context.user.companyId,url);
+  if(method==='GET'&&path==='/api/search')return searchRecords(context.user.companyId,url.searchParams.get('q'));
+  const dealRead=path.match(/^\/api\/deals\/(\d+)$/),taskRead=path.match(/^\/api\/tasks\/(\d+)$/);
+  if(method==='GET'&&dealRead)return dealRecord(context.user.companyId,parseId(dealRead[1]));
+  if(method==='GET'&&taskRead)return taskRecord(context.user.companyId,parseId(taskRead[1]));
+  const contactRead=path.match(/^\/api\/contacts\/(\d+)$/);
+  if(method==='GET'&&contactRead)return contactRecord(context.user.companyId,parseId(contactRead[1]));
   if (method === 'GET' && path === '/api/contacts') {
     return all(`SELECT ct.*, COALESCE(o.name,ct.company) AS company, o.id AS organization_id, o.phone AS company_phone,o.email AS company_email,o.socials AS company_socials,o.website AS company_website,o.segment AS company_segment,GROUP_CONCAT(t.tag) AS tags,
       CASE ct.source WHEN 'whatsapp' THEN 'WhatsApp' WHEN 'instagram' THEN 'Instagram' WHEN 'facebook' THEN 'Facebook' WHEN 'meta_ads' THEN 'Meta Ads' WHEN 'google_ads' THEN 'Google Ads' WHEN 'indicacao' THEN 'Indicação' WHEN 'organico' THEN 'Orgânico' WHEN 'outro' THEN 'Outro' ELSE 'Cadastro manual' END AS acquisition_channel,

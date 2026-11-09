@@ -1,3 +1,4 @@
+import { bindContactViews } from './assets/contact-views.js?v=20261109.5';
 import { createPollingPolicy } from './polling-policy.js';
 import { singleFlight, recoverSession, transientSessionError } from './session-recovery.js?v=20261107.3';
 import { whatsAppOnboardingView } from './whatsapp-onboarding.js?v=20261107.2';
@@ -94,7 +95,7 @@ async function refreshInboxLive() {
     if(changed){
       messages.sort((a,b)=>dateFromUtc(a.created_at)-dateFromUtc(b.created_at)||a.id-b.id);
       const scroll=document.querySelector('#message-scroll');
-      if(scroll){const top=scroll.scrollTop;const atBottom=scroll.scrollHeight-scroll.clientHeight-top<100;scroll.innerHTML=`<div class="date-divider">Conversa</div>${messages.map(message=>renderMessage(message,state.selectedConversation)).join('')}`;scroll.scrollTop=atBottom?scroll.scrollHeight:top;}
+      if(scroll){const top=scroll.scrollTop;const atBottom=scroll.scrollHeight-scroll.clientHeight-top<100;scroll.innerHTML=conversationHistory(state.selectedConversation);scroll.scrollTop=atBottom?scroll.scrollHeight:top;}
     }
   }catch(error){
     if(!error.staleRequest&&!error.sessionExpired)inboxPolling.failure(error.retryAfterMs);
@@ -820,7 +821,7 @@ async function renderInbox(preselectedId) {
   if (!selectedId) return;
 
   try {
-    const conversation = await api(`/api/conversations/${selectedId}`);
+    const conversation = await api(`/api/conversations/${selectedId}?message_limit=50`);
     if (requestId !== state.inboxRequestId) return;
     state.selectedConversation = conversation;
     paintInbox(selectedId);
@@ -847,10 +848,43 @@ function conversationRows(items, selectedId) {
   </button>`).join('');
 }
 
+let olderMessageRequest=null;
+function conversationHistory(conversation) {
+  const key=`${scopedPreference('history')}:${conversation.id}`,pending=olderMessageRequest?.key===key;
+  let previousDay=null;
+  const today=dateKey(new Date());
+  const content=conversation.messages.map(message=>{
+    const date=dateFromUtc(message.created_at),day=dateKey(date);
+    const divider=day!==previousDay?`<div class="date-divider">${Number.isFinite(date.getTime())?escapeHtml(day===today?'Hoje':date.toLocaleDateString('pt-BR')):'Data indisponível'}</div>`:'';
+    previousDay=day;return divider+renderMessage(message,conversation);
+  }).join('');
+  return (conversation.message_page?.has_older?`<div class="older-messages"><button type="button" class="ghost-button" data-load-older ${pending?'disabled':''}>${pending?'Carregando…':'Carregar mensagens anteriores'}</button></div>`:'')+content;
+}
+async function loadOlderMessages() {
+  const conversation=state.selectedConversation,company=state.user?.companyId,scope=scopedPreference('history'),inboxVersion=state.inboxRequestId;
+  if(!conversation?.message_page?.has_older)return;
+  const key=`${scope}:${conversation.id}`;if(olderMessageRequest?.key===key)return;
+  const request={key};olderMessageRequest=request;
+  const button=document.querySelector('[data-load-older]');if(button){button.disabled=true;button.textContent='Carregando…';}
+  try{
+    const result=await api(`/api/conversations/${conversation.id}?message_limit=50&before_id=${conversation.message_page.oldest_id}`);
+    if(state.view!=='inbox'||scope!==scopedPreference('history')||inboxVersion!==state.inboxRequestId||state.selectedConversation?.id!==conversation.id)return;
+    const current=state.selectedConversation;
+    current.messages=[...new Map([...result.messages,...current.messages].map(m=>[m.id,m])).values()].sort((a,b)=>dateFromUtc(a.created_at)-dateFromUtc(b.created_at)||a.id-b.id);
+    current.message_page=result.message_page;
+    const scroll=document.querySelector('#message-scroll');
+    if(scroll){const height=scroll.scrollHeight,top=scroll.scrollTop;olderMessageRequest=null;scroll.innerHTML=conversationHistory(current);scroll.scrollTop=top+scroll.scrollHeight-height;}
+  }catch(error){if(state.user?.companyId===company&&scope===scopedPreference('history')&&inboxVersion===state.inboxRequestId&&state.selectedConversation?.id===conversation.id)toast('Histórico não carregado',error.message,'error');}
+  finally{
+    if(olderMessageRequest===request)olderMessageRequest=null;
+    if(state.user?.companyId===company&&scope===scopedPreference('history')&&inboxVersion===state.inboxRequestId&&state.selectedConversation?.id===conversation.id){const retry=document.querySelector('[data-load-older]');if(retry){retry.disabled=false;retry.textContent='Carregar mensagens anteriores';}}
+  }
+}
+
 function renderChat(c) {
   return `<section class="chat-column">
     <header class="chat-header"><button class="back-to-list" id="back-to-list" aria-label="Voltar para conversas">${icon('chevron')}</button>${contactAvatar(c)}<div class="chat-header-copy"><strong>${escapeHtml(contactDisplayName(c))}</strong><span>${c.channel==='instagram'?'Instagram · Atendimento humano':c.mode === 'human' ? 'Atendimento humano' : c.mode === 'copilot' ? 'IA em modo copiloto' : `${escapeHtml(agentLabel())} está atendendo`}</span></div><div class="chat-header-actions"><button title="Agendar follow-up ou lembrete" id="schedule-conversation">${icon('calendar')}<span>Agendar</span></button><button title="Ligar para o contato" aria-label="Ligar para o contato">${icon('phone')}</button><button title="Dados, negócio e lembretes" aria-label="${contactDetailsAreOpen() ? 'Fechar informações do contato' : 'Abrir informações do contato'}" id="toggle-details" type="button" aria-controls="contact-detail" aria-expanded="${contactDetailsAreOpen()}" >${icon('info')}</button></div></header>
-    <div class="messages" id="message-scroll"><div class="date-divider">Hoje</div>${c.messages.map(message => renderMessage(message, c)).join('')}</div>
+    <div class="messages" id="message-scroll">${conversationHistory(c)}</div>
     <form class="chat-composer" id="message-form"><div class="mode-banner">${icon(c.mode === 'human' ? 'users' : 'spark')} ${c.mode === 'human' ? 'Você assumiu esta conversa' : 'Ao responder, a conversa passa para atendimento humano'}</div><div class="composer-box"><div class="composer-leading"><button type="button" id="toggle-emoji" title="Emoji" aria-label="Escolher emoji" aria-expanded="false">${icon('smile')}</button><div class="emoji-picker" id="emoji-picker" hidden>${['😀','😂','😍','👍','🙏','🎉','❤️','✅'].map(emoji=>`<button type="button" data-chat-emoji="${emoji}" aria-label="Inserir ${emoji}">${emoji}</button>`).join('')}</div><button type="button" title="Anexar" aria-label="Anexar arquivo">${icon('paperclip')}</button></div><textarea name="content" rows="1" placeholder="Digite uma mensagem" required></textarea><div class="composer-actions"><button type="button" id="record-audio" title="Gravar áudio" aria-label="Gravar áudio">${icon('mic')}</button><span class="recording-status" id="recording-status"></span><button type="submit" class="send-button" title="Enviar mensagem" aria-label="Enviar mensagem"><span>Enviar</span>${icon('send')}</button></div></div></form>
   </section>`;
 }
@@ -901,7 +935,7 @@ function bindInbox() {
   }
   document.querySelectorAll('[data-conversation]').forEach(button => button.addEventListener('click', () => renderInbox(Number(button.dataset.conversation))));
   const scroll = document.querySelector('#message-scroll'); if (scroll) scroll.scrollTop = scroll.scrollHeight;
-  if(scroll)scroll.onclick=event=>{const button=event.target.closest('[data-correct-ai]');if(button)openAiCorrection(Number(button.dataset.correctAi));};
+  if(scroll)scroll.onclick=event=>{if(event.target.closest('[data-load-older]'))return void loadOlderMessages();const button=event.target.closest('[data-correct-ai]');if(button)openAiCorrection(Number(button.dataset.correctAi));};
   document.querySelector('#message-form')?.addEventListener('submit', sendMessage);
   document.querySelector('#record-audio')?.addEventListener('click', toggleAudioRecording);
   document.querySelector('#message-form textarea')?.addEventListener('keydown', event => {
@@ -1102,9 +1136,9 @@ function bindDragAndDrop() {
 
 async function openLossDialog(dealId){const reasons=await api('/api/loss-reasons');document.querySelector('#loss-form [name=deal_id]').value=dealId;document.querySelector('#loss-reason-select').innerHTML=`<option value="">Selecione…</option>${reasons.map(reason=>`<option>${escapeHtml(reason.name)}</option>`).join('')}`;openModal('loss-modal');}
 
-function openDealDetail(id) {
-  const deal = state.pipeline.deals.find(item => item.id === id); if (!deal) return;
-  const stageName = deal.stage_name || state.pipeline.stages.find(stage => stage.id === deal.stage_id)?.name || '—';
+function openDealDetail(id,loadedDeal=null) {
+  const deal = loadedDeal || state.pipeline?.deals.find(item => item.id === id); if (!deal) return;
+  const stageName = deal.stage_name || state.pipeline?.stages.find(stage => stage.id === deal.stage_id)?.name || '—';
   document.querySelector('#detail-modal-content').innerHTML = `<div class="modal-icon">${icon('pipeline')}</div><p class="overline">Oportunidade</p><h2>${escapeHtml(deal.title)}</h2><div class="detail-summary-grid"><span><small>Contato</small><strong>${escapeHtml(deal.contact_name || '—')}</strong></span><span><small>Empresa</small><strong>${escapeHtml(deal.company || '—')}</strong></span><span><small>Valor</small><strong>${money(deal.value_cents)}</strong></span><span><small>Fit</small><strong>${deal.score || 0}%</strong></span><span><small>Etapa</small><strong>${escapeHtml(stageName)}</strong></span><span><small>Status</small><strong>${deal.status === 'open' ? 'Em andamento' : deal.status === 'won' ? 'Ganho' : 'Perdido'}</strong></span></div><div class="ai-deal-summary"><div><small>Resumo da IA</small><p>${escapeHtml(deal.ai_summary || 'Ainda não há interações suficientes para gerar um resumo.')}</p><strong>Próxima ação: ${escapeHtml(deal.next_action || 'Aguardar nova interação.')}</strong></div></div><div class="modal-actions"><button class="ghost-button" type="button" data-edit-deal="${deal.id}">${icon('sliders')} Editar lead</button>${deal.conversation_id ? `<button class="ghost-button detail-conversation-button" data-open-deal-conversation="${deal.conversation_id}">${icon('message')} Ir para a conversa</button>` : ''}</div>`;
   openModal('detail-modal');
   document.querySelector('[data-edit-deal]')?.addEventListener('click',()=>openDealEditor(deal));
@@ -1122,45 +1156,80 @@ function openDealEditor(deal){
 }
 
 async function renderContacts() {
-  setLoading('#view-contacts'); [state.contacts,state.organizations] = await Promise.all([api('/api/contacts'),api('/api/organizations')]); state.contactView ||= 'people';
+  setLoading('#view-contacts');
+  const contactScope=scopedPreference('contact-browser');
+  let activeFilters={},browserPrefs={};
+  try{activeFilters=JSON.parse(localStorage.getItem(scopedPreference('contact-filters'))||'{}')||{};browserPrefs=JSON.parse(localStorage.getItem(contactScope)||'{}')||{};}catch{}
+  const initialPage=Number.isSafeInteger(browserPrefs.page)&&browserPrefs.page>0?browserPrefs.page:1;
+  const initialQuery=new URLSearchParams({...activeFilters,q:browserPrefs.q||'',scope:browserPrefs.scope||'all',page:String(initialPage)});
+  const [initialContacts,organizations]=await Promise.all([api(`/api/contacts/page?${initialQuery}`),api('/api/organizations')]);
+  if(contactScope!==scopedPreference('contact-browser'))return;
+  let contactResponse=initialContacts;
+  state.organizations=organizations;
+  const rememberContacts=items=>{state.contacts=[...new Map([...state.contacts.filter(c=>state.selectedContacts.has(c.id)),...items].map(c=>[c.id,c])).values()];};
+  rememberContacts(contactResponse.items);
+  state.contactView ||= 'people';
   if(state.contactView==='companies'){
     document.querySelector('#view-contacts').innerHTML=`<div class="section-head"><div><h2>Empresas</h2><p>Cada empresa pode reunir vários contatos e oportunidades.</p></div><div class="section-actions"><div class="view-switch"><button data-contact-view="people">Pessoas</button><button class="active" data-contact-view="companies">Empresas</button></div><button class="primary-button" id="new-organization">${icon('plus')} Nova empresa</button></div></div><div class="organization-grid">${state.organizations.map(org=>`<article class="panel organization-card"><span class="mini-avatar">${initials(org.name)}</span><div><h3>${escapeHtml(org.name)}</h3><p>${org.contact_count} contato(s) · ${money(org.pipeline_value)} em aberto</p>${org.segment?`<span class="stage-badge">${escapeHtml(org.segment)}</span>`:''}</div></article>`).join('')||'<div class="empty-state"><h3>Nenhuma empresa</h3><p>Crie a primeira empresa e vincule seus contatos.</p></div>'}</div>`;
     document.querySelectorAll('[data-contact-view]').forEach(button=>button.addEventListener('click',()=>{state.contactView=button.dataset.contactView;renderContacts();}));
     document.querySelector('#new-organization').addEventListener('click',async()=>{const name=prompt('Nome da empresa');if(!name)return;try{await api('/api/organizations',{method:'POST',body:{name}});toast('Empresa criada','Agora ela pode receber vários contatos.');await renderContacts();}catch(error){toast('Não foi possível criar',error.message,'error');}});return;
   }
-  const availableContactIds=new Set(state.contacts.map(contact=>contact.id));
-  state.selectedContacts = new Set([...state.selectedContacts].filter(id=>availableContactIds.has(id)));
-  document.querySelector('#view-contacts').innerHTML = `<div class="section-head"><div><h2>Contatos</h2><p>Uma visão única de cada pessoa, seu canal de aquisição e o funil atual.</p></div><span class="stage-badge">${state.contacts.length} contatos</span></div><div class="table-panel"><div class="table-toolbar"><div class="contact-search-group"><span class="contact-filter-control"><select id="contact-search-scope" aria-label="Pesquisar por"><option value="all">Nome ou empresa</option><option value="name">Somente contato</option><option value="company">Somente empresa</option></select></span><div class="inbox-search">${icon('search')}<input id="contact-search" placeholder="Pesquisar nome ou empresa" /></div></div><div class="bulk-actions"><button class="ghost-button" id="contacts-to-campaign" disabled>${icon('send')} Disparo</button><button class="ghost-button" id="export-contacts" disabled>${icon('chart')} CSV/XLS</button><button class="ghost-button danger-outline" id="delete-contacts" disabled>${icon('trash')} Excluir</button></div></div><div style="overflow:auto"><table class="data-table contact-table"><thead><tr><th><input type="checkbox" id="select-all-contacts" aria-label="Selecionar contatos desta página"></th><th>Contato</th><th>Empresa</th><th>Funil</th><th>Etapa</th><th>Canal de aquisição</th><th>Valor</th><th>Fit</th></tr></thead><tbody id="contact-body"></tbody></table></div></div>`;
+  document.querySelector('#view-contacts').innerHTML = `<div class="section-head"><div><h2>Contatos</h2><p>Uma visão única de cada pessoa, seu canal de aquisição e o funil atual.</p></div><span class="stage-badge">${contactResponse.total} contatos</span></div><div class="table-panel"><div class="table-toolbar"><div class="contact-search-group"><span class="contact-filter-control"><select id="contact-search-scope" aria-label="Pesquisar por"><option value="all">Nome ou empresa</option><option value="name">Somente contato</option><option value="company">Somente empresa</option></select></span><div class="inbox-search">${icon('search')}<input id="contact-search" placeholder="Pesquisar nome ou empresa" /></div></div><div class="bulk-actions"><button class="ghost-button" id="contacts-to-campaign" disabled>${icon('send')} Disparo</button><button class="ghost-button" id="export-contacts" disabled>${icon('chart')} CSV/XLS</button><button class="ghost-button danger-outline" id="delete-contacts" disabled>${icon('trash')} Excluir</button></div></div><div style="overflow:auto"><table class="data-table contact-table"><thead><tr><th><input type="checkbox" id="select-all-contacts" aria-label="Selecionar contatos desta página"></th><th>Contato</th><th>Empresa</th><th>Funil</th><th>Etapa</th><th>Canal de aquisição</th><th>Valor</th><th>Fit</th></tr></thead><tbody id="contact-body"></tbody></table></div></div>`;
   document.querySelector('#view-contacts .section-head').insertAdjacentHTML('beforeend',`<div class="view-switch"><button class="active" data-contact-view="people">Pessoas</button><button data-contact-view="companies">Empresas</button></div>`);
-  document.querySelector('#view-contacts .table-toolbar').insertAdjacentHTML('afterend',`<details class="contact-filters contact-filter-disclosure" aria-label="Filtros de contatos"><summary class="contact-filters-heading"><span>${icon('sliders')}<strong>Filtros</strong><small id="contact-filter-count"></small></span>${icon('chevron')}</summary><div class="contact-filter-body"><div class="contact-filter-grid"><label><span>Empresa</span><span class="contact-filter-control"><select id="contact-company-filter"><option value="">Todas</option>${state.organizations.map(org=>`<option value="${org.id}">${escapeHtml(org.name)}</option>`).join('')}</select></span></label><label><span>Funil</span><span class="contact-filter-control"><select id="contact-pipeline-filter"><option value="">Todos</option>${[...new Map(state.contacts.filter(c=>c.pipeline_id).map(c=>[c.pipeline_id,c.pipeline_name])).entries()].map(([id,name])=>`<option value="${id}">${escapeHtml(name)}</option>`).join('')}</select></span></label><label><span>Etapa comercial</span><span class="contact-filter-control"><select id="contact-stage-filter"><option value="">Todas</option>${[...new Set(state.contacts.map(c=>c.stage_name).filter(Boolean))].map(value=>`<option>${escapeHtml(value)}</option>`).join('')}</select></span></label><label><span>Canal de aquisição</span><span class="contact-filter-control"><select id="contact-acquisition-filter"><option value="">Todos</option>${[...new Set(state.contacts.map(c=>c.acquisition_channel).filter(Boolean))].map(value=>`<option>${escapeHtml(value)}</option>`).join('')}</select></span></label><label><span>Qualificação</span><span class="contact-filter-control"><select id="contact-qualification-filter"><option value="">Todas</option><option value="lead">Lead</option><option value="mql">MQL</option><option value="sql">SQL</option><option value="customer">Cliente</option></select></span></label><label><span>Ciclo</span><span class="contact-filter-control"><select id="contact-lifecycle-filter"><option value="">Todos</option><option value="lead">Em prospecção</option><option value="customer">Cliente</option><option value="inactive">Inativo/retomada</option></select></span></label></div><footer class="contact-filter-footer"><button type="button" class="ghost-button" id="clear-contact-filters">Limpar filtros</button><button type="button" class="primary-button" id="apply-contact-filters">Salvar e aplicar</button></footer></div></details>`);
+  document.querySelector('#view-contacts .table-toolbar').insertAdjacentHTML('afterend',`<details class="contact-filters contact-filter-disclosure" aria-label="Filtros de contatos"><summary class="contact-filters-heading"><span>${icon('sliders')}<strong>Filtros</strong><small id="contact-filter-count"></small></span>${icon('chevron')}</summary><div class="contact-filter-body"><div class="contact-filter-grid"><label><span>Empresa</span><span class="contact-filter-control"><select id="contact-company-filter"><option value="">Todas</option>${state.organizations.map(org=>`<option value="${org.id}">${escapeHtml(org.name)}</option>`).join('')}</select></span></label><label><span>Funil</span><span class="contact-filter-control"><select id="contact-pipeline-filter"><option value="">Todos</option>${contactResponse.options.pipelines.map(({id,name})=>`<option value="${id}">${escapeHtml(name)}</option>`).join('')}</select></span></label><label><span>Etapa comercial</span><span class="contact-filter-control"><select id="contact-stage-filter"><option value="">Todas</option>${contactResponse.options.stages.map(value=>`<option>${escapeHtml(value)}</option>`).join('')}</select></span></label><label><span>Canal de aquisição</span><span class="contact-filter-control"><select id="contact-acquisition-filter"><option value="">Todos</option>${contactResponse.options.acquisition.map(value=>`<option>${escapeHtml(value)}</option>`).join('')}</select></span></label><label><span>Qualificação</span><span class="contact-filter-control"><select id="contact-qualification-filter"><option value="">Todas</option><option value="lead">Lead</option><option value="mql">MQL</option><option value="sql">SQL</option><option value="customer">Cliente</option></select></span></label><label><span>Ciclo</span><span class="contact-filter-control"><select id="contact-lifecycle-filter"><option value="">Todos</option><option value="lead">Em prospecção</option><option value="customer">Cliente</option><option value="inactive">Inativo/retomada</option></select></span></label></div><footer class="contact-filter-footer"><button type="button" class="ghost-button" id="clear-contact-filters">Limpar filtros</button><button type="button" class="primary-button" id="apply-contact-filters">Salvar e aplicar</button></footer></div></details>`);
   bindViewLinks();
   bindContactRows();
   const filterNames=['company','pipeline','stage','acquisition','qualification','lifecycle'];
-  let activeFilters={};try{activeFilters=JSON.parse(localStorage.getItem(scopedPreference('contact-filters'))||'{}')||{};}catch{}
   filterNames.forEach(name=>{const select=document.querySelector(`#contact-${name}-filter`);select.value=activeFilters[name]||'';activeFilters[name]=select.value;});
   const updateFilterCount=()=>{const count=filterNames.filter(name=>activeFilters[name]).length;document.querySelector('#contact-filter-count').textContent=count?`${count} ativo${count===1?'':'s'}`:'Abrir filtros';};
-  const indexedContacts=state.contacts.map(contact=>({contact,name:String(contact.name||'').toLowerCase(),company:String(contact.company||'').toLowerCase()}));
   const contactBody=document.querySelector('#contact-body');
   const tablePanel=document.querySelector('#view-contacts .table-panel');
   tablePanel.insertAdjacentHTML('beforeend',`<div class="contact-pagination"><span id="contact-page-status" role="status"></span><span id="contact-selected-count"></span><div><button type="button" class="ghost-button" id="contact-page-prev" aria-label="Página anterior de contatos">Anterior</button><button type="button" class="ghost-button" id="contact-page-next" aria-label="Próxima página de contatos">Próxima</button></div></div>`);
-  let filteredContacts=[],contactPageNumber=0;
+  let contactPageNumber=contactResponse.page,requestVersion=0,searchTimer;
+  document.querySelector('#contact-search').value=browserPrefs.q||'';
+  document.querySelector('#contact-search-scope').value=['all','name','company'].includes(browserPrefs.scope)?browserPrefs.scope:'all';
+  const saveBrowserPrefs=()=>{try{localStorage.setItem(contactScope,JSON.stringify({q:document.querySelector('#contact-search').value,scope:document.querySelector('#contact-search-scope').value,page:contactPageNumber}));}catch{}};
   const paintContactPage=()=>{
-    const page=contactPage(filteredContacts,contactPageNumber);contactPageNumber=page.number;
+    const page=contactResponse;contactPageNumber=page.page;
     contactBody.innerHTML=contactRows(page.items)||'<tr><td colspan="8" class="empty-table">Nenhum contato encontrado.</td></tr>';
-    document.querySelector('#contact-page-status').textContent=page.total?`${page.start}–${page.end} de ${page.total} contatos`:'Nenhum contato';
-    document.querySelector('#contact-page-prev').disabled=page.number===0;
-    document.querySelector('#contact-page-next').disabled=page.end>=page.total;
+    const start=page.matched?(page.page-1)*page.page_size+1:0,end=start?start+page.items.length-1:0;
+    document.querySelector('#contact-page-status').textContent=`Página ${page.page} de ${page.pages} · ${start}–${end} de ${page.matched} contatos`;
+    document.querySelector('#contact-page-prev').disabled=page.page<=1;
+    document.querySelector('#contact-page-next').disabled=page.page>=page.pages;
+    contactBody.removeAttribute('aria-busy');
     bindContactRows();updateContactSelectionState();
   };
-  const applyContactFilters=()=>{
-    const q=document.querySelector('#contact-search').value.trim().toLowerCase(),scope=document.querySelector('#contact-search-scope').value;
-    filteredContacts=indexedContacts.filter(({contact:c,name,company})=>(!q||(scope==='name'?name:scope==='company'?company:`${name} ${company}`).includes(q))&&(!activeFilters.company||String(c.organization_id)===activeFilters.company)&&(!activeFilters.pipeline||String(c.pipeline_id)===activeFilters.pipeline)&&(!activeFilters.stage||c.stage_name===activeFilters.stage)&&(!activeFilters.acquisition||c.acquisition_channel===activeFilters.acquisition)&&(!activeFilters.qualification||c.qualification===activeFilters.qualification)&&(!activeFilters.lifecycle||c.lifecycle===activeFilters.lifecycle)).map(item=>item.contact);
-    contactPageNumber=0;paintContactPage();
+  const requestContactPage=async(page=1)=>{
+    const version=++requestVersion,q=document.querySelector('#contact-search').value.trim(),scope=document.querySelector('#contact-search-scope').value;
+    contactBody.setAttribute('aria-busy','true');
+    document.querySelector('#contact-page-prev').disabled=true;document.querySelector('#contact-page-next').disabled=true;
+    document.querySelector('#contact-page-status').textContent='Atualizando contatos…';
+    try{
+      const params=new URLSearchParams({...activeFilters,q,scope,page:String(page)});
+      const response=await api(`/api/contacts/page?${params}`);
+      if(version!==requestVersion||contactScope!==scopedPreference('contact-browser')||state.view!=='contacts'||!contactBody.isConnected)return;
+      if(q!==document.querySelector('#contact-search').value.trim())return;
+      contactResponse=response;rememberContacts(response.items);paintContactPage();saveBrowserPrefs();
+    }catch(error){
+      if(version!==requestVersion||contactScope!==scopedPreference('contact-browser')||!contactBody.isConnected)return;
+      paintContactPage();document.querySelector('#contact-page-status').textContent='Não foi possível atualizar. Lista anterior mantida.';
+      toast('Contatos não atualizados',error.message,'error');
+    }
   };
-  document.querySelector('#contact-page-prev').onclick=()=>{contactPageNumber--;paintContactPage();};
-  document.querySelector('#contact-page-next').onclick=()=>{contactPageNumber++;paintContactPage();};
+  const applyContactFilters=()=>{clearTimeout(searchTimer);requestVersion++;contactPageNumber=1;saveBrowserPrefs();searchTimer=setTimeout(()=>requestContactPage(1),180);};
+  document.querySelector('#contact-page-prev').onclick=()=>requestContactPage(Math.max(1,contactPageNumber-1));
+  document.querySelector('#contact-page-next').onclick=()=>requestContactPage(contactPageNumber+1);
   document.querySelector('#contact-search').addEventListener('input',applyContactFilters);document.querySelector('#contact-search-scope').addEventListener('change',event=>{const labels={all:'Pesquisar nome ou empresa',name:'Pesquisar nome do contato',company:'Pesquisar nome da empresa'};document.querySelector('#contact-search').placeholder=labels[event.target.value];applyContactFilters();});document.querySelector('#apply-contact-filters').addEventListener('click',()=>{activeFilters=Object.fromEntries(filterNames.map(name=>[name,document.querySelector(`#contact-${name}-filter`).value]));try{localStorage.setItem(scopedPreference('contact-filters'),JSON.stringify(activeFilters));}catch{}applyContactFilters();updateFilterCount();document.querySelector('.contact-filter-disclosure').open=false;toast('Filtros aplicados','Sua preferência foi salva para este perfil.');});document.querySelector('#clear-contact-filters').addEventListener('click',()=>{activeFilters={};filterNames.forEach(name=>{document.querySelector(`#contact-${name}-filter`).value='';});try{localStorage.removeItem(scopedPreference('contact-filters'));}catch{}applyContactFilters();updateFilterCount();});document.querySelectorAll('[data-contact-view]').forEach(button=>button.addEventListener('click',()=>{state.contactView=button.dataset.contactView;renderContacts();}));
-  applyContactFilters();updateFilterCount();
+  bindContactViews({root:document.querySelector('#view-contacts'),storage:{getItem:key=>localStorage.getItem(key),setItem:(key,value)=>localStorage.setItem(key,value)},isCurrent:()=>contactScope===scopedPreference('contact-browser'),key:scopedPreference('contact-views'),openModal,closeModals,toast,
+    readCurrent:()=>({filters:{...activeFilters},q:document.querySelector('#contact-search').value,scope:document.querySelector('#contact-search-scope').value}),
+    applyView:view=>{
+      activeFilters={...view.filters};filterNames.forEach(name=>{const select=document.querySelector(`#contact-${name}-filter`);select.value=activeFilters[name]||'';activeFilters[name]=select.value;});
+      document.querySelector('#contact-search').value=view.q;document.querySelector('#contact-search-scope').value=view.scope;
+      try{localStorage.setItem(scopedPreference('contact-filters'),JSON.stringify(activeFilters));}catch{}
+      applyContactFilters();updateFilterCount();
+    }
+  });
+  paintContactPage();updateFilterCount();
   document.querySelector('#select-all-contacts').addEventListener('change', event => { for(const box of contactBody.querySelectorAll('[data-select-contact]')){const id=Number(box.dataset.selectContact);if(event.target.checked)state.selectedContacts.add(id);else state.selectedContacts.delete(id);box.checked=event.target.checked;} updateBulkActions();updateContactSelectionState(); });
   document.querySelector('#contacts-to-campaign').addEventListener('click', () => { state.automationTab='campaigns';navigate('automations'); });
   document.querySelector('#export-contacts').addEventListener('click', exportSelectedContacts);
@@ -2142,7 +2211,7 @@ async function completeTask(id, completed = true) { await api(`/api/tasks/${id}`
 
 let emailModule;
 async function renderEmail(){
-  const module=await (emailModule ||= import('./email.js?v=20261109.4').then(({createEmailModule})=>createEmailModule({state,api,escapeHtml,icon,openModal,closeModals,toast,relativeTime,onExit:()=>navigate('overview')})).catch(error=>{emailModule=null;throw error;}));
+  const module=await (emailModule ||= import('./email.js?v=20261109.5').then(({createEmailModule})=>createEmailModule({state,api,escapeHtml,icon,openModal,closeModals,toast,relativeTime,onExit:()=>navigate('overview')})).catch(error=>{emailModule=null;throw error;}));
   if(state.view==='email')return module.renderEmail();
 }
 
@@ -2422,12 +2491,76 @@ function openGuidedSetup() {
   document.querySelector('#guided-complete').onclick = () => { guidedCompleted.add(guidedIndex); if (guidedIndex < guidedSteps.length - 1) guidedIndex += 1; else toast('Guia concluído', 'Agora confirme o recebimento e o envio de uma mensagem real.'); saveGuidedProgress(); renderGuidedStep(); };
 }
 
-function openModal(id) { document.querySelector(`#${id}`).hidden = false; document.querySelector(`#${id} input, #${id} textarea`)?.focus(); }
-function closeModals() { stopTutorial(); document.querySelectorAll('.modal-backdrop').forEach(modal => { modal.hidden = true; }); }
+let modalOrigin=null,activeRecordSearchCleanup=null;
+function openModal(id) {
+  const overlay=document.querySelector(`#${id}`);
+  if(!document.querySelector('.modal-backdrop:not([hidden])'))modalOrigin=document.activeElement;
+  overlay.hidden=false;
+  const dialog=overlay.querySelector('.modal')||overlay.firstElementChild;
+  if(dialog){dialog.setAttribute('role','dialog');dialog.setAttribute('aria-modal','true');const title=dialog.querySelector('h2');if(title){title.id||=`${id}-title`;dialog.setAttribute('aria-labelledby',title.id);}}
+  (overlay.querySelector('input:not([type=hidden]):not(:disabled),textarea:not(:disabled),select:not(:disabled)')||overlay.querySelector('button:not(:disabled)'))?.focus();
+}
+function closeModals() {
+  stopTutorial();const wasOpen=Boolean(document.querySelector('.modal-backdrop:not([hidden])'));
+  activeRecordSearchCleanup?.();activeRecordSearchCleanup=null;
+  document.querySelectorAll('.modal-backdrop').forEach(modal=>{modal.hidden=true;});
+  if(wasOpen){const origin=modalOrigin;modalOrigin=null;(origin?.isConnected?origin:document.querySelector('#global-search'))?.focus({preventScroll:true});}
+}
+function trapModalFocus(event) {
+  if(event.key!=='Tab')return;
+  const modal=[...document.querySelectorAll('.modal-backdrop:not([hidden])')].at(-1);
+  if(!modal)return;
+  const controls=[...modal.querySelectorAll('a[href],button,input,select,textarea,[tabindex]')].filter(x=>!x.disabled&&x.tabIndex>=0&&x.getClientRects().length);
+  if(!controls.length)return;
+  const first=controls[0],last=controls.at(-1),outside=!modal.contains(document.activeElement);
+  if(event.shiftKey&&(document.activeElement===first||outside)){event.preventDefault();last.focus();}
+  else if(!event.shiftKey&&(document.activeElement===last||outside)){event.preventDefault();first.focus();}
+}
+document.addEventListener('keydown',trapModalFocus);
 document.querySelectorAll('[data-close-modal]').forEach(button => button.addEventListener('click', closeModals));
 document.querySelectorAll('.modal-backdrop').forEach(modal => modal.addEventListener('click', event => { if (event.target === modal) closeModals(); }));
 document.addEventListener('keydown', event => { if (event.key === 'Escape') closeModals(); if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); document.querySelector('#global-search').click(); } });
-document.querySelector('#global-search').addEventListener('click', () => { navigate('inbox').then(() => document.querySelector('#conversation-search')?.focus()); });
+let searchModulePromise=null,globalSearchTicket=0;
+async function openGlobalSearch() {
+  const ticket=++globalSearchTicket,scope=scopedPreference('record-search');
+  try {
+    const {openRecordSearch}=await(searchModulePromise ||= import('./assets/record-search.js?v=20261109.5'));
+    if(ticket!==globalSearchTicket||scope!==scopedPreference('record-search'))return;
+    activeRecordSearchCleanup?.();
+    const host=document.querySelector('#detail-modal-content');
+    const views=[...document.querySelectorAll('.nav-item:not([hidden])')].map(button=>({view:button.dataset.view,label:button.querySelector('span')?.textContent||button.title}));
+    activeRecordSearchCleanup=openRecordSearch({host,api,escapeHtml,openModal,scopeKey:()=>scopedPreference('record-search'),isOpen:()=>!document.querySelector('#detail-modal').hidden,views,
+      onNavigate:view=>{closeModals();navigate(view);},
+      onResult:async(result,isValid)=>{
+        if(result.type==='contact'){
+          const [contact,organizations]=await Promise.all([api(`/api/contacts/${result.id}`),api('/api/organizations')]);
+          if(!isValid())return;
+          state.contacts=[...new Map([...state.contacts,contact].map(c=>[c.id,c])).values()];state.organizations=organizations;
+          closeModals();openContactDetail(contact.id);
+        }else if(result.type==='company'){
+          if(!isValid())return;
+          try{localStorage.setItem(scopedPreference('contact-filters'),JSON.stringify({company:String(result.id)}));localStorage.setItem(scopedPreference('contact-browser'),JSON.stringify({q:'',scope:'all',page:1}));}catch{}
+          state.contactView='people';closeModals();await navigate('contacts',{refresh:true});
+        }else if(result.type==='deal'){
+          const record=await api(`/api/deals/${result.id}`);if(!isValid())return;
+          closeModals();state.selectedPipelineId=record.pipeline_id;await navigate('pipeline',{refresh:true});
+          if(scope===scopedPreference('record-search')&&state.view==='pipeline'&&Number(state.pipeline?.pipeline?.id)===Number(record.pipeline_id))openDealDetail(record.id,record);
+        }else if(result.type==='task'){
+          const record=await api(`/api/tasks/${result.id}`);if(!isValid())return;
+          closeModals();
+          host.innerHTML=`<p class="overline">Tarefa</p><h2>${escapeHtml(record.title)}</h2><p>${escapeHtml(record.description||'')}</p><p>Prazo: ${record.due_at?escapeHtml(dateFromUtc(record.due_at).toLocaleString('pt-BR')):'Sem data'}</p><p>Status: ${record.status==='completed'?'Concluída':'Pendente'}</p><button type="button" class="primary-button" id="search-task-calendar">Abrir na agenda</button>`;
+          openModal('detail-modal');host.querySelector('button').onclick=()=>{
+            const anchor=dateFromUtc(record.due_at);state.taskCalendarDate=Number.isFinite(anchor.getTime())?anchor:new Date();state.taskView=record.due_at?'day':'list';state.taskRange=null;
+            closeModals();navigate('tasks');
+          };
+        }
+      }
+    });
+  }catch(error){searchModulePromise=null;if(scope===scopedPreference('record-search'))toast('Busca indisponível',error.message,'error');}
+}
+document.querySelector('#global-search').addEventListener('click',openGlobalSearch);
+document.querySelector('#global-search').setAttribute('aria-label','Pesquisar no Atenva');
+const searchShortcut=document.querySelector('#global-search kbd');if(searchShortcut)searchShortcut.textContent=/Mac|iPhone|iPad/.test(navigator.platform)?'⌘ K':'Ctrl K';
 
 document.querySelector('#knowledge-form').addEventListener('submit', async event => {
   event.preventDefault(); const form=event.currentTarget; const values=new FormData(form); const file=values.get('playbook'); if(file?.size){ values.set('content',await file.text()); if(!values.get('title'))values.set('title',file.name.replace(/\.[^.]+$/,'')); values.set('category','Playbook'); } const data={id:values.get('id'),title:values.get('title'),category:values.get('category'),content:values.get('content')};
