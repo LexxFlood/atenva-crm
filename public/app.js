@@ -1801,7 +1801,24 @@ async function renderMeta() {
   document.querySelector('#activate-meta-leads')?.addEventListener('click',async event=>{event.currentTarget.disabled=true;try{const result=await api('/api/meta/leads/activate',{method:'POST',body:{}});toast('Captação de leads ativada',`${result.pages.filter(page=>page.leadWebhookSubscribed).length} página(s) conectada(s).`);await renderMeta();}catch(error){toast('Não foi possível ativar os leads',error.message,'error');event.currentTarget.disabled=false;}});
   document.querySelector('#refresh-meta-assets')?.addEventListener('click',async event=>{event.currentTarget.disabled=true;try{await api('/api/meta/marketing/sync',{method:'POST',body:{},timeoutMs:45_000});toast('Ativos atualizados','Contas, páginas e métricas foram sincronizadas.');await renderMeta();}catch(error){toast('Falha ao atualizar',error.message,'error');event.currentTarget.disabled=false;}});
   document.querySelectorAll('[data-meta-business]').forEach(button=>button.addEventListener('click',async()=>{try{await api('/api/meta/businesses/active',{method:'PUT',body:{business_id:button.dataset.metaBusiness}});toast('BM atualizada','O portfólio empresarial foi definido como ativo.');await renderMeta();}catch(error){toast('Não foi possível alterar a BM',error.message,'error');}}));
-  document.querySelectorAll('[data-meta-page]').forEach(button=>button.addEventListener('click',async()=>{const host=document.querySelector('#meta-form-list');host.innerHTML='<p>Carregando formulários…</p>';try{const forms=await api(`/api/meta/lead-forms?page_id=${encodeURIComponent(button.dataset.metaPage)}`);host.innerHTML=`<div class="meta-form-grid">${forms.map(form=>`<article><strong>${escapeHtml(form.name)}</strong><span>${escapeHtml(form.status||'ativo')} · ${Number(form.leads_count||0)} leads</span></article>`).join('')||'<p class="empty-inline">Nenhum formulário nesta página.</p>'}</div>`;}catch(error){host.innerHTML=`<p class="integration-error">${escapeHtml(error.message)}</p>`;}}));
+  document.querySelectorAll('[data-meta-page]').forEach(button=>button.addEventListener('click',async()=>{
+    const host=document.querySelector('#meta-form-list');host.innerHTML='<p>Carregando formulários…</p>';
+    try{
+      const pageId=button.dataset.metaPage;const forms=await api(`/api/meta/lead-forms?page_id=${encodeURIComponent(pageId)}`);
+      host.innerHTML=`<div class="meta-form-grid">${forms.map(form=>`<article><strong>${escapeHtml(form.name)}</strong><span>${escapeHtml(form.status||'ativo')} · ${Number(form.leads_count||0)} leads</span><button type="button" class="ghost-button" data-meta-form-sync="${escapeHtml(String(form.id))}">Sincronizar leads</button><small role="status" data-meta-form-result></small></article>`).join('')||'<p class="empty-inline">Nenhum formulário nesta página.</p>'}</div>`;
+      host.querySelectorAll('[data-meta-form-sync]').forEach(sync=>sync.addEventListener('click',async()=>{
+        sync.disabled=true;const resultHost=sync.closest('article').querySelector('[data-meta-form-result]');
+        resultHost.textContent='Importando leads deste formulário…';
+        try{
+          const result=await api('/api/meta/lead-forms/sync',{method:'POST',body:{page_id:pageId,form_id:sync.dataset.metaFormSync,after:sync.dataset.nextCursor||''},timeoutMs:120_000});
+          sync.dataset.nextCursor=result.next_cursor||'';sync.textContent=result.next_cursor?'Importar próximo lote':'Sincronizar leads';
+          resultHost.textContent=`${result.processed} lead(s) importado(s) · ${result.duplicates} já existente(s).${result.next_cursor?' Há mais leads para importar.':''}`;
+          toast('Leads sincronizados','Confira os contatos, oportunidades e tarefas nesta empresa.');
+        }catch(error){resultHost.textContent=error.message;toast('Não foi possível importar',error.message,'error');}finally{sync.disabled=false;}
+      }));
+    }catch(error){host.innerHTML=`<p class="integration-error">${escapeHtml(error.message)}</p>`;}
+  }));
+
   document.querySelector('#meta-config-form')?.addEventListener('submit', async event => { event.preventDefault(); const button = event.currentTarget.querySelector('[type=submit]'); button.disabled = true; try { await api('/api/meta/config', { method: 'PUT', body: Object.fromEntries(new FormData(event.currentTarget)) }); toast('Credenciais protegidas', 'Agora teste a conexão com a Meta.'); await renderMeta(); } catch (error) { toast('Não foi possível salvar', error.message, 'error'); } finally { button.disabled = false; } });
   document.querySelector('#test-meta')?.addEventListener('click', async event => { event.currentTarget.disabled = true; try { const result = await api('/api/meta/test', { method: 'POST' }); toast('Meta conectada', `${result.verified_name || 'Conta'} validada com sucesso.`); await renderMeta(); } catch (error) { toast('Falha na conexão', error.message, 'error'); } finally { event.currentTarget.disabled = false; } });
 
