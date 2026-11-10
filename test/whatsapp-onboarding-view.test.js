@@ -34,3 +34,20 @@ test('provedor habilitado libera cliente sem app próprio; credenciais isoladas 
   assert.equal(whatsAppOnboardingView(active).canLaunchSignup,true);
   assert.doesNotMatch(whatsAppOnboardingView(active).html,/disabled|Testar cadastro|Aguardando liberação/);
 });
+
+test('conta própria conectada atualiza números sem tentar cadastro de parceiro',()=>{
+ const status={connected:true,whatsapp_onboarding:{provider:'ycloud',configured:true,account_connected:true,onboarding_available:false},whatsapp_numbers:[{phone_number_id:'1',verified_name:'Teste',active:true}]};
+ for(const isMaster of [false,true]){
+   const view=whatsAppOnboardingView(status,{isMaster});
+   assert.equal(view.canLaunchSignup,false);
+   assert.match(view.html,/id="sync-whatsapp-ycloud"/);
+   assert.match(view.html,/Número de envio/);
+   assert.doesNotMatch(view.html,/connect-whatsapp-official|Verificar liberação|Aguardando liberação|Entre com o Facebook/);
+ }
+});
+test('credencial própria sem número conectado oferece recuperação sem declarar conexão',()=>{
+ const view=whatsAppOnboardingView({connected:false,whatsapp_onboarding:{provider:'ycloud',account_connected:true}});
+ assert.match(view.html,/Atualizar conexão/);
+ assert.match(view.html,/Sincronizar números/);
+ assert.doesNotMatch(view.html,/<strong>WhatsApp conectado/);
+});
