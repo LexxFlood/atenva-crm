@@ -1,3 +1,4 @@
+import { integrationSummary } from './integration-summary.js';
 import { deleteCompanyProfile, restoreCompanyProfile } from './company-lifecycle.js';
 import { agendaNotices } from './agenda-notices.js';
 import { contactBrowser, contactRecord, searchRecords, dealRecord, taskRecord } from './record-browser.js';
@@ -655,6 +656,25 @@ async function processMetaLeadWebhook(payload, expectedCompanyId = null) {
   return outcomes;
 }
 
+function metaIntegrationStatus(request,companyId){
+    const meta = publicMetaConfig(companyId);
+    const hosted = ycloudStatus(companyId);
+    const useHosted=whatsappDeliveryStatus(companyId).provider==='ycloud';
+    const numbers = hosted.numbers.map(number => ({phone_number_id:number.phoneNumberId,business_account_id:number.businessAccountId,verified_name:number.verifiedName,display_phone_number:number.displayPhoneNumber || number.phoneNumber,quality_rating:number.qualityRating,active:useHosted&&number.phoneNumberId===hosted.active_phone_number_id,provider:'ycloud',status:number.status}));
+    const active = numbers.find(number=>number.active) || numbers[0];
+    return {
+    ...meta,
+    ...(useHosted ? {connected:true,provider:'ycloud',verified_name:active?.verified_name,display_phone_number:active?.display_phone_number,quality_rating:active?.quality_rating,webhooks_subscribed:true,connected_at:hosted.connected_at} : {}),
+    whatsapp_onboarding: hosted,
+    whatsapp_numbers: [...numbers,...meta.whatsapp_numbers.map(number=>({...number,active:!useHosted&&number.active,provider:'meta'}))],
+    instagram:instagramStatus(companyId),
+    oauth: metaOauthStatus(),
+    webhook_url: `${String(process.env.PUBLIC_URL || `${request.headers['x-forwarded-proto'] || 'http'}://${request.headers.host || 'localhost:3210'}`).trim().replace(/\/+$/, '')}/api/webhooks/whatsapp`,
+    leads_webhook_url: `${String(process.env.PUBLIC_URL || `${request.headers['x-forwarded-proto'] || 'http'}://${request.headers.host || 'localhost:3210'}`).trim().replace(/\/+$/, '')}/api/webhooks/meta-leads`,
+    requirements: ['Token permanente da Meta', 'Phone Number ID', 'App Secret', 'Token de verificação', 'URL pública HTTPS']
+  }; 
+}
+
 export async function routeApi(request, response, url, body, context) {
   const method = request.method;
   const path = url.pathname;
@@ -798,7 +818,7 @@ export async function routeApi(request, response, url, body, context) {
     const statuses=selectedId?all("SELECT id,status FROM messages WHERE conversation_id=? AND direction='outbound' AND id<=? ORDER BY id DESC LIMIT 100",[selectedId,afterId]):[];
     return {conversations,conversation:selected,messages,statuses,cursor:Math.max(afterId,...messages.map(message=>message.id))};
   }
-  if(method==='GET'&&path==='/api/email/inbox')return gmailInbox(context.user.companyId,{query:url.searchParams.get('q')||'',maxResults:url.searchParams.get('limit')||30,folder:url.searchParams.get('folder')||'inbox',start:url.searchParams.get('start')||'',end:url.searchParams.get('end')||'',pageToken:url.searchParams.get('page_token')||''});
+  if(method==='GET'&&path==='/api/email/inbox')return gmailInbox(context.user.companyId,{query:url.searchParams.get('q')||'',maxResults:url.searchParams.get('limit')||30,folder:url.searchParams.get('folder')||'inbox',start:url.searchParams.get('start')||'',end:url.searchParams.get('end')||'',pageToken:url.searchParams.get('page_token')||'',force:url.searchParams.get('refresh')==='1'});
   let emailMessageMatch=path.match(/^\/api\/email\/messages\/([A-Za-z0-9_-]+)$/);
   if(method==='GET'&&emailMessageMatch)return gmailMessage(context.user.companyId,emailMessageMatch[1]);
   if(method==='POST'&&emailMessageMatch&&body?.action==='read')return markGmailRead(context.user.companyId,emailMessageMatch[1]);
@@ -1553,23 +1573,8 @@ export async function routeApi(request, response, url, body, context) {
     return { summary, next_action: nextAction };
   }
 
-  if (method === 'GET' && path === '/api/meta/status') {
-    const meta = publicMetaConfig(context.user.companyId);
-    const hosted = ycloudStatus(context.user.companyId);
-    const useHosted=whatsappDeliveryStatus(context.user.companyId).provider==='ycloud';
-    const numbers = hosted.numbers.map(number => ({phone_number_id:number.phoneNumberId,business_account_id:number.businessAccountId,verified_name:number.verifiedName,display_phone_number:number.displayPhoneNumber || number.phoneNumber,quality_rating:number.qualityRating,active:useHosted&&number.phoneNumberId===hosted.active_phone_number_id,provider:'ycloud',status:number.status}));
-    const active = numbers.find(number=>number.active) || numbers[0];
-    return {
-    ...meta,
-    ...(useHosted ? {connected:true,provider:'ycloud',verified_name:active?.verified_name,display_phone_number:active?.display_phone_number,quality_rating:active?.quality_rating,webhooks_subscribed:true,connected_at:hosted.connected_at} : {}),
-    whatsapp_onboarding: hosted,
-    whatsapp_numbers: [...numbers,...meta.whatsapp_numbers.map(number=>({...number,active:!useHosted&&number.active,provider:'meta'}))],
-    instagram:instagramStatus(context.user.companyId),
-    oauth: metaOauthStatus(),
-    webhook_url: `${String(process.env.PUBLIC_URL || `${request.headers['x-forwarded-proto'] || 'http'}://${request.headers.host || 'localhost:3210'}`).trim().replace(/\/+$/, '')}/api/webhooks/whatsapp`,
-    leads_webhook_url: `${String(process.env.PUBLIC_URL || `${request.headers['x-forwarded-proto'] || 'http'}://${request.headers.host || 'localhost:3210'}`).trim().replace(/\/+$/, '')}/api/webhooks/meta-leads`,
-    requirements: ['Token permanente da Meta', 'Phone Number ID', 'App Secret', 'Token de verificação', 'URL pública HTTPS']
-  }; }
+  if(method==='GET'&&path==='/api/integrations/status')return integrationSummary({meta:()=>metaIntegrationStatus(request,context.user.companyId),google:()=>googleStatus(context.user.companyId),google_ads:()=>googleAdsStatus(context.user.companyId)});
+  if(method==='GET'&&path==='/api/meta/status')return metaIntegrationStatus(request,context.user.companyId);
   if(method==='GET'&&path==='/api/integrations/instagram/accounts')return instagramAccounts(context.user.companyId);
   if(method==='POST'&&path==='/api/integrations/instagram/start'){
     requireRole(context,['admin']);
@@ -1966,6 +1971,7 @@ export async function routeApi(request, response, url, body, context) {
 }
 
 export { processMetaLeadWebhook, processWebhook };
+
 
 
 

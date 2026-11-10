@@ -598,7 +598,7 @@ test('regressão 2/4: modelo real só informa regras pertinentes e IDs aprovados
 
 test('regressão 3/4: WhatsApp usa exclusivamente a integração oficial da Meta',()=>{
   const app=readFileSync(join(root,'public','app.js'),'utf8');
-  const integrationView=app.slice(app.indexOf('async function renderMeta()'),app.indexOf('let facebookSdkPromise'));
+  const integrationView=app.slice(app.indexOf('async function renderMeta('),app.indexOf('let facebookSdkPromise'));
   const server=readFileSync(join(root,'server.js'),'utf8');
   const api=readFileSync(join(root,'src','api.js'),'utf8');
   const whatsapp=readFileSync(join(root,'src','whatsapp.js'),'utf8');
@@ -1180,7 +1180,8 @@ test('navegação e integrações continuam utilizáveis durante falhas parciais
   const css=readFileSync(new URL('../public/styles.css',import.meta.url),'utf8');
   assert.match(app,/function refreshSession\(\)/);
   assert.match(app,/credentials:'same-origin'/);
-  assert.match(app,/Promise\.allSettled\(\[api\('\/api\/meta\/status'/);
+  assert.match(app,/api\('\/api\/integrations\/status'/);
+  const summary=readFileSync(new URL('../src/integration-summary.js',import.meta.url),'utf8');assert.match(summary,/catch\(error\)/);
   assert.match(app,/id="retry-integrations"/);
   assert.match(app,/if \(token !== navigationToken\) return;/);
   assert.match(css,/\.integration-load-warning/);

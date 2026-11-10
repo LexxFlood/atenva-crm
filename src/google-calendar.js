@@ -1,3 +1,4 @@
+import { createReadCache } from '../public/assets/read-cache.js';
 import { mapLimited } from './limited-map.js';
 import { gmailContent, gmailListParameters } from './gmail-message.js';
 import { calendarEventPayload, normalizeCalendarEvent } from './calendar-event.js';
@@ -164,27 +165,32 @@ async function googleGet(companyId, path, params = {}) {
 
 async function gmailRequest(companyId,path,options={}){
   const token=await accessToken(companyId);const response=await fetch(`https://gmail.googleapis.com/gmail/v1/users/me${path}`,{...options,signal:AbortSignal.timeout(15000),headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json',...(options.headers||{})}});
-  const payload=await response.json().catch(()=>({}));if(!response.ok)throw Object.assign(new Error(payload.error?.message||'Não foi possível acessar a caixa de e-mail.'),{statusCode:response.status===401||response.status===403?401:400,needsReconnect:response.status===401||response.status===403});return payload;
+  const payload=await response.json().catch(()=>({}));if(!response.ok){if(response.status===401){save(companyId,{...stored(companyId),access_token:null,expires_at:0,revoked_at:now()});gmailListCache.invalidatePrefix(`${companyId}:`);gmailMetadataCache.invalidatePrefix(`${companyId}:`);}throw Object.assign(new Error(payload.error?.message||'Não foi possível acessar a caixa de e-mail.'),{statusCode:response.status===401||response.status===403?401:400,needsReconnect:response.status===401||response.status===403});}return payload;
 }
 
 function gmailHeaders(payload){return Object.fromEntries((payload?.headers||[]).map(item=>[String(item.name||'').toLowerCase(),String(item.value||'')]));}
 function normalizedGmailMessage(message){const headers=gmailHeaders(message.payload);const content=gmailContent(message.payload);return{id:message.id,thread_id:message.threadId,from:headers.from||'',to:headers.to||'',subject:headers.subject||'(sem assunto)',date:headers.date||null,message_id:headers['message-id']||null,reply_to:headers['reply-to']||headers.from||'',snippet:message.snippet||'',body:content.text,html_body:content.html,unread:(message.labelIds||[]).includes('UNREAD'),labels:message.labelIds||[],received_at:message.internalDate?new Date(Number(message.internalDate)).toISOString():null};}
 
+const gmailListCache=createReadCache({ttl:20000,maxEntries:64}),gmailMetadataCache=createReadCache({ttl:90000,maxEntries:600});
+function gmailReadPrefix(companyId){const value=stored(companyId);return `${companyId}:${createHash('sha256').update(JSON.stringify([value.refresh_token||value.access_token,value.email,value.connected_at,value.scope,value.revoked_at])).digest('hex')}:`;}
 export async function gmailInbox(companyId,options={}){
-  if(!googleStatus(companyId).gmail_connected)throw Object.assign(new Error('Reconecte o Google para liberar a caixa de e-mail.'),{statusCode:401,needsReconnect:true});
-  const params=gmailListParameters(options);
-  const list=await gmailRequest(companyId,`/messages?${params}`);const messages=await mapLimited(list.messages||[],3,item=>gmailRequest(companyId,`/messages/${encodeURIComponent(item.id)}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=Message-ID&metadataHeaders=Reply-To`).then(normalizedGmailMessage));
-  return{messages,result_size:Number(list.resultSizeEstimate||messages.length),email:googleStatus(companyId).email,next_page_token:list.nextPageToken||null};
+  const status=googleStatus(companyId);if(!status.connected||!status.gmail_connected)throw Object.assign(new Error('Reconecte o Google para liberar a caixa de e-mail.'),{statusCode:401,needsReconnect:true});
+  const params=gmailListParameters(options),prefix=gmailReadPrefix(companyId),key=prefix+params.toString();
+  return gmailListCache.load(key,async()=>{
+    const list=await gmailRequest(companyId,`/messages?${params}`);
+    const messages=await mapLimited(list.messages||[],6,item=>gmailMetadataCache.load(prefix+item.id,()=>gmailRequest(companyId,`/messages/${encodeURIComponent(item.id)}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=Message-ID&metadataHeaders=Reply-To`).then(normalizedGmailMessage),{force:options.force===true}));
+    return{messages,result_size:Number(list.resultSizeEstimate||messages.length),email:status.email,next_page_token:list.nextPageToken||null};
+  },{force:options.force===true});
 }
 export async function gmailMessage(companyId,id){const message=await gmailRequest(companyId,`/messages/${encodeURIComponent(String(id))}?format=full`);return normalizedGmailMessage(message);}
-export async function markGmailRead(companyId,id){await gmailRequest(companyId,`/messages/${encodeURIComponent(String(id))}/modify`,{method:'POST',body:JSON.stringify({removeLabelIds:['UNREAD']})});return{read:true};}
+export async function markGmailRead(companyId,id){await gmailRequest(companyId,`/messages/${encodeURIComponent(String(id))}/modify`,{method:'POST',body:JSON.stringify({removeLabelIds:['UNREAD']})});gmailListCache.invalidatePrefix(`${companyId}:`);gmailMetadataCache.clear(gmailReadPrefix(companyId)+id);return{read:true};}
 function gmailDraftPayload({to,subject,body,thread_id='',in_reply_to=''},draft=false){
   const clean=value=>String(value||'').replace(/[\r\n]+/g,' ').trim();const recipient=clean(to);if((!draft||recipient)&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient.match(/<([^>]+)>/)?.[1]||recipient))throw Object.assign(new Error('Informe um destinatário válido.'),{statusCode:400});
   const headers=[`To: ${recipient}`,`Subject: =?UTF-8?B?${Buffer.from(clean(subject).slice(0,200),'utf8').toString('base64')}?=`,'MIME-Version: 1.0','Content-Type: text/plain; charset=UTF-8'];if(in_reply_to){headers.push(`In-Reply-To: ${clean(in_reply_to)}`);headers.push(`References: ${clean(in_reply_to)}`);}const raw=Buffer.from(`${headers.join('\r\n')}\r\n\r\n${String(body||'').slice(0,50000)}`,'utf8').toString('base64url');
   return {raw,...(thread_id?{threadId:String(thread_id)}:{})};
 }
-export async function sendGmailMessage(companyId,data){const sent=await gmailRequest(companyId,'/messages/send',{method:'POST',body:JSON.stringify(gmailDraftPayload(data))});return{id:sent.id,thread_id:sent.threadId,sent:true};}
-export async function saveGmailDraft(companyId,data){const draft=await gmailRequest(companyId,'/drafts',{method:'POST',body:JSON.stringify({message:gmailDraftPayload(data,true)})});return{id:draft.id,message_id:draft.message?.id,draft:true,sent:false};}
+export async function sendGmailMessage(companyId,data){const sent=await gmailRequest(companyId,'/messages/send',{method:'POST',body:JSON.stringify(gmailDraftPayload(data))});gmailListCache.invalidatePrefix(`${companyId}:`);return{id:sent.id,thread_id:sent.threadId,sent:true};}
+export async function saveGmailDraft(companyId,data){const draft=await gmailRequest(companyId,'/drafts',{method:'POST',body:JSON.stringify({message:gmailDraftPayload(data,true)})});gmailListCache.invalidatePrefix(`${companyId}:`);return{id:draft.id,message_id:draft.message?.id,draft:true,sent:false};}
 
 export async function googleCalendars(companyId) {
   const items = []; let pageToken = '';

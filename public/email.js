@@ -1,3 +1,4 @@
+import { createReadCache } from './assets/read-cache.js?v=20261110.2';
 import { emailHighlight, markEmailDocument } from './assets/email-highlight.js?v=20261109.7';
 import { gmailPageInfo } from './assets/gmail-page.js?v=20261109.5';
 import { emailPaneShare } from './assets/email-layout.js?v=20261109.4';
@@ -29,17 +30,19 @@ export function createEmailModule({ state, api, escapeHtml: esc, icon, openModal
   const folders = { inbox: 'Caixa de entrada', starred: 'Com estrela', sent: 'Enviados', drafts: 'Rascunhos', spam: 'Spam', trash: 'Lixeira', all: 'Todos os e-mails' };
   let scope = '', folder = 'inbox', query = '', start = '', end = '', pageToken = '', pageStack = [];
   let inbox = null, selected = null, requestId = 0, showImages = true;
-  let paneShare = 38;
+  let paneShare = 38,listLoading=false,lastInboxKey='';
+  const pageCache=createReadCache({ttl:45000,maxEntries:16});
   const cache = new Map();
   const pending = new Map();
   let listRequest = 0;
-  const scopeKey = () => `${state.user?.id || ''}:${state.user?.companyId || ''}`;
+  const baseScopeKey = () => `${state.user?.id || ''}:${state.user?.companyId || ''}`;
+  const scopeKey = () => `${baseScopeKey()}:${state.googleIntegrationRevision||0}`;
   function ensureScope() {
     if (scope === scopeKey()) return;
     scope = scopeKey(); folder = 'inbox'; query = ''; start = ''; end = ''; pageToken = ''; pageStack = [];
     inbox = null; selected = null; paneShare=38;
-    try{paneShare=emailPaneShare(localStorage.getItem(`atenva:email-pane:${scope}`)||38);}catch{}
-    cache.clear(); pending.clear(); requestId++; listRequest++;
+    try{paneShare=emailPaneShare(localStorage.getItem(`atenva:email-pane:${baseScopeKey()}`)||38);}catch{}
+    cache.clear(); pending.clear();pageCache.clear();lastInboxKey=''; requestId++; listRequest++;
   }
   const dateLabel = message => {
     const date = message.received_at || message.date;
@@ -47,6 +50,7 @@ export function createEmailModule({ state, api, escapeHtml: esc, icon, openModal
   };
   const highlight = text => emailHighlight(text,query,esc);
   function rows() {
+    if(listLoading&&!inbox.messages.length)return '<div class="email-message-loading" role="status">Carregando mensagens…</div>';
     return inbox.messages.map(m => `<button type="button" class="email-list-item ${m.unread ? 'email-unread' : 'email-read'} ${selected?.id === m.id ? 'active' : ''}" data-email-id="${esc(m.id)}" aria-pressed="${selected?.id === m.id}"><span class="email-sender"><strong>${highlight(m.from)}</strong><time title="${esc(dateLabel(m))}">${esc(relativeTime(m.received_at || m.date))}</time></span><b>${highlight(m.subject)}</b><small>${highlight(m.snippet)}</small><span class="email-read-status">${m.unread ? 'Não lido' : 'Lido'}</span></button>`).join('') || '<div class="email-empty"><h3>Nenhuma mensagem</h3><p>Tente outra pasta ou período.</p></div>';
   }
   function renderRows() {
@@ -123,6 +127,7 @@ export function createEmailModule({ state, api, escapeHtml: esc, icon, openModal
       const wasUnread = item?.unread;
       if (item) item.unread = false;
       selected.unread = false;
+      pageCache.clear();if(lastInboxKey)pageCache.put(lastInboxKey,inbox);
       renderRows();
       if (wasUnread) void api(`/api/email/messages/${encodeURIComponent(id)}`, { method: 'POST', body: { action: 'read' }, suppressSessionExpiry: true }).catch(() => {
         if (currentScope !== scopeKey()) return;
@@ -148,7 +153,7 @@ export function createEmailModule({ state, api, escapeHtml: esc, icon, openModal
     divider?.setAttribute('aria-valuenow',String(Math.round(paneShare)));
     divider?.setAttribute('aria-valuetext',`${Math.round(paneShare)}% para a caixa de entrada`);
   }
-  function savePaneShare(){try{localStorage.setItem(`atenva:email-pane:${scope}`,String(paneShare));}catch{}}
+  function savePaneShare(){try{localStorage.setItem(`atenva:email-pane:${baseScopeKey()}`,String(paneShare));}catch{}}
   function closeMessage() {
     const id=selected?.id;
     requestId++;
@@ -201,7 +206,7 @@ export function createEmailModule({ state, api, escapeHtml: esc, icon, openModal
     host.querySelector('#email-save-draft').onclick = async event => {
       if (composerScope !== scopeKey()) { closeModals(); return; }
       const button=event.currentTarget;button.disabled=true;
-      try { await api('/api/email/drafts',{method:'POST',body:{...Object.fromEntries(new FormData(host.querySelector('form'))),thread_id:reply?selected?.thread_id:'',in_reply_to:reply?selected?.message_id:''},suppressSessionExpiry:true});closeModals();cache.clear();toast('Rascunho salvo','A mensagem ficou em Rascunhos no Gmail; nenhum e-mail foi enviado.'); }
+      try { await api('/api/email/drafts',{method:'POST',body:{...Object.fromEntries(new FormData(host.querySelector('form'))),thread_id:reply?selected?.thread_id:'',in_reply_to:reply?selected?.message_id:''},suppressSessionExpiry:true});closeModals();cache.clear();pageCache.clear();toast('Rascunho salvo','A mensagem ficou em Rascunhos no Gmail; nenhum e-mail foi enviado.'); }
       catch(error){toast('Não foi possível salvar',error.message,'error');button.disabled=false;}
     };
     host.querySelector('form').onsubmit = async event => {
@@ -211,28 +216,32 @@ export function createEmailModule({ state, api, escapeHtml: esc, icon, openModal
       button.disabled = true;
       try {
         await api('/api/email/send', { method: 'POST', body: { ...Object.fromEntries(new FormData(form)), thread_id: reply ? selected?.thread_id : '', in_reply_to: reply ? selected?.message_id : '' }, suppressSessionExpiry: true });
-        closeModals(); toast('E-mail enviado', 'A mensagem saiu pela conta Google conectada.');
+        closeModals();pageCache.clear(); toast('E-mail enviado', 'A mensagem saiu pela conta Google conectada.');
       } catch (error) { toast('Não foi possível enviar', error.message, 'error'); button.disabled = false; }
     };
   }
-  async function renderEmail() {
+  async function renderEmail({force=false}={}) {
     ensureScope();
-    const root = document.querySelector('#view-email'), token = ++listRequest, currentScope = scope;
-    const params = new URLSearchParams({ folder, q: query, start, end, page_token: pageToken });
-    root.innerHTML = '<div class="email-message-loading" role="status">Carregando e-mails…</div>';
-    try {
-      const response = await api(`/api/email/inbox?${params}`, { suppressSessionExpiry: true });
-      if (token !== listRequest || currentScope !== scopeKey() || state.view !== 'email') return;
-      inbox = response;
-    } catch (error) {
-      if (token !== listRequest || currentScope !== scopeKey() || state.view !== 'email') return;
-      root.innerHTML = `<div class="empty-state"><h3>Não foi possível carregar o Gmail</h3><p>${esc(error.message)}</p><button class="primary-button" data-view-link="meta">Ver conexão Google</button><button class="ghost-button" id="email-reload">Tentar novamente</button></div>`;
-      root.querySelector('#email-reload').onclick = renderEmail;
-      root.querySelector('[data-view-link]').onclick = () => document.querySelector('.nav-item[data-view="meta"]').click();
-      return;
+    const root=document.querySelector('#view-email'),token=++listRequest,currentScope=scope;
+    const params=new URLSearchParams({folder,q:query,start,end,page_token:pageToken}),key=`${currentScope}:${params}`;
+    const cached=!force?pageCache.get(key):null;
+    if(cached){inbox=cached;lastInboxKey=key;listLoading=false;paintEmail();return;}
+    inbox=lastInboxKey===key&&inbox?inbox:{email:inbox?.email||'',messages:[],result_size:0,next_page_token:null};
+    listLoading=true;paintEmail();
+    try{
+      const response=await pageCache.load(key,()=>api(`/api/email/inbox?${params}${force?'&refresh=1':''}`,{suppressSessionExpiry:true}),{force});
+      if(token!==listRequest||currentScope!==scopeKey()||state.view!=='email')return;
+      inbox=response;lastInboxKey=key;listLoading=false;paintEmail();
+    }catch(error){
+      if(token!==listRequest||currentScope!==scopeKey()||state.view!=='email')return;
+      listLoading=false;root.innerHTML=`<div class="empty-state"><h3>Não foi possível carregar o Gmail</h3><p>${esc(error.message)}</p><button class="primary-button" data-view-link="meta">Ver conexão Google</button><button class="ghost-button" id="email-reload">Tentar novamente</button></div>`;
+      root.querySelector('#email-reload').onclick=()=>renderEmail({force:true});root.querySelector('[data-view-link]').onclick=()=>document.querySelector('.nav-item[data-view="meta"]').click();
     }
+  }
+  function paintEmail(){
+    const root=document.querySelector('#view-email');
     selected = null;
-    root.innerHTML = `<header class="email-workspace-header"><div class="email-account"><h2>Gmail</h2><p title="${esc(inbox.email || 'Conta Google conectada')}">${esc(inbox.email || 'Conta Google conectada')}</p></div><form class="email-search-form" id="gmail-search" role="search" aria-label="Pesquisar no Gmail"><input type="search" name="q" aria-label="Pesquisar no Gmail" value="${esc(query)}" placeholder="Pesquisar no Gmail" /><button class="email-search-submit" type="submit" aria-label="Pesquisar e-mails" title="Pesquisar e-mails">${icon('search')}</button><details class="email-search-options"><summary aria-label="Filtrar por período" title="Filtrar por período" ${start||end?'class="filters-applied"':''}>${icon('sliders')}</summary><div class="email-date-options"><label>De<input name="start" type="date" value="${esc(start)}" /></label><label>Até<input name="end" type="date" value="${esc(end)}" /></label><div><button class="link-button" id="email-clear" type="button">Limpar</button><button class="primary-button" type="submit">Aplicar filtros</button></div></div></details></form><div class="email-header-actions"><button class="primary-button" id="new-email">${icon('plus')} Novo e-mail</button><button class="email-close-icon" id="email-exit" type="button" aria-label="Fechar e-mail" title="Fechar e-mail">${icon('x')}</button></div></header><div class="email-workspace"><nav class="email-folders" aria-label="Pastas do Gmail">${Object.entries(folders).map(([key, label]) => `<button type="button" data-email-folder="${key}" ${folder === key ? 'aria-current="page"' : ''}>${icon(key === 'spam' ? 'shield' : key === 'sent' ? 'send' : key === 'trash' ? 'trash' : 'message')}<span>${label}</span></button>`).join('')}</nav><div class="email-main"><div class="email-list-toolbar"><strong>${esc(folders[folder])}</strong><span title="Estimativa informada pelo Gmail">Cerca de ${Number(inbox.result_size)} mensagem(ns)</span><button class="link-button" id="email-refresh" type="button">Atualizar</button><span class="email-page-indicator" role="status" aria-live="polite">${gmailPageInfo(pageStack.length,inbox.messages.length)}</span><button class="ghost-button" id="email-prev" type="button" ${!pageStack.length ? 'disabled' : ''} aria-label="Página anterior">Anterior</button><button class="ghost-button" id="email-next" type="button" ${!inbox.next_page_token ? 'disabled' : ''} aria-label="Próxima página">Próxima</button></div><div class="email-shell"><aside class="email-list" aria-label="Mensagens"><div id="email-message-list"></div></aside><div class="email-pane-divider" id="email-pane-divider" role="separator" tabindex="0" aria-label="Ajustar largura da caixa de entrada" title="Arraste para ajustar a caixa de entrada. Clique duas vezes para restaurar." aria-orientation="vertical" aria-controls="email-message-list email-reader" aria-valuemin="25" aria-valuemax="65"></div><section class="email-reader" id="email-reader" aria-label="Leitura da mensagem"><div class="email-empty">${icon('send')}<h3>Selecione uma mensagem</h3><p>Leia o e-mail com sua formatação original.</p></div></section></div></div></div>`;
+    root.innerHTML = `<header class="email-workspace-header"><div class="email-account"><h2>Gmail</h2><p title="${esc(inbox.email || 'Conta Google conectada')}">${esc(inbox.email || 'Conta Google conectada')}</p></div><form class="email-search-form" id="gmail-search" role="search" aria-label="Pesquisar no Gmail"><input type="search" name="q" aria-label="Pesquisar no Gmail" value="${esc(query)}" placeholder="Pesquisar no Gmail" /><button class="email-search-submit" type="submit" aria-label="Pesquisar e-mails" title="Pesquisar e-mails">${icon('search')}</button><details class="email-search-options"><summary aria-label="Filtrar por período" title="Filtrar por período" ${start||end?'class="filters-applied"':''}>${icon('sliders')}</summary><div class="email-date-options"><label>De<input name="start" type="date" value="${esc(start)}" /></label><label>Até<input name="end" type="date" value="${esc(end)}" /></label><div><button class="link-button" id="email-clear" type="button">Limpar</button><button class="primary-button" type="submit">Aplicar filtros</button></div></div></details></form><div class="email-header-actions"><button class="primary-button" id="new-email">${icon('plus')} Novo e-mail</button><button class="email-close-icon" id="email-exit" type="button" aria-label="Fechar e-mail" title="Fechar e-mail">${icon('x')}</button></div></header><p class="email-loading-status" role="status">${listLoading?'Atualizando caixa de e-mail…':''}</p><div class="email-workspace"><nav class="email-folders" aria-label="Pastas do Gmail">${Object.entries(folders).map(([key, label]) => `<button type="button" data-email-folder="${key}" ${folder === key ? 'aria-current="page"' : ''}>${icon(key === 'spam' ? 'shield' : key === 'sent' ? 'send' : key === 'trash' ? 'trash' : 'message')}<span>${label}</span></button>`).join('')}</nav><div class="email-main"><div class="email-list-toolbar"><strong>${esc(folders[folder])}</strong><span title="Estimativa informada pelo Gmail">Cerca de ${Number(inbox.result_size)} mensagem(ns)</span><button class="link-button" id="email-refresh" type="button" ${listLoading?'disabled':''}>Atualizar</button><span class="email-page-indicator" role="status" aria-live="polite">${gmailPageInfo(pageStack.length,inbox.messages.length)}</span><button class="ghost-button" id="email-prev" type="button" ${listLoading||!pageStack.length ? 'disabled' : ''} aria-label="Página anterior">Anterior</button><button class="ghost-button" id="email-next" type="button" ${listLoading||!inbox.next_page_token ? 'disabled' : ''} aria-label="Próxima página">Próxima</button></div><div class="email-shell"><aside class="email-list" aria-label="Mensagens"><div id="email-message-list"></div></aside><div class="email-pane-divider" id="email-pane-divider" role="separator" tabindex="0" aria-label="Ajustar largura da caixa de entrada" title="Arraste para ajustar a caixa de entrada. Clique duas vezes para restaurar." aria-orientation="vertical" aria-controls="email-message-list email-reader" aria-valuemin="25" aria-valuemax="65"></div><section class="email-reader" id="email-reader" aria-label="Leitura da mensagem"><div class="email-empty">${icon('send')}<h3>Selecione uma mensagem</h3><p>Leia o e-mail com sua formatação original.</p></div></section></div></div></div>`;
     renderRows();
     bindLayout();
     applyLayout();
@@ -244,7 +253,7 @@ export function createEmailModule({ state, api, escapeHtml: esc, icon, openModal
       query = values.q.trim(); start = values.start; end = values.end; pageToken = ''; pageStack = []; requestId++; renderEmail();
     };
     root.querySelector('#email-clear').onclick = () => { query = ''; start = ''; end = ''; pageToken = ''; pageStack = []; renderEmail(); };
-    root.querySelector('#email-refresh').onclick = () => { cache.clear(); renderEmail(); };
+    root.querySelector('#email-refresh').onclick = () => { cache.clear();pageCache.clear(); renderEmail({force:true}); };
     root.querySelector('#email-next').onclick = () => { pageStack.push(pageToken); pageToken = inbox.next_page_token; renderEmail(); };
     root.querySelector('#email-prev').onclick = () => { pageToken = pageStack.pop() || ''; renderEmail(); };
   }
