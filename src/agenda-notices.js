@@ -1,3 +1,4 @@
+import {isHolidayEntry} from '../public/assets/calendar-kind-policy.js';
 import {all} from './db.js';
 import {googleStatus,googleCalendarView} from './google-calendar.js';
 const calendarCache=new Map();
@@ -12,7 +13,7 @@ const internal=task=>!(task.google_event_id&&task.created_by==='system');
 export function buildAgendaNotices(tasks,events=[],clock=Date.now()) {
  const until=clock+86400000,seen=new Set(tasks.filter(t=>internal(t)&&t.google_event_id).map(t=>`${t.google_calendar_id||'primary'}:${t.google_event_id}`));
  const items=tasks.filter(t=>internal(t)&&t.status==='pending'&&t.due_at&&Number.isFinite(Date.parse(t.due_at))&&Date.parse(t.due_at)<=until).map(t=>({id:t.id,title:t.title,due_at:t.due_at,kind:['meeting','reuniao'].includes(t.type)?'meeting':'task',overdue:Date.parse(t.due_at)<clock}));
- for(const event of events){const start=Date.parse(event.due_at),end=Date.parse(event.end_at)||start+3600000;if(event.all_day||event.status==='cancelled'||!Number.isFinite(start)||start>until||end<=clock||(seen.has(`${event.google_calendar_id||'primary'}:${event.google_event_id}`)||(event.primary_calendar&&seen.has(`primary:${event.google_event_id}`))))continue;items.push({id:String(event.id),title:event.title,due_at:event.due_at,kind:'meeting',overdue:false,ongoing:start<=clock});}
+ for(const event of events){const start=Date.parse(event.due_at),end=Date.parse(event.end_at)||start+3600000;if(isHolidayEntry(event)||event.all_day||event.status==='cancelled'||!Number.isFinite(start)||start>until||end<=clock||(seen.has(`${event.google_calendar_id||'primary'}:${event.google_event_id}`)||(event.primary_calendar&&seen.has(`primary:${event.google_event_id}`))))continue;items.push({id:String(event.id),title:event.title,due_at:event.due_at,kind:'meeting',overdue:false,ongoing:start<=clock});}
  items.sort((a,b)=>Date.parse(a.due_at)-Date.parse(b.due_at));
  return {items:items.slice(0,50),total:items.length,pending_count:tasks.filter(t=>internal(t)&&t.status==='pending').length};
 }

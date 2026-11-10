@@ -3,7 +3,7 @@ import {instagramChallenge,verifyInstagramSignature} from './src/instagram.js';
 import { createServer } from 'node:http';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { beginAgentCommandMessage, finishAgentCommandMessage, processScheduledMessages, routeApi } from './src/api.js';
+import { beginAgentCommandMessage, finishAgentCommandMessage, processScheduledMessages, prepareConversationMedia, routeApi } from './src/api.js';
 import { seed } from './src/seed.js';
 import { verifyChallenge, verifySignature, whatsappDeliveryStatus } from './src/whatsapp.js';
 import { authenticate, clearCookie, ensureAdminCredentials, login, logout, promoteConfiguredMasters, refreshCookie } from './src/auth.js';
@@ -42,7 +42,7 @@ function securityHeaders(contentType = '') {
     // O Embedded Signup da Meta abre um popup e devolve os dados por postMessage.
     // `same-origin` isolava o popup e a CSP impedia o SDK oficial de carregar.
     'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
-    'Content-Security-Policy': "default-src 'self'; script-src 'self' https://connect.facebook.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://graph.facebook.com https://www.facebook.com; frame-src 'self' https://www.facebook.com https://web.facebook.com; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+    'Content-Security-Policy': "default-src 'self'; script-src 'self' https://connect.facebook.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; media-src 'self' data: blob:; connect-src 'self' https://graph.facebook.com https://www.facebook.com; frame-src 'self' https://www.facebook.com https://web.facebook.com; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
   };
   if (process.env.NODE_ENV === 'production') headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
   if (contentType) headers['Content-Type'] = contentType;
@@ -302,6 +302,18 @@ async function handleAgentModelRequest(request, response, url) {
   }
 }
 
+async function handleConversationMediaRequest(request,response,url){
+ try{
+  if(!allowRate(`media:${clientIp(request)}`,60,60_000))return sendJson(response,429,{error:'Aguarde um momento para carregar mais arquivos.'});
+  const ids=url.pathname.match(/^\/api\/conversations\/(\d+)\/messages\/(\d+)\/media$/);
+  const prepared=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{const auth=authenticate(request);if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});return {auth,download:prepareConversationMedia(auth.user.companyId,ids[1],ids[2])};});
+  // Download without holding the database queue or writing media into snapshots.
+  const payload=await prepared.download();
+  await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{const auth=authenticate(request);if(!auth||auth.user.id!==prepared.auth.user.id||auth.user.companyId!==prepared.auth.user.companyId)throw Object.assign(new Error('Sessão alterada.'),{statusCode:403});prepareConversationMedia(auth.user.companyId,ids[1],ids[2]);});
+  return sendJson(response,200,payload);
+ }catch(error){if(!response.headersSent)return sendJson(response,error.statusCode||503,{error:error.message||'Não foi possível carregar o arquivo.'});}
+}
+
 const googleReadPaths=new Set(['/api/integrations/google/view','/api/integrations/google/events','/api/integrations/google/editor','/api/integrations/google/calendars','/api/email/inbox']);
 async function handleGoogleReadRequest(request,response,url) {
   try {
@@ -329,6 +341,7 @@ async function handleGoogleReadRequest(request,response,url) {
 const requestHandler = (request, response) => runWithRequestContext(request, async () => {
   const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
   if (!url.pathname.startsWith('/api/')) return handleRequest(request, response);
+  if(request.method==='GET'&&/^\/api\/conversations\/\d+\/messages\/\d+\/media$/.test(url.pathname))return handleConversationMediaRequest(request,response,url);
   if(request.method==='GET'&&(googleReadPaths.has(url.pathname)||/^\/api\/email\/messages\/[A-Za-z0-9_-]+$/.test(url.pathname)))return handleGoogleReadRequest(request,response,url);
   if (request.method === 'POST' && (url.pathname === '/api/agent/preview' || /^\/api\/agent\/command\/sessions\/\d+\/messages$/.test(url.pathname))) {
     return handleAgentModelRequest(request,response,url);

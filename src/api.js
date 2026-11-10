@@ -20,7 +20,7 @@ import { googleCalendarView, googleCalendarEditor, saveGoogleCalendarEvent, crea
 import { archiveCadence, contactJourney, enrollContacts, listCadences, processCadences, recordAttribution, relationshipOverview, saveCadence, stopCadencesForContact } from './relationships.js';
 import { appendHumanSignature, existingLeadOwner, nextLeadOwner } from './team-routing.js';
 import { connectWhatsAppDirect } from './integrations.js';
-import { companyForYCloudIdentifiers, connectYCloudAccount, createYCloudOnboardingLink, processYCloudWebhook, syncYCloudNumbers, ycloudStatus } from './ycloud.js';
+import { companyForYCloudIdentifiers, connectYCloudAccount, createYCloudOnboardingLink, processYCloudWebhook, syncYCloudNumbers, ycloudStatus, ycloudRichInboxEnabled, prepareYCloudMedia } from './ycloud.js';
 
 import {googleAdsStatus,googleAdsAuthorizationUrl,discoverGoogleAdsAccounts,selectGoogleAdsAccount,syncGoogleAds,disconnectGoogleAds,googleAdsWebhookConfig,importGoogleAdsLead} from './google-ads.js';
 
@@ -375,7 +375,7 @@ function getConversation(id, companyId, window = null) {
   const schedules = all(`SELECT sm.* FROM scheduled_messages sm JOIN conversations c ON c.id=sm.conversation_id
     JOIN contacts ct ON ct.id=c.contact_id WHERE sm.conversation_id=? AND ct.company_id=? ORDER BY sm.send_at,sm.id`, [id,companyId])
     .map(item=>({...item,payload:asJson(item.payload,{})}));
-  return { ...conversation, messages, tags, activities, tasks, schedules, ...(messagePage?{message_page:messagePage}:{}) };
+  return { ...conversation, rich_media_enabled:ycloudRichInboxEnabled(companyId), messages, tags, activities, tasks, schedules, ...(messagePage?{message_page:messagePage}:{}) };
 }
 
 export async function processScheduledMessages(companyId = null, { inboundResult = null, withDatabase = null } = {}) {
@@ -573,7 +573,7 @@ async function processWebhook(payload, {resolveCompany = companyForMetaIdentifie
       type: event.type,
       profilePictureUrl: event.profilePictureUrl,
       audioData: audioBase64 ? `data:${audioMimeType};base64,${audioBase64}` : null,
-      audioMetadata: pendingAudio ? {audio_pending:true,audio_media_id:event.mediaId||null,audio_link:event.raw?.audio?.link||null,audio_mime_type:audioMimeType||'audio/ogg'} : null,
+      audioMetadata: {...(pendingAudio?{audio_pending:true,audio_media_id:event.mediaId||null,audio_link:event.raw?.audio?.link||null,audio_mime_type:audioMimeType||'audio/ogg'}:{}),...(ycloudRichInboxEnabled(companyId)&&event.raw?.provider==='ycloud'?{provider:'ycloud',...(event.raw?.[event.type]?.link&&['image','sticker','video','document'].includes(event.type)?{media:{type:event.type,id:event.mediaId,link:event.raw[event.type].link,mime_type:event.raw[event.type].mime_type,caption:String(event.raw[event.type].caption||'').slice(0,2000),filename:String(event.raw[event.type].filename||'').slice(0,200)}}:{}),...(event.type==='unsupported'?{unsupported_type:String(event.raw?.unsupported?.type||''),provider_error_codes:(event.raw?.errors||[]).map(error=>String(error.code)).slice(0,5)}:{})}:{})},
       companyId,phoneNumberId:event.phoneNumberId
     });
     if (!incoming.duplicate) {
@@ -673,6 +673,18 @@ function metaIntegrationStatus(request,companyId){
     leads_webhook_url: `${String(process.env.PUBLIC_URL || `${request.headers['x-forwarded-proto'] || 'http'}://${request.headers.host || 'localhost:3210'}`).trim().replace(/\/+$/, '')}/api/webhooks/meta-leads`,
     requirements: ['Token permanente da Meta', 'Phone Number ID', 'App Secret', 'Token de verificação', 'URL pública HTTPS']
   }; 
+}
+
+export function prepareConversationMedia(companyId,conversationId,messageId){
+ if(!ycloudRichInboxEnabled(companyId))throw Object.assign(new Error('Visualização indisponível para este canal.'),{statusCode:404});
+ const message=get(`SELECT m.metadata FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE m.id=? AND c.id=? AND ct.company_id=?`,[parseId(messageId),parseId(conversationId),companyId]);
+ const metadata=asJson(message?.metadata,{}),media=metadata.media;
+ if(!media||!['image','sticker','video','document'].includes(media.type))throw Object.assign(new Error('Mídia não encontrada nesta conversa.'),{statusCode:404});
+ const download=prepareYCloudMedia(media,companyId,metadata.phone_number_id,{maxBytes:3*1024*1024});
+ return async()=>{const file=await download();const mime=String(file.mimeType).split(';')[0].trim().toLowerCase();
+ const allowed=media.type==='image'||media.type==='sticker'?['image/jpeg','image/png','image/webp']:media.type==='video'?['video/mp4','video/3gpp']:['application/pdf','text/plain','application/zip','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'];
+ if(!allowed.includes(mime))throw Object.assign(new Error('Este formato deve ser aberto no WhatsApp.'),{statusCode:415});
+ return {data:`data:${mime};base64,${file.base64}`,mime_type:mime,filename:media.filename||'arquivo',type:media.type};};
 }
 
 export async function routeApi(request, response, url, body, context) {
@@ -805,6 +817,8 @@ export async function routeApi(request, response, url, body, context) {
       ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`, [`dashboard:${context.user.id}`, JSON.stringify({ cards }), now()]);
     return { cards };
   }
+  const conversationMedia=path.match(/^\/api\/conversations\/(\d+)\/messages\/(\d+)\/media$/);
+  if(method==='GET'&&conversationMedia)return prepareConversationMedia(context.user.companyId,conversationMedia[1],conversationMedia[2])();
   if (method === 'GET' && path === '/api/conversations') return conversationList(context.user.companyId);
   if(method==='GET'&&path==='/api/inbox/updates'){
     const conversations=conversationList(context.user.companyId);

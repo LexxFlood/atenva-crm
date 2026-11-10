@@ -403,7 +403,7 @@ export async function processYCloudWebhook(rawBody, signatureHeader, receiverId 
   const from = e164(message.from)?.slice(1);
   if (!from) return { ...base, companyId, ignored: true, reason: 'recipient_phone_unavailable' };
   const normalized = { ...message, id, from, timestamp: seconds(message.sendTime), provider: 'ycloud' };
-  return { ...base, companyId, payload: envelope(message.wabaId, number, { contacts: [{ wa_id: from, profile: { name: String(message.customerProfile?.name || 'Novo contato').slice(0, 200) } }], messages: [normalized] }) };
+  return { ...base, companyId, payload: envelope(message.wabaId, number, { contacts: [{ wa_id: from, profile: { name: String(message.customerProfile?.name || 'Novo contato').slice(0, 200), ...(ycloudRichInboxEnabled(companyId)?{profile_picture_url:message.customerProfile?.profile_picture_url||message.customerProfile?.picture_url}: {}) } }], messages: [normalized] }) };
 }
 
 function sender(companyId, options = {}) {
@@ -464,7 +464,12 @@ export async function sendYCloudAudio(to, audioBase64, companyId, mimeType = 'au
   return send(to, companyId, options, { type: 'audio', audio: { id: uploaded.id } });
 }
 
-export async function downloadYCloudMedia(media, companyId, phoneNumberId) {
+// Limited rollout requested by Daniel: only the previously validated personal channel.
+export function ycloudRichInboxEnabled(companyId){
+ return (stored(companyId).wabas||[]).some(waba=>String(waba.id)==='1056424750884361'&&(waba.numbers||[]).some(number=>String(number.phoneNumberId)==='1011397855401124'&&number.status==='CONNECTED'));
+}
+
+export function prepareYCloudMedia(media, companyId, phoneNumberId, {maxBytes=16*1024*1024}={}) {
   if (!phoneNumberId || companyForYCloudIdentifiers({ phoneNumberId }) !== assertCompany(companyId)) throw fail('Mídia de outra empresa ou número inválido.', 403);
   assertConfigured(companyId);
   let url;
@@ -473,14 +478,17 @@ export async function downloadYCloudMedia(media, companyId, phoneNumberId) {
   const config = stored(companyId);
   const token = config.credentials ? companyCredentials(companyId)?.apiKey : process.env.YCLOUD_API_KEY?.trim();
   if (!token) throw fail('A chave da integração WhatsApp está indisponível.', 503);
-  const response = await fetch(url, { headers: { 'X-API-Key': token }, redirect: 'error', signal: AbortSignal.timeout(20_000) });
+  return async()=>{
+  const response = await fetch(url, { headers: { 'X-API-Key': token }, redirect: 'error', signal: AbortSignal.timeout(12_000) });
   if (!response.ok) throw fail('Não foi possível baixar a mídia recebida.', 502);
-  const max = 16 * 1024 * 1024;
-  if (Number(response.headers.get('content-length')) > max) throw fail('A mídia recebida excede 16 MB.', 413);
+  const max = maxBytes;
+  if (Number(response.headers.get('content-length')) > max) throw fail('A mídia excede o limite de visualização. Abra no WhatsApp.', 413);
   const chunks = []; let size = 0;
-  for await (const chunk of response.body) { size += chunk.length; if (size > max) { throw fail('A mídia recebida excede 16 MB.', 413); } chunks.push(Buffer.from(chunk)); }
+  for await (const chunk of response.body) { size += chunk.length; if (size > max) { throw fail('A mídia excede o limite de visualização. Abra no WhatsApp.', 413); } chunks.push(Buffer.from(chunk)); }
   return { base64: Buffer.concat(chunks).toString('base64'), mimeType: response.headers.get('content-type') || media.mime_type || 'application/octet-stream', sha256: media.sha256 || null, fileSize: size };
+  };
 }
+export async function downloadYCloudMedia(media,companyId,phoneNumberId,options){return prepareYCloudMedia(media,companyId,phoneNumberId,options)();}
 
 export { createYCloudOnboardingLink as createOnboardingLink };
 // Server-side consumers use the same tenant credential selection and error handling.

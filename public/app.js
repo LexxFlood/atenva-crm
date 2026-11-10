@@ -1,8 +1,9 @@
+import {richMessageBody,bindChatMedia} from './assets/chat-media.js?v=20261110.3';
 import { createReadCache } from './assets/read-cache.js?v=20261110.2';
 import { workspaceRoutes, restoredWorkspaceView } from './assets/workspace-navigation.js?v=20261110.1';
 import { funnelStageShape } from './assets/funnel-shape.js?v=20261110.1';
 import { filterInboxConversations, inboxFunnelGroups } from './assets/inbox-filters.js?v=20261109.20';
-import { calendarEntryKind, filterCalendarEntries } from './assets/calendar-kind.js?v=20261109.15';
+import { calendarEntryKind, filterCalendarEntries } from './assets/calendar-kind.js?v=20261110.3';
 import { bindInboxResize } from './assets/inbox-resize.js?v=20261109.15';
 import { bindDisclosureMotion, setAnimatedContactPanel } from './assets/disclosure-motion.js?v=20261109.15';
 import { morphFunnel } from './assets/funnel-morph.js?v=20261109.14';
@@ -11,7 +12,7 @@ import { bindContactViews } from './assets/contact-views.js?v=20261109.5';
 import { createPollingPolicy } from './polling-policy.js';
 import { singleFlight, recoverSession, transientSessionError } from './session-recovery.js?v=20261107.3';
 import { whatsAppOnboardingView } from './whatsapp-onboarding.js?v=20261107.2';
-import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261109.15';
+import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261110.3';
 import { createRequestPool } from './request-pool.js?v=20261108.1';
 import { dateFromUtc } from './date-utils.js';
 import { bindSidebarHover } from './assets/sidebar.js?v=20261109.3';
@@ -64,6 +65,7 @@ const state = {
   sidebarExpanded: false
 };
 let scheduledMessageHeartbeat = null;
+let chatMediaCleanup=null;
 let inboxLiveTimer = null;
 let inboxLivePending = false;
 const inboxPolling=createPollingPolicy();
@@ -122,6 +124,7 @@ window.addEventListener('online',()=>{inboxPolling.activity();scheduleInboxLive(
 for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=>{if(state.view==='inbox'){inboxPolling.activity();if(!inboxLivePending)scheduleInboxLive();}},{passive:true});
 
 function resetCompanyScopedState() {
+  chatMediaCleanup?.();chatMediaCleanup=null;
   stopInboxLive();
   requestPool.invalidate();
   navigationToken += 1;
@@ -937,7 +940,7 @@ function renderMessage(message, conversation) {
   const ai = message.sender_type === 'ai';
   return `<div class="message ${outbound ? 'outbound' : ''} ${ai ? 'ai' : ''}">
     ${outbound ? `<span class="avatar ${ai ? '' : 'avatar-dark'}">${ai ? 'IA' : message.sender_avatar || 'AM'}</span>` : contactAvatar(conversation, 'avatar')}
-    <div class="message-bubble">${ai ? `<span class="ai-label">${icon('spark')} Resposta autónoma</span>` : ''}${message.type === 'audio' ? `<span class="audio-message">${icon('mic')} Áudio ${message.metadata?.transcribed?'transcrito pela IA':''}</span>${message.metadata?.audio_data?`<audio controls preload="metadata" src="${message.metadata.audio_data}"></audio>`:''}` : ''}<p>${escapeHtml(({ '[unsupported]':'Mensagem em formato ainda não disponível', '[image]':'Imagem recebida', '[sticker]':'Figurinha recebida' })[message.content] || message.content)}</p>${ai?`<button type="button" class="ai-correction-button" data-correct-ai="${message.id}">${icon('settings')} Ajustar aprendizado</button>`:''}<div class="message-info"><time>${dateFromUtc(message.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</time>${outbound ? `<span class="message-status" aria-label="${message.metadata?.simulated?'Simulação':escapeHtml(message.status)}">${message.metadata?.simulated?'Simulação':({queued:'Na fila',sent:'Enviada ✓',delivered:'Entregue ✓✓',read:'Lida ✓✓',failed:'Falha no envio'})[message.status]||escapeHtml(message.status)}</span>` : ''}</div></div>
+    <div class="message-bubble">${ai ? `<span class="ai-label">${icon('spark')} Resposta autónoma</span>` : ''}${richMessageBody(message,conversation.rich_media_enabled)??`${message.type === 'audio' ? `<span class="audio-message">${icon('mic')} Áudio ${message.metadata?.transcribed?'transcrito pela IA':''}</span>${message.metadata?.audio_data?`<audio controls preload="metadata" src="${message.metadata.audio_data}"></audio>`:''}` : ''}<p>${escapeHtml(({ '[unsupported]':'Mensagem em formato ainda não disponível', '[image]':'Imagem recebida', '[sticker]':'Figurinha recebida' })[message.content] || message.content)}</p>`}${ai?`<button type="button" class="ai-correction-button" data-correct-ai="${message.id}">${icon('settings')} Ajustar aprendizado</button>`:''}<div class="message-info"><time>${dateFromUtc(message.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</time>${outbound ? `<span class="message-status" aria-label="${message.metadata?.simulated?'Simulação':escapeHtml(message.status)}">${message.metadata?.simulated?'Simulação':({queued:'Na fila',sent:'Enviada ✓',delivered:'Entregue ✓✓',read:'Lida ✓✓',failed:'Falha no envio'})[message.status]||escapeHtml(message.status)}</span>` : ''}</div></div>
   </div>`;
 }
 
@@ -970,6 +973,9 @@ function renderContactDetail(c) {
 }
 
 function bindInbox() {
+  chatMediaCleanup?.();chatMediaCleanup=null;
+  if(state.selectedConversation?.rich_media_enabled){const id=state.selectedConversation.id,scope=scopedPreference('rich-media');chatMediaCleanup=bindChatMedia({root:document.querySelector('#view-inbox'),scope,conversationId:id,api,isCurrent:()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scopedPreference('rich-media')===scope});}
+
   if(state.selectedConversation?.channel==='instagram'){
     document.querySelectorAll('#toggle-mode,#record-audio,#schedule-conversation,#schedule-conversation-side').forEach(button=>{button.hidden=true;});
     document.querySelectorAll('#contact-side-form input[name=phone]').forEach(input=>{input.disabled=true;});
@@ -1470,7 +1476,7 @@ function paintTasks() {
   const filterScope=scopedPreference('calendar-kind');if(state.taskCalendarKindScope!==filterScope){state.taskCalendarKindScope=filterScope;try{const saved=localStorage.getItem(filterScope);state.taskCalendarKind=['all','meeting','task'].includes(saved)?saved:'all';}catch{state.taskCalendarKind='all';}}
   const visibleTasks=state.taskView==='list'?state.tasks.filter(task=>task.source!=='google'&&calendarEntryKind(task)==='task'):filterCalendarEntries(state.tasks,state.taskCalendarKind);
   const internalTaskIds=new Set(visibleTasks.filter(task=>task.source!=='google').map(task=>String(task.id)));state.selectedTasks=new Set([...state.selectedTasks].filter(id=>internalTaskIds.has(String(id))));
-  const pending = visibleTasks.filter(task => task.status === 'pending');
+  const pending = visibleTasks.filter(task => task.status === 'pending'&&calendarEntryKind(task)!=='holiday');
   const grouped = (state.taskView==='list'?pending:[]).reduce((groups, task) => { const day = task.due_at ? dateKey(new Date(task.due_at)) : 'Sem data'; (groups[day] ||= []).push(task); return groups; }, {});
   const taskGroups = Object.entries(grouped).sort(([a],[b]) => a.localeCompare(b));
   const taskMarkup = task => `<article style="${eventStyle(task)}" class="calendar-task ${eventStyle(task)?'has-event-color':''} ${task.source==='google'?'google-event':''} ${task.status==='completed'?'completed':''} ${state.selectedTasks.has(String(task.id))?'selected':''}" ${task.source==='google'?'':`draggable="true" data-task-drag="${task.id}" data-edit-task="${task.id}"`}>${task.source==='google'?`<span class="google-event-mark">G</span>`:`<input type="checkbox" class="task-select" data-select-task="${task.id}" aria-label="Selecionar ${escapeHtml(task.title)}" ${state.selectedTasks.has(String(task.id))?'checked':''}>`}<div><span class="priority-badge ${task.priority||'normal'}">${task.source==='google'?'Google Agenda':({urgent:'Urgente',high:'Alta',normal:'Média',low:'Baixa'})[task.priority||'normal']}</span><span class="task-type">${escapeHtml(task.type)}</span><h3>${escapeHtml(task.title)}</h3><p>${escapeHtml(task.location || task.contact_name || 'Tarefa interna')} · ${escapeHtml(task.assigned_name || (task.source==='google'?'Agenda conectada':'Sem responsável'))}</p>${task.description?`<p class="task-description">${escapeHtml(task.description)}</p>`:''}</div><div class="task-card-actions"><time>${task.due_at ? new Date(task.due_at).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}) : '—'}</time>${task.source==='google'?'':`<div class="task-item-actions" role="group" aria-label="Ações de ${escapeHtml(task.title)}"><button type="button" class="task-action-button edit" data-task-edit-button="${task.id}">${icon('sliders')} Editar</button><button type="button" class="task-action-button delete" data-task-delete-button="${task.id}">${icon('trash')} Excluir</button><button type="button" class="task-action-button complete" data-task-complete-button="${task.id}">${icon(task.status==='completed'?'refresh':'check')} ${task.status==='completed'?'Reabrir':'Concluir'}</button></div>`}</div></article>`;
@@ -2389,6 +2395,7 @@ async function navigate(view, payload) {
   if(view==='relationships'||view==='campaigns'){state.automationTab=view;view='automations';}
   if (!renderers[view]) return;
   const token = ++navigationToken;
+  if(view!=='inbox'){chatMediaCleanup?.();chatMediaCleanup=null;}
   state.view = view;
   try{localStorage.setItem(scopedPreference('last-view'),view);history.replaceState({},'',location.pathname+location.search+'#'+workspaceRoutes[view]);}catch{}
   if(view!=='inbox')stopInboxLive();
