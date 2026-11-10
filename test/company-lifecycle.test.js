@@ -1,0 +1,27 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {mkdtempSync,rmSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';
+const dir=mkdtempSync(join(tmpdir(),'atenva-profile-lifecycle-'));process.env.DATABASE_PATH=join(dir,'test.db');process.env.SESSION_SECRET='fixture-profile-lifecycle-secret';
+const {get,run,db}=await import('../src/db.js');const {deleteCompanyProfile,restoreCompanyProfile}=await import('../src/company-lifecycle.js');const {routeApi}=await import('../src/api.js');
+const masterId=Number(run("INSERT INTO users(name,email,role,is_master,active_company_id) VALUES ('Master','master@fixture.local','admin',1,1)").lastInsertRowid);
+const master={user:{id:masterId,isMaster:true,companyId:1}},other={user:{id:masterId,isMaster:false,companyId:1}};
+const company=()=>Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Perfil descartável',?,'active')",['fixture-'+Math.random().toString(36).slice(2)]).lastInsertRowid);
+test('profile deletion requires master, exact name, another active workspace and preserves primary profile',()=>{
+ const id=company();assert.throws(()=>deleteCompanyProfile(other,id,{confirmation:'Perfil descartável'}),e=>e.statusCode===403);assert.throws(()=>deleteCompanyProfile(master,id,{confirmation:'outro'}),e=>e.statusCode===400);assert.throws(()=>deleteCompanyProfile({user:{...master.user,companyId:id}},id,{confirmation:'Perfil descartável'}),e=>e.statusCode===409);assert.throws(()=>deleteCompanyProfile(master,1,{confirmation:'Atenva'}),e=>e.statusCode===409);assert.equal(get('SELECT status FROM company_profiles WHERE id=?',[id]).status,'active');
+});
+test('deleted profiles disappear from accessible lists, cannot activate or patch, and can be restored',async()=>{
+ const id=company();deleteCompanyProfile(master,id,{confirmation:'Perfil descartável'});assert.ok(get('SELECT deleted_at FROM company_profiles WHERE id=?',[id]).deleted_at);assert.equal(get('SELECT status FROM company_profiles WHERE id=?',[id]).status,'cancelled');
+ const request={headers:{host:'atenva.fixture'}};
+ const visible=await routeApi({...request,method:'GET'},null,new URL('https://atenva.fixture/api/companies'),{},master);assert.ok(!visible.some(c=>c.id===id));
+ for(const [method,path,body] of [['POST',`/api/companies/${id}/activate`,{}],['PATCH',`/api/companies/${id}`,{status:'active'}]])await assert.rejects(()=>routeApi({...request,method},null,new URL('https://atenva.fixture'+path),body,master),e=>e.statusCode===404);
+ assert.throws(()=>restoreCompanyProfile(other,id),e=>e.statusCode===403);restoreCompanyProfile(master,id);assert.equal(get('SELECT status FROM company_profiles WHERE id=?',[id]).status,'active');assert.equal(get('SELECT deleted_at FROM company_profiles WHERE id=?',[id]).deleted_at,null);
+});
+test('deleting a profile cancels its scheduled sends and agent jobs without changing another tenant',()=>{
+ const id=company(),second=company();const contact=tenant=>Number(run("INSERT INTO contacts(company_id,name,phone) VALUES (?,'Fixture',?)",[tenant,'phone-'+tenant]).lastInsertRowid);const conversation=contactId=>Number(run("INSERT INTO conversations(contact_id,status,mode) VALUES (?,'open','autopilot')",[contactId]).lastInsertRowid);
+ const c=conversation(contact(id)),safe=conversation(contact(second));for(const convo of [c,safe])run("INSERT INTO scheduled_messages(conversation_id,send_at) VALUES (?,'2099-01-01')",[convo]);const message=Number(run("INSERT INTO messages(conversation_id,direction,sender_type,content) VALUES (?,'inbound','contact','Fixture')",[c]).lastInsertRowid);run('INSERT INTO inbound_agent_jobs(message_id,conversation_id) VALUES (?,?)',[message,c]);deleteCompanyProfile(master,id,{confirmation:'Perfil descartável'});assert.equal(get('SELECT mode FROM conversations WHERE id=?',[c]).mode,'human');assert.equal(get('SELECT status FROM inbound_agent_jobs WHERE conversation_id=?',[c]).status,'failed');assert.equal(get('SELECT status FROM scheduled_messages WHERE conversation_id=?',[c]).status,'cancelled');assert.equal(get('SELECT status FROM scheduled_messages WHERE conversation_id=?',[safe]).status,'scheduled');
+});
+test('deletion blocks both the existing session context and fresh login to the deleted slug',async()=>{
+ const {login,authenticate,hashPassword}=await import('../src/auth.js');const id=company(),slug=get('SELECT slug FROM company_profiles WHERE id=?',[id]).slug;
+ const email='deleted-context@fixture.local',password='FixturePassword2026!';const userId=Number(run("INSERT INTO users(name,email,role,password_hash,active_company_id) VALUES ('Fixture',?,'admin',?,?)",[email,hashPassword(password),id]).lastInsertRowid);run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES (?,?,'owner',1)",[id,userId]);
+ const session=login({email,password,companySlug:slug,ip:'127.0.0.1',userAgent:'fixture'});assert.ok(session.cookie);const cookie=session.cookie.split(';')[0];assert.ok(authenticate({headers:{cookie,'x-atenva-company':slug}}));
+ deleteCompanyProfile(master,id,{confirmation:'Perfil descartável'});assert.throws(()=>authenticate({headers:{cookie,'x-atenva-company':slug}}),e=>e.statusCode===403);assert.equal(authenticate({headers:{cookie}}),null);assert.equal(login({email,password,companySlug:slug,ip:'127.0.0.1',userAgent:'fixture'}).tenantDenied,true);
+});
+test.after(()=>{db.close();rmSync(dir,{recursive:true,force:true});});

@@ -178,7 +178,7 @@ async function handleRequest(request, response) {
       const publicCompanyMatch = url.pathname.match(/^\/api\/public\/companies\/([a-z0-9-]+)$/);
       if (publicCompanyMatch && request.method === 'GET') {
         const company = get(`SELECT name,slug,status,plan FROM company_profiles
-          WHERE slug=? AND (status='active' OR (status='trial' AND (trial_ends_at IS NULL OR trial_ends_at>?)))`, [publicCompanyMatch[1],new Date().toISOString()]);
+          WHERE slug=? AND deleted_at IS NULL AND (status='active' OR (status='trial' AND (trial_ends_at IS NULL OR trial_ends_at>?)))`, [publicCompanyMatch[1],new Date().toISOString()]);
         if (!company) return sendJson(response, 404, { error: 'Ambiente do cliente não encontrado ou indisponível.' });
         return sendJson(response, 200, company);
       }

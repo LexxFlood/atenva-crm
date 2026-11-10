@@ -1,3 +1,4 @@
+import { deleteCompanyProfile, restoreCompanyProfile } from './company-lifecycle.js';
 import { agendaNotices } from './agenda-notices.js';
 import { contactBrowser, contactRecord, searchRecords, dealRecord, taskRecord } from './record-browser.js';
 import {instagramStatus,instagramAccounts,connectInstagram,disconnectInstagram,instagramBinding,sendInstagramText,configureInstagramWebhook,processInstagramWebhook} from './instagram.js';
@@ -1698,13 +1699,16 @@ export async function routeApi(request, response, url, body, context) {
     const range=dateRange(url); return metaAdsInsights(context.user.companyId,url.searchParams.get('account_id'),range.start,range.end,url.searchParams.get('campaign_id')||'');
   }
 
+  if(method==='GET'&&path==='/api/companies/deleted'){if(!context.user.isMaster)throw Object.assign(new Error('Acesso restrito ao Onboarding Manager.'),{statusCode:403});return all('SELECT id,name,slug,deleted_at FROM company_profiles WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC');}
+  const profileDelete=path.match(/^\/api\/companies\/(\d+)$/);if(method==='DELETE'&&profileDelete)return deleteCompanyProfile(context,parseId(profileDelete[1]),body);
+  const profileRestore=path.match(/^\/api\/companies\/(\d+)\/restore$/);if(method==='POST'&&profileRestore)return restoreCompanyProfile(context,parseId(profileRestore[1]));
   if (method === 'GET' && path === '/api/companies') {
     if (context.user.isMaster) return all(`SELECT c.*,COALESCE(SUM(CASE WHEN u.is_master=0 THEN 1 ELSE 0 END),0) AS member_count FROM company_profiles c
       LEFT JOIN user_company_memberships m ON m.company_id=c.id AND m.is_active=1
-      LEFT JOIN users u ON u.id=m.user_id GROUP BY c.id ORDER BY c.name`)
+      LEFT JOIN users u ON u.id=m.user_id WHERE c.deleted_at IS NULL GROUP BY c.id ORDER BY c.name`)
       .map(company => ({ ...company, access_url: companyAccessUrl(request, company) }));
     return all(`SELECT c.*, m.role AS membership_role FROM company_profiles c
-      JOIN user_company_memberships m ON m.company_id=c.id WHERE m.user_id=? AND m.is_active=1 ORDER BY c.name`, [context.user.id])
+      JOIN user_company_memberships m ON m.company_id=c.id WHERE m.user_id=? AND m.is_active=1 AND c.deleted_at IS NULL ORDER BY c.name`, [context.user.id])
       .map(company => ({ ...company, access_url: companyAccessUrl(request, company) }));
   }
   if(method==='GET'&&path==='/api/company/profile'){
@@ -1782,7 +1786,7 @@ export async function routeApi(request, response, url, body, context) {
   let companyUpdate=path.match(/^\/api\/companies\/(\d+)$/);
   if(method==='PATCH'&&companyUpdate){
     if(!context.user.isMaster)throw Object.assign(new Error('Somente o Onboarding Manager da Atenva pode alterar clientes.'),{statusCode:403});
-    const companyId=parseId(companyUpdate[1]);const company=get('SELECT * FROM company_profiles WHERE id=?',[companyId]);
+    const companyId=parseId(companyUpdate[1]);const company=get('SELECT * FROM company_profiles WHERE id=? AND deleted_at IS NULL',[companyId]);
     if(!company)throw Object.assign(new Error('Cliente não encontrado.'),{statusCode:404});
     const status=['trial','active','suspended','cancelled'].includes(body?.status)?body.status:company.status;
     const plan=['starter','business','scale'].includes(body?.plan)?body.plan:company.plan;
@@ -1793,7 +1797,7 @@ export async function routeApi(request, response, url, body, context) {
   let companySwitch=path.match(/^\/api\/companies\/(\d+)\/activate$/);
   if (method === 'POST' && companySwitch) {
     const companyId=parseId(companySwitch[1]);
-    if(!get('SELECT id FROM company_profiles WHERE id=?',[companyId]))throw Object.assign(new Error('Cliente não encontrado.'),{statusCode:404});
+    if(!get('SELECT id FROM company_profiles WHERE id=? AND deleted_at IS NULL',[companyId]))throw Object.assign(new Error('Cliente não encontrado.'),{statusCode:404});
     const allowed=context.user.isMaster||get(`SELECT 1 FROM user_company_memberships m JOIN company_profiles c ON c.id=m.company_id
       WHERE m.company_id=? AND m.user_id=? AND m.is_active=1 AND (c.status='active' OR (c.status='trial' AND (c.trial_ends_at IS NULL OR c.trial_ends_at>?)))`,[companyId,context.user.id,now()]);
     if(!allowed)throw Object.assign(new Error('Você não possui acesso a esta empresa.'),{statusCode:403});

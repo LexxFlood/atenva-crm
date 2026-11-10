@@ -1414,8 +1414,8 @@ test('caixa de e-mail usa OAuth Google, leitura sincronizada e envio pelo Gmail'
   const app=readFileSync(join(root,'public','app.js'),'utf8')+readFileSync(join(root,'public','email.js'),'utf8');const html=readFileSync(join(root,'public','index.html'),'utf8');assert.match(html,/data-view="email"/);assert.match(app,/\/api\/email\/inbox/);assert.match(app,/action:\s*'read'/);assert.match(app,/\/api\/email\/send/);
 });
 
-test('Insights aplica largura proporcional aos valores reais do funil',()=>{
-  const app=readFileSync(join(root,'public','app.js'),'utf8');assert.match(app,/entryValue=Number\(funnel\[0\]/);assert.match(app,/value\/entryValue\*100/);assert.match(app,/setProperty\('--funnel-width'/);
+test('Insights preserva o formato afunilado mesmo quando etapas não têm negócios',()=>{
+  const app=readFileSync(join(root,'public','app.js'),'utf8');assert.match(app,/funnelStageShape\(index,funnel.length\)/);assert.match(app,/setProperty\('--funnel-shape-width'/);assert.match(app,/setProperty\('--funnel-mobile-width'/);
 });
 
 after(() => {

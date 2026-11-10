@@ -116,7 +116,7 @@ function cookieValue(token, maxAge) {
 }
 
 function userWithCompany(id, companyId = null) {
-  return get(`SELECT u.*, cp.name AS company_name, cp.status AS company_status, cp.plan AS company_plan,
+  return get(`SELECT u.*, cp.name AS company_name, cp.deleted_at AS company_deleted_at, cp.status AS company_status, cp.plan AS company_plan,
     cp.trial_ends_at AS company_trial_ends_at,cp.slug AS company_slug,cp.logo_url AS company_logo_url,
     cp.primary_color AS company_primary_color,cp.accent_color AS company_accent_color,cp.theme_mode AS company_theme_mode,
     m.role AS company_role, cp.id AS context_company_id
@@ -169,14 +169,14 @@ export function login({ email, password, ip, userAgent, companySlug = '' }) {
   const requestedSlug = String(companySlug || '').trim().toLowerCase().slice(0, 100);
   if (requestedSlug) {
     const requestedCompany = get(`SELECT cp.id FROM company_profiles cp
-      WHERE cp.slug=? AND (cp.status='active' OR (cp.status='trial' AND (cp.trial_ends_at IS NULL OR cp.trial_ends_at>?)))`, [requestedSlug, now()]);
+      WHERE cp.slug=? AND cp.deleted_at IS NULL AND (cp.status='active' OR (cp.status='trial' AND (cp.trial_ends_at IS NULL OR cp.trial_ends_at>?)))`, [requestedSlug, now()]);
     const membership = requestedCompany && (user.is_master || get(`SELECT 1 FROM user_company_memberships
       WHERE company_id=? AND user_id=? AND is_active=1`, [requestedCompany.id, user.id]));
     if (!requestedCompany || !membership) return { tenantDenied: true };
     if (Number(requestedCompany.id) !== Number(user.active_company_id)) run('UPDATE users SET active_company_id=? WHERE id=?', [requestedCompany.id, user.id]);
   } else if (!user.is_master) {
     const activeCompany = get(`SELECT cp.id FROM company_profiles cp JOIN user_company_memberships m ON m.company_id=cp.id
-      WHERE m.user_id=? AND m.is_active=1 AND (cp.status='active' OR (cp.status='trial' AND (cp.trial_ends_at IS NULL OR cp.trial_ends_at>?)))
+      WHERE m.user_id=? AND m.is_active=1 AND cp.deleted_at IS NULL AND (cp.status='active' OR (cp.status='trial' AND (cp.trial_ends_at IS NULL OR cp.trial_ends_at>?)))
       ORDER BY CASE WHEN cp.id=? THEN 0 ELSE 1 END,cp.id LIMIT 1`, [user.id, now(), user.active_company_id || 0]);
     if (!activeCompany) return null;
     if (Number(activeCompany.id) !== Number(user.active_company_id)) run('UPDATE users SET active_company_id=? WHERE id=?', [activeCompany.id, user.id]);
@@ -208,11 +208,11 @@ export function authenticate(request) {
   [claims.s, claims.u, sha256(token), claims.c, now()]);
   if (!session) return null;
   let user = userWithCompany(claims.u);
-  if (!user?.is_active) return null;
+  if (!user?.is_active||user.company_deleted_at) return null;
   const requestedSlug = String(request.headers['x-atenva-company'] || '').trim().toLowerCase();
   if (requestedSlug) {
     const company = /^[a-z0-9-]{1,120}$/.test(requestedSlug)
-      ? get('SELECT id FROM company_profiles WHERE slug=?', [requestedSlug])
+      ? get('SELECT id FROM company_profiles WHERE slug=? AND deleted_at IS NULL', [requestedSlug])
       : null;
     if (!company) throw Object.assign(new Error('O endereço desta empresa não foi encontrado.'), { statusCode: 403 });
     user = userWithCompany(claims.u, company.id);

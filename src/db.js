@@ -69,6 +69,8 @@ function addColumns(table, migrations) {
 
 function ensureCompanyProfileColumns() {
   addColumns('company_profiles', [
+    ['deleted_at','ALTER TABLE company_profiles ADD COLUMN deleted_at TEXT'],
+    ['deleted_status','ALTER TABLE company_profiles ADD COLUMN deleted_status TEXT'],
     ['plan', "ALTER TABLE company_profiles ADD COLUMN plan TEXT NOT NULL DEFAULT 'business'"],
     ['max_users', 'ALTER TABLE company_profiles ADD COLUMN max_users INTEGER NOT NULL DEFAULT 10'],
     ['trial_ends_at', 'ALTER TABLE company_profiles ADD COLUMN trial_ends_at TEXT'],

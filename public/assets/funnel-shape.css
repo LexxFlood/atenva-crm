@@ -1,0 +1,9 @@
+#view-qualification .dynamic-funnel.vertical { max-width:1120px; margin-inline:auto; gap:6px; }
+#view-qualification .dynamic-funnel.vertical article { width:var(--funnel-shape-width)!important; min-width:0; position:relative; isolation:isolate; border:0; border-radius:0; padding:20px clamp(28px,5%,64px); min-height:92px; background:transparent!important; box-shadow:none; color:var(--funnel-text); transition:none; }
+#view-qualification .dynamic-funnel.vertical article::before { content:''; position:absolute; inset:0; z-index:-1; background:linear-gradient(105deg,var(--funnel-green),color-mix(in srgb,var(--funnel-green) 86%,#103923)); clip-path:polygon(0 0,100% 0,94% 100%,6% 100%); }
+#view-qualification .dynamic-funnel.vertical article:hover { transform:none; }
+#view-qualification .dynamic-funnel.vertical article>strong,#view-qualification .dynamic-funnel.vertical article b,#view-qualification .dynamic-funnel.vertical .funnel-conversion em { color:var(--funnel-text); }
+#view-qualification .dynamic-funnel.vertical .funnel-conversion { border-color:color-mix(in srgb,var(--funnel-text) 24%,transparent); }
+#view-qualification .dynamic-funnel.vertical .funnel-conversion small { color:var(--funnel-text); opacity:.85; }
+#view-qualification .dynamic-funnel.vertical article>.animated-data-icon { color:var(--funnel-text); background:color-mix(in srgb,var(--funnel-text) 12%,transparent); }
+@media(max-width:720px) { #view-qualification .dynamic-funnel.vertical article { width:var(--funnel-mobile-width)!important; padding:16px 24px; gap:9px; min-height:104px; } #view-qualification .dynamic-funnel.vertical article>strong { font-size:.875rem; } #view-qualification .dynamic-funnel.vertical article b { font-size:1.25rem; } }
