@@ -205,6 +205,7 @@ function updateLeadScore(dealId, contact) {
 
 function scheduleFollowup(conversation, contact) {
   const config=companyAgentConfig(contact.company_id);
+  if(config.enabled===0)return {scheduled:false,reason:'disabled'};
   const rules=asJson(config.followup_rules,{});
   if(!rules.enabled || !rules.max_attempts)return {scheduled:false,reason:'disabled'};
   const delays=(rules.delays_hours||[24,72]).slice(0,rules.max_attempts);
@@ -473,6 +474,7 @@ function* inboundMessageSteps(conversationId, triggerMessageId) {
   if (!conversation) return null;
   let contact = get('SELECT * FROM contacts WHERE id = ?', [conversation.contact_id]);
   const config = companyAgentConfig(contact.company_id || 1);
+  if(config.enabled===0)return {status:'disabled',response:null};
   if(conversation.mode==='copilot' && config.autonomy_level>0)config.autonomy_level=1;
   let trigger = get("SELECT * FROM messages WHERE id = ? AND conversation_id=? AND direction='inbound' AND sender_type='contact'", [triggerMessageId,conversationId]);
   if (!trigger) return null;

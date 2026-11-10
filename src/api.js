@@ -404,6 +404,10 @@ export async function processScheduledMessages(companyId = null, { inboundResult
     if(Date.now()+25_000>deadline)break;
     const payload=asJson(item.payload,{});const content=String(payload.content||'').trim();
     const prepared=await phase(()=>{
+      if(payload.automatic && companyAgentConfig(item.company_id).enabled===0){
+        run("UPDATE scheduled_messages SET status='cancelled' WHERE id=? AND status='scheduled' AND claimed_at IS NULL",[item.id]);
+        return null;
+      }
       if(!content){run("UPDATE scheduled_messages SET status='failed' WHERE id=? AND status='scheduled'",[item.id]);return {invalid:true};}
       const claim=run("UPDATE scheduled_messages SET claimed_at=?,attempts=attempts+1 WHERE id=? AND status='scheduled' AND claimed_at IS NULL",[now(),item.id]);
       if(!claim.changes)return null;

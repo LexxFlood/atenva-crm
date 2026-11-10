@@ -2,6 +2,10 @@ const badRequest = message => Object.assign(new Error(message), { statusCode: 40
 
 export function validateAgentConfig(input) {
   const result={};
+  if(input.enabled!==undefined){
+    if(typeof input.enabled!=='boolean')throw badRequest('Informe se o agente está ligado ou desligado.');
+    result.enabled=input.enabled?1:0;
+  }
   for(const key of ['name','company_name','tone','objective'])if(input[key]!==undefined){
     if(typeof input[key]!=='string'||!input[key].trim())throw badRequest('Preencha os textos da configuração do agente.');
     result[key]=input[key].trim().slice(0,key==='objective'?2000:500);

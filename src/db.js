@@ -84,6 +84,9 @@ function ensureCompanyProfileColumns() {
 ensureCompanyProfileColumns();
 
 function applyAutomationMigrations() {
+  addColumns('company_agent_config', [
+    ['enabled', 'ALTER TABLE company_agent_config ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0,1))']
+  ]);
   addColumns('company_qualification_config', [
     ['sql_required_fields', `ALTER TABLE company_qualification_config ADD COLUMN sql_required_fields TEXT NOT NULL DEFAULT '["need","timeframe","decision_role"]'`]
   ]);

@@ -1651,3 +1651,8 @@ button, .primary-button, .ghost-button, .soft-button, .link-button { white-space
  .data-table td{font-size:.875rem}.data-table td strong{font-size:.875rem}.data-table td small{font-size:.75rem}.section-head p{font-size:.8125rem}
 }
 @media(prefers-reduced-motion:reduce){.app-shell.sidebar-collapsed .sidebar,.app-shell.sidebar-collapsed .sidebar *{transition:none!important}}
+
+.agent-power-control{padding:12px;margin-bottom:14px;border:1px solid var(--line);border-radius:12px;background:var(--surface-soft)}
+.agent-power-control strong{display:block;font-size:.75rem}
+.agent-power-control p{margin:8px 0 12px;color:var(--muted);font-size:.625rem;line-height:1.5}
+.agent-power-control button{width:100%;min-height:44px;white-space:normal}

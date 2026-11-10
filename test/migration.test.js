@@ -12,6 +12,7 @@ test('migra snapshot antigo a cada recarga sem perder contatos ou repetir coluna
   try{
     database.run("INSERT INTO contacts(company_id,phone,name) VALUES (1,'+5511999988877','Contato preservado')");
     database.db.exec(`DROP TABLE inbound_agent_jobs;DROP TABLE automation_health;
+      ALTER TABLE company_agent_config DROP COLUMN enabled;
       ALTER TABLE company_qualification_config DROP COLUMN sql_required_fields;
       ALTER TABLE scheduled_messages DROP COLUMN claimed_at;
       ALTER TABLE scheduled_messages DROP COLUMN attempts;
@@ -24,6 +25,7 @@ test('migra snapshot antigo a cada recarga sem perder contatos ou repetir coluna
     for(let attempt=0;attempt<2;attempt++){
       await database.reloadDatabaseFromSnapshot('test-lease');
       assert.equal(database.get("SELECT name FROM contacts WHERE phone='+5511999988877'").name,'Contato preservado');
+      assert.equal(database.all('PRAGMA table_info(company_agent_config)').filter(column=>column.name==='enabled').length,1);
       assert.ok(database.get("SELECT name FROM sqlite_master WHERE type='table' AND name='inbound_agent_jobs'"));
       assert.ok(database.all('PRAGMA table_info(company_qualification_config)').some(column=>column.name==='sql_required_fields'));
       assert.equal(database.all('PRAGMA table_info(scheduled_messages)').filter(column=>column.name==='claimed_at').length,1);

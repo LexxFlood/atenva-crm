@@ -37,7 +37,7 @@ test('o webhook pode registrar o atendimento no ciclo de vida da Function da Ver
 beforeEach(()=>{
   for (const key of ['AI_API_URL','AI_API_KEY','AI_MODEL','AI_GATEWAY_API_KEY','VERCEL_OIDC_TOKEN','AI_INBOUND_DEBOUNCE_MS','AI_INBOUND_MAX_WAIT_MS']) delete process.env[key];
   run("DELETE FROM settings WHERE key LIKE 'agent-runtime:%'");
-  run('UPDATE company_agent_config SET autonomy_level=1 WHERE company_id=1');
+  run('UPDATE company_agent_config SET enabled=1,autonomy_level=1 WHERE company_id=1');
   globalThis.fetch=async()=>{throw new Error('Unexpected network');};
 });
 after(()=>{globalThis.fetch=originalFetch;db.close();for (const suffix of ['', '-wal', '-shm']) if (existsSync(process.env.DATABASE_PATH+suffix)) unlinkSync(process.env.DATABASE_PATH+suffix);});
@@ -245,4 +245,24 @@ test('desativar a IA ou mudar para copiloto durante geração impede envio autom
     assert.equal(result.status,'superseded');assert.equal(result.reason,disable?'agent_disabled':'mode_changed');
     assert.equal(get('SELECT COUNT(*) n FROM messages WHERE conversation_id=? AND sender_type=\'ai\'',[f.conversationId]).n,0);
   }
+});
+
+
+test('desligar impede geração e preserva o modo da conversa para religar',async()=>{
+  const f=fixture();const id=inbound(f,'Olá');
+  run('UPDATE company_agent_config SET enabled=0 WHERE company_id=1');
+  assert.equal((await processInboundMessage(f.conversationId,id)).status,'disabled');
+  assert.equal(get('SELECT mode FROM conversations WHERE id=?',[f.conversationId]).mode,'autopilot');
+  assert.equal(get("SELECT COUNT(*) n FROM messages WHERE conversation_id=? AND direction='outbound'",[f.conversationId]).n,0);
+  run('UPDATE company_agent_config SET enabled=1 WHERE company_id=1');
+  useModel();await processInboundMessage(f.conversationId,inbound(f,'Como funciona?'));
+  assert.ok(get('SELECT id FROM agent_runs WHERE conversation_id=?',[f.conversationId]));
+});
+
+test('desligar durante a geração descarta a resposta antes do envio',async()=>{
+  const f=fixture();run('UPDATE company_agent_config SET autonomy_level=2 WHERE company_id=1');
+  useModel(()=>run('UPDATE company_agent_config SET enabled=0 WHERE company_id=1'));
+  const result=await processInboundMessage(f.conversationId,inbound(f,'Como funciona?'));
+  assert.equal(result.reason,'agent_disabled');
+  assert.equal(get("SELECT COUNT(*) n FROM messages WHERE conversation_id=? AND direction='outbound'",[f.conversationId]).n,0);
 });

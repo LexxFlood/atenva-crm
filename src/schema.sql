@@ -657,6 +657,7 @@ CREATE TABLE IF NOT EXISTS company_agent_config (
   company_name TEXT NOT NULL DEFAULT 'Atenva',
   tone TEXT NOT NULL DEFAULT 'claro, acolhedor e objetivo',
   objective TEXT NOT NULL DEFAULT 'qualificar leads e agendar demonstrações',
+  enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0,1)),
   autonomy_level INTEGER NOT NULL DEFAULT 2 CHECK (autonomy_level BETWEEN 0 AND 3),
   confidence_threshold REAL NOT NULL DEFAULT 0.72,
   max_tool_steps INTEGER NOT NULL DEFAULT 5,

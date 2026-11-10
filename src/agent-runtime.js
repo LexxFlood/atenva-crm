@@ -32,9 +32,10 @@ export function queueAgentInbound(conversationId, messageId) {
 }
 
 export function generationBlockReason(conversationId, triggerMessageId, { allowHandoff = false, expectedMode = null } = {}) {
-  const current = get(`SELECT c.mode,c.status,ct.consent_status,a.autonomy_level FROM conversations c
+  const current = get(`SELECT c.mode,c.status,ct.consent_status,a.autonomy_level,a.enabled FROM conversations c
     JOIN contacts ct ON ct.id=c.contact_id LEFT JOIN company_agent_config a ON a.company_id=ct.company_id WHERE c.id=?`, [conversationId]);
   if (!current || current.status === 'closed') return 'conversation_closed';
+  if (current.enabled === 0) return 'agent_disabled';
   if (current.consent_status === 'revoked') return 'opted_out';
   if (current.mode === 'human' && !allowHandoff) return 'human_takeover';
   if (expectedMode && current.autonomy_level === 0) return 'agent_disabled';

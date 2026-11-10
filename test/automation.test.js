@@ -27,7 +27,7 @@ beforeEach(()=>{
   process.env.NODE_ENV='test';process.env.WHATSAPP_SIMULATE='true';
   for(const key of ['AI_API_URL','AI_API_KEY','AI_MODEL','AI_GATEWAY_API_KEY','VERCEL_OIDC_TOKEN'])delete process.env[key];
   run("DELETE FROM settings WHERE key LIKE 'integration:meta-whatsapp%'");
-  run("UPDATE company_agent_config SET autonomy_level=2,confidence_threshold=.72,followup_rules=? WHERE company_id=1",[JSON.stringify({enabled:false,delays_hours:[24,72],max_attempts:2})]);
+  run("UPDATE company_agent_config SET enabled=1,autonomy_level=2,confidence_threshold=.72,followup_rules=? WHERE company_id=1",[JSON.stringify({enabled:false,delays_hours:[24,72],max_attempts:2})]);
   run('DELETE FROM conversation_stage_rules WHERE company_id=1');
   run('DELETE FROM pipeline_automations WHERE company_id=1');
   saveQualificationConfig({mql_min_score:50,sql_min_score:80,mql_stage_id:stages[1].id,sql_stage_id:stages[3].id,required_fields:['phone','company','need'],sql_required_fields:['need','timeframe','decision_role'],auto_move:true});
@@ -324,4 +324,27 @@ test('falhas ficam visíveis e nova tentativa exige revisão explícita e empres
   await routeApi({method:'POST'},null,url,{reviewed_delivery:true},context);
   assert.equal(get('SELECT status FROM inbound_agent_jobs WHERE message_id=?',[message.id]).status,'pending');
   // Leave this reviewed item for the next runner, without executing network calls in this test.
+});
+
+
+test('controle de energia valida booleanos, respeita permissão e preserva autonomia',async()=>{
+  assert.throws(()=>validateAgentConfig({enabled:'false'}),/ligado ou desligado/);
+  const url=new URL('http://local/api/agent/config');
+  await assert.rejects(()=>routeApi({method:'PUT'},{},url,{enabled:false},{user:{...context.user,role:'sales'}}));
+  const result=await routeApi({method:'PUT'},{},url,{enabled:false},context);
+  assert.equal(result.enabled,0);assert.equal(result.autonomy_level,2);
+  const other=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Outra empresa','power-test-tenant','active')").lastInsertRowid);
+  const otherConfig=await routeApi({method:'GET'},{},url,{}, {user:{...context.user,companyId:other}});
+  assert.equal(otherConfig.enabled,1);
+  await routeApi({method:'PUT'},{},url,{enabled:true},context);
+  assert.equal(get('SELECT enabled FROM company_agent_config WHERE company_id=1').enabled,1);
+});
+
+test('agente desligado cancela acompanhamento automático e preserva envio manual',async()=>{
+  const f=fixture();run('UPDATE company_agent_config SET enabled=0 WHERE company_id=1');
+  const add=automatic=>Number(run("INSERT INTO scheduled_messages(conversation_id,send_at,payload) VALUES (?,datetime('now','-1 minute'),?)",[f.conversationId,JSON.stringify({content:'Olá',automatic})]).lastInsertRowid);
+  const auto=add(true),manual=add(false);
+  await processScheduledMessages(1);
+  assert.equal(get('SELECT status FROM scheduled_messages WHERE id=?',[auto]).status,'cancelled');
+  assert.equal(get('SELECT status FROM scheduled_messages WHERE id=?',[manual]).status,'sent');
 });
