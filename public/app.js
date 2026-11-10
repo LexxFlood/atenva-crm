@@ -1898,6 +1898,16 @@ function installOfficialWhatsAppConnect(status) {
     direct.innerHTML=`<summary>Configuração avançada · conta Cloud API existente</summary><p>Use somente se sua empresa já possui uma Cloud API configurada. Para cadastrar um WhatsApp novo, utilize o cadastro com Facebook acima.</p><button type="button" class="ghost-button" id="connect-whatsapp-direct">${icon('link')} Conectar conta oficial existente</button>`;
     setup.append(direct);direct.querySelector('button').addEventListener('click',openWhatsAppDirectConnect);
   }
+  box.querySelector('#sync-whatsapp-ycloud')?.addEventListener('click',async event=>{
+    const button=event.currentTarget;button.disabled=true;button.textContent='Sincronizando…';
+    try{
+      const result=await api('/api/whatsapp/numbers/sync',{method:'POST',timeoutMs:30000});
+      if(result.connected)toast('WhatsApp validado',`${(result.numbers||[]).filter(number=>number.status==='CONNECTED').length} número(s) conectado(s) confirmado(s) pelo provedor. Nenhuma mensagem foi enviada.`);
+      else toast('Conexão precisa de atenção','O provedor não retornou um número conectado. Confira a conta YCloud desta empresa.','error');
+      await loadHealth();await renderMeta();
+    }catch(error){toast('Não foi possível sincronizar',error.message,'error');}
+    finally{button.disabled=false;button.textContent='Sincronizar números';}
+  });
   box.querySelector('#connect-whatsapp-official')?.addEventListener('click',async event=>{
     if(!canLaunchSignup)return;
     const button=event.currentTarget;button.disabled=true;button.textContent='Abrindo Meta…';
