@@ -11,7 +11,7 @@ import { persistDatabaseSnapshot } from './remote-snapshot.js';
 import { validateAgentConfig } from './automation-policy.js';
 import { runStageAutomations } from './pipeline-automation.js';
 import { hashPassword, requireRole, verifyPassword } from './auth.js';
-import { activateMetaLeadRetrieval, companyForMetaIdentifiers, companyForMetaPage, completeWhatsAppEmbeddedSignup, fetchMetaLead, metaAdAccounts, metaAdCampaigns, metaAdsInsights, metaAuthorizationUrl, metaBusinesses, metaIsConfigured, metaLeadForms, metaOauthStatus, metaPages, publicMetaConfig, saveMetaConfig, selectMetaBusiness, selectWhatsAppNumber, syncMetaAnalytics, syncMetaMarketing, testMetaConnection } from './integrations.js';
+import { activateMetaLeadRetrieval, companyForMetaIdentifiers, companyForMetaPage, completeWhatsAppEmbeddedSignup, fetchMetaLead, metaAdAccounts, metaAdCampaigns, metaAdsInsights, metaAuthorizationUrl, metaBusinesses, metaIsConfigured, metaLeadForms, metaFormLeadIds, metaOauthStatus, metaPages, publicMetaConfig, saveMetaConfig, selectMetaBusiness, selectWhatsAppNumber, syncMetaAnalytics, syncMetaMarketing, testMetaConnection } from './integrations.js';
 import { qualificationConfig, recalculateContactQualification, recalculateQualifications, saveQualificationConfig } from './qualification.js';
 import { approvedTemplates, campaignDetail, campaignList, cancelCampaign, importCampaign, startCampaign, syncApprovedTemplates, updateCampaignDelivery } from './campaigns.js';
 import { sendInvitationEmail } from './email.js';
@@ -595,7 +595,7 @@ function metaLeadFields(fieldData=[]) {
   return fields;
 }
 
-async function processMetaLeadWebhook(payload) {
+async function processMetaLeadWebhook(payload, expectedCompanyId = null) {
   const outcomes=[];
   for(const entry of payload?.entry||[]){
     const pageId=String(entry.id||'');
@@ -610,6 +610,7 @@ async function processMetaLeadWebhook(payload) {
       try{
         const companyId=companyForMetaPage(pageId);
         if(!companyId)throw Object.assign(new Error('Página Meta não associada a nenhuma empresa da Atenva.'),{statusCode:400});
+        if(expectedCompanyId!==null&&Number(companyId)!==Number(expectedCompanyId))throw Object.assign(new Error('A página não pertence à empresa desta sessão.'),{statusCode:403});
         const lead=await fetchMetaLead(companyId,pageId,leadgenId);
         const outcome=transaction(() => {
         const fields=metaLeadFields(lead.field_data);
@@ -1694,6 +1695,13 @@ export async function routeApi(request, response, url, body, context) {
   if (method === 'GET' && path === '/api/meta/ads/campaigns') return metaAdCampaigns(context.user.companyId,url.searchParams.get('account_id'));
   if (method === 'GET' && path === '/api/meta/pages') return metaPages(context.user.companyId);
   if (method === 'GET' && path === '/api/meta/lead-forms') return metaLeadForms(context.user.companyId,url.searchParams.get('page_id'));
+  if(method==='POST'&&path==='/api/meta/lead-forms/sync'){
+    requireRole(context,['admin','manager']);
+    const pageId=String(body?.page_id||'');const formId=String(body?.form_id||'');
+    const batch=await metaFormLeadIds(context.user.companyId,pageId,formId,body?.after);
+    const results=await processMetaLeadWebhook({entry:[{id:pageId,changes:batch.ids.map(id=>({field:'leadgen',value:{leadgen_id:id,form_id:formId}}))}]},context.user.companyId);
+    return {processed:results.filter(item=>!item.duplicate).length,duplicates:results.filter(item=>item.duplicate).length,next_cursor:batch.nextCursor,company_id:context.user.companyId};
+  }
   if (method === 'POST' && path === '/api/meta/leads/activate') { requireRole(context,['admin','manager']); return activateMetaLeadRetrieval(context.user.companyId); }
   if (method === 'GET' && path === '/api/meta/ads/insights') {
     const range=dateRange(url); return metaAdsInsights(context.user.companyId,url.searchParams.get('account_id'),range.start,range.end,url.searchParams.get('campaign_id')||'');
