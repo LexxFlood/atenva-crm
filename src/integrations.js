@@ -335,6 +335,22 @@ export async function metaLeadForms(companyId = 1, pageId) {
   if(!response.ok)throw Object.assign(new Error(payload?.error?.message||'Não foi possível listar os formulários de lead.'),{statusCode:400});return payload.data||[];
 }
 
+export async function metaFormLeadIds(companyId, pageId, formId, after = '') {
+  const targetPage=String(pageId||'');const targetForm=String(formId||'');
+  if(!/^\d+$/.test(targetPage)||!/^\d+$/.test(targetForm))throw Object.assign(new Error('Página ou formulário inválido.'),{statusCode:400});
+  if(companyForMetaPage(targetPage)!==Number(companyId))throw Object.assign(new Error('A página precisa estar vinculada exclusivamente a esta empresa antes de importar leads.'),{statusCode:409});
+  const pages=await metaPages(companyId,true);const page=pages.find(item=>String(item.id)===targetPage);
+  if(!page)throw Object.assign(new Error('Página não autorizada.'),{statusCode:404});
+  const forms=await metaLeadForms(companyId,targetPage);
+  if(!forms.some(form=>String(form.id)===targetForm))throw Object.assign(new Error('Formulário não autorizado nesta página.'),{statusCode:404});
+  const cursor=String(after||'');if(cursor.length>1024||cursor&&!/^[A-Za-z0-9_=-]+$/.test(cursor))throw Object.assign(new Error('Cursor de importação inválido.'),{statusCode:400});
+  const config=metaMarketingConfig(companyId);
+  const params=new URLSearchParams({fields:'id',limit:'25',...(cursor?{after:cursor}:{})});
+  const payload=await graphJson(`https://graph.facebook.com/${config.apiVersion}/${targetForm}/leads?${params}`,{headers:{Authorization:`Bearer ${page.access_token||config.accessToken}`}},'Não foi possível ler os leads do formulário autorizado.');
+  const ids=[...new Set((payload.data||[]).map(lead=>String(lead.id||'')).filter(id=>/^\d+$/.test(id)))];
+  return {ids,nextCursor:payload.paging?.next?String(payload.paging?.cursors?.after||''):null};
+}
+
 export async function metaAdsInsights(companyId, accountId, start, end, campaignId = '') {
   const config = metaMarketingConfig(companyId);
   if (!config.accessToken) throw Object.assign(new Error('Conecte sua conta da Meta primeiro.'), { statusCode: 400 });
