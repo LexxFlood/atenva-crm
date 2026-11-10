@@ -1,3 +1,4 @@
+import {companyTeam,platformUsers,updatePlatformUser} from './platform-administration.js';
 import { integrationSummary } from './integration-summary.js';
 import { deleteCompanyProfile, restoreCompanyProfile } from './company-lifecycle.js';
 import { agendaNotices } from './agenda-notices.js';
@@ -1864,15 +1865,12 @@ export async function routeApi(request, response, url, body, context) {
     return { revoked: true };
   }
 
+  const platformUserMatch=path.match(/^\/api\/platform\/users\/(\d+)$/);
+  if(method==='PATCH'&&platformUserMatch)return updatePlatformUser(context,parseId(platformUserMatch[1]),body||{});
+  if(method==='GET'&&path==='/api/platform/users')return platformUsers(context);
   if (method === 'GET' && path === '/api/users') {
-    if (context.user.isMaster) return all(`SELECT u.id,u.name,u.email,u.role,u.avatar,u.status,u.is_active,u.is_master,
-      c.name AS company_name,m.role AS company_role FROM users u
-      LEFT JOIN company_profiles c ON c.id=u.active_company_id
-      LEFT JOIN user_company_memberships m ON m.user_id=u.id AND m.company_id=u.active_company_id ORDER BY u.name`);
-    return all(`SELECT u.id,u.name,u.email,m.role AS role,u.avatar,u.status,
-      CASE WHEN u.is_active=1 AND m.is_active=1 THEN 1 ELSE 0 END AS is_active,u.is_master,c.name AS company_name,m.role AS company_role
-      FROM users u JOIN user_company_memberships m ON m.user_id=u.id AND m.company_id=?
-      JOIN company_profiles c ON c.id=m.company_id WHERE (?=1 OR m.is_active=1) ORDER BY u.name`, [context.user.companyId,canAdminCompany(context)?1:0]);
+    if(context.user.isMaster&&url.searchParams.get('scope')!=='team')return platformUsers(context);
+    return companyTeam(context.user.companyId,canAdminCompany(context));
   }
   if (method === 'POST' && path === '/api/users') {
     if (!context.user.isMaster) throw Object.assign(new Error('Use convites para adicionar pessoas à empresa.'), { statusCode: 403 });
@@ -1985,6 +1983,7 @@ export async function routeApi(request, response, url, body, context) {
 }
 
 export { processMetaLeadWebhook, processWebhook };
+
 
 
 
