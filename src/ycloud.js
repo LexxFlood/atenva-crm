@@ -450,6 +450,13 @@ export async function sendYCloudTemplate(to, template, companyId, options = {}) 
   if (variables.length) payload.components = [{ type: 'body', parameters: variables.map(text => ({ type: 'text', text })) }];
   return send(to, companyId, options, { type: 'template', template: payload }, true);
 }
+export async function sendYCloudMedia(to,media,companyId,options={}){
+ const number=sender(companyId,options);recipient(to,companyId,options);
+ const form=new FormData();form.set('file',new Blob([media.bytes],{type:media.mime}),media.filename);
+ const uploaded=await request(`/whatsapp/media/${encodeURIComponent(number.phoneNumber)}/upload`,{companyId,method:'POST',form,delivery:true});
+ if(!uploaded.id)throw fail('O provedor não confirmou o upload.',502);
+ return send(to,companyId,options,{type:media.type,[media.type]:{id:uploaded.id,...(media.caption?{caption:media.caption}:{}),...(media.type==='document'?{filename:media.filename}:{})}});
+}
 export async function sendYCloudAudio(to, audioBase64, companyId, mimeType = 'audio/ogg', options = {}) {
   const number = sender(companyId, options);
   recipient(to, companyId, options);

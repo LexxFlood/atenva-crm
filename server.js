@@ -42,7 +42,7 @@ function securityHeaders(contentType = '') {
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'no-referrer',
-    'Permissions-Policy': 'camera=(), microphone=(self), geolocation=(), payment=()',
+    'Permissions-Policy': 'camera=(self), microphone=(self), geolocation=(), payment=()',
     // O Embedded Signup da Meta abre um popup e devolve os dados por postMessage.
     // `same-origin` isolava o popup e a CSP impedia o SDK oficial de carregar.
     'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',

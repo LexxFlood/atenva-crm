@@ -1,3 +1,4 @@
+import {validateChatAttachment} from './chat-attachments.js';
 import {normalizeVoiceAudio} from './voice-audio.js';
 import {insightsDashboard} from './insights-dashboard.js';
 import { persistWhatsAppEcho } from './whatsapp-echo.js';
@@ -11,7 +12,7 @@ import {instagramStatus,instagramAccounts,connectInstagram,disconnectInstagram,i
 import { createHash, randomBytes } from 'node:crypto';
 import { all, asJson, db, databasePath, ensureCompanyPipelines, get, now, run, transaction } from './db.js';
 import { agentModelStatus, companyAgentConfig, ensureCompanyAgentConfig, prepareAgentCommand, completeAgentCommand, planAgentCommand, previewAgentResponse, processInboundMessage, processPendingInboundMessages, queueInboundMessage } from './agent.js';
-import { customerWindowIsOpen, downloadWhatsAppMedia, extractWebhookEvents, sendWhatsAppAudio, sendWhatsAppTemplate, sendWhatsAppText, whatsappDeliveryStatus } from './whatsapp.js';
+import { customerWindowIsOpen, downloadWhatsAppMedia, extractWebhookEvents, sendWhatsAppMedia, sendWhatsAppAudio, sendWhatsAppTemplate, sendWhatsAppText, whatsappDeliveryStatus } from './whatsapp.js';
 import { inboundAudioText } from './audio-transcription.js';
 import { persistDatabaseSnapshot } from './remote-snapshot.js';
 import { validateAgentConfig } from './automation-policy.js';
@@ -945,6 +946,16 @@ export async function routeApi(request, response, url, body, context) {
     [id, sendResult.id, context.user.id, signedContent, sendResult.status, JSON.stringify({ simulated: sendResult.simulated,provider:sendResult.provider||'whatsapp' })]);
     run(`UPDATE conversations SET mode='human', unread_count=0, last_message_at=?, updated_at=? WHERE id=?`, [now(), now(), id]);
     return { ...sendResult, provider_message_id: sendResult.id, id: Number(result.lastInsertRowid) };
+  }
+
+  match=path.match(/^\/api\/conversations\/(\d+)\/attachments$/);
+  if(method==='POST'&&match){
+    const id=parseId(match[1]),conversation=getConversation(id,context.user.companyId);
+    const media=validateChatAttachment(body);
+    const sent=await sendWhatsAppMedia(whatsappRecipient(conversation),media,context.user.companyId,{conversationId:id});
+    const result=run(`INSERT INTO messages (conversation_id,whatsapp_message_id,direction,sender_type,sender_id,type,content,status,metadata) VALUES (?,?,'outbound','human',?,?,?,?,?)`,[id,sent.id,context.user.id,media.type,media.caption||media.filename,sent.status,JSON.stringify({simulated:sent.simulated,attachment:{type:media.type,mime_type:media.mime,filename:media.filename,caption:media.caption,data:`data:${media.mime};base64,${media.base64}`}})]);
+    run("UPDATE conversations SET mode='human',unread_count=0,last_message_at=?,updated_at=? WHERE id=?",[now(),now(),id]);
+    return {...sent,provider_message_id:sent.id,id:Number(result.lastInsertRowid)};
   }
 
   match = path.match(/^\/api\/conversations\/(\d+)\/audio$/);

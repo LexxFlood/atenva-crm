@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { acceptsMetaVerifyToken, companyForMetaWebhook, metaConfig, metaIsConfigured } from './integrations.js';
 import { get } from './db.js';
-import { companyForYCloudIdentifiers, downloadYCloudMedia, sendYCloudAudio, sendYCloudTemplate, sendYCloudText, ycloudConfigured, ycloudStatus } from './ycloud.js';
+import { companyForYCloudIdentifiers, downloadYCloudMedia, sendYCloudMedia, sendYCloudAudio, sendYCloudTemplate, sendYCloudText, ycloudConfigured, ycloudStatus } from './ycloud.js';
 
 function useYCloud(companyId, options = {}) {
   if (!ycloudConfigured(companyId)) return false;
@@ -151,6 +151,17 @@ export async function sendWhatsAppText(to, body, companyId = 1, options = {}) {
     }
   );
 
+}
+
+export async function sendWhatsAppMedia(to,media,companyId,options={}){
+ if(String(to||'').startsWith('instagram:'))throw Object.assign(new Error('Anexos disponíveis em conversas do WhatsApp.'),{statusCode:409});
+ if(useYCloud(companyId,options))return sendYCloudMedia(to,media,companyId,options);
+ validateRecipient(to,companyId,options);const cfg=config(companyId,options);if(!cfg.connected)return simulationOrThrow(companyId);
+ const form=new FormData();form.set('messaging_product','whatsapp');form.set('type',media.mime);form.set('file',new Blob([media.bytes],{type:media.mime}),media.filename);
+ const upload=await fetch(`https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/media`,{method:'POST',headers:{Authorization:`Bearer ${cfg.token}`},body:form,signal:AbortSignal.timeout(20000)});
+ const uploaded=await upload.json();if(!upload.ok||!uploaded.id)throw new Error(uploaded?.error?.message||'O WhatsApp não confirmou o arquivo.');
+ const payload={id:uploaded.id,...(media.caption?{caption:media.caption}:{}),...(media.type==='document'?{filename:media.filename}:{})};
+ return providerRequest(`https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/messages`,{method:'POST',headers:{Authorization:`Bearer ${cfg.token}`,'Content-Type':'application/json'},body:JSON.stringify({messaging_product:'whatsapp',recipient_type:'individual',to:metaTestRecipient(to,cfg),type:media.type,[media.type]:payload})});
 }
 
 export async function sendWhatsAppAudio(to, audioBase64, companyId = 1, mimeType = 'audio/ogg', options = {}) {

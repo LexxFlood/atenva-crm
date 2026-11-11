@@ -1,3 +1,4 @@
+import {chatToolsHtml,bindChatTools,attachmentMessageHtml} from './assets/chat-tools.js?v=20261111.1';
 import {voicePlayerHtml,bindVoicePlayers} from './assets/voice-player.js?v=20261111.1';
 import {bindVoiceRecorder} from './assets/voice-recorder.js?v=20261111.2';
 import {insightsReports,bindInsightsReportFilters} from './assets/insights-dashboard.js?v=20261111.2';
@@ -73,6 +74,7 @@ let scheduledMessageHeartbeat = null;
 let voicePlayersCleanup=null;
 let voiceRecorderCleanup=null;
 let chatMediaCleanup=null;
+let chatToolsCleanup=null;
 let inboxLiveTimer = null;
 let inboxLivePending = false;
 const inboxPolling=createPollingPolicy();
@@ -131,7 +133,7 @@ window.addEventListener('online',()=>{inboxPolling.activity();scheduleInboxLive(
 for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=>{if(state.view==='inbox'){inboxPolling.activity();if(!inboxLivePending)scheduleInboxLive();}},{passive:true});
 
 function resetCompanyScopedState() {
-  chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;
+  chatToolsCleanup?.();chatToolsCleanup=null;chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;
   stopInboxLive();
   requestPool.invalidate();
   navigationToken += 1;
@@ -938,7 +940,7 @@ function renderChat(c) {
   return `<section class="chat-column">
     <header class="chat-header"><button class="back-to-list" id="back-to-list" aria-label="Voltar para conversas">${icon('chevron')}</button>${contactAvatar(c)}<div class="chat-header-copy"><strong>${escapeHtml(contactDisplayName(c))}</strong><span>${c.channel==='instagram'?'Instagram · Atendimento humano':c.mode === 'human' ? 'Atendimento humano' : c.mode === 'copilot' ? 'IA em modo copiloto' : `${escapeHtml(agentLabel())} está atendendo`}</span></div><div class="chat-header-actions"><button title="Agendar follow-up ou lembrete" id="schedule-conversation">${icon('calendar')}<span>Agendar</span></button><button title="Ligar para o contato" aria-label="Ligar para o contato">${icon('phone')}</button><button title="Dados, negócio e lembretes" aria-label="${contactDetailsAreOpen() ? 'Fechar informações do contato' : 'Abrir informações do contato'}" id="toggle-details" type="button" aria-controls="contact-detail" aria-expanded="${contactDetailsAreOpen()}" >${icon('info')}</button></div></header>
     <div class="messages" id="message-scroll">${conversationHistory(c)}</div>
-    <form class="chat-composer" id="message-form"><div class="composer-toolbar"><button type="button" class="message-signature-button" id="edit-message-signature" title="Definir o nome do atendente na assinatura">Assinatura do atendente</button><div class="mode-banner">${icon(c.mode === 'human' ? 'users' : 'spark')} ${c.mode === 'human' ? 'Você assumiu esta conversa' : 'Ao responder, a conversa passa para atendimento humano'}</div></div><div class="composer-box"><div class="composer-leading"><button type="button" id="toggle-emoji" title="Emoji" aria-label="Escolher emoji" aria-expanded="false">${icon('smile')}</button><div class="emoji-picker" id="emoji-picker" hidden>${['😀','😂','😍','👍','🙏','🎉','❤️','✅'].map(emoji=>`<button type="button" data-chat-emoji="${emoji}" aria-label="Inserir ${emoji}">${emoji}</button>`).join('')}</div><button type="button" title="Anexar" aria-label="Anexar arquivo">${icon('paperclip')}</button></div><textarea name="content" rows="1" placeholder="Digite uma mensagem" required></textarea><div class="composer-actions"><button type="button" id="record-audio" title="Gravar áudio" aria-label="Gravar áudio">${icon('mic')}</button><span class="recording-status" id="recording-status"></span><button type="submit" class="send-button" title="Enviar mensagem" aria-label="Enviar mensagem"><span>Enviar</span>${icon('send')}</button></div></div></form>
+    <form class="chat-composer" id="message-form"><div class="composer-toolbar"><button type="button" class="message-signature-button" id="edit-message-signature" title="Definir o nome do atendente na assinatura">Assinatura do atendente</button><div class="mode-banner">${icon(c.mode === 'human' ? 'users' : 'spark')} ${c.mode === 'human' ? 'Você assumiu esta conversa' : 'Ao responder, a conversa passa para atendimento humano'}</div></div><div class="composer-box"><div class="composer-leading"><button type="button" id="toggle-emoji" title="Emoji" aria-label="Escolher emoji" aria-expanded="false">${icon('smile')}</button>${chatToolsHtml()}<button type="button" id="toggle-attachments" title="Anexar" aria-label="Anexar arquivo" aria-expanded="false" aria-controls="attachment-menu">${icon('paperclip')}</button></div><textarea name="content" rows="1" placeholder="Digite uma mensagem" required></textarea><div class="composer-actions"><button type="button" id="record-audio" title="Gravar áudio" aria-label="Gravar áudio">${icon('mic')}</button><span class="recording-status" id="recording-status"></span><button type="submit" class="send-button" title="Enviar mensagem" aria-label="Enviar mensagem"><span>Enviar</span>${icon('send')}</button></div></div></form>
   </section>`;
 }
 
@@ -971,7 +973,7 @@ function renderMessage(message, conversation) {
   const ai = message.sender_type === 'ai';
   return `<div class="message ${outbound ? 'outbound' : ''} ${ai ? 'ai' : ''}">
     ${outbound ? `<span class="avatar ${ai ? '' : 'avatar-dark'}">${ai ? 'IA' : message.sender_avatar || 'AM'}</span>` : contactAvatar(conversation, 'avatar')}
-    <div class="message-bubble">${ai ? `<span class="ai-label">${icon('spark')} Resposta autónoma</span>` : ''}${richMessageBody(message,conversation.rich_media_enabled)??`${message.type === 'audio' ? `${message.metadata?.transcribed?`<span class="audio-message">${icon('mic')} Áudio transcrito pela IA</span>`:''}${message.metadata?.audio_data?`${voicePlayerHtml(message.metadata.audio_data,{duration:message.metadata.duration_seconds,waveform:message.metadata.waveform||[]})}`:''}` : ''}<p>${messageTextHtml(message)}</p>`}${ai?`<button type="button" class="ai-correction-button" data-correct-ai="${message.id}">${icon('settings')} Ajustar aprendizado</button>`:''}<div class="message-info"><time>${dateFromUtc(message.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</time>${outbound ? messageDeliveryStatus(message) : ''}</div></div>
+    <div class="message-bubble">${ai ? `<span class="ai-label">${icon('spark')} Resposta autónoma</span>` : ''}${attachmentMessageHtml(message)??richMessageBody(message,conversation.rich_media_enabled)??`${message.type === 'audio' ? `${message.metadata?.transcribed?`<span class="audio-message">${icon('mic')} Áudio transcrito pela IA</span>`:''}${message.metadata?.audio_data?`${voicePlayerHtml(message.metadata.audio_data,{duration:message.metadata.duration_seconds,waveform:message.metadata.waveform||[]})}`:''}` : ''}<p>${messageTextHtml(message)}</p>`}${ai?`<button type="button" class="ai-correction-button" data-correct-ai="${message.id}">${icon('settings')} Ajustar aprendizado</button>`:''}<div class="message-info"><time>${dateFromUtc(message.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</time>${outbound ? messageDeliveryStatus(message) : ''}</div></div>
   </div>`;
 }
 
@@ -1005,7 +1007,7 @@ function renderContactDetail(c) {
 
 function bindInbox() {
   document.querySelector('#edit-message-signature')?.addEventListener('click',openMessageSignature);
-  chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;
+  chatToolsCleanup?.();chatToolsCleanup=null;chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;
   if(state.selectedConversation?.rich_media_enabled){const id=state.selectedConversation.id,scope=scopedPreference('rich-media');chatMediaCleanup=bindChatMedia({root:document.querySelector('#view-inbox'),scope,conversationId:id,api,isCurrent:()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scopedPreference('rich-media')===scope});}
 
   if(state.selectedConversation?.channel==='instagram'){
@@ -1022,10 +1024,7 @@ function bindInbox() {
   document.querySelector('#message-form textarea')?.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.currentTarget.form.requestSubmit(); }
   });
-  document.querySelector('#toggle-emoji')?.addEventListener('click', event => {
-    const picker=document.querySelector('#emoji-picker');picker.hidden=!picker.hidden;event.currentTarget.setAttribute('aria-expanded',String(!picker.hidden));
-  });
-  document.querySelectorAll('[data-chat-emoji]').forEach(button=>button.addEventListener('click',()=>{const textarea=document.querySelector('#message-form textarea');const start=textarea.selectionStart??textarea.value.length;const end=textarea.selectionEnd??start;textarea.value=`${textarea.value.slice(0,start)}${button.dataset.chatEmoji}${textarea.value.slice(end)}`;textarea.focus();textarea.selectionStart=textarea.selectionEnd=start+button.dataset.chatEmoji.length;document.querySelector('#emoji-picker').hidden=true;document.querySelector('#toggle-emoji').setAttribute('aria-expanded','false');}));
+  {const id=state.selectedConversation?.id,scope=scopedPreference('chat-tools');chatToolsCleanup=bindChatTools({root:document.querySelector('#view-inbox'),api,conversationId:id,whatsapp:state.selectedConversation?.channel!=='instagram',isCurrent:()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scope===scopedPreference('chat-tools'),onSent:()=>{state.conversations=[];renderInbox(id);toast('Anexo encaminhado','Acompanhe a entrega na conversa.');},onError:message=>toast('Não foi possível anexar',message,'error')});}
   document.querySelector('#toggle-mode')?.addEventListener('click', toggleConversationMode);
   document.querySelector('#schedule-conversation')?.addEventListener('click', openConversationScheduler);
   document.querySelector('#schedule-conversation-side')?.addEventListener('click', openConversationScheduler);
@@ -2450,7 +2449,7 @@ async function navigate(view, payload) {
   if(view==='relationships'||view==='campaigns'){state.automationTab=view;view='automations';}
   if (!renderers[view]) return;
   const token = ++navigationToken;
-  if(view!=='inbox'){chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;}
+  if(view!=='inbox'){chatToolsCleanup?.();chatToolsCleanup=null;chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;}
   state.view = view;
   try{localStorage.setItem(scopedPreference('last-view'),view);history.replaceState({},'',location.pathname+location.search+'#'+workspaceRoutes[view]);}catch{}
   if(view!=='inbox')stopInboxLive();
