@@ -1,4 +1,4 @@
-import {bindInsightsLayout} from './assets/insights-layout.js?v=20261111.1';
+import {bindInsightsLayout} from './assets/insights-layout.js?v=20261111.2';
 import {ownMetaAppCard,bindOwnMetaApp} from './meta-own-app.js?v=20261111.1';
 import {richMessageBody,bindChatMedia} from './assets/chat-media.js?v=20261110.3';
 import { createReadCache } from './assets/read-cache.js?v=20261110.2';
