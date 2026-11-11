@@ -1,3 +1,4 @@
+import {normalizeVoiceAudio} from './voice-audio.js';
 import {insightsDashboard} from './insights-dashboard.js';
 import { persistWhatsAppEcho } from './whatsapp-echo.js';
 import {clientMetaAppStatus,clientMetaAppSetup} from './meta-client-app.js';
@@ -561,6 +562,7 @@ async function processWebhook(payload, {resolveCompany = companyForMetaIdentifie
       const mapped = ['sent', 'delivered', 'read', 'failed'].includes(event.status) ? event.status : 'sent';
       run(`UPDATE messages SET status=? WHERE whatsapp_message_id=? AND conversation_id IN
         (SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=?)`, [mapped, event.externalId,companyId]);
+      if(mapped==='failed'&&event.raw?.errors?.length){const reason=event.raw.errors[0];run(`UPDATE messages SET metadata=json_set(COALESCE(metadata,'{}'),'$.delivery_error',?) WHERE whatsapp_message_id=? AND conversation_id IN (SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=?)`,[JSON.stringify({code:reason.code||null,message:String(reason.error_data?.details||reason.message||reason.title||'Falha no envio').slice(0,500)}),event.externalId,companyId]);}
       updateCampaignDelivery(event.externalId, mapped, companyId);
       outcomes.push({ kind: 'status', id: event.externalId, status: mapped });
       continue;
@@ -950,8 +952,9 @@ export async function routeApi(request, response, url, body, context) {
     const id=parseId(match[1]); const conversation=getConversation(id, context.user.companyId); const encoded=String(body?.data_base64||''); if(!encoded||encoded.length>2_600_000)throw Object.assign(new Error('O áudio deve ter no máximo 1,8 MB.'),{statusCode:400});
     const recipient=whatsappRecipient(conversation);
     const transcript='[Áudio enviado pelo atendente]';
-    const sendResult=await sendWhatsAppAudio(recipient,encoded,context.user.companyId,String(body?.mime_type||'audio/ogg'),{conversationId:id});
-    const result=run(`INSERT INTO messages (conversation_id,whatsapp_message_id,direction,sender_type,sender_id,type,content,status,metadata) VALUES (?,?,'outbound','human',?,'audio',?,?,?)`,[id,sendResult.id,context.user.id,transcript,sendResult.status,JSON.stringify({transcribed:false,mime_type:body?.mime_type,simulated:sendResult.simulated,audio_data:`data:${body?.mime_type||'audio/webm'};base64,${encoded}`})]);
+    const voice=await normalizeVoiceAudio(encoded,String(body?.mime_type||'audio/ogg'));
+    const sendResult=await sendWhatsAppAudio(recipient,voice.base64,context.user.companyId,voice.mimeType,{conversationId:id});
+    const result=run(`INSERT INTO messages (conversation_id,whatsapp_message_id,direction,sender_type,sender_id,type,content,status,metadata) VALUES (?,?,'outbound','human',?,'audio',?,?,?)`,[id,sendResult.id,context.user.id,transcript,sendResult.status,JSON.stringify({transcribed:false,mime_type:voice.mimeType,audio_codec:voice.codec,duration_seconds:voice.durationSeconds,simulated:sendResult.simulated,audio_data:`data:${voice.mimeType};base64,${voice.base64}`})]);
     run(`UPDATE conversations SET mode='human',unread_count=0,last_message_at=?,updated_at=? WHERE id=?`,[now(),now(),id]);
     return {...sendResult,provider_message_id:sendResult.id,id:Number(result.lastInsertRowid),transcript};
   }

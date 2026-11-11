@@ -14,7 +14,12 @@
   "builds": [
     {
       "src": "entry.js",
-      "use": "@vercel/node"
+      "use": "@vercel/node",
+      "config": {
+        "includeFiles": [
+          "node_modules/ffmpeg-static/ffmpeg"
+        ]
+      }
     },
     {
       "src": "public/**",
@@ -66,7 +71,3 @@
     "gru1"
   ]
 }
-
-
-
-

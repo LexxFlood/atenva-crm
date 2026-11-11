@@ -156,13 +156,13 @@ export async function sendWhatsAppAudio(to, audioBase64, companyId = 1, mimeType
   if(String(to||'').startsWith('instagram:'))throw Object.assign(new Error('Este destinatário pertence ao Instagram; use a conversa do Direct.'),{statusCode:409});
   if (useYCloud(companyId, options)) return sendYCloudAudio(to, audioBase64, companyId, mimeType, options);
   validateRecipient(to,companyId,options);
-  const cfg=config(companyId,options);if(!cfg.connected)throw Object.assign(new Error('Conecte o WhatsApp oficial antes de enviar áudio.'),{statusCode:503});
+  const cfg=config(companyId,options);if(!cfg.connected)return simulationOrThrow(companyId);
   const mediaType=String(mimeType).split(';')[0];
   const extensions={'audio/ogg':'ogg','audio/mp4':'m4a','audio/aac':'aac','audio/mpeg':'mp3','audio/amr':'amr'};
   if(!extensions[mediaType])throw Object.assign(new Error('Formato de áudio não suportado pelo WhatsApp. Use OGG, M4A, AAC, MP3 ou AMR.'),{statusCode:400});
   const raw=String(audioBase64||'').replace(/^data:[^;]+;base64,/,'');const bytes=Buffer.from(raw,'base64');if(!bytes.length)throw Object.assign(new Error('Áudio vazio.'),{statusCode:400});
   const form=new FormData();form.set('messaging_product','whatsapp');form.set('type',mediaType);form.set('file',new Blob([bytes],{type:mediaType}),`audio.${extensions[mediaType]}`);
-  const upload=await fetch(`https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/media`,{method:'POST',headers:{Authorization:`Bearer ${cfg.token}`},body:form});const uploaded=await upload.json();if(!upload.ok||!uploaded.id)throw new Error(uploaded?.error?.message||'Falha ao enviar o áudio para a Meta.');
+  const upload=await fetch(`https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/media`,{method:'POST',headers:{Authorization:`Bearer ${cfg.token}`},body:form,signal:AbortSignal.timeout(20000)});const uploaded=await upload.json();if(!upload.ok||!uploaded.id)throw new Error(uploaded?.error?.message||'Falha ao enviar o áudio para a Meta.');
   return providerRequest(`https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/messages`,{method:'POST',headers:{Authorization:`Bearer ${cfg.token}`,'Content-Type':'application/json'},body:JSON.stringify({messaging_product:'whatsapp',recipient_type:'individual',to:metaTestRecipient(to,cfg),type:'audio',audio:{id:uploaded.id}})});
 }
 

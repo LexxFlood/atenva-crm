@@ -15,6 +15,7 @@
     "node": "24.x"
   },
   "dependencies": {
+    "ffmpeg-static": "5.3.0",
     "read-excel-file": "^6.0.1"
   }
 }

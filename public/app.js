@@ -1,3 +1,4 @@
+import {bindVoiceRecorder} from './assets/voice-recorder.js?v=20261111.1';
 import {insightsReports,bindInsightsReportFilters} from './assets/insights-dashboard.js?v=20261111.2';
 import {bindInsightsLayout} from './assets/insights-layout.js?v=20261111.4';
 import {ownMetaAppCard,bindOwnMetaApp} from './meta-own-app.js?v=20261111.1';
@@ -68,6 +69,7 @@ const state = {
   sidebarExpanded: false
 };
 let scheduledMessageHeartbeat = null;
+let voiceRecorderCleanup=null;
 let chatMediaCleanup=null;
 let inboxLiveTimer = null;
 let inboxLivePending = false;
@@ -127,7 +129,7 @@ window.addEventListener('online',()=>{inboxPolling.activity();scheduleInboxLive(
 for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=>{if(state.view==='inbox'){inboxPolling.activity();if(!inboxLivePending)scheduleInboxLive();}},{passive:true});
 
 function resetCompanyScopedState() {
-  chatMediaCleanup?.();chatMediaCleanup=null;
+  chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;
   stopInboxLive();
   requestPool.invalidate();
   navigationToken += 1;
@@ -955,6 +957,7 @@ async function openMessageSignature(){
 
 function messageTextHtml(message){
  const text=String(message.content||'');
+ if(message.type==='audio'&&text==='[Áudio enviado pelo atendente]')return '';
  const signature=message.direction==='outbound'&&['human','system'].includes(message.sender_type)?text.match(/^\*([^*\r\n]{1,101}:)\*\n\n([\s\S]*)$/):null;
  if(signature)return `<strong class="message-attendant-name">${escapeHtml(signature[1])}</strong>\n\n${escapeHtml(signature[2])}`;
  return escapeHtml(({ '[unsupported]':'Mensagem em formato ainda não disponível', '[image]':'Imagem recebida', '[sticker]':'Figurinha recebida' })[text]||text);
@@ -999,7 +1002,7 @@ function renderContactDetail(c) {
 
 function bindInbox() {
   document.querySelector('#edit-message-signature')?.addEventListener('click',openMessageSignature);
-  chatMediaCleanup?.();chatMediaCleanup=null;
+  chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;
   if(state.selectedConversation?.rich_media_enabled){const id=state.selectedConversation.id,scope=scopedPreference('rich-media');chatMediaCleanup=bindChatMedia({root:document.querySelector('#view-inbox'),scope,conversationId:id,api,isCurrent:()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scopedPreference('rich-media')===scope});}
 
   if(state.selectedConversation?.channel==='instagram'){
@@ -1011,7 +1014,7 @@ function bindInbox() {
   const scroll = document.querySelector('#message-scroll'); if (scroll) scroll.scrollTop = scroll.scrollHeight;
   if(scroll)scroll.onclick=event=>{if(event.target.closest('[data-load-older]'))return void loadOlderMessages();const button=event.target.closest('[data-correct-ai]');if(button)openAiCorrection(Number(button.dataset.correctAi));};
   document.querySelector('#message-form')?.addEventListener('submit', sendMessage);
-  document.querySelector('#record-audio')?.addEventListener('click', toggleAudioRecording);
+  if(state.selectedConversation?.channel!=='instagram'){const id=state.selectedConversation?.id,scope=scopedPreference('voice-recorder');voiceRecorderCleanup=bindVoiceRecorder({root:document.querySelector('#view-inbox'),conversationId:id,api,isCurrent:()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scope===scopedPreference('voice-recorder'),onSent:()=>{state.conversations=[];renderInbox(id);toast('Áudio encaminhado','Acompanhe a confirmação de entrega na conversa.');},onError:message=>toast('Não foi possível enviar o áudio',message,'error')});}
   document.querySelector('#message-form textarea')?.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.currentTarget.form.requestSubmit(); }
   });
@@ -1067,14 +1070,6 @@ function openAiCorrection(messageId) {
   host.innerHTML=`<div class="modal-icon">${icon('spark')}</div><p class="overline">Autoevolução supervisionada</p><h2>Ensinar com esta conversa</h2><p>Registre o ajuste como uma instrução viva. Depois de salvar, ele passa a orientar as próximas respostas.</p><div class="learning-example"><small>Mensagem do lead</small><p>${escapeHtml(question||'Contexto não identificado')}</p><small>Resposta do agente</small><p>${escapeHtml(({ '[unsupported]':'Mensagem em formato ainda não disponível', '[image]':'Imagem recebida', '[sticker]':'Figurinha recebida' })[message.content] || message.content)}</p></div><form id="conversation-learning-form" class="learning-feedback-form"><label>O que o agente deve aprender?<textarea name="instruction" rows="3" required placeholder="Ex.: Termine todas as respostas comerciais com uma pergunta relevante."></textarea></label><label>Resposta ideal para este caso<textarea name="corrected_response" rows="3" placeholder="Escreva um exemplo melhor, se quiser."></textarea></label><label>Onde essa regra vale?<input name="applies_to" placeholder="Ex.: Toda a jornada, negociação ou objeções" value="Toda a jornada comercial" required></label><div class="modal-actions"><button type="button" class="ghost-button" data-close-modal>Cancelar</button><button class="primary-button" type="submit">Salvar e aplicar agora</button></div></form>`;openModal('detail-modal');
   host.querySelectorAll('[data-close-modal]').forEach(button=>button.addEventListener('click',closeModals));
   host.querySelector('#conversation-learning-form').addEventListener('submit',async event=>{event.preventDefault();const button=event.currentTarget.querySelector('[type=submit]');button.disabled=true;try{const data=Object.fromEntries(new FormData(event.currentTarget));await api('/api/agent/learning',{method:'POST',body:{...data,source_type:'conversation',source_message_id:message.id,example_question:question,original_response:message.content,approve:true}});closeModals();toast('Aprendizado aplicado','A nova instrução já orienta as próximas respostas do agente.');}catch(error){toast('Não foi possível salvar',error.message,'error');button.disabled=false;}});
-}
-
-let activeRecorder = null; let audioChunks = [];
-async function toggleAudioRecording(event) {
-  const button=event.currentTarget; const status=document.querySelector('#recording-status');
-  if(activeRecorder?.state==='recording'){ activeRecorder.stop(); return; }
-  try { const stream=await navigator.mediaDevices.getUserMedia({audio:true}); audioChunks=[]; const recordingType=['audio/mp4','audio/ogg;codecs=opus'].find(type=>MediaRecorder.isTypeSupported(type));if(!recordingType){stream.getTracks().forEach(track=>track.stop());throw new Error('Este navegador não grava um formato aceito pelo WhatsApp. Use uma versão atualizada do navegador.');}activeRecorder=new MediaRecorder(stream,{mimeType:recordingType}); activeRecorder.ondataavailable=e=>audioChunks.push(e.data); activeRecorder.onstop=async()=>{button.classList.remove('recording');status.textContent='Enviando…';stream.getTracks().forEach(t=>t.stop());const blob=new Blob(audioChunks,{type:activeRecorder.mimeType||'audio/webm'});const buffer=new Uint8Array(await blob.arrayBuffer());let binary='';for(let i=0;i<buffer.length;i+=32768)binary+=String.fromCharCode(...buffer.subarray(i,i+32768));try{await api(`/api/conversations/${state.selectedConversation.id}/audio`,{method:'POST',body:{data_base64:btoa(binary),mime_type:blob.type}});state.conversations=[];await renderInbox(state.selectedConversation.id);toast('Áudio enviado','Mensagem de voz registrada na conversa.');}catch(error){toast('Falha no áudio',error.message,'error');status.textContent='';}};activeRecorder.start();button.classList.add('recording');status.textContent='Gravando… clique para enviar'; }
-  catch(error){toast('Microfone indisponível','Autorize o acesso ao microfone no navegador.','error');}
 }
 
 async function sendMessage(event) {
@@ -2451,7 +2446,7 @@ async function navigate(view, payload) {
   if(view==='relationships'||view==='campaigns'){state.automationTab=view;view='automations';}
   if (!renderers[view]) return;
   const token = ++navigationToken;
-  if(view!=='inbox'){chatMediaCleanup?.();chatMediaCleanup=null;}
+  if(view!=='inbox'){chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;}
   state.view = view;
   try{localStorage.setItem(scopedPreference('last-view'),view);history.replaceState({},'',location.pathname+location.search+'#'+workspaceRoutes[view]);}catch{}
   if(view!=='inbox')stopInboxLive();

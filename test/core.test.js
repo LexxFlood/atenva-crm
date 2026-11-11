@@ -361,7 +361,7 @@ test('Cloud API oficial isola empresas, roteia webhooks e envia pela Meta', asyn
     requests.length=0;const manual=await routeApi({method:'POST'},null,new URL(`http://local/api/conversations/${conversationId}/messages`),{content:'Resposta manual'},context);assert.equal(manual.status,'sent');assert.equal(JSON.parse(requests[0].options.body).to,'551198887700');
     phase='blocked';await assert.rejects(()=>sendWhatsAppText('551198887700','Mensagem bloqueada',companyId,{conversationId}),error=>error.code==='WHATSAPP_RECIPIENT_NOT_ALLOWED'&&/destinatário.*autorizado/i.test(error.message));phase='send';requests.length=0;
     const audio=await sendWhatsAppAudio('551198887766',Buffer.from('audio-test').toString('base64'),companyId);assert.equal(audio.simulated,false);assert.ok(requests.some(item=>item.url.includes('/222222/media')));
-    requests.length=0;const outboundAudio=await routeApi({method:'POST'},null,new URL(`http://local/api/conversations/${conversationId}/audio`),{data_base64:Buffer.from('audio-test').toString('base64'),mime_type:'audio/ogg'},context);
+    requests.length=0;const outboundAudio=await routeApi({method:'POST'},null,new URL(`http://local/api/conversations/${conversationId}/audio`),{data_base64:readFileSync(new URL('./fixtures/voice.ogg',import.meta.url)).toString('base64'),mime_type:'audio/ogg'},context);
     assert.equal(outboundAudio.simulated,false);assert.equal(get('SELECT type FROM messages WHERE id=?',[outboundAudio.id]).type,'audio');
     assert.ok(requests.some(item=>item.url.includes('/222222/media')));
     await routeApi({method:'PUT'},null,new URL('http://local/api/agent/config'),{autonomy_level:0},context);

@@ -1,3 +1,4 @@
+import {voiceAudioReady} from './src/voice-audio.js';
 import {clientMetaWebhook,clientMetaChallenge,verifyClientMetaSignature,statelessClientMetaChallenge} from './src/meta-client-app.js';
 import './src/env.js';
 import {instagramChallenge,verifyInstagramSignature} from './src/instagram.js';
@@ -220,6 +221,7 @@ async function handleRequest(request, response) {
           whatsappConnected: official,
           whatsappState: officialReady ? officialState : 'not_configured',
           whatsappLifecycle: officialReady ? officialState : 'not_configured',
+          audioReady:voiceAudioReady(),
           ai: agentModelStatus().configured,
           aiModel: agentModelStatus().model,
           time: new Date().toISOString()

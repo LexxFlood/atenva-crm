@@ -1,0 +1,3 @@
+.voice-recording-panel{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px;margin-bottom:8px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--text)}
+.voice-recording-panel[hidden]{display:none}.voice-recording-label{flex:1 1 160px;font-size:.75rem;font-variant-numeric:tabular-nums}.voice-recording-panel audio{max-width:100%;height:40px;flex:1 1 220px}
+.voice-recording-panel button{border:1px solid var(--line);border-radius:6px;padding:8px;background:var(--surface-soft);color:var(--text);font:inherit;font-size:.6875rem;cursor:pointer}.voice-recording-panel [data-voice-send]{background:var(--green-700);color:white}.voice-recording-panel button:disabled{opacity:.6;cursor:wait}
