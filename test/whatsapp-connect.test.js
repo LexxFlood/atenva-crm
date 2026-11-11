@@ -28,7 +28,7 @@ function transport(input,{badToken=false,failSubscription=false,existingSubscrip
     if(path.endsWith('/debug_token'))return json({data:{is_valid:!badToken,app_id:input.app_id,scopes:['whatsapp_business_management','whatsapp_business_messaging'],expires_at:0}});
     if(path.endsWith('/phone_numbers'))return json({data:[{id:input.phone_number_id,display_phone_number:'+55 61 99999-0001',verified_name:'Empresa cliente'}]});
     if(path.endsWith('/subscriptions')&&!body)return json({data:existingSubscription?[{object:'whatsapp_business_account',active:true,callback_url:'https://other.example/webhook',fields:[{name:'messages'}]}]:[]});
-    if(path.endsWith('/subscriptions')&&body){assert.equal(managedWhatsAppChallenge({'hub.mode':'subscribe','hub.verify_token':body.verify_token,'hub.challenge':'meta-challenge'}),'meta-challenge');assert.equal(body.fields,'messages');return json({success:true});}
+    if(path.endsWith('/subscriptions')&&body){assert.equal(managedWhatsAppChallenge({'hub.mode':'subscribe','hub.verify_token':body.verify_token,'hub.challenge':'meta-challenge'}),'meta-challenge');assert.ok(body.fields.split(',').includes('messages'));assert.ok(body.fields.split(',').includes('smb_message_echoes'));return json({success:true});}
     if(path.endsWith('/subscribed_apps')){
       if(failSubscription)return new Response(JSON.stringify({error:{message:'permissão recusada'}}),{status:403});
       if(body){assert.equal(body.override_callback_uri,callback);assert.equal(managedWhatsAppChallenge({'hub.mode':'subscribe','hub.verify_token':body.verify_token,'hub.challenge':'override'}),'override');}
@@ -117,4 +117,45 @@ test('atendente não configura credenciais da empresa',async()=>{
   await assert.rejects(()=>api(tenant(),'POST','/api/meta/whatsapp/direct-connect',credentials('550007'),'agent'),error=>error.statusCode===403);
 });
 
+function appEcho({id='wamid.app-echo',to='5561999911122',body='Resposta enviada pelo celular',timestamp=String(Math.floor(Date.now()/1000))}={}) {
+  return {entry:[{id:'440001',changes:[{field:'smb_message_echoes',value:{messaging_product:'whatsapp',metadata:{phone_number_id:'550008'},message_echoes:[{from:'556181608476',to,id,timestamp,type:'text',text:{body}}]}}]}]};
+}
+
+test('mensagens enviadas pelo app aparecem como saída humana no feed sem acionar IA ou abrir janela',async()=>{
+  const companyId=tenant();const payload=appEcho();const queued=[];
+  const result=await processWebhook(payload,{resolveCompany:()=>companyId,deferAgent:true,onAgentQueued:job=>queued.push(job)});
+  assert.equal(result[0].kind,'echo');
+  const conversationId=result[0].conversationId;
+  const feed=await api(companyId,'GET',`/api/inbox/updates?conversation_id=${conversationId}&after_id=0`);
+  assert.equal(feed.messages.length,1);
+  assert.equal(feed.messages[0].content,'Resposta enviada pelo celular');
+  assert.equal(feed.messages[0].direction,'outbound');
+  assert.equal(feed.messages[0].sender_type,'human');
+  assert.equal(feed.messages[0].metadata.phone_number_id,'550008');
+  const conversation=get('SELECT * FROM conversations WHERE id=?',[conversationId]);
+  assert.equal(conversation.mode,'human');assert.equal(conversation.customer_window_until,null);assert.equal(conversation.unread_count,0);
+  assert.equal(get('SELECT whatsapp_id FROM contacts WHERE id=?',[conversation.contact_id]).whatsapp_id,'5561999911122');
+  assert.equal(queued.length,0);assert.equal(get('SELECT COUNT(*) AS n FROM inbound_agent_jobs WHERE conversation_id=?',[conversationId]).n,0);
+  const repeated=await processWebhook(payload,{resolveCompany:()=>companyId});
+  assert.equal(repeated[0].kind,'duplicate');
+  assert.equal(get('SELECT COUNT(*) AS n FROM messages WHERE conversation_id=?',[conversationId]).n,1);
+  const other=tenant();await assert.rejects(()=>processWebhook(payload,{resolveCompany:()=>other}),error=>error.statusCode===409);
+  await assert.rejects(()=>api(other,'GET',`/api/inbox/updates?conversation_id=${conversationId}`),error=>error.statusCode===404);
+});
+
+test('echo preserva janela e não lidos e encerra trabalhos automáticos pendentes',async()=>{
+  const companyId=tenant();const to='5561999911133';
+  const first=await processWebhook(appEcho({id:'wamid.app-first',to}),{resolveCompany:()=>companyId});
+  const conversationId=first[0].conversationId;
+  const window='2026-11-12T23:59:00.000Z';
+  run("UPDATE conversations SET customer_window_until=?,unread_count=3,mode='autopilot' WHERE id=?",[window,conversationId]);
+  const inbound=Number(run("INSERT INTO messages(conversation_id,direction,sender_type,content) VALUES (?,'inbound','contact','Oi')",[conversationId]).lastInsertRowid);
+  run('INSERT INTO inbound_agent_jobs(message_id,conversation_id) VALUES (?,?)',[inbound,conversationId]);
+  await processWebhook(appEcho({id:'wamid.app-second',to}),{resolveCompany:()=>companyId});
+  const conversation=get('SELECT * FROM conversations WHERE id=?',[conversationId]);
+  assert.equal(conversation.customer_window_until,window);assert.equal(conversation.unread_count,3);assert.equal(conversation.mode,'human');
+  assert.equal(get('SELECT status FROM inbound_agent_jobs WHERE message_id=?',[inbound]).status,'completed');
+});
+
 after(()=>{db.close();rmSync(folder,{recursive:true,force:true});});
+

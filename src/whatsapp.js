@@ -212,6 +212,19 @@ export function extractWebhookEvents(payload) {
   for (const entry of payload.entry || []) {
     for (const change of entry.changes || []) {
       const value = change.value || {};
+      if (change.field === 'smb_message_echoes') {
+        for (const message of value.message_echoes || []) {
+          // The company is the sender; the contact is the recipient of an echo.
+          if (!message.id || !/^\d{7,15}$/.test(String(message.to || ''))) continue;
+          if (['edit','revoke'].includes(message.type)) continue;
+          const type = message.type || 'text';
+          events.push({kind:'echo',externalId:message.id,to:message.to,type,
+            content:message.text?.body || message[type]?.caption || `[${type}]`,
+            timestamp:message.timestamp ? new Date(Number(message.timestamp)*1000).toISOString() : new Date().toISOString(),
+            raw:message,businessAccountId:entry.id,phoneNumberId:value.metadata?.phone_number_id});
+        }
+        continue;
+      }
       if (change.field === 'smb_app_state_sync') {
         for (const item of value.state_sync || []) {
           if (item.type !== 'contact' || !item.contact?.phone_number) continue;
@@ -261,4 +274,5 @@ export function extractWebhookEvents(payload) {
   }
   return events;
 }
+
 

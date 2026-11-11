@@ -1,4 +1,5 @@
 import {insightsDashboard} from './insights-dashboard.js';
+import { persistWhatsAppEcho } from './whatsapp-echo.js';
 import {clientMetaAppStatus,clientMetaAppSetup} from './meta-client-app.js';
 import {companyTeam,platformUsers,updatePlatformUser} from './platform-administration.js';
 import { integrationSummary } from './integration-summary.js';
@@ -554,6 +555,7 @@ async function processWebhook(payload, {resolveCompany = companyForMetaIdentifie
   for (const event of events) {
     const companyId=resolveCompany(event);
     if(!companyId)throw Object.assign(new Error('Webhook recebido para um número oficial não associado a nenhuma empresa da Atenva.'),{statusCode:400});
+    if (event.kind === 'echo') { outcomes.push(persistWhatsAppEcho(event,companyId)); continue; }
     if (event.kind === 'contact') { outcomes.push(syncWhatsAppContact(event,companyId)); continue; }
     if (event.kind === 'status') {
       const mapped = ['sent', 'delivered', 'read', 'failed'].includes(event.status) ? event.status : 'sent';
@@ -2009,6 +2011,7 @@ export async function routeApi(request, response, url, body, context) {
 }
 
 export { processMetaLeadWebhook, processWebhook };
+
 
 
 

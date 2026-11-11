@@ -565,9 +565,10 @@ export async function connectWhatsAppDirect(input, companyId, callbackUrl) {
   const verifyToken=managedWhatsAppVerifyToken(companyId);
   const subscription=appSubscriptions.data.find(item=>item.object==='whatsapp_business_account');
   const fields=(subscription?.fields||[]).map(item=>typeof item==='string'?item:item.name).filter(Boolean);
-  if(!subscription?.active||!fields.includes('messages')){
+  const requiredFields=['messages','smb_message_echoes'];
+  if(!subscription?.active||requiredFields.some(field=>!fields.includes(field))){
     if(subscription?.active&&subscription.callback_url&&subscription.callback_url!==callback.toString())throw Object.assign(new Error('Esse aplicativo usa outro webhook sem o evento messages. Ative messages na configuração atual da Meta e tente novamente.'),{statusCode:409});
-    const result=await graphJson(`${base}/${appId}/subscriptions`,{method:'POST',headers:appHeaders,body:new URLSearchParams({object:'whatsapp_business_account',callback_url:callback.toString(),verify_token:verifyToken,fields:[...new Set([...fields,'messages'])].join(',')})},'A Meta não confirmou o webhook do aplicativo. Configure o produto WhatsApp nesse aplicativo e tente novamente.');
+    const result=await graphJson(`${base}/${appId}/subscriptions`,{method:'POST',headers:appHeaders,body:new URLSearchParams({object:'whatsapp_business_account',callback_url:callback.toString(),verify_token:verifyToken,fields:[...new Set([...fields,...requiredFields])].join(',')})},'A Meta não confirmou o webhook do aplicativo. Configure o produto WhatsApp nesse aplicativo e tente novamente.');
     if(result.success!==true&&result.success!=='true')throw Object.assign(new Error('O aplicativo não confirmou a ativação dos eventos de mensagem.'),{statusCode:502});
   }
   // Subscribe first, then set the WABA override for the customer's account.
@@ -676,5 +677,6 @@ export async function disconnectWhatsAppOfficial(companyId = 1) {
   persistMetaConfig(companyId, { appSecret: process.env.META_APP_SECRET || process.env.WHATSAPP_APP_SECRET || '', verifyToken: process.env.WHATSAPP_VERIFY_TOKEN || randomBytes(24).toString('base64url'), apiVersion: config.apiVersion });
   return publicMetaConfig(companyId);
 }
+
 
 
