@@ -22,7 +22,7 @@ import { approvedTemplates, campaignDetail, campaignList, cancelCampaign, import
 import { sendInvitationEmail } from './email.js';
 import { googleCalendarView, googleCalendarEditor, saveGoogleCalendarEvent, createGoogleTaskEvent, deleteGoogleTaskEvent, disconnectGoogle, gmailInbox, gmailMessage, googleAuthorizationUrl, googleCalendarEvents, googleCalendars, googleStatus, markGmailRead, saveGmailDraft, sendGmailMessage, syncGoogleCalendar, updateGoogleTaskEvent } from './google-calendar.js';
 import { archiveCadence, contactJourney, enrollContacts, listCadences, processCadences, recordAttribution, relationshipOverview, saveCadence, stopCadencesForContact } from './relationships.js';
-import { appendHumanSignature, existingLeadOwner, nextLeadOwner } from './team-routing.js';
+import { appendHumanSignature, messageSignature, saveMessageSignature, existingLeadOwner, nextLeadOwner } from './team-routing.js';
 import { connectWhatsAppDirect } from './integrations.js';
 import { companyForYCloudIdentifiers, connectYCloudAccount, createYCloudOnboardingLink, processYCloudWebhook, syncYCloudNumbers, ycloudStatus, ycloudRichInboxEnabled, prepareYCloudMedia } from './ycloud.js';
 
@@ -1237,6 +1237,11 @@ export async function routeApi(request, response, url, body, context) {
     if(!entries.length)throw Object.assign(new Error('Nenhum campo permitido foi informado.'),{statusCode:400});
     run(`UPDATE contacts SET ${entries.map(([key])=>`${key}=?`).join(',')},updated_at=? WHERE id=?`,[...entries.map(([,value])=>value===''?null:value),now(),id]);
     return get('SELECT * FROM contacts WHERE id=?',[id]);
+  }
+
+  if(path==='/api/preferences/message-signature'){
+    if(method==='GET')return messageSignature(context.user.companyId,context.user.id);
+    if(method==='PUT')return saveMessageSignature(context.user.companyId,context.user.id,body||{});
   }
 
   if (method === 'GET' && path === '/api/insights/dashboard') return insightsDashboard(context.user.companyId,url);

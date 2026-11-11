@@ -32,15 +32,27 @@ export function existingLeadOwner(contactId, companyId) {
     ORDER BY d.created_at,d.id LIMIT 1`, [contactId, companyId]);
 }
 
-export function appendHumanSignature(companyId, userId, content) {
-  const text = String(content || '').trim();
-  const company = get('SELECT slug FROM company_profiles WHERE id=?', [companyId]);
-  if (company?.slug !== 'produtora-mais-tracao' || !userId) return text.slice(0, 4000);
-  const user = get(`SELECT u.name FROM users u JOIN user_company_memberships m ON m.user_id=u.id
-    WHERE u.id=? AND m.company_id=? AND m.is_active=1 AND u.is_active=1`, [userId, companyId]);
-  const name = String(user?.name || '').trim();
-  if (!name) return text.slice(0, 4000);
-  const signature = `— ${name}`;
-  if (text.endsWith(signature)) return text.slice(0, 4000);
-  return `${text.slice(0, Math.max(0, 3998 - signature.length))}\n\n${signature}`;
+export function messageSignature(companyId,userId){
+ if(!userId)return {enabled:false,name:''};
+ const company=get('SELECT slug,name FROM company_profiles WHERE id=?',[companyId]);
+ const user=get(`SELECT u.name FROM users u WHERE u.id=? AND u.is_active=1 AND (u.is_master=1 OR EXISTS(SELECT 1 FROM user_company_memberships m WHERE m.user_id=u.id AND m.company_id=? AND m.is_active=1))`,[userId,companyId]);
+ if(!user)return {enabled:false,name:''};
+ const saved=asJson(get('SELECT value FROM settings WHERE key=?',[`message-signature:${companyId}:${userId}`])?.value,null);
+ const normalize=value=>String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+ const generic=normalize(user.name)===normalize(company?.name)||/^(parceiros|equipe|atendimento|comercial|administrador|admin|contato)\b/i.test(normalize(user.name));
+ return {enabled:saved?Boolean(saved.enabled):company?.slug==='produtora-mais-tracao',name:saved?String(saved.name||''):generic?'':String(user.name||'').trim()};
+}
+export function saveMessageSignature(companyId,userId,input){
+ const name=typeof input.name==='string'?input.name.trim():'';
+ if(typeof input.enabled!=='boolean'||name.length>100||/[\r\n<>]/.test(name)||(input.enabled&&name.length<2))throw Object.assign(new Error('Informe seu nome de atendente, com 2 a 100 caracteres.'),{statusCode:400});
+ run(`INSERT INTO settings(key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,[`message-signature:${companyId}:${userId}`,JSON.stringify({enabled:input.enabled,name}),now()]);
+ return messageSignature(companyId,userId);
+}
+export function appendHumanSignature(companyId,userId,content){
+ const text=String(content||'').trim();
+ const {enabled,name}=messageSignature(companyId,userId);
+ if(!enabled||!name)return text.slice(0,4000);
+ const signature=`— ${name}`;
+ if(text.endsWith(signature))return text.slice(0,4000);
+ return `${text.slice(0,Math.max(0,3998-signature.length))}\n\n${signature}`;
 }
