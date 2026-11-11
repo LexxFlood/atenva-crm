@@ -3,6 +3,14 @@ import {get,run,now} from './db.js';
 const fail=(message,statusCode=400)=>Object.assign(new Error(message),{statusCode});
 const storage=id=>`integration:meta-own-app:${Number(id)}`;
 const key=()=>{const secret=process.env.INTEGRATION_ENCRYPTION_KEY||process.env.SESSION_SECRET;if(!secret)throw fail('Configure a criptografia das integrações no servidor.',503);return createHash('sha256').update(secret).digest();};
+function signedVerifyToken(companyId,hookId){const payload=Buffer.from(JSON.stringify({companyId:Number(companyId),hookId})).toString('base64url');return payload+'.'+createHmac('sha256',key()).update('atenva:own-meta-hook:v1:'+payload).digest('base64url');}
+// Meta confirms subscriptions from a separate request while the original write
+// may still own the database lease. The signed challenge requires no DB read.
+export function statelessClientMetaChallenge(path,params){
+ const match=path.match(/^\/api\/webhooks\/meta-client\/([A-Za-z0-9_-]{32})\/(leads|instagram|whatsapp)$/);if(!match||params['hub.mode']!=='subscribe')return null;
+ const [payload,signature,extra]=String(params['hub.verify_token']||'').split('.');if(!payload||!signature||extra||!/^[A-Za-z0-9_-]{43}$/.test(signature))return null;
+ try{const expected=createHmac('sha256',key()).update('atenva:own-meta-hook:v1:'+payload).digest('base64url');if(!timingSafeEqual(Buffer.from(expected),Buffer.from(signature)))return null;const decoded=JSON.parse(Buffer.from(payload,'base64url').toString('utf8'));if(!Number.isSafeInteger(decoded.companyId)||decoded.companyId<1||decoded.hookId!==match[1])return null;return String(params['hub.challenge']||'');}catch{return null;}
+}
 export function clientMetaApp(companyId){
  const value=get('SELECT value FROM settings WHERE key=?',[storage(companyId)])?.value;if(!value)return null;
  try{const [iv,tag,data]=value.split('.').map(value=>Buffer.from(value,'base64url'));const cipher=createDecipheriv('aes-256-gcm',key(),iv);cipher.setAAD(Buffer.from(storage(companyId)));cipher.setAuthTag(tag);return JSON.parse(Buffer.concat([cipher.update(data),cipher.final()]).toString('utf8'));}
@@ -27,7 +35,7 @@ export async function validateClientMetaApp(companyId,input,existingToken=''){
  if(!Number.isFinite(expiresAt)||!Number.isFinite(dataExpiresAt)||!response.ok||data?.is_valid!==true||String(data.app_id)!==appId||expiresAt&&expiresAt*1000<=Date.now()||dataExpiresAt&&dataExpiresAt*1000<=Date.now())throw fail('A Meta não confirmou um token válido para este aplicativo. Confira o App ID, o segredo e as permissões.',403);
  const permissions=Array.isArray(data.scopes)?data.scopes.filter(scope=>typeof scope==='string'):[];
  if(!permissions.some(scope=>['ads_read','ads_management','pages_show_list','instagram_basic','whatsapp_business_messaging'].includes(scope)))throw fail('O token não tem permissões para os produtos configurados no Atenva.',403);
- return {app:{appId,appSecret,hookId:previous?.hookId||randomBytes(24).toString('base64url'),verifyToken:previous?.verifyToken||randomBytes(24).toString('base64url'),verifiedAt:now(),expiresAt:expiresAt?new Date(expiresAt*1000).toISOString():null,permissions},token};
+ const hookId=previous?.hookId||randomBytes(24).toString('base64url');return {app:{appId,appSecret,hookId,verifyToken:previous?.verifyToken||signedVerifyToken(companyId,hookId),verifiedAt:now(),expiresAt:expiresAt?new Date(expiresAt*1000).toISOString():null,permissions},token};
 }
 export function clientMetaWebhook(path){const match=path.match(/^\/api\/webhooks\/meta-client\/([A-Za-z0-9_-]{32})\/(leads|instagram|whatsapp)$/);if(!match)return null;const companyId=Number(get('SELECT value FROM settings WHERE key=?',[`meta-own-hook:${match[1]}`])?.value);if(!companyId)return null;const company=get('SELECT status,trial_ends_at,deleted_at FROM company_profiles WHERE id=?',[companyId]);if(!company||company.deleted_at||!['active','trial'].includes(company.status)||company.status==='trial'&&company.trial_ends_at&&Date.parse(company.trial_ends_at)<=Date.now())return null;const app=clientMetaApp(companyId);return app&&app.hookId===match[1]?{companyId,channel:match[2],app}:null;}
 export function clientMetaChallenge(hook,params){const supplied=Buffer.from(String(params['hub.verify_token']||'')),expected=Buffer.from(hook.app.verifyToken);return params['hub.mode']==='subscribe'&&supplied.length===expected.length&&timingSafeEqual(supplied,expected)?String(params['hub.challenge']||''):null;}

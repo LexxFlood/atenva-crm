@@ -4,7 +4,7 @@ import {mkdtempSync,rmSync} from 'node:fs';import {tmpdir} from 'node:os';import
 import {spawn} from 'node:child_process';
 const folder=mkdtempSync(join(tmpdir(),'atenva-own-app-'));process.env.DATABASE_PATH=join(folder,'test.db');process.env.SESSION_SECRET='own-app-fixture-key';process.env.META_APP_ID='10000';process.env.META_APP_SECRET='central-secret';process.env.WHATSAPP_SIMULATE='true';process.env.PUBLIC_URL='https://atenva.test';
 const {db,run,get,all}=await import('../src/db.js');const {routeApi}=await import('../src/api.js');const {saveOwnMetaApplication,disconnectOwnMetaApplication,metaMarketingConfig,metaOauthStatus,metaAuthorizationUrl}=await import('../src/integrations.js');
-const {clientMetaApp,clientMetaAppSetup,clientMetaWebhook,clientMetaChallenge,verifyClientMetaSignature}=await import('../src/meta-client-app.js');
+const {clientMetaApp,clientMetaAppSetup,clientMetaWebhook,clientMetaChallenge,verifyClientMetaSignature,statelessClientMetaChallenge}=await import('../src/meta-client-app.js');
 const {configureInstagramWebhook,instagramStatus,processInstagramWebhook}=await import('../src/instagram.js');
 let serial=0;function tenant(){return Number(run("INSERT INTO company_profiles(name,slug,status) VALUES (?,?,'active')",[`Empresa ${++serial}`,`empresa-${serial}`]).lastInsertRowid);}
 const one=tenant(),two=tenant();let scopes=['ads_read','pages_show_list','leads_retrieval','pages_manage_metadata','instagram_basic','instagram_manage_messages'],invalid=false,expired=false,appMismatch=false;const calls=[],original=globalThis.fetch;
@@ -26,6 +26,7 @@ test('app credentials are validated before commit, encrypted per tenant and neve
 test('webhook signatures, challenges and account mappings cannot cross tenants',async()=>{
  await saveOwnMetaApplication({app_id:'20002',app_secret:'second-secret',access_token:'second-token'},two);
  const setup1=clientMetaAppSetup(one,'https://atenva.test'),setup2=clientMetaAppSetup(two,'https://atenva.test');const hook1=clientMetaWebhook(new URL(setup1.webhooks.instagram).pathname),hook2=clientMetaWebhook(new URL(setup2.webhooks.instagram).pathname);
+ const signedParams={'hub.mode':'subscribe','hub.verify_token':setup1.verify_token,'hub.challenge':'fast'};assert.equal(statelessClientMetaChallenge(new URL(setup1.webhooks.instagram).pathname,signedParams),'fast');assert.equal(statelessClientMetaChallenge(new URL(setup2.webhooks.instagram).pathname,signedParams),null);assert.equal(statelessClientMetaChallenge(new URL(setup1.webhooks.instagram).pathname,{...signedParams,'hub.verify_token':setup1.verify_token+'x'}),null);
  assert.equal(hook1.companyId,one);assert.equal(hook2.companyId,two);assert.notEqual(hook1.app.hookId,hook2.app.hookId);
  assert.equal(clientMetaChallenge(hook1,{'hub.mode':'subscribe','hub.verify_token':setup1.verify_token,'hub.challenge':'challenge'}),'challenge');assert.equal(clientMetaChallenge(hook1,{'hub.mode':'subscribe','hub.verify_token':setup2.verify_token}),null);
  const raw=Buffer.from('{"object":"instagram","entry":[]}'),signature='sha256='+createHmac('sha256','first-secret').update(raw).digest('hex');assert.equal(verifyClientMetaSignature(hook1,raw,signature),true);assert.equal(verifyClientMetaSignature(hook2,raw,signature),false);assert.equal(verifyClientMetaSignature(hook1,Buffer.from('altered'),signature),false);

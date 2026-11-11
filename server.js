@@ -1,4 +1,4 @@
-import {clientMetaWebhook,clientMetaChallenge,verifyClientMetaSignature} from './src/meta-client-app.js';
+import {clientMetaWebhook,clientMetaChallenge,verifyClientMetaSignature,statelessClientMetaChallenge} from './src/meta-client-app.js';
 import './src/env.js';
 import {instagramChallenge,verifyInstagramSignature} from './src/instagram.js';
 import { createServer } from 'node:http';
@@ -408,7 +408,7 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
       return sendJson(response,503,{error:'Não foi possível processar os agendamentos.',retryable:true});
     }
   }
-  if(request.method==='GET'&&url.pathname.startsWith('/api/webhooks/meta-client/')){const hook=clientMetaWebhook(url.pathname);const challenge=hook?clientMetaChallenge(hook,Object.fromEntries(url.searchParams)):null;if(challenge===null)return sendJson(response,403,{error:'Verificação inválida.'});response.writeHead(200,securityHeaders('text/plain; charset=utf-8'));return response.end(challenge);}
+  if(request.method==='GET'&&url.pathname.startsWith('/api/webhooks/meta-client/')){const params=Object.fromEntries(url.searchParams);let challenge=statelessClientMetaChallenge(url.pathname,params);if(challenge===null){const hook=clientMetaWebhook(url.pathname);challenge=hook?clientMetaChallenge(hook,params):null;}if(challenge===null)return sendJson(response,403,{error:'Verificação inválida.'});response.writeHead(200,securityHeaders('text/plain; charset=utf-8'));return response.end(challenge);}
   if(request.method==='GET'&&url.pathname==='/api/webhooks/instagram'){const challenge=instagramChallenge(Object.fromEntries(url.searchParams));if(challenge===null)return sendJson(response,403,{error:'Token de verificação inválido.'});response.writeHead(200,securityHeaders('text/plain; charset=utf-8'));return response.end(challenge);}
   if(request.method==='GET'&&url.pathname==='/api/webhooks/whatsapp'){
     // Meta validates the callback while the connection holds the database lease.
