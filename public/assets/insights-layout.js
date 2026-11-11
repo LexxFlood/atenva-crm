@@ -3,10 +3,12 @@ export function bindInsightsLayout({root,key}){
  const graphPanel=document.createElement('section');graphPanel.className='panel insights-chart-panel';graphPanel.setAttribute('aria-label','Gráfico do funil');graph.before(graphPanel);graphPanel.append(graph);
  const layout=document.createElement('div');layout.className='insights-block-grid';
  const rate=root.querySelector('.funnel-win-rate'),summary=root.querySelector('.qualification-summary'),details=root.querySelector('.insights-grid');
- rate.before(layout);layout.append(rate,graphPanel,summary,details);
- const blocks=[rate,graphPanel,...summary.children,...details.children];
+ const extra=root.querySelector('.insights-extra');
+ rate.before(layout);layout.append(rate,graphPanel,summary,details);if(extra)layout.append(extra);
+ const blocks=[rate,graphPanel,...summary.children,...details.children,...(extra?[...extra.querySelectorAll('[data-insight-name]')]:[])];
  const names=['Taxa de ganho','Gráfico do funil','Lead','MQL','SQL','Cliente','Motivos de perda','Retomada x remarketing'];
  const defaults=[12,12,3,3,3,3,6,6];
+ blocks.slice(8).forEach(block=>{names.push(block.dataset.insightName);defaults.push(Number(block.dataset.insightSpan)||6);});
  let saved={};try{saved=JSON.parse(localStorage.getItem(key)||'{}')||{};}catch{}
  const persist=()=>{try{localStorage.setItem(key,JSON.stringify(saved));}catch{}};
  function apply(block,index){

@@ -1,4 +1,5 @@
-import {bindInsightsLayout} from './assets/insights-layout.js?v=20261111.2';
+import {insightsReports,bindInsightsReportFilters} from './assets/insights-dashboard.js?v=20261111.1';
+import {bindInsightsLayout} from './assets/insights-layout.js?v=20261111.3';
 import {ownMetaAppCard,bindOwnMetaApp} from './meta-own-app.js?v=20261111.1';
 import {richMessageBody,bindChatMedia} from './assets/chat-media.js?v=20261110.3';
 import { createReadCache } from './assets/read-cache.js?v=20261110.2';
@@ -2033,6 +2034,9 @@ function qualificationPlaybook({config, stages}) {
 
 async function renderQualification() {
   setLoading('#view-qualification'); [state.qualification,state.insights] = await Promise.all([api('/api/qualification/config'),api('/api/insights')]);
+  let reportFilters={};try{reportFilters=JSON.parse(localStorage.getItem(scopedPreference('insights-report-filters'))||'{}')||{};}catch{}
+  const reportQuery=new URLSearchParams(Object.entries(reportFilters).filter(([key,value])=>['start','end','owner'].includes(key)&&value));
+  const report=await api(`/api/insights/dashboard?${reportQuery}`).catch(error=>({error:error.message,range:reportFilters}));
   const { totals } = state.qualification;
   const funnelOrientation = localStorage.getItem('atenva-funnel-orientation') === 'horizontal' ? 'horizontal' : 'vertical';
   const winRate=state.insights.win_rate||{won:0,total:0,percentage:0};
@@ -2041,6 +2045,8 @@ async function renderQualification() {
   document.querySelectorAll('#view-qualification .dynamic-funnel article').forEach((element,index)=>{const shape=funnelStageShape(index,funnel.length);element.style.setProperty('--funnel-bar-height',`${funnelBarPercent(funnel[index].value,funnel.map(stage=>stage.value))*1.6}px`);element.style.setProperty('--funnel-bar-percent',`${funnelBarPercent(funnel[index].value,funnel.map(stage=>stage.value))}%`);element.style.setProperty('--funnel-shape-width',`${shape.width}%`);element.style.setProperty('--funnel-mobile-width',`${shape.mobileWidth}%`);element.style.setProperty('--funnel-green',shape.color);element.style.setProperty('--funnel-text',shape.text);});
   const insightHost=document.querySelector('#view-qualification'); const maxLoss=Math.max(1,...state.insights.loss_reasons.map(item=>item.value));
   insightHost.insertAdjacentHTML('beforeend',`<div class="insights-grid"><section class="panel"><div class="panel-header"><div><h3>Motivos de perda</h3><span>Estatísticas das oportunidades encerradas</span></div></div><div class="insight-bars">${state.insights.loss_reasons.map(item=>`<div><span>${escapeHtml(item.label)}</span><i><b style="width:${item.value/maxLoss*100}%"></b></i><strong>${item.value}</strong></div>`).join('')||'<p class="empty-inline">Nenhuma perda registrada.</p>'}</div></section><section class="panel"><div class="panel-header"><div><h3>Retomada x remarketing</h3><span>Tratamento dado aos não clientes</span></div></div><div class="recovery-stats">${state.insights.recovery.map(item=>`<article><strong>${item.value}</strong><span>${escapeHtml(({retomada:'Retomada comercial',remarketing:'Remarketing',arquivar:'Arquivados'})[item.label]||item.label)}</span></article>`).join('')||'<p class="empty-inline">Nenhum histórico ainda.</p>'}</div></section></div>`);
+  insightHost.insertAdjacentHTML('beforeend',insightsReports(report,escapeHtml));
+  bindInsightsReportFilters({root:insightHost,onApply:filters=>{try{localStorage.setItem(scopedPreference('insights-report-filters'),JSON.stringify(filters));}catch{}renderQualification();}});
   bindInsightsLayout({root:insightHost,key:scopedPreference('insights-layout')});
   document.querySelectorAll('[data-funnel-orientation]').forEach(button=>button.addEventListener('click',()=>{const orientation=button.dataset.funnelOrientation;localStorage.setItem('atenva-funnel-orientation',orientation);morphFunnel(document.querySelector('#view-qualification .dynamic-funnel'),orientation);document.querySelectorAll('[data-funnel-orientation]').forEach(control=>{control.classList.toggle('active',control===button);control.setAttribute('aria-pressed',String(control===button));});}));
   document.querySelector('#edit-insights-funnel').addEventListener('click',async()=>{state.selectedPipelineId=state.qualification.pipeline?.id||state.selectedPipelineId;await navigate('pipeline');await openPipelineEditor();});

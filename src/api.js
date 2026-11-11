@@ -1,3 +1,4 @@
+import {insightsDashboard} from './insights-dashboard.js';
 import {clientMetaAppStatus,clientMetaAppSetup} from './meta-client-app.js';
 import {companyTeam,platformUsers,updatePlatformUser} from './platform-administration.js';
 import { integrationSummary } from './integration-summary.js';
@@ -1235,6 +1236,8 @@ export async function routeApi(request, response, url, body, context) {
     run(`UPDATE contacts SET ${entries.map(([key])=>`${key}=?`).join(',')},updated_at=? WHERE id=?`,[...entries.map(([,value])=>value===''?null:value),now(),id]);
     return get('SELECT * FROM contacts WHERE id=?',[id]);
   }
+
+  if (method === 'GET' && path === '/api/insights/dashboard') return insightsDashboard(context.user.companyId,url);
 
   if (method === 'GET' && path === '/api/insights') {
     const reasons=all(`SELECT COALESCE(NULLIF(d.lost_reason,''),'Não informado') AS label,COUNT(*) AS value FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ct.company_id=? AND d.status='lost' GROUP BY label ORDER BY value DESC`,[context.user.companyId]);
