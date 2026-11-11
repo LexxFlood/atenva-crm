@@ -1,3 +1,4 @@
+import {clientMetaApp,clientMetaAppSetup} from './meta-client-app.js';
 import {persistDatabaseSnapshot} from './remote-snapshot.js';
 import {createCipheriv,createDecipheriv,createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {all,get,run,now,transaction,ensureCompanyPipelines,db,databasePath} from './db.js';
@@ -7,7 +8,7 @@ const fail=(message,statusCode=400)=>Object.assign(new Error(message),{statusCod
 const key=()=>createHash('sha256').update(process.env.INTEGRATION_ENCRYPTION_KEY||process.env.SESSION_SECRET||'atenva-local-integration-key').digest();
 function seal(value){const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key(),iv);const data=Buffer.concat([cipher.update(value,'utf8'),cipher.final()]);return [iv,cipher.getAuthTag(),data].map(b=>b.toString('base64url')).join('.');}
 function unseal(value){const [iv,tag,data]=value.split('.').map(x=>Buffer.from(x,'base64url'));const decipher=createDecipheriv('aes-256-gcm',key(),iv);decipher.setAuthTag(tag);return Buffer.concat([decipher.update(data),decipher.final()]).toString('utf8');}
-const appSecret=()=>String(process.env.META_APP_SECRET||process.env.WHATSAPP_APP_SECRET||'').trim();
+const appSecret=(companyId=null)=>clientMetaApp(companyId)?.appSecret||String(process.env.META_APP_SECRET||process.env.WHATSAPP_APP_SECRET||'').trim();
 const apiVersion=()=>String(process.env.META_API_VERSION||process.env.WHATSAPP_API_VERSION||'v26.0');
 export const instagramVerifyToken=()=>createHmac('sha256',key()).update('atenva:instagram:webhook:v1').digest('hex');
 export function instagramChallenge(params){const token=String(params['hub.verify_token']||'');const expected=instagramVerifyToken();return params['hub.mode']==='subscribe'&&/^[a-f0-9]{64}$/.test(token)&&timingSafeEqual(Buffer.from(token),Buffer.from(expected))?String(params['hub.challenge']||''):null;}
@@ -20,7 +21,7 @@ async function graph(path,token,options={}){
 }
 export function instagramStatus(companyId){
  const row=get('SELECT instagram_id,page_id,username,connected_at,last_webhook_at FROM instagram_connections WHERE company_id=?',[companyId]);
- return {authorized:Boolean(get('SELECT value FROM settings WHERE key=?',[`integration:instagram-oauth:${companyId}`])?.value),webhook_configured:Boolean(get("SELECT value FROM settings WHERE key='integration:instagram-webhook'")?.value),configured:metaOauthStatus().configured,connected:Boolean(row),account:row||null,channel:'instagram',capabilities:{receive:true,reply_text:true,automated_replies:false},waiting_for_first_message:Boolean(row&&!row.last_webhook_at)};
+ return {authorized:Boolean(get('SELECT value FROM settings WHERE key=?',[`integration:instagram-oauth:${companyId}`])?.value),webhook_configured:Boolean(get('SELECT value FROM settings WHERE key=?',[clientMetaApp(companyId)?`integration:instagram-webhook:${companyId}`:'integration:instagram-webhook'])?.value),configured:metaOauthStatus(companyId).configured,connected:Boolean(row),account:row||null,channel:'instagram',capabilities:{receive:true,reply_text:true,automated_replies:false},waiting_for_first_message:Boolean(row&&!row.last_webhook_at)};
 }
 const authorizationKey=company=>`integration:instagram-oauth:${company}`;
 function authorization(company){const value=get('SELECT value FROM settings WHERE key=?',[authorizationKey(company)])?.value;return value?JSON.parse(unseal(value)):null;}
@@ -29,7 +30,7 @@ export async function completeInstagramAuthorization(code,user,state){
  const pending=get('SELECT * FROM instagram_oauth_states WHERE nonce_hash=? AND company_id=? AND user_id=? AND expires_at>?',[hash,user.companyId,user.id,Date.now()]);
  if(!pending||!code)throw fail('Autorização do Instagram expirada ou já utilizada. Inicie a conexão novamente.');
  run('DELETE FROM instagram_oauth_states WHERE nonce_hash=?',[hash]);await persistDatabaseSnapshot(databasePath,db);
- const cfg=metaOauthStatus();const token=await graph('/oauth/access_token',`${cfg.app_id}|${appSecret()}`,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:cfg.app_id,client_secret:appSecret(),redirect_uri:state.redirectUri,code})});
+ const cfg=metaOauthStatus(user.companyId);const token=await graph('/oauth/access_token',`${cfg.app_id}|${appSecret(user.companyId)}`,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:cfg.app_id,client_secret:appSecret(user.companyId),redirect_uri:state.redirectUri,code})});
  if(!token.access_token)throw fail('A Meta não devolveu a autorização do Instagram.');
  run('INSERT INTO settings(key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[authorizationKey(user.companyId),seal(JSON.stringify({token:token.access_token,mode:'unified',connected_at:now()})),now()]);
  return {...instagramStatus(user.companyId),kind:'instagram',authorized:true,initial_sync:{synced:true,accounts:0}};
@@ -52,7 +53,7 @@ export async function connectInstagram(companyId,selectedId){
  if(!/^\d{1,40}$/.test(String(selectedId)))throw fail('Escolha uma conta autorizada.');
  const auth=authorization(companyId);let id,endpoint,username,token,mode='facebook';
  if(auth?.mode==='unified'){
-  const cfg=metaOauthStatus();const debug=await graph(`/debug_token?input_token=${encodeURIComponent(auth.token)}`,`${cfg.app_id}|${appSecret()}`);
+  const cfg=metaOauthStatus(companyId);const debug=await graph(`/debug_token?input_token=${encodeURIComponent(auth.token)}`,`${cfg.app_id}|${appSecret(companyId)}`);
   if(!debug.data?.is_valid||String(debug.data.app_id)!==String(cfg.app_id))throw fail('A autorização do Instagram expirou. Conecte novamente.',403);
   const missing=['instagram_basic','instagram_manage_messages'].filter(scope=>!debug.data.scopes?.includes(scope));if(missing.length)throw fail('Autorize as permissões de mensagens do Instagram: '+missing.join(', '),403);
   const account=(await assignedAccounts(auth)).find(a=>a.id===String(selectedId));if(!account)throw fail('A conta selecionada não foi compartilhada com este cliente.',403);
@@ -65,7 +66,7 @@ export async function connectInstagram(companyId,selectedId){
   id=String(page.instagram.id);endpoint=String(page.id);username=page.instagram.username||page.instagram.name||page.name;token=page.access_token;
  }
  const occupied=get('SELECT company_id FROM instagram_connections WHERE instagram_id=?',[id]);if(occupied&&Number(occupied.company_id)!==Number(companyId))throw fail('Esta conta do Instagram já está vinculada a outro cliente.',409);
- if(!instagramStatus(companyId).webhook_configured)await configureInstagramWebhook(String(process.env.PUBLIC_URL||'https://atenva.com.br'));
+ if(!instagramStatus(companyId).webhook_configured)await configureInstagramWebhook(String(process.env.PUBLIC_URL||'https://atenva.com.br'),companyId);
  const subscribed=await graph(`/${encodeURIComponent(endpoint)}/subscribed_apps`,token,{method:'POST',body:JSON.stringify({subscribed_fields:['messages']})});if(subscribed.success!==true)throw fail('A Meta não confirmou a assinatura de mensagens.');
  run(`INSERT INTO instagram_connections(company_id,instagram_id,page_id,login_mode,username,token_cipher,connected_at) VALUES (?,?,?,?,?,?,?)
  ON CONFLICT(company_id) DO UPDATE SET instagram_id=excluded.instagram_id,page_id=excluded.page_id,login_mode=excluded.login_mode,username=excluded.username,token_cipher=excluded.token_cipher,connected_at=excluded.connected_at,last_webhook_at=NULL`,[companyId,id,endpoint,mode,String(username),seal(token),now()]);
@@ -82,17 +83,18 @@ export async function sendInstagramText(companyId,conversationId,text){
  if(!sent.message_id)throw fail('A Meta não confirmou o envio.');
  return {id:`instagram:${account.instagram_id}:${sent.message_id}`,status:'sent',simulated:false,provider:'instagram'};
 }
-export async function configureInstagramWebhook(publicUrl){
- const cfg=metaOauthStatus();if(!cfg.configured)throw fail('Configure o aplicativo Meta no servidor.',503);
- const callback=new URL('/api/webhooks/instagram',publicUrl);if(callback.protocol!=='https:')throw fail('O webhook precisa de HTTPS.');
- const result=await graph(`/${cfg.app_id}/subscriptions`,`${cfg.app_id}|${appSecret()}`,{method:'POST',body:JSON.stringify({object:'instagram',callback_url:callback.href,verify_token:instagramVerifyToken(),fields:['messages','messaging_seen','messaging_postbacks']})});
- if(result.success!==true)throw fail('A Meta não confirmou o webhook.');run("INSERT INTO settings(key,value,updated_at) VALUES ('integration:instagram-webhook',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",[JSON.stringify({url:callback.href,at:now()}),now()]);return {configured:true,url:callback.href};
+export async function configureInstagramWebhook(publicUrl,companyId=null){
+ const cfg=metaOauthStatus(companyId);if(!cfg.configured)throw fail('Configure o aplicativo Meta no servidor.',503);
+ const own=companyId?clientMetaAppSetup(companyId,publicUrl):null;const callback=new URL(own?.configured?own.webhooks.instagram:'/api/webhooks/instagram',publicUrl);if(callback.protocol!=='https:')throw fail('O webhook precisa de HTTPS.');
+ const result=await graph(`/${cfg.app_id}/subscriptions`,`${cfg.app_id}|${appSecret(companyId)}`,{method:'POST',body:JSON.stringify({object:'instagram',callback_url:callback.href,verify_token:own?.configured?own.verify_token:instagramVerifyToken(),fields:['messages','messaging_seen','messaging_postbacks']})});
+ if(result.success!==true)throw fail('A Meta não confirmou o webhook.');run('INSERT INTO settings(key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[own?.configured?`integration:instagram-webhook:${companyId}`:'integration:instagram-webhook',JSON.stringify({url:callback.href,at:now()}),now()]);return {configured:true,url:callback.href};
 }
-export async function processInstagramWebhook(body){
+export async function processInstagramWebhook(body,{expectedCompanyId=null}={}){
  if(body?.object!=='instagram')return [];
  const outcomes=[];
  for(const entry of body.entry||[]){
   const account=get('SELECT * FROM instagram_connections WHERE instagram_id=?',[String(entry.id)]);if(!account)continue;
+  if(expectedCompanyId!==null&&Number(account.company_id)!==Number(expectedCompanyId))throw fail('A conta Instagram não pertence a este webhook.',403);
   const company=get('SELECT status,trial_ends_at FROM company_profiles WHERE id=?',[account.company_id]);
   if(!company||!['active','trial'].includes(company.status)||(company.status==='trial'&&company.trial_ends_at&&Date.parse(company.trial_ends_at)<Date.now()))continue;
   for(const event of entry.messaging||[]){
@@ -136,3 +138,4 @@ export async function processInstagramWebhook(body){
  }
  return outcomes;
 }
+

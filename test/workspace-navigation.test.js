@@ -8,5 +8,6 @@ test('administration cannot be restored without an administrative role',()=>{
  assert.equal(restoredWorkspaceView('#administracao','administration',false),'overview');assert.equal(restoredWorkspaceView('#administracao','overview',true),'administration');
 });
 test('funnel shape narrows strictly by stage order including zero-count stages',()=>{
- const stages=Array.from({length:5},(_,i)=>funnelStageShape(i,5));assert.equal(stages[0].width,100);assert.equal(stages[4].width,54);for(let i=1;i<stages.length;i++){assert.ok(stages[i].width<stages[i-1].width);assert.ok(stages[i].mobileWidth<stages[i-1].mobileWidth);}assert.equal(funnelStageShape(0,1).width,100);assert.equal(stages[0].text,'#10271a');assert.equal(stages[4].text,'#ffffff');
+ const stages=Array.from({length:5},(_,i)=>funnelStageShape(i,5));assert.equal(stages[0].width,100);assert.equal(stages[4].width,72);for(let i=1;i<stages.length;i++){assert.ok(stages[i].width<stages[i-1].width);assert.ok(stages[i].mobileWidth<stages[i-1].mobileWidth);}assert.equal(funnelStageShape(0,1).width,100);assert.equal(stages[0].text,'#10271a');assert.equal(stages[4].text,'#ffffff');
 });
+

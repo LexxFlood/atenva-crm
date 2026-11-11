@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
 const source = readFileSync(new URL('../src/integrations.js', import.meta.url), 'utf8');
-const configSource = source.slice(source.indexOf('function metaOauthConfig(){'), source.indexOf('export function metaOauthStatus()'));
+const configSource = source.slice(source.indexOf('function metaOauthConfig('), source.indexOf('export function metaOauthStatus('));
 function config(env) {
   return runInNewContext(configSource + '\nmetaOauthConfig()', { process: { env } });
 }
@@ -32,3 +32,4 @@ test('custom scopes preserve reporting and deduplicate lead permissions', () => 
   for (const scope of leadScopes) assert.ok(scopes.includes(scope));
   assert.equal(result.leadRetrievalEnabled, true);
 });
+

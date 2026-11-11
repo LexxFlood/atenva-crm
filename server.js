@@ -1,3 +1,4 @@
+import {clientMetaWebhook,clientMetaChallenge,verifyClientMetaSignature} from './src/meta-client-app.js';
 import './src/env.js';
 import {instagramChallenge,verifyInstagramSignature} from './src/instagram.js';
 import { createServer } from 'node:http';
@@ -124,6 +125,8 @@ async function handleRequest(request, response) {
     if (url.pathname.startsWith('/api/')) {
       const rawBody = ['POST', 'PUT', 'PATCH'].includes(request.method) ? await readBody(request) : Buffer.alloc(0);
       if(url.pathname==='/api/webhooks/instagram'&&request.method==='POST'&&!verifyInstagramSignature(rawBody,request.headers['x-hub-signature-256']))return sendJson(response,401,{error:'Assinatura do Instagram inválida.'});
+      const ownMetaPath=url.pathname.startsWith('/api/webhooks/meta-client/');
+      if(ownMetaPath){const hook=clientMetaWebhook(url.pathname);if(!hook)return sendJson(response,404,{error:'Webhook não encontrado.'});if(request.method!=='POST')return sendJson(response,405,{error:'Método não permitido.'});if(!verifyClientMetaSignature(hook,rawBody,request.headers['x-hub-signature-256']))return sendJson(response,401,{error:'Assinatura do aplicativo inválida.'});request.clientMetaWebhook={companyId:hook.companyId,channel:hook.channel};}
       const ycloudWebhook=url.pathname==='/api/webhooks/ycloud'||/^\/api\/webhooks\/ycloud\/[A-Za-z0-9_-]{32,100}$/.test(url.pathname);
       if (ycloudWebhook && request.method === 'POST') {
         const receiverId=url.pathname.startsWith('/api/webhooks/ycloud/')?url.pathname.slice('/api/webhooks/ycloud/'.length):'';
@@ -223,7 +226,7 @@ async function handleRequest(request, response) {
         });
       }
 
-      const isWebhook = url.pathname === '/api/webhooks/whatsapp' || url.pathname === '/api/webhooks/instagram' || ycloudWebhook || url.pathname === '/api/webhooks/meta-leads' || /^\/api\/webhooks\/google-ads\/\d+$/.test(url.pathname);
+      const isWebhook = Boolean(request.clientMetaWebhook) || url.pathname === '/api/webhooks/whatsapp' || url.pathname === '/api/webhooks/instagram' || ycloudWebhook || url.pathname === '/api/webhooks/meta-leads' || /^\/api\/webhooks\/google-ads\/\d+$/.test(url.pathname);
       const isPublicInvitation = /^\/api\/invitations\/[A-Za-z0-9_-]+(?:\/accept)?$/.test(url.pathname);
       const isPublicRegistration=url.pathname==='/api/public/register';
       if (!isWebhook && !isPublicInvitation && !isPublicRegistration && !auth) return sendJson(response, 401, { error: 'Inicie sessão para continuar.' });
@@ -350,7 +353,7 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
   // A janela de mensagens, Groq e o envio externo acontecem sem ocupar o lock
   // do snapshot. Se a execução for interrompida, o cron retoma jobs pendentes.
   const inboundWebhook=request.method==='POST' &&
-    (url.pathname==='/api/webhooks/whatsapp' || url.pathname==='/api/webhooks/ycloud' || /^\/api\/webhooks\/ycloud\/[A-Za-z0-9_-]{32,100}$/.test(url.pathname));
+    (url.pathname==='/api/webhooks/whatsapp' || /^\/api\/webhooks\/meta-client\/[A-Za-z0-9_-]{32}\/whatsapp$/.test(url.pathname) || url.pathname==='/api/webhooks/ycloud' || /^\/api\/webhooks\/ycloud\/[A-Za-z0-9_-]{32,100}$/.test(url.pathname));
   if(inboundWebhook){
     request.deferInboundAgent=true;
     request.deferredInboundJobs=[];
@@ -405,6 +408,7 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
       return sendJson(response,503,{error:'Não foi possível processar os agendamentos.',retryable:true});
     }
   }
+  if(request.method==='GET'&&url.pathname.startsWith('/api/webhooks/meta-client/')){const hook=clientMetaWebhook(url.pathname);const challenge=hook?clientMetaChallenge(hook,Object.fromEntries(url.searchParams)):null;if(challenge===null)return sendJson(response,403,{error:'Verificação inválida.'});response.writeHead(200,securityHeaders('text/plain; charset=utf-8'));return response.end(challenge);}
   if(request.method==='GET'&&url.pathname==='/api/webhooks/instagram'){const challenge=instagramChallenge(Object.fromEntries(url.searchParams));if(challenge===null)return sendJson(response,403,{error:'Token de verificação inválido.'});response.writeHead(200,securityHeaders('text/plain; charset=utf-8'));return response.end(challenge);}
   if(request.method==='GET'&&url.pathname==='/api/webhooks/whatsapp'){
     // Meta validates the callback while the connection holds the database lease.
@@ -452,6 +456,7 @@ function shutdown() {
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+
 
 
 

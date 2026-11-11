@@ -1,3 +1,4 @@
+import {clientMetaApp,clientMetaAppStatus,storeClientMetaApp,removeClientMetaApp,validateClientMetaApp} from './meta-client-app.js';
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { all, get, now, run, transaction } from './db.js';
 import { managedWhatsAppVerifyToken, managedWhatsAppChallenge } from './whatsapp-verification.js';
@@ -61,7 +62,7 @@ export function metaMarketingConfig(companyId = 1) {
   // mesmo cofre do WhatsApp. Recuperamos essa conexão até o próximo login,
   // mas nunca usamos um token criado pelo novo Embedded Signup como Ads.
   const legacy = storedMetaConfig(companyId);
-  const legacyAccessToken = !stored.accessToken && legacy.accessToken && !legacy.onboardingMethod && !legacy.phoneNumberId && !legacy.businessAccountId ? legacy.accessToken : '';
+  const legacyAccessToken = !stored.disconnected && !stored.accessToken && legacy.accessToken && !legacy.onboardingMethod && !legacy.phoneNumberId && !legacy.businessAccountId ? legacy.accessToken : '';
   return {
     accessToken: stored.accessToken || legacyAccessToken || '',
     apiVersion: stored.apiVersion || process.env.WHATSAPP_API_VERSION || process.env.META_API_VERSION || 'v26.0',
@@ -156,7 +157,7 @@ export function publicMetaConfig(companyId = 1) {
   const marketing = metaMarketingConfig(companyId);
   return {
     connected: metaIsConfigured(companyId),
-    oauth_connected: Boolean(marketing.accessToken),
+    oauth_connected: Boolean(marketing.accessToken)&&!clientMetaAppStatus(companyId).token_expired,
     marketing_connected_at: marketing.connectedAt,
     marketing_last_synced_at: marketing.lastSyncedAt,
     marketing_sync_error: marketing.syncError,
@@ -399,9 +400,25 @@ export async function syncMetaMarketing(companyId = 1) {
   return {synced:true,accounts:accounts.length,pages:pages.length,reports:reports.filter(result=>result.status==='fulfilled').length,warnings:failures.length};
 }
 
+export async function saveOwnMetaApplication(input,companyId,{actorId=null}={}){
+ const previous=clientMetaApp(companyId),current=metaMarketingConfig(companyId);
+ if(current.accessToken&&!previous&&input.replace_connection!==true)throw Object.assign(new Error('Confirme a substituição da conexão Meta deste cliente.'),{statusCode:409});
+ const {app,token}=await validateClientMetaApp(companyId,input,previous?current.accessToken:'');
+ if(previous&&previous.appId!==app.appId)throw Object.assign(new Error('Desconecte o aplicativo próprio atual antes de trocar o App ID.'),{statusCode:409});
+ const headers={Authorization:`Bearer ${token}`};let pages=[],accounts=[];
+ if(app.permissions.includes('pages_show_list')){const payload=await graphJson('https://graph.facebook.com/v26.0/me/accounts?fields=id,name,category,access_token,instagram_business_account{id,username,name,profile_picture_url}&limit=100',{headers},'Não foi possível validar as páginas autorizadas.');pages=(payload.data||[]).map(page=>({...page,instagram:page.instagram_business_account||null}));}
+ if(app.permissions.includes('ads_read')||app.permissions.includes('ads_management')){const payload=await graphJson('https://graph.facebook.com/v26.0/me/adaccounts?fields=id,name,account_status,currency,timezone_name&limit=100',{headers},'Não foi possível validar as contas de anúncio.');accounts=payload.data||[];}
+ for(const page of pages){const owner=companyForMetaPage(page.id);if(owner&&owner!==Number(companyId))throw Object.assign(new Error('Uma página autorizada já está vinculada a outro cliente. Revise os ativos compartilhados com este aplicativo.'),{statusCode:409});}
+ transaction(()=>{storeClientMetaApp(companyId,app);persistMetaMarketingConfig(companyId,{accessToken:token,apiVersion:'v26.0',permissions:app.permissions,connectedAt:now(),pages,accounts,adSnapshots:[],lastSyncedAt:null,syncError:null});if(!previous){run('DELETE FROM instagram_connections WHERE company_id=?',[companyId]);run('DELETE FROM settings WHERE key=?',[`integration:instagram-oauth:${companyId}`]);}run("INSERT INTO security_events(user_id,event_type,details) VALUES (?,'client_meta_app_connected',?)",[actorId,JSON.stringify({company_id:Number(companyId),app_id:app.appId})]);});
+ return clientMetaAppStatus(companyId);
+}
+export function disconnectOwnMetaApplication(companyId,{actorId=null}={}){transaction(()=>{removeClientMetaApp(companyId);persistMetaMarketingConfig(companyId,{disconnected:true});run('DELETE FROM settings WHERE key=?',[`integration:instagram-oauth:${companyId}`]);run('DELETE FROM instagram_connections WHERE company_id=?',[companyId]);run("INSERT INTO security_events(user_id,event_type,details) VALUES (?,'client_meta_app_disconnected',?)",[actorId,JSON.stringify({company_id:Number(companyId)})]);});return clientMetaAppStatus(companyId);}
+
 function oauthState(payload) { const encoded=Buffer.from(JSON.stringify(payload)).toString('base64url');const signature=createHmac('sha256',key()).update(encoded).digest('base64url');return `${encoded}.${signature}`; }
 function parseOauthState(value) { const [encoded,signature]=String(value||'').split('.');const expected=createHmac('sha256',key()).update(encoded||'').digest();const received=Buffer.from(signature||'','base64url');if(!encoded||received.length!==expected.length||!timingSafeEqual(received,expected))throw Object.assign(new Error('Estado OAuth inválido.'),{statusCode:400});const payload=JSON.parse(Buffer.from(encoded,'base64url').toString('utf8'));if(payload.expires<Date.now())throw Object.assign(new Error('Autorização expirada.'),{statusCode:400});return payload; }
-function metaOauthConfig(){
+function metaOauthConfig(companyId=null){
+  const own=companyId?clientMetaApp(companyId):null;
+  if(own)return {appId:own.appId,appSecret:own.appSecret,redirectUri:`${String(process.env.PUBLIC_URL||'https://atenva.com.br').replace(/\/+$/,'')}/api/integrations/meta/callback`,apiVersion:'v26.0',leadRetrievalEnabled:own.permissions.includes('leads_retrieval'),techProviderApproved:false,marketingLoginConfigId:'',whatsappEmbeddedSignupConfigId:'',scopes:own.permissions.join(','),own:true};
   const requested=String(process.env.META_OAUTH_SCOPES||'ads_read,business_management,pages_show_list,pages_read_engagement').split(',').map(scope=>scope.trim()).filter(Boolean);
   // A Meta rejeita o diálogo inteiro quando leads_retrieval ainda não foi liberado
   // para o aplicativo. Mantemos a conexão básica funcional e habilitamos leads
@@ -426,7 +443,8 @@ function metaOauthConfig(){
     leadRetrievalEnabled:allowLeadRetrieval
   };
 }
-export function metaOauthStatus(){const cfg=metaOauthConfig();return {
+export function metaOauthStatus(companyId=null){const cfg=metaOauthConfig(companyId);return {
+  own_app:Boolean(cfg.own),
   configured:Boolean(cfg.appId&&cfg.appSecret),
   redirect_uri:cfg.redirectUri,
   lead_retrieval_enabled:cfg.leadRetrievalEnabled,
@@ -444,7 +462,7 @@ export function metaOauthStatus(){const cfg=metaOauthConfig();return {
   coexistence_supported:true
 };}
 export function metaAuthorizationUrl(user,redirectUriOverride='',options={}){
- const cfg=metaOauthConfig();if(!cfg.appId||!cfg.appSecret)throw Object.assign(new Error('O login Meta ainda não foi configurado pelo administrador.'),{statusCode:503});
+ const cfg=metaOauthConfig(user.companyId);if(cfg.own)throw Object.assign(new Error('Atualize o token pelo formulário Aplicativo próprio deste cliente.'),{statusCode:409});if(!cfg.appId||!cfg.appSecret)throw Object.assign(new Error('O login Meta ainda não foi configurado pelo administrador.'),{statusCode:503});
  const redirectUri=String(redirectUriOverride||cfg.redirectUri).trim();const nonce=randomBytes(24).toString('hex');const expires=Date.now()+10*60_000;
  const payload={userId:user.id,companyId:user.companyId,redirectUri,expires,nonce,...(options.instagram?{kind:'instagram'}:{})};
  const params=new URLSearchParams({client_id:cfg.appId,redirect_uri:redirectUri,response_type:'code',state:oauthState(payload)});
@@ -457,7 +475,7 @@ export function metaAuthorizationUrl(user,redirectUriOverride='',options={}){
  }else if(cfg.marketingLoginConfigId){params.set('config_id',cfg.marketingLoginConfigId);params.set('override_default_response_type','true');}else params.set('scope',cfg.scopes);
  return `https://www.facebook.com/${cfg.apiVersion}/dialog/oauth?${params}`;
 }
-export async function completeMetaAuthorization({code,state,user}){const parsed=parseOauthState(state);if(Number(parsed.userId)!==Number(user.id)||Number(parsed.companyId)!==Number(user.companyId))throw Object.assign(new Error('Esta autorização pertence a outro perfil.'),{statusCode:403});if(parsed.kind==='instagram'){const {completeInstagramAuthorization}=await import('./instagram.js');return completeInstagramAuthorization(code,user,parsed);}const cfg=metaOauthConfig();const redirectUri=String(parsed.redirectUri||cfg.redirectUri).trim();const params=new URLSearchParams({client_id:cfg.appId,client_secret:cfg.appSecret,redirect_uri:redirectUri,code});const response=await fetch(`https://graph.facebook.com/${cfg.apiVersion}/oauth/access_token?${params}`);const token=await response.json();if(!response.ok)throw Object.assign(new Error(token.error?.message||'A Meta recusou a autorização.'),{statusCode:400});persistMetaMarketingConfig(user.companyId,{...storedMetaMarketingConfig(user.companyId),accessToken:token.access_token,apiVersion:cfg.apiVersion,connectedAt:now()});let leadWarning;if(cfg.leadRetrievalEnabled){try{await activateMetaLeadRetrieval(user.companyId);}catch(error){leadWarning=error.message;}}let initialSync;try{initialSync=await syncMetaMarketing(user.companyId);}catch(error){persistMetaMarketingConfig(user.companyId,{...storedMetaMarketingConfig(user.companyId),syncError:error.message,lastSyncAttemptAt:now()});initialSync={synced:false,accounts:0,pages:0,reports:0,warning:error.message};}if(leadWarning)initialSync={...initialSync,warning:[initialSync.warning,leadWarning].filter(Boolean).join("; ")};return {...publicMetaConfig(user.companyId),initial_sync:initialSync};}
+export async function completeMetaAuthorization({code,state,user}){const parsed=parseOauthState(state);if(Number(parsed.userId)!==Number(user.id)||Number(parsed.companyId)!==Number(user.companyId))throw Object.assign(new Error('Esta autorização pertence a outro perfil.'),{statusCode:403});if(parsed.kind==='instagram'){const {completeInstagramAuthorization}=await import('./instagram.js');return completeInstagramAuthorization(code,user,parsed);}if(clientMetaApp(user.companyId))throw Object.assign(new Error('A configuração Meta mudou. Atualize as credenciais do aplicativo próprio.'),{statusCode:409});const cfg=metaOauthConfig();const redirectUri=String(parsed.redirectUri||cfg.redirectUri).trim();const params=new URLSearchParams({client_id:cfg.appId,client_secret:cfg.appSecret,redirect_uri:redirectUri,code});const response=await fetch(`https://graph.facebook.com/${cfg.apiVersion}/oauth/access_token?${params}`);const token=await response.json();if(!response.ok)throw Object.assign(new Error(token.error?.message||'A Meta recusou a autorização.'),{statusCode:400});persistMetaMarketingConfig(user.companyId,{...storedMetaMarketingConfig(user.companyId),accessToken:token.access_token,apiVersion:cfg.apiVersion,connectedAt:now()});let leadWarning;if(cfg.leadRetrievalEnabled){try{await activateMetaLeadRetrieval(user.companyId);}catch(error){leadWarning=error.message;}}let initialSync;try{initialSync=await syncMetaMarketing(user.companyId);}catch(error){persistMetaMarketingConfig(user.companyId,{...storedMetaMarketingConfig(user.companyId),syncError:error.message,lastSyncAttemptAt:now()});initialSync={synced:false,accounts:0,pages:0,reports:0,warning:error.message};}if(leadWarning)initialSync={...initialSync,warning:[initialSync.warning,leadWarning].filter(Boolean).join("; ")};return {...publicMetaConfig(user.companyId),initial_sync:initialSync};}
 
 export function verifyMetaLeadSignature(rawBody, signature) {
   const secret=String(process.env.META_APP_SECRET||'').trim();
@@ -485,7 +503,7 @@ export function companyForMetaPage(pageId) {
 }
 
 export async function activateMetaLeadRetrieval(companyId = 1) {
-  const cfg=metaOauthConfig();
+  const cfg=metaOauthConfig(companyId);
   if(!cfg.leadRetrievalEnabled)throw Object.assign(new Error('A permissão leads_retrieval ainda não foi liberada para este aplicativo na Meta.'),{statusCode:409});
   const marketing=metaMarketingConfig(companyId);
   if(!marketing.accessToken)throw Object.assign(new Error('Conecte a conta Meta antes de ativar os leads.'),{statusCode:400});
@@ -658,4 +676,5 @@ export async function disconnectWhatsAppOfficial(companyId = 1) {
   persistMetaConfig(companyId, { appSecret: process.env.META_APP_SECRET || process.env.WHATSAPP_APP_SECRET || '', verifyToken: process.env.WHATSAPP_VERIFY_TOKEN || randomBytes(24).toString('base64url'), apiVersion: config.apiVersion });
   return publicMetaConfig(companyId);
 }
+
 

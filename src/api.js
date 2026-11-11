@@ -1,3 +1,4 @@
+import {clientMetaAppStatus,clientMetaAppSetup} from './meta-client-app.js';
 import {companyTeam,platformUsers,updatePlatformUser} from './platform-administration.js';
 import { integrationSummary } from './integration-summary.js';
 import { deleteCompanyProfile, restoreCompanyProfile } from './company-lifecycle.js';
@@ -13,7 +14,7 @@ import { persistDatabaseSnapshot } from './remote-snapshot.js';
 import { validateAgentConfig } from './automation-policy.js';
 import { runStageAutomations } from './pipeline-automation.js';
 import { hashPassword, requireRole, verifyPassword } from './auth.js';
-import { activateMetaLeadRetrieval, companyForMetaIdentifiers, companyForMetaPage, completeWhatsAppEmbeddedSignup, fetchMetaLead, metaAdAccounts, metaAdCampaigns, metaAdsInsights, metaAuthorizationUrl, metaBusinesses, metaIsConfigured, metaLeadForms, metaFormLeadIds, metaOauthStatus, metaPages, publicMetaConfig, saveMetaConfig, selectMetaBusiness, selectWhatsAppNumber, syncMetaAnalytics, syncMetaMarketing, testMetaConnection } from './integrations.js';
+import { activateMetaLeadRetrieval, companyForMetaIdentifiers, companyForMetaPage, completeWhatsAppEmbeddedSignup, fetchMetaLead, metaAdAccounts, metaAdCampaigns, metaAdsInsights, metaAuthorizationUrl, metaBusinesses, metaIsConfigured, metaLeadForms, metaFormLeadIds, metaOauthStatus, saveOwnMetaApplication, disconnectOwnMetaApplication, metaPages, publicMetaConfig, saveMetaConfig, selectMetaBusiness, selectWhatsAppNumber, syncMetaAnalytics, syncMetaMarketing, testMetaConnection } from './integrations.js';
 import { qualificationConfig, recalculateContactQualification, recalculateQualifications, saveQualificationConfig } from './qualification.js';
 import { approvedTemplates, campaignDetail, campaignList, cancelCampaign, importCampaign, startCampaign, syncApprovedTemplates, updateCampaignDelivery } from './campaigns.js';
 import { sendInvitationEmail } from './email.js';
@@ -673,7 +674,8 @@ function metaIntegrationStatus(request,companyId){
     whatsapp_onboarding: hosted,
     whatsapp_numbers: [...numbers,...meta.whatsapp_numbers.map(number=>({...number,active:!useHosted&&number.active,provider:'meta'}))],
     instagram:instagramStatus(companyId),
-    oauth: metaOauthStatus(),
+    oauth: metaOauthStatus(companyId),
+    own_app:clientMetaAppStatus(companyId),
     webhook_url: `${String(process.env.PUBLIC_URL || `${request.headers['x-forwarded-proto'] || 'http'}://${request.headers.host || 'localhost:3210'}`).trim().replace(/\/+$/, '')}/api/webhooks/whatsapp`,
     leads_webhook_url: `${String(process.env.PUBLIC_URL || `${request.headers['x-forwarded-proto'] || 'http'}://${request.headers.host || 'localhost:3210'}`).trim().replace(/\/+$/, '')}/api/webhooks/meta-leads`,
     requirements: ['Token permanente da Meta', 'Phone Number ID', 'App Secret', 'Token de verificação', 'URL pública HTTPS']
@@ -695,6 +697,15 @@ export function prepareConversationMedia(companyId,conversationId,messageId){
 export async function routeApi(request, response, url, body, context) {
   const method = request.method;
   const path = url.pathname;
+  if(method==='POST'&&request.clientMetaWebhook){
+    const {companyId,channel}=request.clientMetaWebhook;assertActiveWhatsAppCompany(companyId);let outcomes=[];
+    if(channel==='leads'){
+      for(const entry of body?.entry||[])if(companyForMetaPage(String(entry.id))!==Number(companyId))throw Object.assign(new Error('Página de outro cliente neste webhook.'),{statusCode:403});
+      outcomes=await processMetaLeadWebhook(body,companyId);
+    }else if(channel==='instagram')outcomes=await processInstagramWebhook(body,{expectedCompanyId:companyId});
+    else outcomes=await processWebhook(body,{deferAgent:request.deferInboundAgent,onAgentQueued:job=>request.deferredInboundJobs?.push(job),resolveCompany:ids=>{const owner=companyForMetaIdentifiers(ids);if(owner!==Number(companyId))throw Object.assign(new Error('Número de outro cliente neste webhook.'),{statusCode:403});return owner;}});
+    return {received:true,processed:outcomes.length};
+  }
   if (method === 'POST' && (path === '/api/webhooks/ycloud' || /^\/api\/webhooks\/ycloud\/[A-Za-z0-9_-]{32,100}$/.test(path))) {
     const receiverId=path.startsWith('/api/webhooks/ycloud/')?path.slice('/api/webhooks/ycloud/'.length):'';
     if(receiverId){
@@ -1592,6 +1603,13 @@ export async function routeApi(request, response, url, body, context) {
     return { summary, next_action: nextAction };
   }
 
+  if(path==='/api/integrations/meta/own-app'){
+    requireRole(context,['admin']);
+    const companyId=context.user.companyId;
+    if(method==='GET')return clientMetaAppSetup(companyId,String(process.env.PUBLIC_URL||oauthCallbackBaseUrl(request)));
+    if(method==='PUT'){await saveOwnMetaApplication(body||{},companyId,{actorId:context.user.id});return clientMetaAppSetup(companyId,String(process.env.PUBLIC_URL||oauthCallbackBaseUrl(request)));}
+    if(method==='DELETE')return disconnectOwnMetaApplication(companyId,{actorId:context.user.id});
+  }
   if(method==='GET'&&path==='/api/integrations/status')return integrationSummary({meta:()=>metaIntegrationStatus(request,context.user.companyId),google:()=>googleStatus(context.user.companyId),google_ads:()=>googleAdsStatus(context.user.companyId)});
   if(method==='GET'&&path==='/api/meta/status')return metaIntegrationStatus(request,context.user.companyId);
   if(method==='GET'&&path==='/api/integrations/instagram/accounts')return instagramAccounts(context.user.companyId);
@@ -1602,8 +1620,8 @@ export async function routeApi(request, response, url, body, context) {
   if(method==='POST'&&path==='/api/integrations/instagram/connect'){requireRole(context,['admin']);return connectInstagram(context.user.companyId,body?.page_id);}
   if(method==='POST'&&path==='/api/integrations/instagram/disconnect'){requireRole(context,['admin']);return disconnectInstagram(context.user.companyId);}
   if(method==='POST'&&path==='/api/integrations/instagram/webhook'){
-    if(!context.user.isMaster)throw Object.assign(new Error('A configuração global do webhook é feita pelo Onboarding Manager Atenva.'),{statusCode:403});
-    return configureInstagramWebhook(String(process.env.PUBLIC_URL||'https://atenva.com.br'));
+    if(!context.user.isMaster&&!clientMetaAppStatus(context.user.companyId).configured)throw Object.assign(new Error('A configuração global do webhook é feita pelo Onboarding Manager Atenva.'),{statusCode:403});
+    requireRole(context,['admin']);return configureInstagramWebhook(String(process.env.PUBLIC_URL||'https://atenva.com.br'),context.user.companyId);
   }
   if (method === 'POST' && path === '/api/whatsapp/onboarding-link') {
     requireRole(context,['admin','manager']);
@@ -1987,6 +2005,7 @@ export async function routeApi(request, response, url, body, context) {
 }
 
 export { processMetaLeadWebhook, processWebhook };
+
 
 
 
