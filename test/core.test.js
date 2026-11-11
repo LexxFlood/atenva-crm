@@ -1151,11 +1151,18 @@ test('Insights usa etapas editáveis do funil e mostra conversão acumulada entr
   const context={user:{...master.user,companyId:company.id}};
   const pipeline=get("SELECT id FROM pipelines WHERE company_id=? AND kind='sales' ORDER BY is_default DESC,id LIMIT 1",[company.id]);
   const stages=db.prepare('SELECT id,COALESCE(display_name,name) AS name FROM pipeline_stages WHERE pipeline_id=? ORDER BY local_position').all(pipeline.id);
+  const empty=await routeApi({method:'GET'},null,new URL('http://local/api/insights'),{},context);
+  assert.deepEqual(empty.win_rate,{won:0,total:0,percentage:0});
   const first=run("INSERT INTO contacts(phone,name,company_id) VALUES ('+5561990001001','Lead Entrada',?)",[company.id]);
   const second=run("INSERT INTO contacts(phone,name,company_id) VALUES ('+5561990001002','Lead Avançado',?)",[company.id]);
   run("INSERT INTO deals(contact_id,stage_id,title,status) VALUES (?,?,?,'open')",[Number(first.lastInsertRowid),stages[0].id,'Lead Entrada']);
   run("INSERT INTO deals(contact_id,stage_id,title,status) VALUES (?,?,?,'open')",[Number(second.lastInsertRowid),stages[1].id,'Lead Avançado']);
   const insights=await routeApi({method:'GET'},null,new URL('http://local/api/insights'),{},context);
+  assert.deepEqual(insights.win_rate,{won:0,total:2,percentage:0});
+  run("UPDATE deals SET status='won' WHERE contact_id=?",[Number(second.lastInsertRowid)]);
+  run("INSERT INTO deals(contact_id,stage_id,title,status) VALUES (?,?,'Outro ganho','won')",[Number(second.lastInsertRowid),stages[1].id]);
+  const wonInsights=await routeApi({method:'GET'},null,new URL('http://local/api/insights'),{},context);
+  assert.deepEqual(wonInsights.win_rate,{won:1,total:2,percentage:50});
   assert.equal(insights.stages[0].value,2);assert.equal(insights.stages[1].value,1);assert.equal(insights.stages[0].label,stages[0].name);
   const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');const css=readFileSync(new URL('../public/styles.css',import.meta.url),'utf8');
   assert.doesNotMatch(app,/\[\['Impressões',totals\.lead/);assert.match(app,/id="edit-insights-funnel"/);assert.match(app,/funnel-conversion/);assert.match(app,/de \$\{previous\.toLocaleString\('pt-BR'\)\}/);assert.match(css,/\.funnel-conversion/);

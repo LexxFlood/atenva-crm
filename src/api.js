@@ -1251,7 +1251,8 @@ export async function routeApi(request, response, url, body, context) {
     const contacts=Number(get('SELECT COUNT(*) AS value FROM contacts WHERE company_id=?',[context.user.companyId])?.value||0);
     let previous=contacts;
     const stages=rawStages.map((stage,index)=>{const reached=index===0?contacts:new Set(journey.filter(deal=>deal.status==='won'||(Number(deal.pipeline_id)===Number(pipeline.id)&&Number(deal.position)>=Number(stage.position))).map(deal=>deal.contact_id)).size;const value=Math.min(previous,reached);previous=value;return{...stage,value};});
-    return {loss_reasons:reasons,recovery,stages,pipeline};
+    const won=new Set(journey.filter(deal=>deal.status==='won').map(deal=>deal.contact_id)).size;
+    return {loss_reasons:reasons,recovery,stages,pipeline,win_rate:{won,total:contacts,percentage:contacts?won/contacts*100:0}};
   }
 
   if (method === 'GET' && path === '/api/pipeline-automations') return all('SELECT * FROM pipeline_automations WHERE company_id=? ORDER BY id DESC',[context.user.companyId]);
