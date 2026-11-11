@@ -1,3 +1,4 @@
+import {logRecentAudioDeliveryFailures} from './src/audio-delivery-diagnostics.js';
 import {voiceAudioReady} from './src/voice-audio.js';
 import {clientMetaWebhook,clientMetaChallenge,verifyClientMetaSignature,statelessClientMetaChallenge} from './src/meta-client-app.js';
 import './src/env.js';
@@ -30,6 +31,7 @@ const port = Number(process.env.PORT || 3210);
 seed();
 ensureAdminCredentials();
 recalculateQualifications();
+if(process.env.NODE_ENV==='production')logRecentAudioDeliveryFailures();
 
 const rateBuckets = new Map();
 const unsafeMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);

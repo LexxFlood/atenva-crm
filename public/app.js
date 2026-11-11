@@ -944,7 +944,8 @@ function renderChat(c) {
 
 function messageDeliveryStatus(message){
  const info=message.metadata?.simulated?['Simulação','','simulated']:({queued:['Na fila','◷','queued'],sent:['Enviada','✓','sent'],delivered:['Entregue','✓✓','delivered'],read:['Lida','✓✓','read'],failed:['Falha no envio','!','failed']})[message.status]||['Status indisponível','','unknown'];
- return `<span class="message-status status-${info[2]}" aria-label="${info[0]}"><span>${info[0]}</span><span class="message-status-mark" aria-hidden="true">${info[1]}</span></span>`;
+ let reason='';if(message.status==='failed'){try{const detail=typeof message.metadata?.delivery_error==='string'?JSON.parse(message.metadata.delivery_error):message.metadata?.delivery_error;if(detail)reason=`WhatsApp ${detail.code||''}: ${detail.message||'Envio recusado pelo provedor.'}`;}catch{}}
+ return `<span class="message-status status-${info[2]}" aria-label="${info[0]}" title="${escapeHtml(reason||info[0])}"><span>${info[0]}</span><span class="message-status-mark" aria-hidden="true">${info[1]}</span></span>`;
 }
 async function openMessageSignature(){
  try{
