@@ -1,4 +1,5 @@
-import {bindVoiceRecorder} from './assets/voice-recorder.js?v=20261111.1';
+import {voicePlayerHtml,bindVoicePlayers} from './assets/voice-player.js?v=20261111.1';
+import {bindVoiceRecorder} from './assets/voice-recorder.js?v=20261111.2';
 import {insightsReports,bindInsightsReportFilters} from './assets/insights-dashboard.js?v=20261111.2';
 import {bindInsightsLayout} from './assets/insights-layout.js?v=20261111.4';
 import {ownMetaAppCard,bindOwnMetaApp} from './meta-own-app.js?v=20261111.1';
@@ -69,6 +70,7 @@ const state = {
   sidebarExpanded: false
 };
 let scheduledMessageHeartbeat = null;
+let voicePlayersCleanup=null;
 let voiceRecorderCleanup=null;
 let chatMediaCleanup=null;
 let inboxLiveTimer = null;
@@ -129,7 +131,7 @@ window.addEventListener('online',()=>{inboxPolling.activity();scheduleInboxLive(
 for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=>{if(state.view==='inbox'){inboxPolling.activity();if(!inboxLivePending)scheduleInboxLive();}},{passive:true});
 
 function resetCompanyScopedState() {
-  chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;
+  chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;
   stopInboxLive();
   requestPool.invalidate();
   navigationToken += 1;
@@ -894,7 +896,7 @@ function conversationRows(items, selectedId) {
   if(!items.length)return '<div class="inbox-filter-empty" role="status">Nenhuma conversa corresponde aos filtros.</div>';
   return items.map(c => `<button class="conversation-row ${c.id === selectedId ? 'active' : ''}" data-conversation="${c.id}">
     ${contactAvatar(c)}
-    <span><strong>${escapeHtml(contactDisplayName(c))}</strong><p>${c.last_sender === 'ai' ? `${escapeHtml(agentLabel())}: ` : ''}${escapeHtml(String(c.last_message || '').replace(/^\*([^*\r\n]{1,101}:)\*\n\n/,'$1 '))}</p></span>
+    <span><strong>${escapeHtml(contactDisplayName(c))}</strong><p>${c.last_sender === 'ai' ? `${escapeHtml(agentLabel())}: ` : ''}${escapeHtml(String(c.last_message==='[Áudio enviado pelo atendente]'?'Mensagem de voz':c.last_message || '').replace(/^\*([^*\r\n]{1,101}:)\*\n\n/,'$1 '))}</p></span>
     <span class="conversation-meta"><time>${relativeTime(c.last_message_at)}</time>${c.unread_count ? `<b class="unread">${c.unread_count}</b>` : ''}</span>
   </button>`).join('');
 }
@@ -924,7 +926,7 @@ async function loadOlderMessages() {
     current.messages=[...new Map([...result.messages,...current.messages].map(m=>[m.id,m])).values()].sort((a,b)=>dateFromUtc(a.created_at)-dateFromUtc(b.created_at)||a.id-b.id);
     current.message_page=result.message_page;
     const scroll=document.querySelector('#message-scroll');
-    if(scroll){const height=scroll.scrollHeight,top=scroll.scrollTop;olderMessageRequest=null;scroll.innerHTML=conversationHistory(current);scroll.scrollTop=top+scroll.scrollHeight-height;}
+    if(scroll){const height=scroll.scrollHeight,top=scroll.scrollTop;olderMessageRequest=null;scroll.innerHTML=conversationHistory(current);voicePlayersCleanup?.();voicePlayersCleanup=bindVoicePlayers(document.querySelector('#view-inbox'));scroll.scrollTop=top+scroll.scrollHeight-height;}
   }catch(error){if(state.user?.companyId===company&&scope===scopedPreference('history')&&inboxVersion===state.inboxRequestId&&state.selectedConversation?.id===conversation.id)toast('Histórico não carregado',error.message,'error');}
   finally{
     if(olderMessageRequest===request)olderMessageRequest=null;
@@ -968,7 +970,7 @@ function renderMessage(message, conversation) {
   const ai = message.sender_type === 'ai';
   return `<div class="message ${outbound ? 'outbound' : ''} ${ai ? 'ai' : ''}">
     ${outbound ? `<span class="avatar ${ai ? '' : 'avatar-dark'}">${ai ? 'IA' : message.sender_avatar || 'AM'}</span>` : contactAvatar(conversation, 'avatar')}
-    <div class="message-bubble">${ai ? `<span class="ai-label">${icon('spark')} Resposta autónoma</span>` : ''}${richMessageBody(message,conversation.rich_media_enabled)??`${message.type === 'audio' ? `<span class="audio-message">${icon('mic')} Áudio ${message.metadata?.transcribed?'transcrito pela IA':''}</span>${message.metadata?.audio_data?`<audio controls preload="metadata" src="${message.metadata.audio_data}"></audio>`:''}` : ''}<p>${messageTextHtml(message)}</p>`}${ai?`<button type="button" class="ai-correction-button" data-correct-ai="${message.id}">${icon('settings')} Ajustar aprendizado</button>`:''}<div class="message-info"><time>${dateFromUtc(message.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</time>${outbound ? messageDeliveryStatus(message) : ''}</div></div>
+    <div class="message-bubble">${ai ? `<span class="ai-label">${icon('spark')} Resposta autónoma</span>` : ''}${richMessageBody(message,conversation.rich_media_enabled)??`${message.type === 'audio' ? `${message.metadata?.transcribed?`<span class="audio-message">${icon('mic')} Áudio transcrito pela IA</span>`:''}${message.metadata?.audio_data?`${voicePlayerHtml(message.metadata.audio_data,{duration:message.metadata.duration_seconds,waveform:message.metadata.waveform||[]})}`:''}` : ''}<p>${messageTextHtml(message)}</p>`}${ai?`<button type="button" class="ai-correction-button" data-correct-ai="${message.id}">${icon('settings')} Ajustar aprendizado</button>`:''}<div class="message-info"><time>${dateFromUtc(message.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</time>${outbound ? messageDeliveryStatus(message) : ''}</div></div>
   </div>`;
 }
 
@@ -1002,7 +1004,7 @@ function renderContactDetail(c) {
 
 function bindInbox() {
   document.querySelector('#edit-message-signature')?.addEventListener('click',openMessageSignature);
-  chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;
+  chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;
   if(state.selectedConversation?.rich_media_enabled){const id=state.selectedConversation.id,scope=scopedPreference('rich-media');chatMediaCleanup=bindChatMedia({root:document.querySelector('#view-inbox'),scope,conversationId:id,api,isCurrent:()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scopedPreference('rich-media')===scope});}
 
   if(state.selectedConversation?.channel==='instagram'){
@@ -1014,6 +1016,7 @@ function bindInbox() {
   const scroll = document.querySelector('#message-scroll'); if (scroll) scroll.scrollTop = scroll.scrollHeight;
   if(scroll)scroll.onclick=event=>{if(event.target.closest('[data-load-older]'))return void loadOlderMessages();const button=event.target.closest('[data-correct-ai]');if(button)openAiCorrection(Number(button.dataset.correctAi));};
   document.querySelector('#message-form')?.addEventListener('submit', sendMessage);
+  voicePlayersCleanup=bindVoicePlayers(document.querySelector('#view-inbox'));
   if(state.selectedConversation?.channel!=='instagram'){const id=state.selectedConversation?.id,scope=scopedPreference('voice-recorder');voiceRecorderCleanup=bindVoiceRecorder({root:document.querySelector('#view-inbox'),conversationId:id,api,isCurrent:()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scope===scopedPreference('voice-recorder'),onSent:()=>{state.conversations=[];renderInbox(id);toast('Áudio encaminhado','Acompanhe a confirmação de entrega na conversa.');},onError:message=>toast('Não foi possível enviar o áudio',message,'error')});}
   document.querySelector('#message-form textarea')?.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.currentTarget.form.requestSubmit(); }
@@ -2446,7 +2449,7 @@ async function navigate(view, payload) {
   if(view==='relationships'||view==='campaigns'){state.automationTab=view;view='automations';}
   if (!renderers[view]) return;
   const token = ++navigationToken;
-  if(view!=='inbox'){chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;}
+  if(view!=='inbox'){chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;}
   state.view = view;
   try{localStorage.setItem(scopedPreference('last-view'),view);history.replaceState({},'',location.pathname+location.search+'#'+workspaceRoutes[view]);}catch{}
   if(view!=='inbox')stopInboxLive();

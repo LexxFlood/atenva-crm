@@ -1,3 +1,19 @@
-.voice-recording-panel{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px;margin-bottom:8px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--text)}
-.voice-recording-panel[hidden]{display:none}.voice-recording-label{flex:1 1 160px;font-size:.75rem;font-variant-numeric:tabular-nums}.voice-recording-panel audio{max-width:100%;height:40px;flex:1 1 220px}
-.voice-recording-panel button{border:1px solid var(--line);border-radius:6px;padding:8px;background:var(--surface-soft);color:var(--text);font:inherit;font-size:.6875rem;cursor:pointer}.voice-recording-panel [data-voice-send]{background:var(--green-700);color:white}.voice-recording-panel button:disabled{opacity:.6;cursor:wait}
+.voice-recording-panel{display:flex;align-items:center;justify-content:flex-end;gap:16px;min-height:72px;padding:10px 18px;margin:8px 4px;border-radius:50px;background:var(--surface,#fff);color:var(--text);box-shadow:0 2px 10px #00000012;position:relative}
+.voice-recording-panel[hidden],.voice-recording-panel button[hidden]{display:none}.voice-recording-panel audio{display:none}.voice-mode .composer-box{display:none}
+.voice-recording-panel button{display:grid;place-items:center;width:38px;height:42px;flex-shrink:0;border:0;background:transparent;color:var(--text);cursor:pointer;border-radius:50%;padding:6px}
+.voice-recording-panel button:hover{background:var(--surface-soft)}.voice-recording-panel button svg{width:25px;height:25px}
+.voice-recording-panel [data-voice-pause]{color:#c3133c}.voice-recording-panel .voice-send{width:54px;height:54px;color:var(--surface);background:var(--text);padding:12px}.voice-recording-panel .voice-send:hover{opacity:.85;background:var(--text)}
+.voice-record-dot{width:10px;height:10px;flex-shrink:0;background:#c3133c;border-radius:50%}.voice-recording-panel[data-mode=paused] .voice-record-dot,.voice-recording-panel[data-mode=preview] .voice-record-dot{background:var(--muted)}
+.voice-recording-time{font-size:1.125rem;min-width:42px;font-variant-numeric:tabular-nums;flex-shrink:0}
+.voice-live-wave{display:flex;gap:3px;align-items:center;height:40px;flex:0 1 300px;min-width:50px;overflow:hidden}.voice-live-wave i{display:block;flex:1;min-width:2px;max-width:4px;height:8%;border-radius:4px;background:var(--muted)}
+.voice-recording-label:empty{display:none}.voice-recording-label{position:absolute;bottom:0;left:20px;right:20px;transform:translateY(100%);font-size:.625rem;color:var(--muted);line-height:1.5}.voice-recording-panel:has(.voice-recording-label:not(:empty)){margin-bottom:30px}
+.voice-recording-panel button:disabled{opacity:.5;cursor:wait}
+.wa-voice-player{display:flex;align-items:center;gap:10px;min-width:220px;width:min(330px,100%);padding:6px 0}.wa-voice-player>audio{display:none}
+.wa-voice-player button{display:grid;place-items:center;flex-shrink:0;width:34px;height:34px;border:0;border-radius:50%;background:transparent;color:#526875;cursor:pointer;padding:5px}.wa-voice-player button svg{width:26px;height:26px}
+.voice-player-track{position:relative;flex:1;min-width:60px;height:34px}.voice-waveform{position:absolute;inset:0;display:flex;align-items:center;gap:2px;overflow:hidden}.voice-waveform i{flex:1;min-width:1px;border-radius:3px;background:#819c98;opacity:.8}
+.voice-player-track:after{content:'';pointer-events:none;position:absolute;left:var(--voice-progress,0%);top:12px;width:10px;height:10px;border-radius:50%;background:#1d8a6a;transform:translateX(-50%)}
+.voice-player-track input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;margin:0}.voice-player-track:focus-within{outline:2px solid var(--green-700);outline-offset:3px;border-radius:4px}
+.wa-voice-player time{font-size:.6875rem;font-variant-numeric:tabular-nums;color:#526875;white-space:nowrap}.wa-voice-player .voice-speed{width:auto;min-width:30px;font-size:.6875rem;font-weight:700}
+@media(max-width:600px){.voice-recording-panel{gap:8px;padding:8px 10px;min-height:64px}.voice-recording-panel .voice-send{width:44px;height:44px}.voice-recording-panel button{width:30px}.voice-live-wave{gap:2px}.voice-recording-time{font-size:.9375rem;min-width:34px}.wa-voice-player{min-width:190px;gap:6px}}
+
+html[data-theme="dark"] .wa-voice-player button,html[data-theme="dark"] .wa-voice-player time{color:#c2d4d1}html[data-theme="dark"] .voice-waveform i{background:#9db5af}

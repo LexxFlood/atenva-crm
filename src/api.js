@@ -954,7 +954,7 @@ export async function routeApi(request, response, url, body, context) {
     const transcript='[Áudio enviado pelo atendente]';
     const voice=await normalizeVoiceAudio(encoded,String(body?.mime_type||'audio/ogg'));
     const sendResult=await sendWhatsAppAudio(recipient,voice.base64,context.user.companyId,voice.mimeType,{conversationId:id});
-    const result=run(`INSERT INTO messages (conversation_id,whatsapp_message_id,direction,sender_type,sender_id,type,content,status,metadata) VALUES (?,?,'outbound','human',?,'audio',?,?,?)`,[id,sendResult.id,context.user.id,transcript,sendResult.status,JSON.stringify({transcribed:false,mime_type:voice.mimeType,audio_codec:voice.codec,duration_seconds:voice.durationSeconds,simulated:sendResult.simulated,audio_data:`data:${voice.mimeType};base64,${voice.base64}`})]);
+    const result=run(`INSERT INTO messages (conversation_id,whatsapp_message_id,direction,sender_type,sender_id,type,content,status,metadata) VALUES (?,?,'outbound','human',?,'audio',?,?,?)`,[id,sendResult.id,context.user.id,transcript,sendResult.status,JSON.stringify({transcribed:false,mime_type:String(body?.mime_type||'audio/ogg').split(';')[0].trim().toLowerCase(),provider_mime_type:voice.mimeType,audio_codec:voice.sourceCodec,provider_audio_codec:voice.codec,duration_seconds:voice.durationSeconds,waveform:voice.waveform,simulated:sendResult.simulated,audio_data:`data:${String(body?.mime_type||'audio/ogg').split(';')[0].trim().toLowerCase()};base64,${encoded.replace(/^data:[^,]+;base64,/,'')}`})]);
     run(`UPDATE conversations SET mode='human',unread_count=0,last_message_at=?,updated_at=? WHERE id=?`,[now(),now(),id]);
     return {...sendResult,provider_message_id:sendResult.id,id:Number(result.lastInsertRowid),transcript};
   }
