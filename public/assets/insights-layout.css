@@ -1,0 +1,14 @@
+#view-qualification .insights-block-grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:16px;align-items:start}
+#view-qualification .insights-block-grid>.qualification-summary,#view-qualification .insights-block-grid>.insights-grid{display:contents}
+#view-qualification .insights-size-block{grid-column:span var(--insights-span,12);position:relative;min-width:0;width:100%;max-width:none;margin:0;box-sizing:border-box;overflow:auto}
+#view-qualification .insights-chart-panel{padding:24px;background:var(--surface);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow)}
+#view-qualification .insights-chart-panel .dynamic-funnel{margin:0 auto}
+#view-qualification .insights-size-controls{display:none}
+#view-qualification .is-sizing .insights-size-block{padding-top:90px!important;min-height:145px}
+#view-qualification .is-sizing .insights-size-controls{position:absolute;top:8px;left:12px;right:12px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;border-bottom:1px solid var(--line);padding-bottom:8px;font-size:.6875rem;background:var(--surface);z-index:1}
+#view-qualification .insights-size-controls>span{flex-basis:100%;text-transform:none;color:var(--text);font-size:.75rem;font-weight:700}
+#view-qualification .insights-size-controls label{display:flex;align-items:center;gap:4px;font-size:.625rem;color:var(--muted)}
+#view-qualification .insights-size-controls select{max-width:110px;padding:4px;border:1px solid var(--line);border-radius:4px;background:var(--surface);color:var(--text);font:inherit}
+#view-qualification .funnel-head-actions{flex-wrap:wrap;justify-content:flex-end}
+@media(max-width:900px){#view-qualification .insights-size-block{grid-column:span 6}#view-qualification [data-insights-block="0"],#view-qualification [data-insights-block="1"]{grid-column:1/-1}}
+@media(max-width:600px){#view-qualification .insights-size-block{grid-column:1/-1}#view-qualification .insights-chart-panel{padding:16px}#view-qualification .funnel-head-actions{align-items:stretch;flex-direction:row;justify-content:flex-start}}
