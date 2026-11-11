@@ -17,7 +17,7 @@ export async function normalizeVoiceAudio(base64,mimeType){
  const bytes=Buffer.from(encoded,'base64');if(!bytes.length||bytes.length>1900000)throw invalid('O áudio deve ter até 1,8 MB.');
  const directory=await mkdtemp(join(tmpdir(),'atenva-voice-'));
  try{
-  const input=join(directory,'recording'),output=join(directory,'voice.m4a');await writeFile(input,bytes,{mode:0o600});
+  const input=join(directory,'recording'),output=join(directory,'voice.mp3');await writeFile(input,bytes,{mode:0o600});
   let decoded;
   try{decoded=await execute(ffmpegPath,['-nostdin','-hide_banner','-loglevel','info','-threads','1','-protocol_whitelist','file,pipe','-f',format,'-i',input,'-map','0:a:0','-vn','-ac','1','-ar','1000','-t','301','-f','f32le','pipe:1'],{timeout:20000,killSignal:'SIGKILL',maxBuffer:2000000,encoding:'buffer'});}
   catch{throw invalid('Não foi possível ler esta gravação. Grave o áudio novamente antes de enviar.');}
@@ -28,14 +28,14 @@ export async function normalizeVoiceAudio(base64,mimeType){
   const peak=Math.max(...waveform,0.0001);const levels=waveform.map(value=>Math.round(value/peak*100));
   const streamInfo=decoded.stderr.toString();
   const codec=streamInfo.match(/Stream #0:\d+[^\n]*Audio: ([a-z0-9_]+)/i)?.[1]?.toLowerCase();
-  const compatible=(type==='audio/mp4'&&codec==='aac')||(type==='audio/aac'&&codec==='aac')||(type==='audio/mpeg'&&codec==='mp3')||(type==='audio/amr'&&['amr_nb','amr_wb'].includes(codec))||(type==='audio/ogg'&&codec==='opus'&&/Audio: opus[^\n]*mono/.test(streamInfo));
+  const compatible=(type==='audio/mpeg'&&codec==='mp3')||(type==='audio/amr'&&['amr_nb','amr_wb'].includes(codec))||(type==='audio/ogg'&&codec==='opus'&&/Audio: opus[^\n]*mono/.test(streamInfo));
   if(compatible)return {base64:bytes.toString('base64'),mimeType:type,codec,sourceCodec:codec,durationSeconds:duration,waveform:levels,converted:false};
-  // WebM and MP4/Opus recordings are not accepted by the Cloud API.
-  // Keep the original for playback; use an AAC/M4A copy only for delivery.
-  try{await execute(ffmpegPath,['-nostdin','-hide_banner','-loglevel','error','-threads','1','-protocol_whitelist','file,pipe','-f',format,'-i',input,'-map','0:a:0','-vn','-ac','1','-ar','44100','-c:a','aac','-b:a','32k','-t','301','-movflags','+faststart','-f','mp4','-y',output],{timeout:20000,killSignal:'SIGKILL',maxBuffer:256000});}
+  // Keep the recording untouched for playback. MP3 avoids the MP4/AAC
+  // media-scrutiny failures returned by the WhatsApp delivery engine.
+  try{await execute(ffmpegPath,['-nostdin','-hide_banner','-loglevel','error','-threads','1','-protocol_whitelist','file,pipe','-f',format,'-i',input,'-map','0:a:0','-vn','-ac','1','-ar','44100','-c:a','libmp3lame','-b:a','48k','-t','301','-map_metadata','-1','-id3v2_version','3','-write_xing','1','-f','mp3','-y',output],{timeout:20000,killSignal:'SIGKILL',maxBuffer:256000});}
   catch{throw invalid('Não foi possível preparar esta gravação para envio. Grave o áudio novamente.');}
   const audio=await readFile(output);
   if(!audio.length||audio.length>1900000)throw invalid('A gravação excedeu o tamanho permitido para envio.');
-  return {base64:audio.toString('base64'),mimeType:'audio/mp4',codec:'aac',sourceCodec:codec,durationSeconds:duration,waveform:levels,converted:true};
+  return {base64:audio.toString('base64'),mimeType:'audio/mpeg',codec:'mp3',sourceCodec:codec,durationSeconds:duration,waveform:levels,converted:true};
  }finally{await rm(directory,{recursive:true,force:true});}
 }
