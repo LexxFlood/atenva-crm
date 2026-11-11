@@ -54,8 +54,10 @@ test('Produtora Mais Tração assina mensagens humanas com o nome do atendente',
   const companyId=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Produtora Mais Tração','produtora-mais-tracao','active')").lastInsertRowid);
   const userId=Number(run("INSERT INTO users(name,email,role,status,is_active) VALUES ('Thiago Fernandes','thiago.assinatura@atenva.test','agent','online',1)").lastInsertRowid);
   run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES (?,?,'agent',1)",[companyId,userId]);
-  assert.equal(appendHumanSignature(companyId,userId,'Olá! Como posso ajudar?'),'Olá! Como posso ajudar?\n\n— Thiago Fernandes');
-  assert.equal(appendHumanSignature(companyId,userId,'Olá!\n\n— Thiago Fernandes'),'Olá!\n\n— Thiago Fernandes');
+  assert.equal(appendHumanSignature(companyId,userId,'Olá! Como posso ajudar?'),'*Thiago Fernandes:*\n\nOlá! Como posso ajudar?');
+  assert.equal(appendHumanSignature(companyId,userId,'*Thiago Fernandes:*\n\nOlá!'),'*Thiago Fernandes:*\n\nOlá!');
+  assert.equal(appendHumanSignature(companyId,userId,'Olá!\n\n— Thiago Fernandes'),'*Thiago Fernandes:*\n\nOlá!');
+  assert.equal(appendHumanSignature(companyId,userId,'x'.repeat(5000)).length,4000);
   assert.equal(appendHumanSignature(1,userId,'Mensagem Atenva'),'Mensagem Atenva');
 });
 
@@ -66,8 +68,8 @@ test('assinatura usa nome pessoal configurado e não reaproveita o nome genéric
  assert.equal(appendHumanSignature(companyId,userId,'Olá'),'Olá');
  const ctx={user:{id:userId,role:'agent',companyId}};
  await routeApi({method:'PUT'},null,new URL('http://local/api/preferences/message-signature'),{name:'Atendente Teste',enabled:true,user_id:1},ctx);
- assert.equal(appendHumanSignature(companyId,userId,'Olá'),'Olá\n\n— Atendente Teste');
- assert.equal(appendHumanSignature(companyId,userId,'Olá\n\n— Atendente Teste'),'Olá\n\n— Atendente Teste');
+ assert.equal(appendHumanSignature(companyId,userId,'Olá'),'*Atendente Teste:*\n\nOlá');
+ assert.equal(appendHumanSignature(companyId,userId,'*Atendente Teste:*\n\nOlá'),'*Atendente Teste:*\n\nOlá');
  assert.equal(appendHumanSignature(1,userId,'Olá'),'Olá');
  assert.equal(appendHumanSignature(companyId,1,'Olá'),'Olá');
  assert.throws(()=>saveMessageSignature(companyId,userId,{name:'Nome\nEmpresa',enabled:true}),/nome de atendente/);

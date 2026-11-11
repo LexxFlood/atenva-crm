@@ -52,7 +52,11 @@ export function appendHumanSignature(companyId,userId,content){
  const text=String(content||'').trim();
  const {enabled,name}=messageSignature(companyId,userId);
  if(!enabled||!name)return text.slice(0,4000);
- const signature=`— ${name}`;
- if(text.endsWith(signature))return text.slice(0,4000);
- return `${text.slice(0,Math.max(0,3998-signature.length))}\n\n${signature}`;
+ const displayName=name.replace(/\*/g,'').replace(/:+$/,'').trim();
+ if(!displayName)return text.slice(0,4000);
+ const prefix=`*${displayName}:*\n\n`;
+ if(text.startsWith(prefix))return text.slice(0,4000);
+ const oldSignature=`\n\n— ${name}`;
+ const body=text.endsWith(oldSignature)?text.slice(0,-oldSignature.length).trimEnd():text;
+ return `${prefix}${body.slice(0,Math.max(0,4000-prefix.length))}`;
 }

@@ -1660,3 +1660,4 @@ button, .primary-button, .ghost-button, .soft-button, .link-button { white-space
 .message-info{flex-wrap:wrap;column-gap:8px;row-gap:3px;font-size:.625rem;line-height:1.4}.message-info time{white-space:nowrap;flex-shrink:0}
 .message-signature-button{display:block;margin:0 0 6px auto;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--muted);padding:4px 8px;font:inherit;font-size:.625rem;cursor:pointer}
 #message-signature-form{display:grid;gap:14px}#message-signature-form label:first-child{display:grid;gap:6px}#message-signature-form input[name=name]{width:100%;padding:10px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--text)}
+#view-inbox .message-bubble .message-attendant-name{font-weight:700}

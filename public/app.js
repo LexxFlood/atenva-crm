@@ -892,7 +892,7 @@ function conversationRows(items, selectedId) {
   if(!items.length)return '<div class="inbox-filter-empty" role="status">Nenhuma conversa corresponde aos filtros.</div>';
   return items.map(c => `<button class="conversation-row ${c.id === selectedId ? 'active' : ''}" data-conversation="${c.id}">
     ${contactAvatar(c)}
-    <span><strong>${escapeHtml(contactDisplayName(c))}</strong><p>${c.last_sender === 'ai' ? `${escapeHtml(agentLabel())}: ` : ''}${escapeHtml(c.last_message || '')}</p></span>
+    <span><strong>${escapeHtml(contactDisplayName(c))}</strong><p>${c.last_sender === 'ai' ? `${escapeHtml(agentLabel())}: ` : ''}${escapeHtml(String(c.last_message || '').replace(/^\*([^*\r\n]{1,101}:)\*\n\n/,'$1 '))}</p></span>
     <span class="conversation-meta"><time>${relativeTime(c.last_message_at)}</time>${c.unread_count ? `<b class="unread">${c.unread_count}</b>` : ''}</span>
   </button>`).join('');
 }
@@ -953,12 +953,19 @@ async function openMessageSignature(){
  }catch(error){toast('Não foi possível abrir a assinatura',error.message,'error');}
 }
 
+function messageTextHtml(message){
+ const text=String(message.content||'');
+ const signature=message.direction==='outbound'&&['human','system'].includes(message.sender_type)?text.match(/^\*([^*\r\n]{1,101}:)\*\n\n([\s\S]*)$/):null;
+ if(signature)return `<strong class="message-attendant-name">${escapeHtml(signature[1])}</strong>\n\n${escapeHtml(signature[2])}`;
+ return escapeHtml(({ '[unsupported]':'Mensagem em formato ainda não disponível', '[image]':'Imagem recebida', '[sticker]':'Figurinha recebida' })[text]||text);
+}
+
 function renderMessage(message, conversation) {
   const outbound = message.direction === 'outbound';
   const ai = message.sender_type === 'ai';
   return `<div class="message ${outbound ? 'outbound' : ''} ${ai ? 'ai' : ''}">
     ${outbound ? `<span class="avatar ${ai ? '' : 'avatar-dark'}">${ai ? 'IA' : message.sender_avatar || 'AM'}</span>` : contactAvatar(conversation, 'avatar')}
-    <div class="message-bubble">${ai ? `<span class="ai-label">${icon('spark')} Resposta autónoma</span>` : ''}${richMessageBody(message,conversation.rich_media_enabled)??`${message.type === 'audio' ? `<span class="audio-message">${icon('mic')} Áudio ${message.metadata?.transcribed?'transcrito pela IA':''}</span>${message.metadata?.audio_data?`<audio controls preload="metadata" src="${message.metadata.audio_data}"></audio>`:''}` : ''}<p>${escapeHtml(({ '[unsupported]':'Mensagem em formato ainda não disponível', '[image]':'Imagem recebida', '[sticker]':'Figurinha recebida' })[message.content] || message.content)}</p>`}${ai?`<button type="button" class="ai-correction-button" data-correct-ai="${message.id}">${icon('settings')} Ajustar aprendizado</button>`:''}<div class="message-info"><time>${dateFromUtc(message.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</time>${outbound ? messageDeliveryStatus(message) : ''}</div></div>
+    <div class="message-bubble">${ai ? `<span class="ai-label">${icon('spark')} Resposta autónoma</span>` : ''}${richMessageBody(message,conversation.rich_media_enabled)??`${message.type === 'audio' ? `<span class="audio-message">${icon('mic')} Áudio ${message.metadata?.transcribed?'transcrito pela IA':''}</span>${message.metadata?.audio_data?`<audio controls preload="metadata" src="${message.metadata.audio_data}"></audio>`:''}` : ''}<p>${messageTextHtml(message)}</p>`}${ai?`<button type="button" class="ai-correction-button" data-correct-ai="${message.id}">${icon('settings')} Ajustar aprendizado</button>`:''}<div class="message-info"><time>${dateFromUtc(message.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</time>${outbound ? messageDeliveryStatus(message) : ''}</div></div>
   </div>`;
 }
 
