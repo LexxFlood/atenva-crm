@@ -37,3 +37,5 @@
 .insights-report-note,.insights-report-footnote{color:var(--muted);font-size:.6875rem;line-height:1.6}
 .insights-report-footnote{margin:0}
 @media(max-width:600px){#insights-report-filters{margin:0;width:100%}#insights-report-filters label{flex:1 1 120px}#insights-report-filters input,#insights-report-filters select{width:100%;max-width:none}.insights-report-value{font-size:1.4rem}}
+
+#view-qualification>.insights-report-heading{margin-bottom:18px;padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}

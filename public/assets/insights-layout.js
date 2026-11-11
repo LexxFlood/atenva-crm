@@ -4,6 +4,7 @@ export function bindInsightsLayout({root,key}){
  const layout=document.createElement('div');layout.className='insights-block-grid';
  const rate=root.querySelector('.funnel-win-rate'),summary=root.querySelector('.qualification-summary'),details=root.querySelector('.insights-grid');
  const extra=root.querySelector('.insights-extra');
+ const filters=extra?.querySelector('.insights-report-heading');if(filters)root.querySelector('.section-head').after(filters);
  rate.before(layout);layout.append(rate,graphPanel,summary,details);if(extra)layout.append(extra);
  const blocks=[rate,graphPanel,...summary.children,...details.children,...(extra?[...extra.querySelectorAll('[data-insight-name]')]:[])];
  const names=['Taxa de ganho','Gráfico do funil','Lead','MQL','SQL','Cliente','Motivos de perda','Retomada x remarketing'];
