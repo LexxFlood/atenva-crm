@@ -4,7 +4,7 @@ import {bindVoiceRecorder} from './assets/voice-recorder.js?v=20261111.2';
 import {insightsReports,bindInsightsReportFilters} from './assets/insights-dashboard.js?v=20261111.2';
 import {bindInsightsLayout} from './assets/insights-layout.js?v=20261111.4';
 import {ownMetaAppCard,bindOwnMetaApp} from './meta-own-app.js?v=20261111.1';
-import {richMessageBody,bindChatMedia} from './assets/chat-media.js?v=20261110.3';
+import {richMessageBody,bindChatMedia} from './assets/chat-media.js?v=20261111.1';
 import { createReadCache } from './assets/read-cache.js?v=20261110.2';
 import { workspaceRoutes, restoredWorkspaceView } from './assets/workspace-navigation.js?v=20261110.1';
 import { funnelStageShape, funnelBarPercent } from './assets/funnel-shape.js?v=20261110.2';
@@ -3068,6 +3068,7 @@ new ResizeObserver(() => {
 }).observe(topbar);
 
 bootstrap();
+
 
 
 

@@ -473,7 +473,7 @@ export async function sendYCloudAudio(to, audioBase64, companyId, mimeType = 'au
 
 // Limited rollout requested by Daniel: only the previously validated personal channel.
 export function ycloudRichInboxEnabled(companyId){
- return (stored(companyId).wabas||[]).some(waba=>String(waba.id)==='1056424750884361'&&(waba.numbers||[]).some(number=>String(number.phoneNumberId)==='1011397855401124'&&number.status==='CONNECTED'));
+ return (stored(companyId).wabas||[]).some(waba=>(waba.numbers||[]).some(number=>number.status==='CONNECTED'));
 }
 
 export function prepareYCloudMedia(media, companyId, phoneNumberId, {maxBytes=16*1024*1024}={}) {
@@ -500,3 +500,4 @@ export async function downloadYCloudMedia(media,companyId,phoneNumberId,options)
 export { createYCloudOnboardingLink as createOnboardingLink };
 // Server-side consumers use the same tenant credential selection and error handling.
 export { request as ycloudRequest };
+

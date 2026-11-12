@@ -28,7 +28,7 @@ export function persistWhatsAppEcho(event, companyId) {
     }
     const message=run(`INSERT INTO messages(conversation_id,whatsapp_message_id,direction,sender_type,type,content,status,created_at,metadata)
       VALUES (?,?,'outbound','human',?,?,'sent',?,?)`,[conversation.id,event.externalId,event.type,event.content,event.timestamp,
-      JSON.stringify({phone_number_id:event.phoneNumberId,source:'whatsapp_business_app',echo:true})]);
+      JSON.stringify({phone_number_id:event.phoneNumberId,source:'whatsapp_business_app',echo:true,...(['audio','image','sticker','video','document'].includes(event.type)&&event.raw?.[event.type]?.id?{provider:'meta',media:{type:event.type,id:event.raw[event.type].id,mime_type:event.raw[event.type].mime_type,caption:event.raw[event.type].caption||''}}:{})})]);
     run(`UPDATE conversations SET mode='human',last_message_at=CASE WHEN last_message_at IS NULL OR last_message_at<? THEN ? ELSE last_message_at END,updated_at=? WHERE id=?`,
       [event.timestamp,event.timestamp,now(),conversation.id]);
     run(`UPDATE inbound_agent_jobs SET status='completed',error='Atendimento humano pelo WhatsApp.',updated_at=? WHERE conversation_id=? AND status='pending'`,[now(),conversation.id]);

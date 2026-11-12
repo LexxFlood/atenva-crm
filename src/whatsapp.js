@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { acceptsMetaVerifyToken, companyForMetaWebhook, metaConfig, metaIsConfigured } from './integrations.js';
+import { acceptsMetaVerifyToken, companyForMetaIdentifiers, companyForMetaWebhook, metaConfig, metaIsConfigured } from './integrations.js';
 import { get } from './db.js';
 import { companyForYCloudIdentifiers, downloadYCloudMedia, sendYCloudMedia, sendYCloudAudio, sendYCloudTemplate, sendYCloudText, ycloudConfigured, ycloudStatus } from './ycloud.js';
 
@@ -210,9 +210,29 @@ export async function sendWhatsAppTemplate(to, template, companyId = 1, options 
 
 export async function downloadWhatsAppMedia(mediaId, companyId=1, phoneNumberId='', media=null) {
   if (phoneNumberId && companyForYCloudIdentifiers({phoneNumberId}) === Number(companyId)) return downloadYCloudMedia(media, companyId, phoneNumberId);
-  const cfg=config(companyId,{phoneNumberId});if(!cfg.token||!mediaId)return null;
-  const metadataResponse=await fetch(`https://graph.facebook.com/${cfg.apiVersion}/${encodeURIComponent(mediaId)}`,{headers:{Authorization:`Bearer ${cfg.token}`},signal:AbortSignal.timeout(12_000)});const metadata=await metadataResponse.json();if(!metadataResponse.ok||!metadata.url)throw new Error(metadata?.error?.message||'Não foi possível localizar a mídia recebida.');
-  const fileResponse=await fetch(metadata.url,{headers:{Authorization:`Bearer ${cfg.token}`},signal:AbortSignal.timeout(12_000)});if(!fileResponse.ok)throw new Error('Não foi possível baixar a mídia recebida.');const bytes=Buffer.from(await fileResponse.arrayBuffer());return {base64:bytes.toString('base64'),mimeType:fileResponse.headers.get('content-type')||metadata.mime_type||'application/octet-stream',sha256:metadata.sha256||null,fileSize:bytes.length};
+  return prepareMetaMedia(mediaId,companyId,phoneNumberId)();
+}
+
+export function prepareMetaMedia(mediaId,companyId,phoneNumberId,{maxBytes=16*1024*1024}={}) {
+  if(!phoneNumberId||companyForMetaIdentifiers({phoneNumberId})!==Number(companyId))throw Object.assign(new Error('Mídia de outra empresa ou número inválido.'),{statusCode:404});
+  const cfg=config(companyId,{phoneNumberId});
+  if(!cfg.token||!/^\d+$/.test(String(mediaId||'')))throw Object.assign(new Error('Mídia WhatsApp indisponível.'),{statusCode:404});
+  const token=cfg.token,version=cfg.apiVersion,id=String(mediaId);
+  return async()=>{
+    const headers={Authorization:`Bearer ${token}`};
+    const response=await fetch(`https://graph.facebook.com/${version}/${id}?phone_number_id=${encodeURIComponent(phoneNumberId)}`,{headers,redirect:'error',signal:AbortSignal.timeout(12_000)});
+    const metadata=await response.json();
+    if(!response.ok||!metadata.url)throw Object.assign(new Error('Não foi possível localizar o arquivo na Meta.'),{statusCode:502});
+    let url;try{url=new URL(metadata.url);}catch{}
+    if(!url||url.protocol!=='https:'||url.hostname!=='lookaside.fbsbx.com'||url.username||url.password||url.port)throw Object.assign(new Error('Endereço de mídia WhatsApp inválido.'),{statusCode:502});
+    const tooLarge=()=>Object.assign(new Error('O arquivo excede o limite de visualização. Abra no WhatsApp.'),{statusCode:413});
+    if(Number(metadata.file_size)>maxBytes)throw tooLarge();
+    const file=await fetch(url,{headers,redirect:'error',signal:AbortSignal.timeout(12_000)});
+    if(!file.ok)throw Object.assign(new Error('Não foi possível baixar o arquivo.'),{statusCode:502});
+    if(Number(file.headers.get('content-length'))>maxBytes)throw tooLarge();
+    let size=0;const chunks=[];for await(const chunk of file.body){size+=chunk.length;if(size>maxBytes)throw tooLarge();chunks.push(Buffer.from(chunk));}
+    return {base64:Buffer.concat(chunks).toString('base64'),mimeType:file.headers.get('content-type')||metadata.mime_type||'application/octet-stream',fileSize:size};
+  };
 }
 
 export function contactProfilePicture(contact = {}) {

@@ -6,7 +6,7 @@ import {instagramChallenge,verifyInstagramSignature} from './src/instagram.js';
 import { createServer } from 'node:http';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { beginAgentCommandMessage, finishAgentCommandMessage, processScheduledMessages, prepareConversationMedia, routeApi } from './src/api.js';
+import { beginAgentCommandMessage, finishAgentCommandMessage, processScheduledMessages, prepareConversationMedia, prepareConversationTranscription, saveConversationTranscription, routeApi } from './src/api.js';
 import { seed } from './src/seed.js';
 import { verifyChallenge, verifySignature, whatsappDeliveryStatus } from './src/whatsapp.js';
 import { authenticate, clearCookie, ensureAdminCredentials, login, logout, promoteConfiguredMasters, refreshCookie } from './src/auth.js';
@@ -321,6 +321,26 @@ async function handleConversationMediaRequest(request,response,url){
  }catch(error){if(!response.headersSent)return sendJson(response,error.statusCode||503,{error:error.message||'Não foi possível carregar o arquivo.'});}
 }
 
+async function handleConversationTranscriptionRequest(request,response,url){
+ try{
+  if(!sameOrigin(request))return sendJson(response,403,{error:'Origem da solicitação recusada.'});
+  if(!allowRate(`transcription:${clientIp(request)}`,12,60_000))return sendJson(response,429,{error:'Aguarde um momento para transcrever mais áudios.'});
+  const ids=url.pathname.match(/^\/api\/conversations\/(\d+)\/messages\/(\d+)\/transcription$/);
+  const prepared=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{
+    const auth=authenticate(request);if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});
+    if(request.headers['x-csrf-token']!==auth.csrfToken)throw Object.assign(new Error('Proteção de sessão inválida.'),{statusCode:403});
+    return {auth,transcribe:prepareConversationTranscription(auth.user.companyId,ids[1],ids[2])};
+  });
+  const result=await prepared.transcribe();
+  const payload=await withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{
+    const auth=authenticate(request);if(!auth||auth.user.id!==prepared.auth.user.id||auth.user.companyId!==prepared.auth.user.companyId)throw Object.assign(new Error('Sessão alterada.'),{statusCode:403});
+    const value=saveConversationTranscription(auth.user.companyId,ids[1],ids[2],result.transcript);
+    await persistDatabaseSnapshot(databasePath,db);return value;
+  });
+  return sendJson(response,200,payload);
+ }catch(error){if(!response.headersSent)return sendJson(response,error.statusCode||503,{error:error.message||'Não foi possível transcrever o áudio.'});}
+}
+
 const googleReadPaths=new Set(['/api/integrations/google/view','/api/integrations/google/events','/api/integrations/google/editor','/api/integrations/google/calendars','/api/email/inbox']);
 async function handleGoogleReadRequest(request,response,url) {
   try {
@@ -348,6 +368,7 @@ async function handleGoogleReadRequest(request,response,url) {
 const requestHandler = (request, response) => runWithRequestContext(request, async () => {
   const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
   if (!url.pathname.startsWith('/api/')) return handleRequest(request, response);
+  if(request.method==='POST'&&/^\/api\/conversations\/\d+\/messages\/\d+\/transcription$/.test(url.pathname))return handleConversationTranscriptionRequest(request,response,url);
   if(request.method==='GET'&&/^\/api\/conversations\/\d+\/messages\/\d+\/media$/.test(url.pathname))return handleConversationMediaRequest(request,response,url);
   if(request.method==='GET'&&(googleReadPaths.has(url.pathname)||/^\/api\/email\/messages\/[A-Za-z0-9_-]+$/.test(url.pathname)))return handleGoogleReadRequest(request,response,url);
   if (request.method === 'POST' && (url.pathname === '/api/agent/preview' || /^\/api\/agent\/command\/sessions\/\d+\/messages$/.test(url.pathname))) {
@@ -460,6 +481,7 @@ function shutdown() {
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+
 
 
 

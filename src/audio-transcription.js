@@ -3,6 +3,18 @@ import { downloadWhatsAppMedia } from './whatsapp.js';
 export async function transcribeAudio(dataBase64, mimeType) {
   const audio = Buffer.from(dataBase64, 'base64');
   const key = process.env.TRANSCRIPTION_API_KEY || process.env.OPENAI_API_KEY || (process.env.AI_API_URL ? process.env.AI_API_KEY : null);
+  const gatewayKey=process.env.AI_GATEWAY_API_KEY||process.env.VERCEL_OIDC_TOKEN;
+  if(!key&&gatewayKey){
+    const response=await fetch('https://ai-gateway.vercel.sh/v4/ai/transcription-model',{
+      method:'POST',headers:{Authorization:`Bearer ${gatewayKey}`,'Content-Type':'application/json',
+        'ai-gateway-protocol-version':'0.0.1','ai-transcription-model-specification-version':'4',
+        'ai-model-id':process.env.TRANSCRIPTION_GATEWAY_MODEL||'openai/whisper-1'},
+      body:JSON.stringify({audio:audio.toString('base64'),mediaType:String(mimeType||'audio/ogg').split(';')[0]}),signal:AbortSignal.timeout(30_000)
+    });
+    const result=await response.json().catch(()=>({}));
+    if(!response.ok||!result.text)throw Object.assign(new Error('Não foi possível transcrever o áudio agora. Tente novamente.'),{statusCode:502});
+    return String(result.text).slice(0,4000);
+  }
   if (!key) return '[Áudio sem transcrição] Atendimento humano necessário para ouvir esta mensagem.';
 
   const configured = String(process.env.TRANSCRIPTION_API_URL || (process.env.OPENAI_API_KEY ? 'https://api.openai.com/v1' : process.env.AI_API_URL) || 'https://api.openai.com/v1')
@@ -47,3 +59,4 @@ export async function processInboundAudio({ mediaId, mediaLink, audioData, mimeT
   const content = await inboundAudioText(base64, type, '[Áudio sem transcrição] A equipe deve ouvir esta mensagem no WhatsApp.');
   return { content, audioData: data, transcribed: !content.startsWith('[Áudio sem transcrição]') };
 }
+
