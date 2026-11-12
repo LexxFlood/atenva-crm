@@ -30,14 +30,16 @@ export async function normalizeVoiceAudio(base64,mimeType,{voiceNote=true}={}){
   const codec=streamInfo.match(/Stream #0:\d+[^\n]*Audio: ([a-z0-9_]+)/i)?.[1]?.toLowerCase();
   const nativeOpus=type==='audio/ogg'&&codec==='opus'&&/Audio: opus[^\n]*mono/.test(streamInfo);
   const compatible=voiceNote?nativeOpus:((type==='audio/mpeg'&&codec==='mp3')||(type==='audio/amr'&&['amr_nb','amr_wb'].includes(codec))||nativeOpus);
-  if(compatible)return {base64:bytes.toString('base64'),mimeType:type,codec,sourceCodec:codec,durationSeconds:duration,waveform:levels,converted:false};
+  if(compatible)return {base64:bytes.toString('base64'),mimeType:type,codec,sourceCodec:codec,durationSeconds:duration,waveform:levels,converted:false,reencoded:false};
   // Playback keeps the original bytes. Delivery uses the format required for
   // a native WhatsApp voice note (audio.voice=true), or MP3 for an attached file.
-  const encoding=voiceNote?['-ar','48000','-c:a','libopus','-b:a','24k','-vbr','on','-application','voip','-frame_duration','20','-f','ogg']:['-ar','44100','-c:a','libmp3lame','-b:a','48k','-id3v2_version','3','-write_xing','1','-f','mp3'];
-  try{await execute(ffmpegPath,['-nostdin','-hide_banner','-loglevel','error','-threads','1','-protocol_whitelist','file,pipe','-f',format,'-i',input,'-map','0:a:0','-vn','-ac','1',...encoding,'-t','301','-map_metadata','-1','-y',output],{timeout:20000,killSignal:'SIGKILL',maxBuffer:256000});}
+  const copyOpus=voiceNote&&codec==='opus'&&/Audio: opus[^\n]*mono/.test(streamInfo);
+  // Rewrap compatible browser Opus into Ogg without encoding it a second time.
+  const encoding=copyOpus?['-c:a','copy','-f','ogg']:voiceNote?['-ac','1','-ar','48000','-c:a','libopus','-b:a','48k','-vbr','constrained','-application','audio','-frame_duration','20','-f','ogg']:['-ac','1','-ar','44100','-c:a','libmp3lame','-b:a','48k','-id3v2_version','3','-write_xing','1','-f','mp3'];
+  try{await execute(ffmpegPath,['-nostdin','-hide_banner','-loglevel','error','-threads','1','-protocol_whitelist','file,pipe','-f',format,'-i',input,'-map','0:a:0','-vn',...encoding,'-t','301','-map_metadata','-1','-y',output],{timeout:20000,killSignal:'SIGKILL',maxBuffer:256000});}
   catch{throw invalid('Não foi possível preparar esta gravação para envio. Grave o áudio novamente.');}
   const audio=await readFile(output);
   if(!audio.length||audio.length>1900000)throw invalid('A gravação excedeu o tamanho permitido para envio.');
-  return {base64:audio.toString('base64'),mimeType:voiceNote?'audio/ogg':'audio/mpeg',codec:voiceNote?'opus':'mp3',sourceCodec:codec,durationSeconds:duration,waveform:levels,converted:true};
+  return {base64:audio.toString('base64'),mimeType:voiceNote?'audio/ogg':'audio/mpeg',codec:voiceNote?'opus':'mp3',sourceCodec:codec,durationSeconds:duration,waveform:levels,converted:true,reencoded:!copyOpus};
  }finally{await rm(directory,{recursive:true,force:true});}
 }
