@@ -1,11 +1,11 @@
 import {bindMessageActions,messageExtras,messageToolsBar,messageSummary} from './assets/message-actions.js?v=20261112.1';
 import {chatToolsHtml,bindChatTools,attachmentMessageHtml} from './assets/chat-tools.js?v=20261111.1';
-import {voicePlayerHtml,bindVoicePlayers} from './assets/voice-player.js?v=20261112.1';
-import {bindVoiceRecorder} from './assets/voice-recorder.js?v=20261112.1';
+import {voicePlayerHtml,bindVoicePlayers} from './assets/voice-player.js?v=20261112.3';
+import {bindVoiceRecorder} from './assets/voice-recorder.js?v=20261112.3';
 import {insightsReports,bindInsightsReportFilters} from './assets/insights-dashboard.js?v=20261111.2';
 import {bindInsightsLayout} from './assets/insights-layout.js?v=20261111.4';
 import {ownMetaAppCard,bindOwnMetaApp} from './meta-own-app.js?v=20261111.1';
-import {richMessageBody,bindChatMedia} from './assets/chat-media.js?v=20261112.2';
+import {richMessageBody,bindChatMedia} from './assets/chat-media.js?v=20261112.3';
 import { createReadCache } from './assets/read-cache.js?v=20261110.2';
 import { workspaceRoutes, restoredWorkspaceView } from './assets/workspace-navigation.js?v=20261110.1';
 import { funnelStageShape, funnelBarPercent } from './assets/funnel-shape.js?v=20261110.2';

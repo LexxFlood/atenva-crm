@@ -51,7 +51,7 @@ test('voice playback and on-demand transcription work without enabling automatic
 });
 test('voice transcript is collapsed and HTML is escaped in the conversation',()=>{
  const markup=richMessageBody({id:5,type:'audio',metadata:{transcript:'Olá <script>teste</script>'}},true);
- assert.match(markup,/Ouvir áudio/);assert.match(markup,/Ver transcrição/);assert.match(markup,/&lt;script&gt;/);assert.doesNotMatch(markup,/<details[^>]*open|<script>/);
+ assert.match(markup,/Baixar e reproduzir áudio/);assert.match(markup,/<summary>Transcrição<\/summary>/);assert.doesNotMatch(markup,/<span>Mensagem de voz<\/span>/);assert.match(markup,/voice-speed/);assert.match(markup,/&lt;script&gt;/);assert.doesNotMatch(markup,/<details[^>]*open|<script>/);
  assert.match(richMessageBody({id:6,type:'audio',metadata:{}},true),/data-transcribe/);
 });
 after(()=>{db.close();rmSync(folder,{recursive:true,force:true});});

@@ -1,4 +1,4 @@
-import {voiceIcons,voiceTime} from './voice-player.js?v=20261112.1';
+import {voiceIcons,voiceTime} from './voice-player.js?v=20261112.3';
 export function bindVoiceRecorder({root,conversationId,api,isCurrent,onSent,onError}){
  const button=root?.querySelector('#record-audio'),composer=root?.querySelector('#message-form');if(!button||!composer)return ()=>{};
  let recorder=null,stream=null,chunks=[],timer=null,url=null,blob=null,disposed=false,starting=false,started=0,elapsed=0,pendingSend=false,context=null,analyser=null,animation=null,waveLevels=Array(40).fill(8),lastWave=0;
