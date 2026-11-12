@@ -8,7 +8,7 @@ import {accessSync,constants} from 'node:fs';
 export function voiceAudioReady(){try{accessSync(ffmpegPath,constants.X_OK);return true;}catch{return false;}}
 const execute=promisify(execFile);
 const invalid=message=>Object.assign(new Error(message),{statusCode:400});
-export async function normalizeVoiceAudio(base64,mimeType){
+export async function normalizeVoiceAudio(base64,mimeType,{voiceNote=true}={}){
  const type=String(mimeType||'').split(';')[0].trim().toLowerCase();
  const format=({'audio/ogg':'ogg','audio/webm':'matroska','audio/mp4':'mov','audio/aac':'aac','audio/mpeg':'mp3','audio/amr':'amr','audio/wav':'wav'})[type];
  if(!format)throw invalid('Formato de gravação não suportado. Grave novamente pelo microfone.');
@@ -17,7 +17,7 @@ export async function normalizeVoiceAudio(base64,mimeType){
  const bytes=Buffer.from(encoded,'base64');if(!bytes.length||bytes.length>1900000)throw invalid('O áudio deve ter até 1,8 MB.');
  const directory=await mkdtemp(join(tmpdir(),'atenva-voice-'));
  try{
-  const input=join(directory,'recording'),output=join(directory,'voice.mp3');await writeFile(input,bytes,{mode:0o600});
+  const input=join(directory,'recording'),output=join(directory,voiceNote?'voice.ogg':'voice.mp3');await writeFile(input,bytes,{mode:0o600});
   let decoded;
   try{decoded=await execute(ffmpegPath,['-nostdin','-hide_banner','-loglevel','info','-threads','1','-protocol_whitelist','file,pipe','-f',format,'-i',input,'-map','0:a:0','-vn','-ac','1','-ar','1000','-t','301','-f','f32le','pipe:1'],{timeout:20000,killSignal:'SIGKILL',maxBuffer:2000000,encoding:'buffer'});}
   catch{throw invalid('Não foi possível ler esta gravação. Grave o áudio novamente antes de enviar.');}
@@ -28,14 +28,16 @@ export async function normalizeVoiceAudio(base64,mimeType){
   const peak=Math.max(...waveform,0.0001);const levels=waveform.map(value=>Math.round(value/peak*100));
   const streamInfo=decoded.stderr.toString();
   const codec=streamInfo.match(/Stream #0:\d+[^\n]*Audio: ([a-z0-9_]+)/i)?.[1]?.toLowerCase();
-  const compatible=(type==='audio/mpeg'&&codec==='mp3')||(type==='audio/amr'&&['amr_nb','amr_wb'].includes(codec))||(type==='audio/ogg'&&codec==='opus'&&/Audio: opus[^\n]*mono/.test(streamInfo));
+  const nativeOpus=type==='audio/ogg'&&codec==='opus'&&/Audio: opus[^\n]*mono/.test(streamInfo);
+  const compatible=voiceNote?nativeOpus:((type==='audio/mpeg'&&codec==='mp3')||(type==='audio/amr'&&['amr_nb','amr_wb'].includes(codec))||nativeOpus);
   if(compatible)return {base64:bytes.toString('base64'),mimeType:type,codec,sourceCodec:codec,durationSeconds:duration,waveform:levels,converted:false};
-  // Keep the recording untouched for playback. MP3 avoids the MP4/AAC
-  // media-scrutiny failures returned by the WhatsApp delivery engine.
-  try{await execute(ffmpegPath,['-nostdin','-hide_banner','-loglevel','error','-threads','1','-protocol_whitelist','file,pipe','-f',format,'-i',input,'-map','0:a:0','-vn','-ac','1','-ar','44100','-c:a','libmp3lame','-b:a','48k','-t','301','-map_metadata','-1','-id3v2_version','3','-write_xing','1','-f','mp3','-y',output],{timeout:20000,killSignal:'SIGKILL',maxBuffer:256000});}
+  // Playback keeps the original bytes. Delivery uses the format required for
+  // a native WhatsApp voice note (audio.voice=true), or MP3 for an attached file.
+  const encoding=voiceNote?['-ar','48000','-c:a','libopus','-b:a','24k','-vbr','on','-application','voip','-frame_duration','20','-f','ogg']:['-ar','44100','-c:a','libmp3lame','-b:a','48k','-id3v2_version','3','-write_xing','1','-f','mp3'];
+  try{await execute(ffmpegPath,['-nostdin','-hide_banner','-loglevel','error','-threads','1','-protocol_whitelist','file,pipe','-f',format,'-i',input,'-map','0:a:0','-vn','-ac','1',...encoding,'-t','301','-map_metadata','-1','-y',output],{timeout:20000,killSignal:'SIGKILL',maxBuffer:256000});}
   catch{throw invalid('Não foi possível preparar esta gravação para envio. Grave o áudio novamente.');}
   const audio=await readFile(output);
   if(!audio.length||audio.length>1900000)throw invalid('A gravação excedeu o tamanho permitido para envio.');
-  return {base64:audio.toString('base64'),mimeType:'audio/mpeg',codec:'mp3',sourceCodec:codec,durationSeconds:duration,waveform:levels,converted:true};
+  return {base64:audio.toString('base64'),mimeType:voiceNote?'audio/ogg':'audio/mpeg',codec:voiceNote?'opus':'mp3',sourceCodec:codec,durationSeconds:duration,waveform:levels,converted:true};
  }finally{await rm(directory,{recursive:true,force:true});}
 }

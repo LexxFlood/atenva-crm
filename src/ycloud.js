@@ -1,3 +1,4 @@
+import {assertVoiceNoteFormat} from './voice-note-format.js';
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { all, get, now, run, transaction } from './db.js';
 import { companyForMetaIdentifiers } from './integrations.js';
@@ -468,10 +469,11 @@ export async function sendYCloudAudio(to, audioBase64, companyId, mimeType = 'au
   if (!extensions[type]) throw fail('Formato de áudio não suportado pelo WhatsApp. Use OGG, M4A, AAC, MP3 ou AMR.');
   const bytes = Buffer.from(String(audioBase64 || '').replace(/^data:[^;]+;base64,/, ''), 'base64');
   if (!bytes.length || bytes.length > 16 * 1024 * 1024) throw fail('O áudio deve ter até 16 MB e não pode estar vazio.');
+  if(options.voiceNote===true)assertVoiceNoteFormat(bytes,type);
   const form = new FormData(); form.set('file', new Blob([bytes], { type }), `audio.${extensions[type]}`);
   const uploaded = await request(`/whatsapp/media/${encodeURIComponent(number.phoneNumber)}/upload`, { companyId, method: 'POST', form, delivery: true });
   if (!uploaded.id) throw fail('O provedor não confirmou o upload do áudio.', 502);
-  return send(to, companyId, options, { type: 'audio', audio: { id: uploaded.id } });
+  return send(to, companyId, options, { type: 'audio', audio: { id: uploaded.id,...(options.voiceNote===true?{voice:true}:{}) } });
 }
 
 // Limited rollout requested by Daniel: only the previously validated personal channel.

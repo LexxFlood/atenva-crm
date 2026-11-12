@@ -50,7 +50,7 @@ export function bindChatTools({root,api,conversationId,isCurrent,onSent,onError,
   if(tag){const media=document.createElement(tag);media.src=data;if(tag!=='img')media.controls=true;area.append(media);}
   const audio=mime.startsWith('audio/');d.querySelector('form label').hidden=audio;
   on(d.querySelector('form'),'submit',async event=>{event.preventDefault();if(busy||!isCurrent())return;busy=true;const button=d.querySelector('[type=submit]'),status=d.querySelector('[role=status]');button.disabled=true;button.textContent='Enviando…';status.textContent='';
-   try{await api(`/api/conversations/${conversationId}/${audio?'audio':'attachments'}`,{method:'POST',body:{data_base64:data.split(',')[1],mime_type:mime,filename:file.name,caption:d.querySelector('textarea').value},timeoutMs:90000});d.close();if(isCurrent())onSent();}
+   try{await api(`/api/conversations/${conversationId}/${audio?'audio':'attachments'}`,{method:'POST',body:{data_base64:data.split(',')[1],mime_type:mime,filename:file.name,...(audio?{voice_note:false}:{}),caption:d.querySelector('textarea').value},timeoutMs:90000});d.close();if(isCurrent())onSent();}
    catch(error){if(d.isConnected){status.textContent=error.message+' Confira o histórico antes de tentar novamente.';button.disabled=false;button.textContent='Tentar novamente';}}finally{busy=false;}
   });
  }

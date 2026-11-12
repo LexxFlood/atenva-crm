@@ -563,10 +563,10 @@ async function processWebhook(payload, {resolveCompany = companyForMetaIdentifie
     if (event.kind === 'echo') { outcomes.push(persistWhatsAppEcho(event,companyId)); continue; }
     if (event.kind === 'contact') { outcomes.push(syncWhatsAppContact(event,companyId)); continue; }
     if (event.kind === 'status') {
-      const mapped = ['sent', 'delivered', 'read', 'failed'].includes(event.status) ? event.status : 'sent';
+      const mapped = event.status==='played'?'read':['sent', 'delivered', 'read', 'failed'].includes(event.status) ? event.status : 'sent';
       run(`UPDATE messages SET status=? WHERE whatsapp_message_id=? AND conversation_id IN
         (SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=?)`, [mapped, event.externalId,companyId]);
-      const timestamp=Number(event.raw?.timestamp);if(Number.isFinite(timestamp)&&timestamp>0&&timestamp<8640000000000)run(`UPDATE messages SET metadata=json_set(COALESCE(metadata,'{}'),?,?) WHERE whatsapp_message_id=? AND conversation_id IN (SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=?)`,[`$.delivery_times.${mapped}`,new Date(timestamp*1000).toISOString(),event.externalId,companyId]);
+      const timestamp=Number(event.raw?.timestamp);if(Number.isFinite(timestamp)&&timestamp>0&&timestamp<8640000000000)run(`UPDATE messages SET metadata=json_set(COALESCE(metadata,'{}'),?,?) WHERE whatsapp_message_id=? AND conversation_id IN (SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=?)`,[`$.delivery_times.${event.status==='played'?'played':mapped}`,new Date(timestamp*1000).toISOString(),event.externalId,companyId]);
       if(mapped==='failed'&&event.raw?.errors?.length){const reason=event.raw.errors[0];run(`UPDATE messages SET metadata=json_set(COALESCE(metadata,'{}'),'$.delivery_error',?) WHERE whatsapp_message_id=? AND conversation_id IN (SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=?)`,[JSON.stringify({code:reason.code||null,message:String(reason.error_data?.details||reason.message||reason.title||'Falha no envio').slice(0,500)}),event.externalId,companyId]);}
       updateCampaignDelivery(event.externalId, mapped, companyId);
       outcomes.push({ kind: 'status', id: event.externalId, status: mapped });
@@ -595,6 +595,7 @@ async function processWebhook(payload, {resolveCompany = companyForMetaIdentifie
       profilePictureUrl: event.profilePictureUrl,
       audioData: audioBase64 ? `data:${audioMimeType};base64,${audioBase64}` : null,
       audioMetadata: {
+        ...(event.type==='audio'?{voice_note:event.raw?.audio?.voice===true}:{}),
         ...(event.raw?.context?.id?{reply:(()=>{const replied=get(`SELECT m.id,m.content FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE m.whatsapp_message_id=? AND ct.company_id=? AND (ct.whatsapp_id=? OR replace(ct.phone,'+','')=?)`,[event.raw.context.id,companyId,event.from,event.from]);return replied?{local_id:replied.id,content:String(replied.content).slice(0,500),sender:'Mensagem anterior'}:null;})()}:{}),
         ...(pendingAudio?{audio_pending:true,audio_media_id:event.mediaId||null,audio_link:event.raw?.audio?.link||null,audio_mime_type:event.raw?.audio?.mime_type||'audio/ogg'}:{}),
         ...(['audio','image','sticker','video','document'].includes(event.type)&&(event.mediaId||event.raw?.[event.type]?.link)?{
@@ -1034,9 +1035,11 @@ export async function routeApi(request, response, url, body, context) {
     const id=parseId(match[1]); const conversation=getConversation(id, context.user.companyId); const encoded=String(body?.data_base64||''); if(!encoded||encoded.length>2_600_000)throw Object.assign(new Error('O áudio deve ter no máximo 1,8 MB.'),{statusCode:400});
     const recipient=whatsappRecipient(conversation);
     const transcript='[Áudio enviado pelo atendente]';
-    const voice=await normalizeVoiceAudio(encoded,String(body?.mime_type||'audio/ogg'));
-    const sendResult=await sendWhatsAppAudio(recipient,voice.base64,context.user.companyId,voice.mimeType,{conversationId:id});
-    const result=run(`INSERT INTO messages (conversation_id,whatsapp_message_id,direction,sender_type,sender_id,type,content,status,metadata) VALUES (?,?,'outbound','human',?,'audio',?,?,?)`,[id,sendResult.id,context.user.id,transcript,sendResult.status,JSON.stringify({transcribed:false,mime_type:String(body?.mime_type||'audio/ogg').split(';')[0].trim().toLowerCase(),provider_mime_type:voice.mimeType,audio_codec:voice.sourceCodec,provider_audio_codec:voice.codec,duration_seconds:voice.durationSeconds,waveform:voice.waveform,simulated:sendResult.simulated,audio_data:`data:${String(body?.mime_type||'audio/ogg').split(';')[0].trim().toLowerCase()};base64,${encoded.replace(/^data:[^,]+;base64,/,'')}`})]);
+    if(body?.voice_note!==undefined&&typeof body.voice_note!=='boolean')throw Object.assign(new Error('Tipo de áudio inválido.'),{statusCode:400});
+    const voiceNote=body?.voice_note!==false;
+    const voice=await normalizeVoiceAudio(encoded,String(body?.mime_type||'audio/ogg'),{voiceNote});
+    const sendResult=await sendWhatsAppAudio(recipient,voice.base64,context.user.companyId,voice.mimeType,{conversationId:id,voiceNote});
+    const result=run(`INSERT INTO messages (conversation_id,whatsapp_message_id,direction,sender_type,sender_id,type,content,status,metadata) VALUES (?,?,'outbound','human',?,'audio',?,?,?)`,[id,sendResult.id,context.user.id,transcript,sendResult.status,JSON.stringify({transcribed:false,voice_note:voiceNote,mime_type:String(body?.mime_type||'audio/ogg').split(';')[0].trim().toLowerCase(),provider_mime_type:voice.mimeType,audio_codec:voice.sourceCodec,provider_audio_codec:voice.codec,duration_seconds:voice.durationSeconds,waveform:voice.waveform,simulated:sendResult.simulated,audio_data:`data:${String(body?.mime_type||'audio/ogg').split(';')[0].trim().toLowerCase()};base64,${encoded.replace(/^data:[^,]+;base64,/,'')}`})]);
     run(`UPDATE conversations SET mode='human',unread_count=0,last_message_at=?,updated_at=? WHERE id=?`,[now(),now(),id]);
     return {...sendResult,provider_message_id:sendResult.id,id:Number(result.lastInsertRowid),transcript};
   }

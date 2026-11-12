@@ -1,4 +1,4 @@
-import test,{after} from 'node:test';import assert from 'node:assert/strict';import {mkdtempSync,rmSync} from 'node:fs';import {join} from 'node:path';import {tmpdir} from 'node:os';
+import test,{after} from 'node:test';import assert from 'node:assert/strict';import {mkdtempSync,rmSync,readFileSync} from 'node:fs';import {join} from 'node:path';import {tmpdir} from 'node:os';
 const folder=mkdtempSync(join(tmpdir(),'atenva-actions-'));process.env.DATABASE_PATH=join(folder,'test.db');process.env.WHATSAPP_SIMULATE='true';
 const {run,get,db}=await import('../src/db.js');const {seed}=await import('../src/seed.js');const {ensureAdminCredentials}=await import('../src/auth.js');seed();ensureAdminCredentials();
 const {routeApi,processWebhook}=await import('../src/api.js');
@@ -31,6 +31,19 @@ test('resposta vinculada, reação e encaminhamento persistem somente após acei
  const reaction=await action(source,{action:'reaction',emoji:'👍'});assert.equal(reaction.reaction,'👍');
  const sent=await action(source,{action:'forward',target_conversation_id:a2});assert.equal(get('SELECT content FROM messages WHERE id=?',[sent.id]).content,'Mensagem para testar');assert.equal(JSON.parse(get('SELECT metadata FROM messages WHERE id=?',[sent.id]).metadata).forwarded,true);
  await assert.rejects(()=>action(source,{action:'edit',content:'Alterar'}),e=>e.statusCode===409);
+});
+test('encaminhar mensagem de voz preserva seu tipo e o áudio original',async()=>{
+ const data=readFileSync(new URL('./fixtures/voice.ogg',import.meta.url)).toString('base64');
+ const recorded=await api('POST',`/api/conversations/${a}/audio`,{data_base64:data,mime_type:'audio/ogg',voice_note:true});
+ const forwarded=await action(recorded.id,{action:'forward',target_conversation_id:a2});
+ const metadata=JSON.parse(get('SELECT metadata FROM messages WHERE id=?',[forwarded.id]).metadata);assert.equal(metadata.voice_note,true);assert.equal(metadata.audio_data,'data:audio/ogg;base64,'+data);
+});
+test('evento played de voz mantém leitura e registra o horário informado pelo WhatsApp',async()=>{
+ const outgoing=get("SELECT id,whatsapp_message_id FROM messages WHERE conversation_id=? AND direction='outbound' ORDER BY id DESC LIMIT 1",[a]);
+ const timestamp=String(Math.floor(Date.now()/1000));
+ const payload={object:'whatsapp_business_account',entry:[{id:'x',changes:[{field:'messages',value:{metadata:{phone_number_id:'number'},statuses:[{id:outgoing.whatsapp_message_id,status:'played',timestamp}]}}]}]};
+ await processWebhook(payload,{resolveCompany:()=>companyA});
+ const message=get('SELECT status,metadata FROM messages WHERE id=?',[outgoing.id]);assert.equal(message.status,'read');assert.equal(JSON.parse(message.metadata).delivery_times.played,new Date(Number(timestamp)*1000).toISOString());
 });
 test('controle da IA é independente por conversa e rejeita modos inválidos',async()=>{
  await api('PATCH',`/api/conversations/${a}?compact=1`,{mode:'autopilot'});assert.equal(get('SELECT mode FROM conversations WHERE id=?',[a]).mode,'autopilot');assert.equal(get('SELECT mode FROM conversations WHERE id=?',[a2]).mode,'human');

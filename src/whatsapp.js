@@ -1,3 +1,4 @@
+import {assertVoiceNoteFormat} from './voice-note-format.js';
 import {createHash} from 'node:crypto';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { acceptsMetaVerifyToken, companyForMetaIdentifiers, companyForMetaWebhook, metaConfig, metaIsConfigured } from './integrations.js';
@@ -173,6 +174,7 @@ export async function sendWhatsAppMedia(to,media,companyId,options={}){
 
 export async function sendWhatsAppAudio(to, audioBase64, companyId = 1, mimeType = 'audio/ogg', options = {}) {
   if(String(to||'').startsWith('instagram:'))throw Object.assign(new Error('Este destinatário pertence ao Instagram; use a conversa do Direct.'),{statusCode:409});
+  if(options.voiceNote===true)assertVoiceNoteFormat(Buffer.from(String(audioBase64||'').replace(/^data:[^,]+;base64,/,''),'base64'),mimeType);
   if (useYCloud(companyId, options)) return sendYCloudAudio(to, audioBase64, companyId, mimeType, options);
   validateRecipient(to,companyId,options);
   const cfg=config(companyId,options);if(!cfg.connected)return simulationOrThrow(companyId);
@@ -187,7 +189,7 @@ export async function sendWhatsAppAudio(to, audioBase64, companyId = 1, mimeType
   const canonical=value=>String(value||'').split(';')[0].trim().toLowerCase().replace('audio/mp3','audio/mpeg');
   if(!inspection.ok||canonical(media.mime_type)!==canonical(mediaType)||Number(media.file_size)!==bytes.length)throw Object.assign(new Error('O WhatsApp não confirmou o arquivo de áudio corretamente. O envio foi interrompido antes de gerar uma mensagem.'),{statusCode:502,code:'AUDIO_UPLOAD_MISMATCH'});
   if(media.sha256){const hex=createHash('sha256').update(bytes).digest('hex'),base64=createHash('sha256').update(bytes).digest('base64');if(media.sha256!==hex&&media.sha256!==base64)throw Object.assign(new Error('O arquivo recebido pelo WhatsApp diverge da gravação. Grave e envie novamente.'),{statusCode:502,code:'AUDIO_UPLOAD_MISMATCH'});}
-  return providerRequest(`https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/messages`,{method:'POST',headers:{Authorization:`Bearer ${cfg.token}`,'Content-Type':'application/json'},body:JSON.stringify({messaging_product:'whatsapp',recipient_type:'individual',to:metaTestRecipient(to,cfg),type:'audio',audio:{id:uploaded.id}})});
+  return providerRequest(`https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/messages`,{method:'POST',headers:{Authorization:`Bearer ${cfg.token}`,'Content-Type':'application/json'},body:JSON.stringify({messaging_product:'whatsapp',recipient_type:'individual',to:metaTestRecipient(to,cfg),type:'audio',audio:{id:uploaded.id,...(options.voiceNote===true?{voice:true}:{})}})});
 }
 
 export async function sendWhatsAppTemplate(to, template, companyId = 1, options = {}) {

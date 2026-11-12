@@ -1,6 +1,6 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync,readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHmac } from 'node:crypto';
@@ -165,6 +165,11 @@ test('audio uploads to the owned number before sending and media cannot leak the
   };
   await provider.sendYCloudAudio(contactPhone, Buffer.from('audio-bytes').toString('base64'), first, 'audio/ogg', { conversationId });
   assert.equal(calls[0], `https://api.ycloud.com/v2/whatsapp/media/${encodeURIComponent(businessPhone)}/upload`);
+  const nativeBytes=readFileSync(new URL('./fixtures/voice.ogg',import.meta.url));let voiceUploads=0;
+  globalThis.fetch=async(url,options)=>{if(url.includes('/upload')){voiceUploads++;const file=options.body.get('file');assert.equal(file.type,'audio/ogg');assert.equal(file.name,'audio.ogg');assert.deepEqual(Buffer.from(await file.arrayBuffer()),nativeBytes);return json({id:'native-media'});}const message=JSON.parse(options.body);assert.deepEqual(message.audio,{id:'native-media',voice:true});assert.equal(message.from,businessPhone);return json({id:'native-voice',status:'sent'});};
+  await provider.sendYCloudAudio(contactPhone,nativeBytes.toString('base64'),first,'audio/ogg',{conversationId,voiceNote:true});assert.equal(voiceUploads,1);
+  await assert.rejects(()=>provider.sendYCloudAudio(contactPhone,Buffer.from('ID3 MP3').toString('base64'),first,'audio/mpeg',{conversationId,voiceNote:true}),error=>error.code==='INVALID_WHATSAPP_VOICE_NOTE');assert.equal(voiceUploads,1);
+
   await assert.rejects(provider.downloadYCloudMedia({ link: 'https://evil.example/private' }, first, phoneId), /Endereço/);
   await assert.rejects(provider.downloadYCloudMedia({ link: 'https://api.ycloud.com/v2/whatsapp/media/download/123' }, second, phoneId), { statusCode: 403 });
   globalThis.fetch = async (url, options) => { assert.equal(options.redirect, 'error'); return new Response('media', { headers: { 'content-type': 'audio/ogg' } }); };
