@@ -1,4 +1,4 @@
-import {voiceIcons,voiceTime} from './voice-player.js?v=20261112.6';
+import {voiceIcons,voiceTime} from './voice-player.js?v=20261112.7';
 export function bindVoiceRecorder({root,conversationId,api,isCurrent,onSent,onError}){
  const button=root?.querySelector('#record-audio'),composer=root?.querySelector('#message-form');if(!button||!composer)return ()=>{};
  let requestId=null,recorder=null,stream=null,chunks=[],timer=null,url=null,blob=null,disposed=false,starting=false,started=0,elapsed=0,pendingSend=false,context=null,analyser=null,animation=null,waveLevels=Array(40).fill(8),lastWave=0;
@@ -19,7 +19,7 @@ export function bindVoiceRecorder({root,conversationId,api,isCurrent,onSent,onEr
   try{
    if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined')throw new Error('Autorize o microfone em um navegador atualizado com HTTPS.');
    root.querySelectorAll('.wa-voice-player audio').forEach(player=>player.pause());
-   stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,sampleRate:{ideal:48000},echoCancellation:true,noiseSuppression:false,autoGainControl:false}});if(!current()){stopTracks();return;}
+   stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,sampleRate:{ideal:48000},echoCancellation:true,noiseSuppression:false,autoGainControl:true}});if(!current()){stopTracks();return;}
    const mimeType=['audio/webm;codecs=opus','audio/ogg;codecs=opus','audio/mp4;codecs=mp4a.40.2','audio/mp4','audio/webm'].find(type=>MediaRecorder.isTypeSupported(type));if(!mimeType)throw new Error('Este navegador não oferece gravação de áudio compatível.');
    requestId=crypto.randomUUID();chunks=[];elapsed=0;started=Date.now();pendingSend=false;waveLevels=Array(40).fill(8);lastWave=0;recorder=new MediaRecorder(stream,{mimeType,audioBitsPerSecond:48000});const active=recorder;recorder.ondataavailable=event=>{if(recorder!==active||disposed)return;if(event.data.size)chunks.push(event.data);if(recorder.state==='paused'&&chunks.length){if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(new Blob(chunks,{type:recorder.mimeType}));audio.src=url;play.hidden=false;}};recorder.onstop=()=>{if(recorder===active)review();};recorder.onerror=()=>{if(recorder!==active)return;clear();if(current())onError('A gravação foi interrompida. Grave novamente.');};
    panel.hidden=false;composer.classList.add('voice-mode');panel.dataset.mode='recording';pause.hidden=false;pause.innerHTML=voiceIcons.pause;pause.setAttribute('aria-label','Pausar gravação');play.hidden=true;send.disabled=false;cancel.disabled=false;label.textContent='';time.textContent='0:00';button.classList.add('recording');button.setAttribute('aria-label','Concluir gravação');
