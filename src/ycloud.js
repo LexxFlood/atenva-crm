@@ -86,7 +86,7 @@ export function ycloudStatus(companyId) {
 }
 async function request(path, { method = 'GET', body, form, delivery = false, companyId, apiKey } = {}) {
   if (!apiKey) assertConfigured(companyId);
-  const config = companyId != null ? stored(companyId) : {};
+  const config = !apiKey&&companyId != null ? stored(companyId) : {};
   const token = apiKey || (config.credentials ? companyCredentials(companyId)?.apiKey : process.env.YCLOUD_API_KEY?.trim());
   if (!token) throw fail('A chave da integração WhatsApp está indisponível.', 503, 'YCLOUD_NOT_CONFIGURED');
   let response;
@@ -461,20 +461,25 @@ export async function sendYCloudMedia(to,media,companyId,options={}){
  if(!uploaded.id)throw fail('O provedor não confirmou o upload.',502);
  return send(to,companyId,options,{type:media.type,[media.type]:{id:uploaded.id,...(media.caption?{caption:media.caption}:{}),...(media.type==='document'?{filename:media.filename}:{})}});
 }
-export async function sendYCloudAudio(to, audioBase64, companyId, mimeType = 'audio/ogg', options = {}) {
-  const number = sender(companyId, options);
-  recipient(to, companyId, options);
-  const type = String(mimeType).split(';')[0];
-  const extensions = { 'audio/ogg': 'ogg', 'audio/mp4': 'm4a', 'audio/aac': 'aac', 'audio/mpeg': 'mp3', 'audio/amr': 'amr' };
-  if (!extensions[type]) throw fail('Formato de áudio não suportado pelo WhatsApp. Use OGG, M4A, AAC, MP3 ou AMR.');
-  const bytes = Buffer.from(String(audioBase64 || '').replace(/^data:[^;]+;base64,/, ''), 'base64');
-  if (!bytes.length || bytes.length > 16 * 1024 * 1024) throw fail('O áudio deve ter até 16 MB e não pode estar vazio.');
-  if(options.voiceNote===true)assertVoiceNoteFormat(bytes,type);
-  const form = new FormData(); form.set('file', new Blob([bytes], { type }), `audio.${extensions[type]}`);
-  const uploaded = await request(`/whatsapp/media/${encodeURIComponent(number.phoneNumber)}/upload`, { companyId, method: 'POST', form, delivery: true });
-  if (!uploaded.id) throw fail('O provedor não confirmou o upload do áudio.', 502);
-  return send(to, companyId, options, { type: 'audio', audio: { id: uploaded.id,...(options.voiceNote===true?{voice:true}:{}) } });
+export function prepareYCloudAudioDelivery(to,companyId,options={}){
+  const number={...sender(companyId,options)},destination=recipient(to,companyId,options),config=stored(companyId);
+  const apiKey=config.credentials?companyCredentials(companyId)?.apiKey:process.env.YCLOUD_API_KEY?.trim();
+  if(!apiKey)throw fail('A chave da integração WhatsApp está indisponível.',503,'YCLOUD_NOT_CONFIGURED');
+  return async(audioBase64,mimeType='audio/ogg')=>{
+    const type=String(mimeType).split(';')[0],extensions={'audio/ogg':'ogg','audio/mp4':'m4a','audio/aac':'aac','audio/mpeg':'mp3','audio/amr':'amr'};
+    if(!extensions[type])throw fail('Formato de áudio não suportado pelo WhatsApp.');
+    const bytes=Buffer.from(String(audioBase64||'').replace(/^data:[^,]+;base64,/,''),'base64');
+    if(!bytes.length||bytes.length>16*1024*1024)throw fail('O áudio deve ter até 16 MB e não pode estar vazio.');
+    if(options.voiceNote===true)assertVoiceNoteFormat(bytes,type);
+    const form=new FormData();form.set('file',new Blob([bytes],{type}),`audio.${extensions[type]}`);
+    const uploaded=await request(`/whatsapp/media/${encodeURIComponent(number.phoneNumber)}/upload`,{companyId,apiKey,method:'POST',form,delivery:true});
+    if(!uploaded.id)throw fail('O provedor não confirmou o upload do áudio.',502);
+    const result=await request('/whatsapp/messages/sendDirectly',{companyId,apiKey,method:'POST',delivery:true,body:{from:number.phoneNumber,to:destination,type:'audio',audio:{id:uploaded.id,...(options.voiceNote===true?{voice:true}:{})}}});
+    if(!result.id&&!result.wamid)throw fail('O provedor não confirmou o identificador do envio. Confira o histórico antes de reenviar.',502,'DELIVERY_UNKNOWN');
+    return {simulated:false,provider:'ycloud',id:result.wamid||result.id,status:result.status==='sent'?'sent':'queued',provider_media_id:String(uploaded.id),provider_phone_number_id:number.phoneNumberId};
+  };
 }
+export async function sendYCloudAudio(to,audioBase64,companyId,mimeType='audio/ogg',options={}){return prepareYCloudAudioDelivery(to,companyId,options)(audioBase64,mimeType);}
 
 // Limited rollout requested by Daniel: only the previously validated personal channel.
 export function ycloudRichInboxEnabled(companyId){

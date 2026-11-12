@@ -1,11 +1,11 @@
-import {bindMessageActions,messageExtras,messageToolsBar,messageSummary} from './assets/message-actions.js?v=20261112.1';
-import {chatToolsHtml,bindChatTools,attachmentMessageHtml} from './assets/chat-tools.js?v=20261112.4';
-import {voicePlayerHtml,bindVoicePlayers} from './assets/voice-player.js?v=20261112.3';
-import {bindVoiceRecorder} from './assets/voice-recorder.js?v=20261112.5';
+import {bindMessageActions,messageExtras,messageToolsBar,messageSummary} from './assets/message-actions.js?v=20261112.6';
+import {chatToolsHtml,bindChatTools,attachmentMessageHtml} from './assets/chat-tools.js?v=20261112.6';
+import {voicePlayerHtml,bindVoicePlayers} from './assets/voice-player.js?v=20261112.6';
+import {bindVoiceRecorder} from './assets/voice-recorder.js?v=20261112.6';
 import {insightsReports,bindInsightsReportFilters} from './assets/insights-dashboard.js?v=20261111.2';
 import {bindInsightsLayout} from './assets/insights-layout.js?v=20261111.4';
 import {ownMetaAppCard,bindOwnMetaApp} from './meta-own-app.js?v=20261111.1';
-import {richMessageBody,bindChatMedia} from './assets/chat-media.js?v=20261112.3';
+import {richMessageBody,bindChatMedia} from './assets/chat-media.js?v=20261112.6';
 import { createReadCache } from './assets/read-cache.js?v=20261110.2';
 import { workspaceRoutes, restoredWorkspaceView } from './assets/workspace-navigation.js?v=20261110.1';
 import { funnelStageShape, funnelBarPercent } from './assets/funnel-shape.js?v=20261110.2';
@@ -117,7 +117,7 @@ async function refreshInboxLive() {
     const messages=state.selectedConversation.messages;
     const byId=new Map(messages.map(message=>[message.id,message]));
     let changed=false;
-    for(const status of result.statuses){const current=byId.get(status.id);if(!current)continue;
+    for(const status of result.statuses){const current=byId.get(status.id);if(!current)continue;if(status.whatsapp_message_id)current.whatsapp_message_id=status.whatsapp_message_id;
      const node=document.querySelector(`[data-message-id="${status.id}"]`);
      if(current.status!==status.status){current.status=status.status;const info=node?.querySelector('.message-info');if(info&&current.direction==='outbound'){info.querySelectorAll('.message-delivery,.message-status').forEach(node=>node.remove());info.insertAdjacentHTML('beforeend',messageDeliveryStatus(current));}}
      for(const field of ['reaction','reaction_received'])if((current.metadata?.[field]||'')!==(status[field]||'')){current.metadata={...current.metadata,[field]:status[field]||''};const reactions=node?.querySelector('.message-reactions');if(reactions)reactions.innerHTML=[current.metadata.reaction,current.metadata.reaction_received].filter(Boolean).map(e=>`<span>${escapeHtml(e)}</span>`).join('');}
@@ -1040,11 +1040,11 @@ function bindInbox() {
   {const id=state.selectedConversation?.id,scope=scopedPreference('message-actions');messageActionsCleanup=bindMessageActions({root:document.querySelector('#view-inbox'),api,getConversation:()=>state.selectedConversation,getConversations:()=>state.conversations,isCurrent:()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scope===scopedPreference('message-actions'),onChange:refresh=>{if(refresh){scheduleInboxLive(0);return;}redrawMessageHistory();},onReply:message=>{replyTargets.set(draftKey(id),message);updateReplyPreview();document.querySelector('#message-form textarea')?.focus();},onError:(message,type)=>toast(type==='success'?'Concluído':'Ação da mensagem',message,type||'error')});}
 
   voicePlayersCleanup=bindVoicePlayers(document.querySelector('#view-inbox'));
-  if(state.selectedConversation?.channel!=='instagram'){const id=state.selectedConversation?.id,scope=scopedPreference('voice-recorder');voiceRecorderCleanup=bindVoiceRecorder({root:document.querySelector('#view-inbox'),conversationId:id,api,isCurrent:()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scope===scopedPreference('voice-recorder'),onSent:()=>{state.conversations=[];renderInbox(id);toast('Áudio encaminhado','Acompanhe a confirmação de entrega na conversa.');},onError:message=>toast('Não foi possível enviar o áudio',message,'error')});}
+  if(state.selectedConversation?.channel!=='instagram'){const id=state.selectedConversation?.id,scope=scopedPreference('voice-recorder');voiceRecorderCleanup=bindVoiceRecorder({root:document.querySelector('#view-inbox'),conversationId:id,api,isCurrent:()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scope===scopedPreference('voice-recorder'),onSent:delivery=>{state.conversations=[];renderInbox(id);toast(delivery?.status==='failed'?'Áudio recusado pelo WhatsApp':delivery?.delivery_pending?'Envio em andamento':'Áudio encaminhado',delivery?.status==='failed'?'Confira os dados da mensagem para ver o motivo.':'Acompanhe a confirmação de entrega na conversa.',delivery?.status==='failed'?'error':'success');},onError:message=>toast('Não foi possível enviar o áudio',message,'error')});}
   document.querySelector('#message-form textarea')?.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.currentTarget.form.requestSubmit(); }
   });
-  {const id=state.selectedConversation?.id,scope=scopedPreference('chat-tools');chatToolsCleanup=bindChatTools({root:document.querySelector('#view-inbox'),api,conversationId:id,whatsapp:state.selectedConversation?.channel!=='instagram',isCurrent:()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scope===scopedPreference('chat-tools'),onSent:()=>{state.conversations=[];renderInbox(id);toast('Anexo encaminhado','Acompanhe a entrega na conversa.');},onError:message=>toast('Não foi possível anexar',message,'error')});}
+  {const id=state.selectedConversation?.id,scope=scopedPreference('chat-tools');chatToolsCleanup=bindChatTools({root:document.querySelector('#view-inbox'),api,conversationId:id,whatsapp:state.selectedConversation?.channel!=='instagram',isCurrent:()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scope===scopedPreference('chat-tools'),onSent:delivery=>{state.conversations=[];renderInbox(id);toast(delivery?.delivery_pending?'Envio em andamento':'Anexo encaminhado','Acompanhe a entrega na conversa.');},onError:message=>toast('Não foi possível anexar',message,'error')});}
   document.querySelector('#toggle-mode')?.addEventListener('click', toggleConversationMode);
   document.querySelector('#conversation-ai-switch')?.addEventListener('click',toggleConversationMode);
   document.querySelector('.chat-header-actions button[title="Ligar para o contato"]')?.addEventListener('click',()=>{const phone=String(state.selectedConversation?.phone||'').replace(/[^+\d]/g,'');if(phone)window.location.href=`tel:${phone}`;});

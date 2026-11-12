@@ -1,3 +1,5 @@
+import {prepareConversationAudioInput,deliverConversationAudio} from './outbound-audio.js';
+import {bufferAudioReceipt} from './audio-receipts.js';
 import {messagePreferences,messageAction,ownedMessage,replyContext} from './message-actions.js';
 import {validateChatAttachment} from './chat-attachments.js';
 import {normalizeVoiceAudio} from './voice-audio.js';
@@ -564,6 +566,7 @@ async function processWebhook(payload, {resolveCompany = companyForMetaIdentifie
     if (event.kind === 'contact') { outcomes.push(syncWhatsAppContact(event,companyId)); continue; }
     if (event.kind === 'status') {
       const mapped = event.status==='played'?'read':['sent', 'delivered', 'read', 'failed'].includes(event.status) ? event.status : 'sent';
+      bufferAudioReceipt(companyId,event,mapped);
       run(`UPDATE messages SET status=? WHERE whatsapp_message_id=? AND conversation_id IN
         (SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=?)`, [mapped, event.externalId,companyId]);
       const timestamp=Number(event.raw?.timestamp);if(Number.isFinite(timestamp)&&timestamp>0&&timestamp<8640000000000)run(`UPDATE messages SET metadata=json_set(COALESCE(metadata,'{}'),?,?) WHERE whatsapp_message_id=? AND conversation_id IN (SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=?)`,[`$.delivery_times.${event.status==='played'?'played':mapped}`,new Date(timestamp*1000).toISOString(),event.externalId,companyId]);
@@ -715,8 +718,13 @@ function conversationMediaRecord(companyId,conversationId,messageId) {
  return {message,metadata,media};
 }
 
-export function prepareConversationMedia(companyId,conversationId,messageId){
- const {metadata,media}=conversationMediaRecord(companyId,conversationId,messageId);
+export function prepareConversationMedia(companyId,conversationId,messageId,{playback=false}={}){
+ const {message,metadata,media}=conversationMediaRecord(companyId,conversationId,messageId);
+ if(message.type==='audio'&&/^data:audio\/[a-z0-9.+-]+(?:;codecs=[a-z0-9., -]+)?;base64,[A-Za-z0-9+/=]+$/i.test(metadata.audio_data||'')){
+  const source=String(metadata.audio_data),mime=source.slice(5).split(';')[0],base64=source.split(',')[1];
+  return async()=>{const prepared=await normalizeVoiceAudio(base64,mime,{voiceNote:metadata.voice_note===true&&!playback,forceMp3:playback,maxInputBytes:3200000});return {data:`data:${prepared.mimeType};base64,${prepared.base64}`,mime_type:prepared.mimeType,type:'audio',filename:`${metadata.voice_note===true?'mensagem-de-voz':'audio'}.${({'audio/ogg':'ogg','audio/mpeg':'mp3','audio/amr':'amr'})[prepared.mimeType]||'mp3'}`};};
+ }
+
  if(!media||!['audio','image','sticker','video','document'].includes(media.type))throw Object.assign(new Error('Arquivo não disponibilizado nesta conversa.'),{statusCode:404});
  const options={maxBytes:3*1024*1024};
  const download=metadata.provider==='ycloud'||media.link
@@ -725,7 +733,8 @@ export function prepareConversationMedia(companyId,conversationId,messageId){
  return async()=>{const file=await download();const mime=String(file.mimeType).split(';')[0].trim().toLowerCase();
  const allowed=media.type==='audio'?['audio/ogg','audio/mp4','audio/aac','audio/mpeg','audio/amr','audio/webm','audio/wav']:media.type==='image'||media.type==='sticker'?['image/jpeg','image/png','image/webp']:media.type==='video'?['video/mp4','video/3gpp']:['application/pdf','text/plain','application/zip','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'];
  if(!allowed.includes(mime))throw Object.assign(new Error('Este formato deve ser aberto no WhatsApp.'),{statusCode:415});
- return {data:`data:${mime};base64,${file.base64}`,mime_type:mime,filename:media.filename||'arquivo',type:media.type};};
+ if(media.type==='audio'&&playback){const compatible=await normalizeVoiceAudio(file.base64,mime,{voiceNote:false,forceMp3:true,maxInputBytes:3200000});return {data:`data:${compatible.mimeType};base64,${compatible.base64}`,mime_type:compatible.mimeType,filename:'audio.mp3',type:'audio'};}
+ return {data:`data:${mime};base64,${file.base64}`,mime_type:mime,filename:media.filename||(media.type==='audio'?`audio.${({'audio/ogg':'ogg','audio/mpeg':'mp3','audio/mp4':'m4a','audio/amr':'amr','audio/aac':'aac','audio/webm':'webm','audio/wav':'wav'})[mime]||'ogg'}`:'arquivo'),type:media.type};};
 }
 
 export function prepareConversationTranscription(companyId,conversationId,messageId){
@@ -905,7 +914,7 @@ export async function routeApi(request, response, url, body, context) {
     return {id:item.id,content:item.content,type:item.type,direction:item.direction,status:item.status,created_at:item.created_at,provider_message_id:item.whatsapp_message_id,delivery_times:item.metadata.delivery_times||{},delivery_error:item.metadata.delivery_error||null,simulated:Boolean(item.metadata.simulated)};
   }
   const conversationMedia=path.match(/^\/api\/conversations\/(\d+)\/messages\/(\d+)\/media$/);
-  if(method==='GET'&&conversationMedia)return prepareConversationMedia(context.user.companyId,conversationMedia[1],conversationMedia[2])();
+  if(method==='GET'&&conversationMedia)return prepareConversationMedia(context.user.companyId,conversationMedia[1],conversationMedia[2],{playback:url.searchParams.get('playback')==='1'})();
   if (method === 'GET' && path === '/api/conversations') return conversationList(context.user.companyId);
   if(method==='GET'&&path==='/api/inbox/updates'){
     const conversations=conversationList(context.user.companyId);
@@ -916,7 +925,7 @@ export async function routeApi(request, response, url, body, context) {
     if(selectedId&&!selected)throw Object.assign(new Error('Conversa não encontrada.'),{statusCode:404});
     const messages=selectedId?all(`SELECT m.*,u.name AS sender_name,u.avatar AS sender_avatar FROM messages m LEFT JOIN users u ON u.id=m.sender_id
       WHERE m.conversation_id=? AND m.id>? ORDER BY m.id LIMIT 100`,[selectedId,afterId]).map(message=>({...message,metadata:asJson(message.metadata,{})})):[];
-    const statuses=selectedId?all("SELECT id,status,json_extract(metadata,'$.reaction') AS reaction,json_extract(metadata,'$.reaction_received') AS reaction_received FROM messages WHERE conversation_id=? AND id<=? ORDER BY id DESC LIMIT 100",[selectedId,afterId]):[];
+    const statuses=selectedId?all("SELECT id,status,whatsapp_message_id,json_extract(metadata,'$.reaction') AS reaction,json_extract(metadata,'$.reaction_received') AS reaction_received FROM messages WHERE conversation_id=? AND id<=? ORDER BY id DESC LIMIT 100",[selectedId,afterId]):[];
     return {conversations,conversation:selected?{...selected,agent_available:conversationAgentAvailable(context.user.companyId),message_preferences:messagePreferences(context.user.companyId,context.user.id,selectedId)}:null,messages,statuses,cursor:Math.max(afterId,...messages.map(message=>message.id))};
   }
   if(method==='GET'&&path==='/api/email/inbox')return gmailInbox(context.user.companyId,{query:url.searchParams.get('q')||'',maxResults:url.searchParams.get('limit')||30,folder:url.searchParams.get('folder')||'inbox',start:url.searchParams.get('start')||'',end:url.searchParams.get('end')||'',pageToken:url.searchParams.get('page_token')||'',force:url.searchParams.get('refresh')==='1'});
@@ -1031,18 +1040,7 @@ export async function routeApi(request, response, url, body, context) {
   }
 
   match = path.match(/^\/api\/conversations\/(\d+)\/audio$/);
-  if (method === 'POST' && match) {
-    const id=parseId(match[1]); const conversation=getConversation(id, context.user.companyId); const encoded=String(body?.data_base64||''); if(!encoded||encoded.length>2_600_000)throw Object.assign(new Error('O áudio deve ter no máximo 1,8 MB.'),{statusCode:400});
-    const recipient=whatsappRecipient(conversation);
-    const transcript='[Áudio enviado pelo atendente]';
-    if(body?.voice_note!==undefined&&typeof body.voice_note!=='boolean')throw Object.assign(new Error('Tipo de áudio inválido.'),{statusCode:400});
-    const voiceNote=body?.voice_note!==false;
-    const voice=await normalizeVoiceAudio(encoded,String(body?.mime_type||'audio/ogg'),{voiceNote});
-    const sendResult=await sendWhatsAppAudio(recipient,voice.base64,context.user.companyId,voice.mimeType,{conversationId:id,voiceNote});
-    const result=run(`INSERT INTO messages (conversation_id,whatsapp_message_id,direction,sender_type,sender_id,type,content,status,metadata) VALUES (?,?,'outbound','human',?,'audio',?,?,?)`,[id,sendResult.id,context.user.id,transcript,sendResult.status,JSON.stringify({transcribed:false,voice_note:voiceNote,mime_type:String(body?.mime_type||'audio/ogg').split(';')[0].trim().toLowerCase(),provider_mime_type:voice.mimeType,audio_codec:voice.sourceCodec,provider_audio_codec:voice.codec,provider_audio_reencoded:voice.reencoded,duration_seconds:voice.durationSeconds,waveform:voice.waveform,simulated:sendResult.simulated,audio_data:`data:${String(body?.mime_type||'audio/ogg').split(';')[0].trim().toLowerCase()};base64,${encoded.replace(/^data:[^,]+;base64,/,'')}`})]);
-    run(`UPDATE conversations SET mode='human',unread_count=0,last_message_at=?,updated_at=? WHERE id=?`,[now(),now(),id]);
-    return {...sendResult,provider_message_id:sendResult.id,id:Number(result.lastInsertRowid),transcript};
-  }
+  if(method==='POST'&&match)return deliverConversationAudio(prepareConversationAudioInput(context.user.companyId,context.user.id,parseId(match[1]),body));
 
   if (method === 'POST' && path === '/api/simulate/inbound') {
     requireRole(context, ['admin', 'manager']);

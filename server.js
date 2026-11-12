@@ -1,3 +1,4 @@
+import {prepareConversationAudioInput,deliverConversationAudio} from './src/outbound-audio.js';
 import {logRecentAudioDeliveryFailures} from './src/audio-delivery-diagnostics.js';
 import {voiceAudioReady} from './src/voice-audio.js';
 import {clientMetaWebhook,clientMetaChallenge,verifyClientMetaSignature,statelessClientMetaChallenge} from './src/meta-client-app.js';
@@ -309,14 +310,34 @@ async function handleAgentModelRequest(request, response, url) {
   }
 }
 
+async function handleConversationAudioRequest(request,response,url){
+ try{
+  if(!sameOrigin(request))return sendJson(response,403,{error:'Origem da solicitação recusada.'});
+  if(!allowRate(`global:${clientIp(request)}`,240,60_000))return sendJson(response,429,{error:'Aguarde um momento antes de enviar outro áudio.'});
+  const raw=await readBody(request);let body;try{body=JSON.parse(raw.toString('utf8'));}catch{return sendJson(response,400,{error:'Arquivo de áudio inválido.'});}
+  const conversationId=Number(url.pathname.match(/^\/api\/conversations\/(\d+)\/audio$/)[1]);
+  const initial=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{
+   const auth=authenticate(request);if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});
+   if(request.headers['x-csrf-token']!==auth.csrfToken)throw Object.assign(new Error('Proteção de sessão inválida. Atualize a página.'),{statusCode:403});
+   return {auth,input:prepareConversationAudioInput(auth.user.companyId,auth.user.id,conversationId,body)};
+  });
+  const write=callback=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{const result=await callback();await persistDatabaseSnapshot(databasePath,db);return result;});
+  const authorize=()=>{const current=authenticate(request);if(!current||current.user.id!==initial.auth.user.id||current.user.companyId!==initial.auth.user.companyId||current.csrfToken!==initial.auth.csrfToken)throw Object.assign(new Error('Sessão alterada antes do envio do áudio.'),{statusCode:403});};
+  const result=await deliverConversationAudio(initial.input,{write,authorize});return sendJson(response,200,result);
+ }catch(error){
+  console.error('[audio-send]',JSON.stringify({code:error.code||'AUDIO_SEND_ERROR',status:error.statusCode||503}));
+  if(!response.headersSent)return sendJson(response,error.statusCode||503,{error:error.message||'Não foi possível enviar o áudio. Confira o histórico antes de reenviar.',code:error.code||'AUDIO_SEND_ERROR'});
+ }
+}
+
 async function handleConversationMediaRequest(request,response,url){
  try{
   if(!allowRate(`media:${clientIp(request)}`,60,60_000))return sendJson(response,429,{error:'Aguarde um momento para carregar mais arquivos.'});
   const ids=url.pathname.match(/^\/api\/conversations\/(\d+)\/messages\/(\d+)\/media$/);
-  const prepared=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{const auth=authenticate(request);if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});return {auth,download:prepareConversationMedia(auth.user.companyId,ids[1],ids[2])};});
+  const prepared=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{const auth=authenticate(request);if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});return {auth,download:prepareConversationMedia(auth.user.companyId,ids[1],ids[2],{playback:url.searchParams.get('playback')==='1'})};});
   // Download without holding the database queue or writing media into snapshots.
   const payload=await prepared.download();
-  await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{const auth=authenticate(request);if(!auth||auth.user.id!==prepared.auth.user.id||auth.user.companyId!==prepared.auth.user.companyId)throw Object.assign(new Error('Sessão alterada.'),{statusCode:403});prepareConversationMedia(auth.user.companyId,ids[1],ids[2]);});
+  await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{const auth=authenticate(request);if(!auth||auth.user.id!==prepared.auth.user.id||auth.user.companyId!==prepared.auth.user.companyId)throw Object.assign(new Error('Sessão alterada.'),{statusCode:403});prepareConversationMedia(auth.user.companyId,ids[1],ids[2],{playback:url.searchParams.get('playback')==='1'});});
   return sendJson(response,200,payload);
  }catch(error){if(!response.headersSent)return sendJson(response,error.statusCode||503,{error:error.message||'Não foi possível carregar o arquivo.'});}
 }
@@ -368,6 +389,7 @@ async function handleGoogleReadRequest(request,response,url) {
 const requestHandler = (request, response) => runWithRequestContext(request, async () => {
   const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
   if (!url.pathname.startsWith('/api/')) return handleRequest(request, response);
+  if(request.method==='POST'&&/^\/api\/conversations\/\d+\/audio$/.test(url.pathname))return handleConversationAudioRequest(request,response,url);
   if(request.method==='POST'&&/^\/api\/conversations\/\d+\/messages\/\d+\/transcription$/.test(url.pathname))return handleConversationTranscriptionRequest(request,response,url);
   if(request.method==='GET'&&/^\/api\/conversations\/\d+\/messages\/\d+\/media$/.test(url.pathname))return handleConversationMediaRequest(request,response,url);
   if(request.method==='GET'&&(googleReadPaths.has(url.pathname)||/^\/api\/email\/messages\/[A-Za-z0-9_-]+$/.test(url.pathname)))return handleGoogleReadRequest(request,response,url);

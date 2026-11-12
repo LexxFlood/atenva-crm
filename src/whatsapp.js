@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { acceptsMetaVerifyToken, companyForMetaIdentifiers, companyForMetaWebhook, metaConfig, metaIsConfigured } from './integrations.js';
 import { get } from './db.js';
-import { companyForYCloudIdentifiers, downloadYCloudMedia, sendYCloudReaction, sendYCloudMedia, sendYCloudAudio, sendYCloudTemplate, sendYCloudText, ycloudConfigured, ycloudStatus } from './ycloud.js';
+import { companyForYCloudIdentifiers, downloadYCloudMedia, prepareYCloudAudioDelivery, sendYCloudReaction, sendYCloudMedia, sendYCloudAudio, sendYCloudTemplate, sendYCloudText, ycloudConfigured, ycloudStatus } from './ycloud.js';
 
 function useYCloud(companyId, options = {}) {
   if (!ycloudConfigured(companyId)) return false;
@@ -172,12 +172,14 @@ export async function sendWhatsAppMedia(to,media,companyId,options={}){
  return providerRequest(`https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/messages`,{method:'POST',headers:{Authorization:`Bearer ${cfg.token}`,'Content-Type':'application/json'},body:JSON.stringify({messaging_product:'whatsapp',recipient_type:'individual',to:metaTestRecipient(to,cfg),type:media.type,[media.type]:payload})});
 }
 
-export async function sendWhatsAppAudio(to, audioBase64, companyId = 1, mimeType = 'audio/ogg', options = {}) {
+export function prepareWhatsAppAudioDelivery(to,companyId=1,options={}){
   if(String(to||'').startsWith('instagram:'))throw Object.assign(new Error('Este destinatário pertence ao Instagram; use a conversa do Direct.'),{statusCode:409});
-  if(options.voiceNote===true)assertVoiceNoteFormat(Buffer.from(String(audioBase64||'').replace(/^data:[^,]+;base64,/,''),'base64'),mimeType);
-  if (useYCloud(companyId, options)) return sendYCloudAudio(to, audioBase64, companyId, mimeType, options);
+  if(useYCloud(companyId,options))return prepareYCloudAudioDelivery(to,companyId,options);
   validateRecipient(to,companyId,options);
-  const cfg=config(companyId,options);if(!cfg.connected)return simulationOrThrow(companyId);
+  const cfg={...config(companyId,options)},recipient=metaTestRecipient(to,cfg),simulation=cfg.connected?null:simulationOrThrow(companyId);
+  return async(audioBase64,mimeType='audio/ogg')=>{
+  if(options.voiceNote===true)assertVoiceNoteFormat(Buffer.from(String(audioBase64||'').replace(/^data:[^,]+;base64,/,''),'base64'),mimeType);
+  if(simulation)return {...simulation};
   const mediaType=String(mimeType).split(';')[0];
   const extensions={'audio/ogg':'ogg','audio/mp4':'m4a','audio/aac':'aac','audio/mpeg':'mp3','audio/amr':'amr'};
   if(!extensions[mediaType])throw Object.assign(new Error('Formato de áudio não suportado pelo WhatsApp. Use OGG, M4A, AAC, MP3 ou AMR.'),{statusCode:400});
@@ -189,8 +191,11 @@ export async function sendWhatsAppAudio(to, audioBase64, companyId = 1, mimeType
   const canonical=value=>String(value||'').split(';')[0].trim().toLowerCase().replace('audio/mp3','audio/mpeg');
   if(!inspection.ok||canonical(media.mime_type)!==canonical(mediaType)||Number(media.file_size)!==bytes.length)throw Object.assign(new Error('O WhatsApp não confirmou o arquivo de áudio corretamente. O envio foi interrompido antes de gerar uma mensagem.'),{statusCode:502,code:'AUDIO_UPLOAD_MISMATCH'});
   if(media.sha256){const hex=createHash('sha256').update(bytes).digest('hex'),base64=createHash('sha256').update(bytes).digest('base64');if(media.sha256!==hex&&media.sha256!==base64)throw Object.assign(new Error('O arquivo recebido pelo WhatsApp diverge da gravação. Grave e envie novamente.'),{statusCode:502,code:'AUDIO_UPLOAD_MISMATCH'});}
-  return providerRequest(`https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/messages`,{method:'POST',headers:{Authorization:`Bearer ${cfg.token}`,'Content-Type':'application/json'},body:JSON.stringify({messaging_product:'whatsapp',recipient_type:'individual',to:metaTestRecipient(to,cfg),type:'audio',audio:{id:uploaded.id,...(options.voiceNote===true?{voice:true}:{})}})});
+  const sent=await providerRequest(`https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/messages`,{method:'POST',headers:{Authorization:`Bearer ${cfg.token}`,'Content-Type':'application/json'},body:JSON.stringify({messaging_product:'whatsapp',recipient_type:'individual',to:recipient,type:'audio',audio:{id:uploaded.id,...(options.voiceNote===true?{voice:true}:{})}})});
+  return {...sent,provider:'meta_cloud_api',provider_media_id:String(uploaded.id),provider_phone_number_id:cfg.phoneNumberId};
+  };
 }
+export async function sendWhatsAppAudio(to,audioBase64,companyId=1,mimeType='audio/ogg',options={}){return prepareWhatsAppAudioDelivery(to,companyId,options)(audioBase64,mimeType);}
 
 export async function sendWhatsAppTemplate(to, template, companyId = 1, options = {}) {
   if(String(to||'').startsWith('instagram:'))throw Object.assign(new Error('Este destinatário pertence ao Instagram; use a conversa do Direct.'),{statusCode:409});
