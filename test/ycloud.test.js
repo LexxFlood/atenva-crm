@@ -131,6 +131,10 @@ test('sending chooses only the tenant source number, checks customer window and 
   };
   const result = await provider.sendYCloudText(contactPhone, 'Olá, Maria!', first, { conversationId });
   assert.equal(result.id, 'wamid.confirmed'); assert.equal(result.simulated, false);
+  globalThis.fetch=async(url,options)=>{const data=JSON.parse(options.body);assert.equal(data.context.message_id,'wamid.reply-source');return json({id:'reply',wamid:'wamid.reply',status:'sent'});};
+  await provider.sendYCloudText(contactPhone,'Resposta',first,{conversationId,replyTo:'wamid.reply-source'});
+  globalThis.fetch=async(url,options)=>{const data=JSON.parse(options.body);assert.equal(data.type,'reaction');assert.deepEqual(data.reaction,{message_id:'wamid.reply-source',emoji:'👍'});assert.equal(data.from,businessPhone);return json({id:'reaction',wamid:'wamid.reaction',status:'sent'});};
+  await provider.sendYCloudReaction(contactPhone,'wamid.reply-source','👍',first,{conversationId});
   await assert.rejects(provider.sendYCloudText(contactPhone, 'Olá', first, { phoneNumberId: 'foreign' }), { code: 'WHATSAPP_NOT_CONNECTED' });
   await assert.rejects(provider.sendYCloudText(contactPhone, 'Olá', second), { code: 'WHATSAPP_NOT_CONNECTED' });
   run("UPDATE conversations SET customer_window_until='2020-01-01T00:00:00Z' WHERE id=?", [conversationId]);

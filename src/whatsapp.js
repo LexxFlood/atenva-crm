@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { acceptsMetaVerifyToken, companyForMetaIdentifiers, companyForMetaWebhook, metaConfig, metaIsConfigured } from './integrations.js';
 import { get } from './db.js';
-import { companyForYCloudIdentifiers, downloadYCloudMedia, sendYCloudMedia, sendYCloudAudio, sendYCloudTemplate, sendYCloudText, ycloudConfigured, ycloudStatus } from './ycloud.js';
+import { companyForYCloudIdentifiers, downloadYCloudMedia, sendYCloudReaction, sendYCloudMedia, sendYCloudAudio, sendYCloudTemplate, sendYCloudText, ycloudConfigured, ycloudStatus } from './ycloud.js';
 
 function useYCloud(companyId, options = {}) {
   if (!ycloudConfigured(companyId)) return false;
@@ -146,11 +146,18 @@ export async function sendWhatsAppText(to, body, companyId = 1, options = {}) {
         recipient_type: 'individual',
         to: metaTestRecipient(to, cfg),
         type: 'text',
-        text: { preview_url: false, body }
+        text: { preview_url: false, body },
+        ...(options.replyTo?{context:{message_id:options.replyTo}}:{})
       })
     }
   );
 
+}
+
+export async function sendWhatsAppReaction(to,messageId,emoji,companyId,options={}){
+ if(useYCloud(companyId,options))return sendYCloudReaction(to,messageId,emoji,companyId,options);
+ validateRecipient(to,companyId,options);const cfg=config(companyId,options);if(!cfg.connected)return simulationOrThrow(companyId);
+ return providerRequest(`https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/messages`,{method:'POST',headers:{Authorization:`Bearer ${cfg.token}`,'Content-Type':'application/json'},body:JSON.stringify({messaging_product:'whatsapp',recipient_type:'individual',to:metaTestRecipient(to,cfg),type:'reaction',reaction:{message_id:messageId,emoji}})});
 }
 
 export async function sendWhatsAppMedia(to,media,companyId,options={}){

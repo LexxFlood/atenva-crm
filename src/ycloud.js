@@ -441,7 +441,7 @@ async function send(to, companyId, options, message, template = false) {
 export async function sendYCloudText(to, body, companyId, options = {}) {
   const text = String(body || '').trim();
   if (!text || text.length > 4096) throw fail('A mensagem deve conter entre 1 e 4.096 caracteres.');
-  return send(to, companyId, options, { type: 'text', text: { body: text, preview_url: false } });
+  return send(to, companyId, options, { type: 'text', text: { body: text, preview_url: false },...(options.replyTo?{context:{message_id:options.replyTo}}:{}) });
 }
 export async function sendYCloudTemplate(to, template, companyId, options = {}) {
   if (!/^[a-z0-9_]+$/.test(template?.name || '')) throw fail('Nome de modelo WhatsApp inválido.');
@@ -449,6 +449,9 @@ export async function sendYCloudTemplate(to, template, companyId, options = {}) 
   const variables = Array.isArray(template.variables) ? template.variables.filter(value => value != null).map(value => String(value)) : [];
   if (variables.length) payload.components = [{ type: 'body', parameters: variables.map(text => ({ type: 'text', text })) }];
   return send(to, companyId, options, { type: 'template', template: payload }, true);
+}
+export async function sendYCloudReaction(to,messageId,emoji,companyId,options={}){
+ return send(to,companyId,options,{type:'reaction',reaction:{message_id:messageId,emoji}});
 }
 export async function sendYCloudMedia(to,media,companyId,options={}){
  const number=sender(companyId,options);recipient(to,companyId,options);

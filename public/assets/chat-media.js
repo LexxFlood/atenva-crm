@@ -1,5 +1,5 @@
 import {createReadCache} from './read-cache.js';
-import {voicePlayerHtml,bindVoicePlayers} from './voice-player.js?v=20261111.1';
+import {voicePlayerHtml,bindVoicePlayers} from './voice-player.js?v=20261112.1';
 const cache=createReadCache({ttl:60000,maxEntries:8});let lastScope='';
 const escape=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 export function richMessageBody(message,enabled=false){

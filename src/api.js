@@ -1,3 +1,4 @@
+import {messagePreferences,messageAction,ownedMessage,replyContext} from './message-actions.js';
 import {validateChatAttachment} from './chat-attachments.js';
 import {normalizeVoiceAudio} from './voice-audio.js';
 import {insightsDashboard} from './insights-dashboard.js';
@@ -364,6 +365,8 @@ function dashboard(url, companyId) {
   return { metrics, stages, recentActivities, tasks, conversations: conversationList(companyId, { limit: 5 }), trend, range, metricDetails };
 }
 
+function conversationAgentAvailable(companyId){const config=get('SELECT enabled,autonomy_level FROM company_agent_config WHERE company_id=?',[companyId]);return Boolean(config&&config.enabled!==0&&config.autonomy_level>0);}
+
 function getConversation(id, companyId, window = null) {
   const conversation = conversationList(companyId, { id, limit: 1 })[0];
   if (!conversation) throw Object.assign(new Error('Conversa não encontrada'), { statusCode: 404 });
@@ -381,7 +384,7 @@ function getConversation(id, companyId, window = null) {
   const schedules = all(`SELECT sm.* FROM scheduled_messages sm JOIN conversations c ON c.id=sm.conversation_id
     JOIN contacts ct ON ct.id=c.contact_id WHERE sm.conversation_id=? AND ct.company_id=? ORDER BY sm.send_at,sm.id`, [id,companyId])
     .map(item=>({...item,payload:asJson(item.payload,{})}));
-  return { ...conversation, rich_media_enabled:true, messages, tags, activities, tasks, schedules, ...(messagePage?{message_page:messagePage}:{}) };
+  return { ...conversation, agent_available:conversationAgentAvailable(companyId),rich_media_enabled:true, messages, tags, activities, tasks, schedules, ...(messagePage?{message_page:messagePage}:{}) };
 }
 
 export async function processScheduledMessages(companyId = null, { inboundResult = null, withDatabase = null } = {}) {
@@ -409,7 +412,7 @@ export async function processScheduledMessages(companyId = null, { inboundResult
     if(Date.now()+25_000>deadline)break;
     const payload=asJson(item.payload,{});const content=String(payload.content||'').trim();
     const prepared=await phase(()=>{
-      if(payload.automatic && companyAgentConfig(item.company_id).enabled===0){
+      if(payload.automatic && (companyAgentConfig(item.company_id).enabled===0||get('SELECT mode FROM conversations WHERE id=?',[item.conversation_id])?.mode!=='autopilot')){
         run("UPDATE scheduled_messages SET status='cancelled' WHERE id=? AND status='scheduled' AND claimed_at IS NULL",[item.id]);
         return null;
       }
@@ -563,10 +566,16 @@ async function processWebhook(payload, {resolveCompany = companyForMetaIdentifie
       const mapped = ['sent', 'delivered', 'read', 'failed'].includes(event.status) ? event.status : 'sent';
       run(`UPDATE messages SET status=? WHERE whatsapp_message_id=? AND conversation_id IN
         (SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=?)`, [mapped, event.externalId,companyId]);
+      const timestamp=Number(event.raw?.timestamp);if(Number.isFinite(timestamp)&&timestamp>0&&timestamp<8640000000000)run(`UPDATE messages SET metadata=json_set(COALESCE(metadata,'{}'),?,?) WHERE whatsapp_message_id=? AND conversation_id IN (SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=?)`,[`$.delivery_times.${mapped}`,new Date(timestamp*1000).toISOString(),event.externalId,companyId]);
       if(mapped==='failed'&&event.raw?.errors?.length){const reason=event.raw.errors[0];run(`UPDATE messages SET metadata=json_set(COALESCE(metadata,'{}'),'$.delivery_error',?) WHERE whatsapp_message_id=? AND conversation_id IN (SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=?)`,[JSON.stringify({code:reason.code||null,message:String(reason.error_data?.details||reason.message||reason.title||'Falha no envio').slice(0,500)}),event.externalId,companyId]);}
       updateCampaignDelivery(event.externalId, mapped, companyId);
       outcomes.push({ kind: 'status', id: event.externalId, status: mapped });
       continue;
+    }
+    if(event.type==='reaction'){
+      const reaction=event.raw?.reaction,target=get(`SELECT m.id FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE m.whatsapp_message_id=? AND ct.company_id=? AND (ct.whatsapp_id=? OR replace(ct.phone,'+','')=?)`,[reaction?.message_id,companyId,event.from,event.from]);
+      if(target)run("UPDATE messages SET metadata=json_set(COALESCE(metadata,'{}'),'$.reaction_received',?) WHERE id=?",[String(reaction.emoji||'').slice(0,32),target.id]);
+      outcomes.push({kind:'reaction',updated:Boolean(target)});continue;
     }
     if(previouslyReceived(event,companyId)){outcomes.push({kind:'duplicate',id:event.externalId});continue;}
     // O recebimento HTTP apenas persiste os dados necessários à transcrição.
@@ -586,6 +595,7 @@ async function processWebhook(payload, {resolveCompany = companyForMetaIdentifie
       profilePictureUrl: event.profilePictureUrl,
       audioData: audioBase64 ? `data:${audioMimeType};base64,${audioBase64}` : null,
       audioMetadata: {
+        ...(event.raw?.context?.id?{reply:(()=>{const replied=get(`SELECT m.id,m.content FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE m.whatsapp_message_id=? AND ct.company_id=? AND (ct.whatsapp_id=? OR replace(ct.phone,'+','')=?)`,[event.raw.context.id,companyId,event.from,event.from]);return replied?{local_id:replied.id,content:String(replied.content).slice(0,500),sender:'Mensagem anterior'}:null;})()}:{}),
         ...(pendingAudio?{audio_pending:true,audio_media_id:event.mediaId||null,audio_link:event.raw?.audio?.link||null,audio_mime_type:event.raw?.audio?.mime_type||'audio/ogg'}:{}),
         ...(['audio','image','sticker','video','document'].includes(event.type)&&(event.mediaId||event.raw?.[event.type]?.link)?{
           provider:event.raw?.provider==='ycloud'?'ycloud':'meta',
@@ -878,6 +888,21 @@ export async function routeApi(request, response, url, body, context) {
       ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`, [`dashboard:${context.user.id}`, JSON.stringify({ cards }), now()]);
     return { cards };
   }
+  const toolsMatch=path.match(/^\/api\/conversations\/(\d+)\/message-tools$/);
+  if(toolsMatch&&method==='GET'){
+    const id=parseId(toolsMatch[1]);if(!conversationList(context.user.companyId,{id,limit:1})[0])throw Object.assign(new Error('Conversa não encontrada.'),{statusCode:404});
+    const preferences=messagePreferences(context.user.companyId,context.user.id,id),filter=url.searchParams.get('filter'),query=String(url.searchParams.get('q')||'').slice(0,200);
+    if(!['favorites','pinned','hidden','search'].includes(filter))throw Object.assign(new Error('Filtro inválido.'),{statusCode:400});
+    const ids=filter==='search'?null:preferences[filter]||[];
+    const messages=ids?.length===0?[]:all(`SELECT m.*,u.name AS sender_name,u.avatar AS sender_avatar FROM messages m LEFT JOIN users u ON u.id=m.sender_id WHERE m.conversation_id=? ${ids?'AND m.id IN ('+ids.map(()=>'?').join(',')+')':'AND instr(lower(m.content),lower(?))>0'} ORDER BY m.id DESC LIMIT 100`,[id,...(ids||[query])]).reverse().map(m=>({...m,metadata:asJson(m.metadata,{})}));
+    return {messages,preferences,limit:100};
+  }
+  const actionMatch=path.match(/^\/api\/conversations\/(\d+)\/messages\/(\d+)\/actions$/);
+  if(actionMatch&&method==='POST')return messageAction({companyId:context.user.companyId,userId:context.user.id,conversationId:parseId(actionMatch[1]),messageId:parseId(actionMatch[2]),body,loadMedia:prepareConversationMedia});
+  if(actionMatch&&method==='GET'){
+    const item=ownedMessage(context.user.companyId,parseId(actionMatch[1]),parseId(actionMatch[2]));
+    return {id:item.id,content:item.content,type:item.type,direction:item.direction,status:item.status,created_at:item.created_at,provider_message_id:item.whatsapp_message_id,delivery_times:item.metadata.delivery_times||{},delivery_error:item.metadata.delivery_error||null,simulated:Boolean(item.metadata.simulated)};
+  }
   const conversationMedia=path.match(/^\/api\/conversations\/(\d+)\/messages\/(\d+)\/media$/);
   if(method==='GET'&&conversationMedia)return prepareConversationMedia(context.user.companyId,conversationMedia[1],conversationMedia[2])();
   if (method === 'GET' && path === '/api/conversations') return conversationList(context.user.companyId);
@@ -890,8 +915,8 @@ export async function routeApi(request, response, url, body, context) {
     if(selectedId&&!selected)throw Object.assign(new Error('Conversa não encontrada.'),{statusCode:404});
     const messages=selectedId?all(`SELECT m.*,u.name AS sender_name,u.avatar AS sender_avatar FROM messages m LEFT JOIN users u ON u.id=m.sender_id
       WHERE m.conversation_id=? AND m.id>? ORDER BY m.id LIMIT 100`,[selectedId,afterId]).map(message=>({...message,metadata:asJson(message.metadata,{})})):[];
-    const statuses=selectedId?all("SELECT id,status FROM messages WHERE conversation_id=? AND direction='outbound' AND id<=? ORDER BY id DESC LIMIT 100",[selectedId,afterId]):[];
-    return {conversations,conversation:selected,messages,statuses,cursor:Math.max(afterId,...messages.map(message=>message.id))};
+    const statuses=selectedId?all("SELECT id,status,json_extract(metadata,'$.reaction') AS reaction,json_extract(metadata,'$.reaction_received') AS reaction_received FROM messages WHERE conversation_id=? AND id<=? ORDER BY id DESC LIMIT 100",[selectedId,afterId]):[];
+    return {conversations,conversation:selected?{...selected,agent_available:conversationAgentAvailable(context.user.companyId),message_preferences:messagePreferences(context.user.companyId,context.user.id,selectedId)}:null,messages,statuses,cursor:Math.max(afterId,...messages.map(message=>message.id))};
   }
   if(method==='GET'&&path==='/api/email/inbox')return gmailInbox(context.user.companyId,{query:url.searchParams.get('q')||'',maxResults:url.searchParams.get('limit')||30,folder:url.searchParams.get('folder')||'inbox',start:url.searchParams.get('start')||'',end:url.searchParams.get('end')||'',pageToken:url.searchParams.get('page_token')||'',force:url.searchParams.get('refresh')==='1'});
   let emailMessageMatch=path.match(/^\/api\/email\/messages\/([A-Za-z0-9_-]+)$/);
@@ -911,23 +936,25 @@ export async function routeApi(request, response, url, body, context) {
       if(!Number.isSafeInteger(limit)||limit<1||limit>100)throw Object.assign(Error('Limite de mensagens inválido.'),{statusCode:400});
       window={limit,before:url.searchParams.has('before_id')?parseId(url.searchParams.get('before_id')):null};
     }
-    return getConversation(parseId(match[1]),context.user.companyId,window);
+    return {...getConversation(parseId(match[1]),context.user.companyId,window),message_preferences:messagePreferences(context.user.companyId,context.user.id,parseId(match[1]))};
   }
   if (method === 'PATCH' && match) {
     const id = parseId(match[1]);
-    const owned=getConversation(id,context.user.companyId);
+    const owned=conversationList(context.user.companyId,{id,limit:1})[0];if(!owned)throw Object.assign(new Error('Conversa não encontrada.'),{statusCode:404});
     if(owned.channel==='instagram'&&body?.mode&&body.mode!=='human')throw Object.assign(new Error('O Direct está disponível para atendimento humano. A automação de WhatsApp não se aplica a este canal.'),{statusCode:409});
+    if(body?.mode&&!['human','autopilot','copilot'].includes(body.mode))throw Object.assign(new Error('Modo de atendimento inválido.'),{statusCode:400});
     const allowed = ['status', 'mode', 'priority', 'assigned_to', 'next_action'];
     const entries = Object.entries(body || {}).filter(([key]) => allowed.includes(key));
     if (!entries.length) throw Object.assign(new Error('Nenhum campo permitido foi informado'), { statusCode: 400 });
     const sets = entries.map(([key]) => `${key}=?`).join(', ');
     run(`UPDATE conversations SET ${sets}, updated_at=? WHERE id=?`, [...entries.map(([, value]) => value), now(), id]);
     if (body.mode === 'human') {
-      const item = getConversation(id, context.user.companyId);
+      run("UPDATE scheduled_messages SET status='cancelled',payload=json_set(payload,'$.cancel_reason','conversation_paused') WHERE conversation_id=? AND status='scheduled' AND claimed_at IS NULL AND json_extract(payload,'$.automatic')=1",[id]);
+      const item = owned;
       run(`INSERT INTO activities (contact_id, conversation_id, actor_type, action, description)
         VALUES (?, ?, 'human', 'human_takeover', 'Atendimento assumido por uma pessoa.')`, [item.contact_id, id]);
     }
-    return getConversation(id, context.user.companyId);
+    return url.searchParams.get('compact')==='1'?{id,mode:get('SELECT mode FROM conversations WHERE id=?',[id]).mode,agent_available:conversationAgentAvailable(context.user.companyId)}:getConversation(id, context.user.companyId);
   }
 
   match = path.match(/^\/api\/conversations\/(\d+)\/schedules$/);
@@ -975,16 +1002,21 @@ export async function routeApi(request, response, url, body, context) {
   match = path.match(/^\/api\/conversations\/(\d+)\/messages$/);
   if (method === 'POST' && match) {
     const id = parseId(match[1]);
-    const conversation = getConversation(id, context.user.companyId);
+    const conversation = conversationList(context.user.companyId,{id,limit:1})[0];
+    if(!conversation)throw Object.assign(new Error('Conversa não encontrada'),{statusCode:404});
+    if(String(body?.content||'').length>4096)throw Object.assign(new Error('Use até 4.096 caracteres.'),{statusCode:400});
+    const reply=replyContext(context.user.companyId,id,body?.reply_to_id);
+    if(reply&&conversation.channel==='instagram')throw Object.assign(new Error('Resposta vinculada disponível no WhatsApp.'),{statusCode:409});
     if (!body?.content?.trim()) throw Object.assign(new Error('A mensagem não pode estar vazia'), { statusCode: 400 });
     const signedContent = appendHumanSignature(context.user.companyId, context.user.id, body.content);
-    const sendResult = conversation.channel==='instagram' ? await sendInstagramText(context.user.companyId,id,signedContent) : await sendWhatsAppText(whatsappRecipient(conversation), signedContent, context.user.companyId, { conversationId: id });
+    if(signedContent.length>4096)throw Object.assign(new Error('A mensagem com assinatura deve ter até 4.096 caracteres.'),{statusCode:400});
+    const sendResult = conversation.channel==='instagram' ? await sendInstagramText(context.user.companyId,id,signedContent) : await sendWhatsAppText(whatsappRecipient(conversation), signedContent, context.user.companyId, { conversationId: id,replyTo:reply?.message_id });
     const result = run(`INSERT INTO messages
       (conversation_id, whatsapp_message_id, direction, sender_type, sender_id, content, status, metadata)
       VALUES (?, ?, 'outbound', 'human', ?, ?, ?, ?)`,
-    [id, sendResult.id, context.user.id, signedContent, sendResult.status, JSON.stringify({ simulated: sendResult.simulated,provider:sendResult.provider||'whatsapp' })]);
+    [id, sendResult.id, context.user.id, signedContent, sendResult.status, JSON.stringify({ simulated: sendResult.simulated,provider:sendResult.provider||'whatsapp',...(reply?{reply}:{} ) })]);
     run(`UPDATE conversations SET mode='human', unread_count=0, last_message_at=?, updated_at=? WHERE id=?`, [now(), now(), id]);
-    return { ...sendResult, provider_message_id: sendResult.id, id: Number(result.lastInsertRowid) };
+    return { ...sendResult, provider_message_id: sendResult.id, id: Number(result.lastInsertRowid),message:{...get('SELECT * FROM messages WHERE id=?',[Number(result.lastInsertRowid)]),sender_avatar:context.user.avatar,metadata:{simulated:sendResult.simulated,...(reply?{reply}:{})}} };
   }
 
   match=path.match(/^\/api\/conversations\/(\d+)\/attachments$/);
