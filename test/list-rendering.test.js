@@ -25,7 +25,7 @@ test('page checkbox reflects only visible selections while total selection spans
 });
 
 test('unchanged inbox polls preserve DOM nodes, scroll and focus targets; changes replace content',()=>{
- const context={WeakMap,conversationRows:(items,id)=>JSON.stringify({items,id}),renderInbox:()=>{}};
+ const context={WeakMap,conversationRows:(items,id)=>JSON.stringify({items,id}),renderInbox:()=>{},bindInboxList:()=>{}};
  const start=app.indexOf('const inboxListMarkup=');runInNewContext(app.slice(start,app.indexOf('function conversationRows(',start))+';this.update=updateInboxList;',context);
  let writes=0;let html='';const list={scrollTop:140,set innerHTML(value){html=value;writes++;},get innerHTML(){return html;},querySelectorAll:()=>[]};
  const items=[{id:1,unread_count:0}];

@@ -1,3 +1,4 @@
+import {inboxBlocked} from './inbox-actions.js';
 import {clientMetaApp,clientMetaAppSetup} from './meta-client-app.js';
 import {persistDatabaseSnapshot} from './remote-snapshot.js';
 import {createCipheriv,createDecipheriv,createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
@@ -75,6 +76,7 @@ export async function connectInstagram(companyId,selectedId){
 export function disconnectInstagram(companyId){run('DELETE FROM instagram_connections WHERE company_id=?',[companyId]);run('DELETE FROM settings WHERE key=?',[authorizationKey(companyId)]);return instagramStatus(companyId);}
 export function instagramBinding(conversationId,companyId){return get(`SELECT b.* FROM instagram_bindings b JOIN conversations c ON c.id=b.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE b.conversation_id=? AND b.company_id=? AND ct.company_id=?`,[conversationId,companyId,companyId]);}
 export async function sendInstagramText(companyId,conversationId,text){
+ const contact=get('SELECT contact_id FROM conversations WHERE id=?',[conversationId]);if(contact&&inboxBlocked(companyId,contact.contact_id))throw fail('Envios para este contato estão bloqueados no Atenva.',409);
  const binding=instagramBinding(conversationId,companyId);if(!binding)throw fail('Conversa do Instagram não encontrada.',404);
  const account=get('SELECT * FROM instagram_connections WHERE company_id=? AND instagram_id=?',[companyId,binding.instagram_id]);if(!account)throw fail('Reconecte a conta original do Instagram para responder a esta conversa.',409);
  const message=String(text||'').trim();if(!message||message.length>1000)throw fail('A resposta do Instagram deve ter entre 1 e 1.000 caracteres.');

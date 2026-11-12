@@ -1,0 +1,34 @@
+import test,{after} from 'node:test';import assert from 'node:assert/strict';import {mkdtempSync,rmSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';
+const dir=mkdtempSync(join(tmpdir(),'inbox-actions-'));process.env.DATABASE_PATH=join(dir,'test.db');process.env.WHATSAPP_SIMULATE='true';
+const {run,get,db}=await import('../src/db.js');const {seed}=await import('../src/seed.js');seed();const {routeApi}=await import('../src/api.js');const {inboxBlocked}=await import('../src/inbox-actions.js');const {sendWhatsAppText}=await import('../src/whatsapp.js');const {filterInboxConversations}=await import('../public/assets/inbox-filters.js');
+const company=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Inbox A','inbox-a','active')").lastInsertRowid),foreign=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Inbox B','inbox-b','active')").lastInsertRowid);
+function create(company,phone,time,priority='normal'){const contact=Number(run('INSERT INTO contacts(company_id,name,phone,whatsapp_id) VALUES (?,?,?,?)',[company,'Contato',`+${phone}`,phone]).lastInsertRowid);const id=Number(run('INSERT INTO conversations(contact_id,last_message_at,priority) VALUES (?,?,?)',[contact,time,priority]).lastInsertRowid);run("INSERT INTO messages(conversation_id,direction,sender_type,type,content,status,created_at) VALUES (?,'inbound','contact','text',?,'received',?)",[id,time,time]);return {id,contact,phone};}
+const old=create(company,'5511999911001','2026-11-10 10:00:00','urgent'),recent=create(company,'5511999911002','2026-11-12T10:00:00.000Z'),other=create(foreign,'5511999911003','2026-11-12 10:00:00');
+const ctx={user:{id:1,companyId:company,role:'admin'}},api=(method,path,body={},context=ctx)=>routeApi({method},null,new URL('http://local'+path),body,context),act=(c,body)=>api('POST',`/api/conversations/${c.id}/list-actions`,body),list=()=>api('GET','/api/conversations');
+after(()=>{db.close();rmSync(dir,{recursive:true,force:true});});
+test('a data prevalece sobre urgência, com fixação explícita privada por usuário',async()=>{
+ assert.deepEqual((await list()).map(c=>c.id),[recent.id,old.id]);await act(old,{action:'pin',enabled:true});assert.equal((await list())[0].id,old.id);
+ const another=await api('GET','/api/conversations',{}, {user:{id:2,companyId:company,role:'admin'}});assert.equal(another[0].id,recent.id);await act(old,{action:'pin',enabled:false});
+});
+test('ações, equipe e tags são isoladas por empresa',async()=>{
+ await assert.rejects(()=>act(other,{action:'archive',enabled:true}),e=>e.statusCode===404);
+ await assert.rejects(()=>act(recent,{action:'assign',user_id:99999}),e=>e.statusCode===400);
+ await assert.rejects(()=>api('PUT',`/api/contacts/${other.contact}/tags`,{tags:['Teste']}),e=>e.statusCode===404);
+ await assert.rejects(()=>api('POST',`/api/contacts/${other.contact}/tags`,{tag:'Teste'}),e=>e.statusCode===404);
+});
+test('tags podem ser criadas atribuídas renomeadas filtradas e excluídas sem afetar outra empresa',async()=>{
+ await api('POST','/api/inbox/tags',{name:'Google: Ads'});await api('PUT',`/api/contacts/${recent.contact}/tags`,{tags:['Google: Ads']});run('INSERT INTO contact_tags(contact_id,tag) VALUES (?,?)',[other.contact,'Google: Ads']);
+ assert.equal(filterInboxConversations(await list(),{tag:'tag:Google: Ads'}).length,1);
+ await api('PATCH','/api/inbox/tags',{name:'Google: Ads',new_name:'Anúncios'});assert.deepEqual((await list()).find(c=>c.id===recent.id).tags,['Anúncios']);assert.ok(get('SELECT tag FROM contact_tags WHERE contact_id=? AND tag=?',[other.contact,'Google: Ads']));
+ await api('DELETE','/api/inbox/tags',{name:'Anúncios'});assert.deepEqual((await list()).find(c=>c.id===recent.id).tags,[]);
+});
+test('arquivo favoritos não lidas e exclusão da visualização são reversíveis e preservam histórico',async()=>{
+ await act(recent,{action:'archive',enabled:true});assert.equal(filterInboxConversations(await list()).length,1);assert.equal(filterInboxConversations(await list(),{folder:'archived'})[0].id,recent.id);await act(recent,{action:'archive',enabled:false});
+ await act(recent,{action:'favorite',enabled:true});assert.equal(filterInboxConversations(await list(),{folder:'favorites'})[0].id,recent.id);
+ await act(recent,{action:'read',unread:true});assert.equal(filterInboxConversations(await list(),{unread:true})[0].id,recent.id);await act(recent,{action:'read',unread:false});
+ await act(recent,{action:'read',unread:true});assert.equal((await api('GET','/api/inbox/notifications')).total,1);await act(recent,{action:'mute',hours:8});assert.equal((await api('GET','/api/inbox/notifications')).total,0);assert.ok(Date.parse((await list()).find(c=>c.id===recent.id).inbox_preferences.muted_until)>Date.now());
+ await assert.rejects(()=>act(recent,{action:'clear'}),e=>e.statusCode===400);await act(recent,{action:'delete',confirm:true});assert.equal(filterInboxConversations(await list(),{folder:'hidden'})[0].id,recent.id);assert.ok(get('SELECT id FROM messages WHERE conversation_id=?',[recent.id]));await act(recent,{action:'restore'});assert.equal(filterInboxConversations(await list()).length,2);
+});
+test('bloqueio local impede envio sem modificar consentimento nem o histórico',async()=>{
+ await act(recent,{action:'block',enabled:true});assert.ok(inboxBlocked(company,recent.contact));await assert.rejects(()=>sendWhatsAppText(recent.phone,'Teste',company),e=>e.statusCode===409);assert.equal(get('SELECT consent_status FROM contacts WHERE id=?',[recent.contact]).consent_status,'unknown');await act(recent,{action:'block',enabled:false});assert.equal(inboxBlocked(company,recent.contact),false);
+});

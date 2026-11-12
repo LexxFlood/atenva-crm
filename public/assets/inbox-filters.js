@@ -1,6 +1,7 @@
-export function filterInboxConversations(items,{query='',unread=false,tag=''}={}){
+export function filterInboxConversations(items,{query='',unread=false,tag='',folder='inbox'}={}){
+ items=items.filter(item=>{const p=item.inbox_preferences||{},hidden=Boolean(p.deleted_before&&(Number(item.last_message_id)||0)<=Math.max(0,p.deleted_before));return folder==='hidden'?hidden:!hidden&&(folder==='archived'?p.archived:folder==='favorites'?p.favorite:!p.archived);});
  const needle=String(query).toLocaleLowerCase('pt-BR'),[kind,id]=String(tag).split(':');
- return items.filter(item=>`${item.name||''} ${item.company||''} ${item.last_message||''}`.toLocaleLowerCase('pt-BR').includes(needle)&&(!unread||Number(item.unread_count)>0)&&(!tag||(kind==='stage'&&String(item.stage_id)===id)||(kind==='pipeline'&&String(item.pipeline_id)===id)));
+ return items.filter(item=>`${item.name||''} ${item.company||''} ${item.last_message||''} ${(item.tags||[]).join(' ')}`.toLocaleLowerCase('pt-BR').includes(needle)&&(!unread||Number(item.unread_count)>0)&&(!tag||(kind==='tag'&&(item.tags||[]).includes(String(tag).slice(4)))||(kind==='stage'&&String(item.stage_id)===id)||(kind==='pipeline'&&String(item.pipeline_id)===id)));
 }
 export function inboxFunnelGroups(conversations,stages=[]){
  const groups=new Map();

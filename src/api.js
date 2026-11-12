@@ -1,3 +1,4 @@
+import {decorateInbox,inboxPreference,conversationListAction,inboxTags,editInboxTags,setInboxContactTags} from './inbox-actions.js';
 import {prepareConversationAudioInput,deliverConversationAudio} from './outbound-audio.js';
 import {bufferAudioReceipt} from './audio-receipts.js';
 import {messagePreferences,messageAction,ownedMessage,replyContext} from './message-actions.js';
@@ -276,15 +277,17 @@ function conversationList(companyId, { id = null, limit = null } = {}) {
   if (id !== null) params.push(id);
   if (limit !== null) params.push(limit);
   return all(`SELECT
-      c.id, c.status, c.mode, c.priority, c.intent, c.sentiment, c.summary, c.next_action,
+      c.id, c.assigned_to, c.status, c.mode, c.priority, c.intent, c.sentiment, c.summary, c.next_action,
       c.customer_window_until, c.unread_count, c.last_message_at, CASE WHEN ib.conversation_id IS NULL THEN 'whatsapp' ELSE 'instagram' END AS channel, ib.instagram_id,
       ct.id AS contact_id, ct.name, ct.phone, ct.whatsapp_id, ct.email, COALESCE(o.name,ct.company) AS company, ct.organization_id, ct.segment, ct.location, ct.notes, ct.qualification, ct.profile_picture_url,
       u.name AS assigned_name, u.avatar AS assigned_avatar,
       d.id AS deal_id, d.title AS deal_title, d.value_cents, d.score, d.status AS deal_status, d.lost_reason,
       s.id AS stage_id, COALESCE(s.display_name,s.name) AS stage_name, s.color AS stage_color,
       p.id AS pipeline_id, p.name AS pipeline_name,
-      (SELECT substr(content,1,300) FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_message,
-      (SELECT sender_type FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_sender
+      (SELECT json_group_array(tag) FROM contact_tags WHERE contact_id=ct.id) AS tag_names,
+      (SELECT MAX(id) FROM messages WHERE conversation_id=c.id) AS last_message_id,
+      (SELECT substr(content,1,300) FROM messages m WHERE m.conversation_id = c.id ORDER BY julianday(m.created_at) DESC,m.id DESC LIMIT 1) AS last_message,
+      (SELECT sender_type FROM messages m WHERE m.conversation_id = c.id ORDER BY julianday(m.created_at) DESC,m.id DESC LIMIT 1) AS last_sender
     FROM conversations c
     JOIN contacts ct ON ct.id = c.contact_id
     LEFT JOIN instagram_bindings ib ON ib.conversation_id=c.id AND ib.company_id=ct.company_id
@@ -294,8 +297,7 @@ function conversationList(companyId, { id = null, limit = null } = {}) {
     LEFT JOIN pipeline_stages s ON s.id = d.stage_id
     LEFT JOIN pipelines p ON p.id = s.pipeline_id
     WHERE ct.company_id = ? ${id !== null ? 'AND c.id = ?' : ''}
-    ORDER BY CASE c.priority WHEN 'urgent' THEN 1 WHEN 'high' THEN 2 WHEN 'normal' THEN 3 ELSE 4 END,
-             c.last_message_at DESC ${limit !== null ? 'LIMIT ?' : ''}`, params);
+    ORDER BY julianday(c.last_message_at) DESC,c.id DESC ${limit !== null ? 'LIMIT ?' : ''}`, params);
 }
 
 function dashboard(url, companyId) {
@@ -915,9 +917,15 @@ export async function routeApi(request, response, url, body, context) {
   }
   const conversationMedia=path.match(/^\/api\/conversations\/(\d+)\/messages\/(\d+)\/media$/);
   if(method==='GET'&&conversationMedia)return prepareConversationMedia(context.user.companyId,conversationMedia[1],conversationMedia[2],{playback:url.searchParams.get('playback')==='1'})();
-  if (method === 'GET' && path === '/api/conversations') return conversationList(context.user.companyId);
+  if (method === 'GET' && path === '/api/conversations') return decorateInbox(context.user.companyId,context.user.id,conversationList(context.user.companyId));
+  if(method==='GET'&&path==='/api/inbox/notifications'){const unread=decorateInbox(context.user.companyId,context.user.id,conversationList(context.user.companyId)).filter(c=>c.unread_count>0&&!c.inbox_preferences.archived&&c.inbox_preferences.muted_until!=='forever'&&!(Date.parse(c.inbox_preferences.muted_until)>Date.now())&&!(c.inbox_preferences.deleted_before&&(c.last_message_id||0)<=Math.max(0,c.inbox_preferences.deleted_before)));return {conversations:unread.slice(0,4),total:unread.length};}
+  const inboxAction=path.match(/^\/api\/conversations\/(\d+)\/list-actions$/);
+  if(method==='POST'&&inboxAction)return conversationListAction(context.user.companyId,context.user.id,parseId(inboxAction[1]),body);
+  if(path==='/api/inbox/tags'){if(method==='GET')return inboxTags(context.user.companyId);if(['POST','PATCH','DELETE'].includes(method))return editInboxTags(context.user.companyId,method,body);}
+  const contactTags=path.match(/^\/api\/contacts\/(\d+)\/tags$/);
+  if(method==='PUT'&&contactTags)return {tags:setInboxContactTags(context.user.companyId,parseId(contactTags[1]),body?.tags)};
   if(method==='GET'&&path==='/api/inbox/updates'){
-    const conversations=conversationList(context.user.companyId);
+    const conversations=decorateInbox(context.user.companyId,context.user.id,conversationList(context.user.companyId));
     const selectedId=url.searchParams.get('conversation_id')?parseId(url.searchParams.get('conversation_id')):null;
     const afterId=Number(url.searchParams.get('after_id')||0);
     if(!Number.isSafeInteger(afterId)||afterId<0)throw Object.assign(new Error('Cursor inválido.'),{statusCode:400});
@@ -926,7 +934,7 @@ export async function routeApi(request, response, url, body, context) {
     const messages=selectedId?all(`SELECT m.*,u.name AS sender_name,u.avatar AS sender_avatar FROM messages m LEFT JOIN users u ON u.id=m.sender_id
       WHERE m.conversation_id=? AND m.id>? ORDER BY m.id LIMIT 100`,[selectedId,afterId]).map(message=>({...message,metadata:asJson(message.metadata,{})})):[];
     const statuses=selectedId?all("SELECT id,status,whatsapp_message_id,json_extract(metadata,'$.reaction') AS reaction,json_extract(metadata,'$.reaction_received') AS reaction_received FROM messages WHERE conversation_id=? AND id<=? ORDER BY id DESC LIMIT 100",[selectedId,afterId]):[];
-    return {conversations,conversation:selected?{...selected,agent_available:conversationAgentAvailable(context.user.companyId),message_preferences:messagePreferences(context.user.companyId,context.user.id,selectedId)}:null,messages,statuses,cursor:Math.max(afterId,...messages.map(message=>message.id))};
+    return {conversations,conversation:selected?{...selected,agent_available:conversationAgentAvailable(context.user.companyId),inbox_preferences:inboxPreference(context.user.companyId,context.user.id,selectedId),message_preferences:messagePreferences(context.user.companyId,context.user.id,selectedId)}:null,messages,statuses,cursor:Math.max(afterId,...messages.map(message=>message.id))};
   }
   if(method==='GET'&&path==='/api/email/inbox')return gmailInbox(context.user.companyId,{query:url.searchParams.get('q')||'',maxResults:url.searchParams.get('limit')||30,folder:url.searchParams.get('folder')||'inbox',start:url.searchParams.get('start')||'',end:url.searchParams.get('end')||'',pageToken:url.searchParams.get('page_token')||'',force:url.searchParams.get('refresh')==='1'});
   let emailMessageMatch=path.match(/^\/api\/email\/messages\/([A-Za-z0-9_-]+)$/);
@@ -946,7 +954,7 @@ export async function routeApi(request, response, url, body, context) {
       if(!Number.isSafeInteger(limit)||limit<1||limit>100)throw Object.assign(Error('Limite de mensagens inválido.'),{statusCode:400});
       window={limit,before:url.searchParams.has('before_id')?parseId(url.searchParams.get('before_id')):null};
     }
-    return {...getConversation(parseId(match[1]),context.user.companyId,window),message_preferences:messagePreferences(context.user.companyId,context.user.id,parseId(match[1]))};
+    return {...getConversation(parseId(match[1]),context.user.companyId,window),inbox_preferences:inboxPreference(context.user.companyId,context.user.id,parseId(match[1])),message_preferences:messagePreferences(context.user.companyId,context.user.id,parseId(match[1]))};
   }
   if (method === 'PATCH' && match) {
     const id = parseId(match[1]);
@@ -1419,7 +1427,7 @@ export async function routeApi(request, response, url, body, context) {
   }
   match = path.match(/^\/api\/contacts\/(\d+)\/tags$/);
   if (method === 'POST' && match) {
-    const contactId = parseId(match[1]); const tag = String(body.tag || '').trim().slice(0, 40);
+    const contactId = parseId(match[1]); if(!get('SELECT id FROM contacts WHERE id=? AND company_id=?',[contactId,context.user.companyId]))throw Object.assign(new Error('Contato não encontrado.'),{statusCode:404}); const tag = String(body.tag || '').trim().slice(0, 40);
     if (!tag) throw Object.assign(new Error('Informe a tag'), { statusCode: 400 });
     run('INSERT OR IGNORE INTO tag_definitions (name,category,campaign_name) VALUES (?,?,?)', [tag, body.category || 'manual', body.campaign_name || null]);
     run('INSERT OR IGNORE INTO contact_tags (contact_id,tag) VALUES (?,?)', [contactId, tag]);

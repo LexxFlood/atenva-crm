@@ -1,3 +1,4 @@
+import {inboxBlocked} from './inbox-actions.js';
 import {assertVoiceNoteFormat} from './voice-note-format.js';
 import {createHash} from 'node:crypto';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -40,6 +41,7 @@ export function customerWindowIsOpen(value,at=Date.now()) {
 function validateRecipient(to,companyId,{template=false,conversationId}={}) {
   if(!/^\d{10,15}$/.test(String(to)))throw Object.assign(new Error('Telefone de destino inválido.'),{statusCode:400,retryable:false});
   const contact=get(`SELECT * FROM contacts WHERE company_id=? AND (whatsapp_id=? OR replace(replace(replace(replace(replace(phone,'+',''),' ',''),'-',''),'(',''),')','')=?)`,[companyId,String(to),String(to)]);
+  if(contact&&inboxBlocked(companyId,contact.id))throw Object.assign(new Error('Envios para este contato estão bloqueados no Atenva.'),{statusCode:409,retryable:false});
   if(contact?.consent_status==='revoked')throw Object.assign(new Error('Contato recusou o recebimento de mensagens.'),{statusCode:400,retryable:false});
   if(!template && metaIsConfigured(companyId)){
     const conversation=contact && (conversationId ? get('SELECT customer_window_until FROM conversations WHERE id=? AND contact_id=?',[conversationId,contact.id]) : get('SELECT customer_window_until FROM conversations WHERE contact_id=? ORDER BY id DESC LIMIT 1',[contact.id]));
