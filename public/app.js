@@ -1,3 +1,5 @@
+import {bindOverviewLayout} from './assets/overview-layout.js';
+import {responseTrendHtml} from './assets/response-trend.js';
 import {linkifyMessageText} from './assets/message-links.js';
 import {createSidebarOrderController} from './assets/sidebar-order.js?v=20261113.1';
 import {openInboxTagPopover,closeInboxTagPopover,warmInboxTagCatalog,tagSymbol,tagColor,tagStyle} from './assets/inbox-tags.js?v=20261113.2';
@@ -732,6 +734,7 @@ async function loadHealth() {
   } catch { const label = document.querySelector('#connection-label'); if (label) label.textContent = 'Servidor indisponível'; }
 }
 
+let overviewLayoutController=null;
 async function renderOverview() {
   setLoading('#view-overview');
   if (!state.dashboardRange) {
@@ -791,6 +794,8 @@ async function renderOverview() {
         </div>
       </div>
     </div>`;
+  const overviewScope=scopedPreference('overview-layout'),overviewHeaders={...companyRequestHeaders(),'X-CSRF-Token':csrfToken};
+  overviewLayoutController=bindOverviewLayout({root:document.querySelector('#view-overview'),layout:state.dashboardPreferences.layout||{},onSave:async layout=>{await api('/api/dashboard/preferences',{method:'PUT',body:{layout},headers:overviewHeaders});if(overviewScope===scopedPreference('overview-layout'))state.dashboardPreferences.layout=layout;},onError:message=>toast('Não foi possível salvar os tamanhos',message,'error')});
   bindViewLinks();
   bindPieTooltips(document.querySelector('#view-overview'));
   document.querySelector('[data-start-client]')?.addEventListener('click', openClientOnboarding);
@@ -799,8 +804,8 @@ async function renderOverview() {
   document.querySelector('#customize-dashboard').addEventListener('click', openDashboardPreferences);
   document.querySelector('#toggle-traffic-chart').addEventListener('click', () => { state.trafficChart = state.trafficChart === 'bars' ? 'pie' : 'bars'; renderOverview(); });
   document.querySelector('#expand-traffic-chart').addEventListener('click', () => openChartPreview('Volume de conversas', document.querySelector('[data-chart-panel]')));
-  document.querySelectorAll('[data-metric]').forEach(card => card.addEventListener('click', () => openMetricSummary(card.dataset.metric, cardDefinitions[card.dataset.metric])));
-  document.querySelectorAll('[data-metric]').forEach(card => card.addEventListener('keydown', event => { if (event.key==='Enter'||event.key===' ') { event.preventDefault(); openMetricSummary(card.dataset.metric, cardDefinitions[card.dataset.metric]); } }));
+  document.querySelectorAll('[data-metric]').forEach(card => card.addEventListener('click', event => {if(overviewLayoutController?.isEditing()||event.target.closest('[data-resize-direction]'))return;openMetricSummary(card.dataset.metric, cardDefinitions[card.dataset.metric]);}));
+  document.querySelectorAll('[data-metric]').forEach(card => card.addEventListener('keydown', event => { if (event.target===card&&!overviewLayoutController?.isEditing()&&(event.key==='Enter'||event.key===' ')) { event.preventDefault(); openMetricSummary(card.dataset.metric, cardDefinitions[card.dataset.metric]); } }));
   document.querySelectorAll('[data-complete-task]').forEach(button => button.addEventListener('click', () => completeTask(button.dataset.completeTask)));
   document.querySelectorAll('[data-open-conversation]').forEach(button => button.addEventListener('click', () => navigate('inbox', Number(button.dataset.openConversation))));
 }
@@ -816,6 +821,7 @@ function openDashboardPreferences() {
   const ordered = [...selected, ...Object.keys(labels).filter(key => !selected.includes(key))];
   document.querySelector('#dashboard-card-options').innerHTML = ordered.map(key => `<div class="dashboard-order-item" draggable="true" data-card-option="${key}"><button type="button" class="drag-handle" data-drag-handle aria-label="Arrastar ${escapeHtml(labels[key])}" title="Arraste para reordenar">⠿</button><label><input type="checkbox" name="cards" value="${key}" ${selected.includes(key) ? 'checked' : ''}><span>${escapeHtml(labels[key])}</span></label><span class="dashboard-order-controls"><button type="button" data-card-up="${key}" aria-label="Subir ${escapeHtml(labels[key])}" title="Subir">↑</button><button type="button" data-card-down="${key}" aria-label="Descer ${escapeHtml(labels[key])}" title="Descer">↓</button></span></div>`).join('');
   bindDashboardOrdering();
+  document.querySelector('#resize-overview-blocks').onclick=()=>{closeModals();setSidebarExpanded(false);overviewLayoutController?.setEditing(true);document.querySelector('.overview-layout-toolbar')?.scrollIntoView({block:'nearest',behavior:'smooth'});};
   openModal('dashboard-modal');
 }
 
@@ -862,6 +868,7 @@ function bindPieTooltips(root=document){
 }
 
 function openMetricSummary(key, definition) {
+  if(key==='response_minutes'){void openResponseTrend();return;}
   const [,label,value,change] = definition;
   const descriptions = { new_contacts:'Pessoas adicionadas no período selecionado.',open_conversations:'Conversas abertas que ainda exigem acompanhamento.',unanswered_conversations:'Conversas cuja última mensagem veio do contato.',response_minutes:'Tempo médio até a primeira resposta da equipe.',pipeline_value:'Soma das oportunidades comerciais abertas.',won_deals:'Negócios marcados como ganhos.',active_leads:'Leads ativos em acompanhamento.',handoffs:'Conversas transferidas da IA para pessoas.',mqls:'Leads que atingiram os critérios de marketing.',sqls:'Leads prontos para abordagem comercial.' };
   const items=state.dashboard?.metricDetails?.[key]||[];
@@ -872,6 +879,13 @@ function openMetricSummary(key, definition) {
   openModal('detail-modal');
   document.querySelector('[data-metric-link]')?.addEventListener('click',event=>{closeModals();navigate(event.currentTarget.dataset.metricLink);});
   document.querySelectorAll('[data-open-metric-conversation]').forEach(button=>button.addEventListener('click',()=>{closeModals();navigate('inbox',Number(button.dataset.openMetricConversation));}));
+}
+
+async function openResponseTrend(){
+ const scope=scopedPreference('response-trend'),range={...state.dashboardRange},content=document.querySelector('#detail-modal-content'),token=String(Date.now())+Math.random();content.dataset.responseRequest=token;
+ const heading=`<div data-response-trend-heading><div class="modal-icon">${icon('clock')}</div><p class="overline">Evolução diária</p><h2>Tempo de resposta</h2><p>${escapeHtml(new Date(range.start+'T12:00:00').toLocaleDateString('pt-BR'))} a ${escapeHtml(new Date(range.end+'T12:00:00').toLocaleDateString('pt-BR'))}</p></div>`;
+ content.innerHTML=heading+'<p role="status">Carregando a evolução diária…</p>';openModal('detail-modal');
+ const load=async()=>{try{const data=await api(`/api/dashboard/response-trend?${new URLSearchParams(range)}`);if(scope!==scopedPreference('response-trend')||content.dataset.responseRequest!==token||!content.querySelector('[data-response-trend-heading]')||document.querySelector('#detail-modal').hidden)return;content.innerHTML=heading+responseTrendHtml(data);}catch(error){if(scope!==scopedPreference('response-trend')||content.dataset.responseRequest!==token||!content.querySelector('[data-response-trend-heading]')||document.querySelector('#detail-modal').hidden)return;content.innerHTML=heading+`<p role="alert">${escapeHtml(error.message)}</p><button type="button" class="ghost-button" data-retry-response>Tentar novamente</button>`;content.querySelector('[data-retry-response]').onclick=load;}};await load();
 }
 
 function metricCard(key, iconName, label, value, change, highlight = false) {
@@ -2659,6 +2673,7 @@ function closeProfilePopover() {
 }
 
 function setSidebarExpanded(expanded) {
+  if(expanded&&state.view==='overview'&&overviewLayoutController?.isEditing())return;
   if (!expanded) closeProfilePopover();
   if (state.sidebarExpanded === expanded) return;
   state.sidebarExpanded = expanded;
@@ -3005,7 +3020,7 @@ document.querySelector('#company-form').addEventListener('submit',async event=>{
 document.querySelector('#template-form').addEventListener('submit',async event=>{event.preventDefault();const button=event.currentTarget.querySelector('[type=submit]');button.disabled=true;try{await api('/api/message-templates',{method:'POST',body:Object.fromEntries(new FormData(event.currentTarget))});closeModals();toast('Modelo salvo','A mensagem já pode ser selecionada em uma campanha.');await renderCampaigns(state.selectedCampaignId);}catch(error){toast('Não foi possível salvar',error.message,'error');}finally{button.disabled=false;}});
 
 const systemTourSteps=[
-  {title:'Bem-vindo à Visão geral',text:'Aqui você acompanha os números principais. Abra um card para ver o resumo do indicador.',view:'overview',selector:'.metric-grid .metric-card',required:true,instruction:'Clique no card destacado para continuar.'},
+  {title:'Bem-vindo à Visão geral',text:'Aqui você acompanha os números principais. Abra um card para ver o resumo do indicador.',view:'overview',selector:'.overview-block-grid .metric-card',required:true,instruction:'Clique no card destacado para continuar.'},
   {title:'Personalize suas métricas',text:'Escolha quais indicadores aparecem e defina a ordem com as setas.',view:'overview',selector:'#customize-dashboard',required:true,instruction:'Clique em Personalizar para conhecer as opções.'},
   {title:'Gráficos interativos',text:'Alterne entre barras e pizza e use o botão de ampliar para analisar com mais espaço.',view:'overview',selector:'#toggle-traffic-chart',required:true,instruction:'Clique no botão destacado para trocar o tipo de gráfico.'},
   {title:'Conversas do WhatsApp',text:'Atenda contatos, envie áudio e consulte o resumo criado pela IA. Se ainda não conectou o WhatsApp, você poderá fazer isso em Integrações.',view:'inbox',selector:'#toggle-details',required:true,instruction:'Clique no botão de detalhes para abrir o resumo do contato.'},

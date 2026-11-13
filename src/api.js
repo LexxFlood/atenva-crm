@@ -1,3 +1,4 @@
+import {overviewLayout,saveOverviewLayout,responseTrend} from './dashboard-customization.js';
 import {persistWhatsAppReaction} from './whatsapp-reactions.js';
 import {formsApi} from './forms.js';
 import {inboxNotifications,notificationSummary} from './notification-summary.js';
@@ -332,8 +333,8 @@ function dashboard(url, companyId) {
     (SELECT COUNT(*) FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=:companyId AND c.mode = 'human' AND c.status != 'closed') AS handoffs,
     (SELECT COALESCE(SUM(d.value_cents),0) FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ct.company_id=:companyId AND d.status='open') AS pipeline_value,
     (SELECT COUNT(*) FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ct.company_id=:companyId AND d.status='won') AS won_deals,
-    (SELECT AVG((julianday((SELECT MIN(o.created_at) FROM messages o WHERE o.conversation_id=i.conversation_id AND o.direction='outbound' AND o.created_at>i.created_at))-julianday(i.created_at))*1440)
-      FROM messages i JOIN conversations c ON c.id=i.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=:companyId AND i.direction='inbound' AND date(i.created_at) BETWEEN :start AND :end AND EXISTS (SELECT 1 FROM messages o WHERE o.conversation_id=i.conversation_id AND o.direction='outbound' AND o.created_at>i.created_at)) AS response_minutes,
+    (SELECT AVG(((SELECT MIN(julianday(o.created_at)) FROM messages o WHERE o.conversation_id=i.conversation_id AND o.direction='outbound' AND COALESCE(o.type,'text')<>'reaction' AND o.status NOT IN ('failed','pending','queued') AND julianday(o.created_at)>julianday(i.created_at))-julianday(i.created_at))*1440)
+      FROM messages i JOIN conversations c ON c.id=i.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=:companyId AND i.direction='inbound' AND COALESCE(i.type,'text')<>'reaction' AND date(i.created_at) BETWEEN :start AND :end AND EXISTS (SELECT 1 FROM messages o WHERE o.conversation_id=i.conversation_id AND o.direction='outbound' AND COALESCE(o.type,'text')<>'reaction' AND o.status NOT IN ('failed','pending','queued') AND julianday(o.created_at)>julianday(i.created_at))) AS response_minutes,
     (SELECT COUNT(*) FROM agent_runs r JOIN conversations c ON c.id=r.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=:companyId AND r.status='completed') AS ai_resolutions,
     (SELECT COUNT(*) FROM agent_runs r JOIN conversations c ON c.id=r.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=:companyId) AS total_runs`, { companyId, start: range.start, end: range.end });
 
@@ -971,11 +972,13 @@ export async function routeApi(request, response, url, body, context) {
     return {theme:body.theme};
   }
   if(method==='GET'&&path==='/api/notifications/agenda')return agendaNotices(context.user.companyId);
+  if(method==='GET'&&path==='/api/dashboard/response-trend')return responseTrend(context.user.companyId,{start:url.searchParams.get('start'),end:url.searchParams.get('end')});
   if (method === 'GET' && path === '/api/dashboard') return dashboard(url, context.user.companyId);
   if (method === 'GET' && path === '/api/dashboard/preferences') {
-    return asJson(get('SELECT value FROM settings WHERE key=?', [`dashboard:${context.user.id}`])?.value, { cards: ['new_contacts', 'open_conversations', 'unanswered_conversations', 'response_minutes', 'pipeline_value'] });
+    return {...asJson(get('SELECT value FROM settings WHERE key=?', [`dashboard:${context.user.id}`])?.value, { cards: ['new_contacts', 'open_conversations', 'unanswered_conversations', 'response_minutes', 'pipeline_value'] }),layout:overviewLayout(context.user.companyId,context.user.id)};
   }
   if (method === 'PUT' && path === '/api/dashboard/preferences') {
+    if(body.layout!==undefined){const layout=saveOverviewLayout(context.user.companyId,context.user.id,body.layout);return {layout};}
     const allowed = ['new_contacts', 'open_conversations', 'unanswered_conversations', 'response_minutes', 'pipeline_value', 'won_deals', 'active_leads', 'mqls', 'sqls', 'handoffs'];
     const cards = [...new Set((body.cards || []).filter(card => allowed.includes(card)))].slice(0, 8);
     run(`INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)
