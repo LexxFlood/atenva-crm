@@ -32,6 +32,7 @@ function headers(config, additional = {}) {
 const retryDelays = [0, 200, 500, 1_000, 2_000];
 let pendingPersistence = Promise.resolve();
 let pendingRequest = Promise.resolve();
+let pendingLeaseRelease = Promise.resolve();
 let activeLeaseToken = '';
 let readBatch = null;
 const downloadedVersions = new Map();
@@ -68,11 +69,12 @@ async function fetchWithRetry(url, options = {}, {attemptTimeoutMs=0} = {}) {
   throw lastError || new Error('Serviço de persistência indisponível');
 }
 
-export async function hydrateDatabaseFile(databasePath, leaseToken = '', {beforeReplace=()=>{}} = {}) {
+export async function hydrateDatabaseFile(databasePath, leaseToken = '', {beforeReplace=()=>{},reuseDownloaded=false} = {}) {
   const config = configuration();
   if (!config) return false;
   const identity=JSON.stringify([databasePath,config.endpoint,config.company]);
   const known=existsSync(databasePath)?downloadedVersions.get(identity):null;
+  if(reuseDownloaded&&known&&downloadedDigests.get(identity)?.digest===fingerprint(readFileSync(databasePath)))return false;
   const response = await fetchWithRetry(`${config.endpoint}?company=${encodeURIComponent(config.company)}`, {
     headers: headers(config, {...(leaseToken?{'x-atenva-snapshot-lease':leaseToken}:{}),...(known?{'If-None-Match':known}:{})})
   });
@@ -86,8 +88,8 @@ export async function hydrateDatabaseFile(databasePath, leaseToken = '', {before
   if (bytes.length < 100 || bytes.subarray(0, 15).toString() !== 'SQLite format 3') throw new Error('Snapshot persistente inválido');
   beforeReplace();
   writeFileSync(databasePath, bytes);
-  downloadedDigests.set(identity,fingerprint(bytes));
   const etag=response.headers.get('etag');
+  downloadedDigests.set(identity,{digest:fingerprint(bytes),etag});
   if(etag)downloadedVersions.set(identity,etag);else downloadedVersions.delete(identity);
   return true;
 }
@@ -103,7 +105,8 @@ export async function persistDatabaseSnapshot(databasePath, database) {
     if (bytes.length > 15_000_000) throw Object.assign(new Error('O banco atingiu o limite de armazenamento. Contate o administrador para ampliar a infraestrutura.'), { code: 'SNAPSHOT_TOO_LARGE', statusCode: 507 });
     const identity=JSON.stringify([databasePath,config.endpoint,config.company]);
     const digest=fingerprint(bytes);
-    if(downloadedDigests.get(identity)===digest)return false;
+    const previous=downloadedDigests.get(identity);
+    if(previous?.digest===digest){if(previous.etag)downloadedVersions.set(identity,previous.etag);return false;}
     const response = await fetchWithRetry(`${config.endpoint}?company=${encodeURIComponent(config.company)}`, {
       method: 'PUT',
       headers: headers(config, {
@@ -113,7 +116,10 @@ export async function persistDatabaseSnapshot(databasePath, database) {
       body: bytes
     });
     if (!response.ok) throw new Error(`Falha ao salvar banco persistente (${response.status})`);
-    downloadedDigests.set(identity,digest);
+    const payload=await response.json().catch(()=>null),version=Number(payload?.version);
+    const etag=response.headers.get('etag')||(Number.isSafeInteger(version)&&version>0?(config.provider==='oracle'?`"snapshot-${version}-${digest.slice(0,16)}"`:`"snapshot-${version}"`):null);
+    downloadedDigests.set(identity,{digest,etag});
+    if(etag)downloadedVersions.set(identity,etag);
     return true;
   };
 
@@ -165,34 +171,37 @@ async function releaseDatabaseLease(lease) {
 
 // Serializa o acesso SQLite dentro da instância e usa uma reserva distribuída
 // para mutações. Assim, duas Functions nunca sobrescrevem snapshots uma da outra.
-export function withSynchronizedDatabase({ write = false, reload }, callback) {
-  // Only overlapping reads share a reload. A write separates the batches,
-  // always acquires its own lease and reloads the latest committed snapshot.
-  const batch = write ? null : (readBatch ||= { loaded: false, pending: 0 });
-  if (batch) batch.pending += 1;
-  else readBatch = null;
-  const operation = async () => {
-    const lease = write ? await acquireDatabaseLease() : null;
-    activeLeaseToken = lease?.token || '';
-    try {
-      if (!batch?.loaded) {
-        await reload(activeLeaseToken);
-        if (batch) batch.loaded = true;
-      }
-      return await callback();
-    } finally {
+export function withSynchronizedDatabase({ write = false, reload, onTiming=()=>{} }, callback) {
+  const queuedAt=performance.now();
+  const reportTiming=(name,duration)=>{try{onTiming(name,duration);}catch{}};
+  const batch=write?null:(readBatch||={loaded:false,pending:0});
+  if(batch)batch.pending+=1;else readBatch=null;
+  let localFinished;const localCompletion=new Promise(resolve=>{localFinished=resolve;});
+  const previous=pendingRequest;
+  const operation=async()=>{
+    let lease=null,completed=false;
+    const started=performance.now();reportTiming('db_queue',started-queuedAt);
+    try{
+      if(write){const reserving=performance.now();await pendingLeaseRelease;lease=await acquireDatabaseLease();reportTiming('db_lease',performance.now()-reserving);}
+      activeLeaseToken=lease?.token||'';
+      if(!batch?.loaded){const loading=performance.now();await reload(activeLeaseToken);reportTiming('db_reload',performance.now()-loading);if(batch)batch.loaded=true;}
+      // Invalidate before any mutation. Only verified persistence can restore
+      // a conditional version for this local file.
       if(write)downloadedVersions.clear();
-      if (batch && --batch.pending === 0 && readBatch === batch) readBatch = null;
-      activeLeaseToken = '';
-      try {
-        await releaseDatabaseLease(lease);
-      } catch (error) {
-        console.error('Não foi possível liberar imediatamente a reserva do snapshot:', error);
-      }
+      const result=await callback();completed=true;return result;
+    }finally{
+      if(write&&!completed)downloadedVersions.clear();
+      if(batch&&--batch.pending===0&&readBatch===batch)readBatch=null;
+      activeLeaseToken='';
+      const releasing=releaseDatabaseLease(lease).catch(error=>console.error('Não foi possível liberar imediatamente a reserva do snapshot:',error));
+      if(lease)pendingLeaseRelease=releasing;
+      // Persisted data can be read while the storage service acknowledges the
+      // release. A subsequent writer still waits for that release to finish.
+      localFinished();
+      await releasing;
     }
   };
-  const result = pendingRequest.catch(() => {}).then(operation);
-  pendingRequest = result.then(() => undefined, () => undefined);
+  const result=previous.catch(()=>{}).then(operation);
+  pendingRequest=previous.catch(()=>{}).then(()=>localCompletion);
   return result;
 }
-

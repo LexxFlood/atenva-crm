@@ -10,7 +10,7 @@ const projectRoot = join(here, '..');
 export const databasePath = process.env.DATABASE_PATH || (process.env.VERCEL ? join(process.env.TEMP || '/tmp', 'atenva-preview.db') : join(projectRoot, 'data', 'whatscrm.db'));
 
 mkdirSync(dirname(databasePath), { recursive: true });
-await hydrateDatabaseFile(databasePath);
+await hydrateDatabaseFile(databasePath,'',{reuseDownloaded:true});
 
 export let db = new DatabaseSync(databasePath);
 const schemaSql=readFileSync(join(here, 'schema.sql'), 'utf8');

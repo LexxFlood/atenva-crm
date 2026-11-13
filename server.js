@@ -88,6 +88,12 @@ function sameOrigin(request) {
   catch { return false; }
 }
 
+function recordDatabaseTiming(response,name,duration){
+ if(response.headersSent||typeof response.setHeader!=='function')return;
+ const previous=response.getHeader?.('Server-Timing');
+ response.setHeader('Server-Timing',`${previous?previous+', ':''}${name};dur=${Math.max(0,duration).toFixed(1)}`);
+}
+
 function sendJson(response, status, payload, additionalHeaders = {}) {
   const encoded=encodeJsonResponse(payload,response.req?.headers?.['accept-encoding']);
   response.writeHead(status, { ...securityHeaders('application/json; charset=utf-8'), 'Cache-Control': 'no-store',Vary:'Accept-Encoding',...(encoded.encoding?{'Content-Encoding':encoded.encoding}:{}), ...additionalHeaders });
@@ -340,14 +346,14 @@ async function handleConversationTextRequest(request,response,url){
   if(!allowRate(`global:${clientIp(request)}`,240,60_000))return sendJson(response,429,{error:'Aguarde um momento antes de enviar outra mensagem.'});
   const raw=await readBody(request);let body;try{body=JSON.parse(raw.toString('utf8'));}catch{return sendJson(response,400,{error:'Mensagem inválida.'});}
   const id=Number(url.pathname.match(/^\/api\/conversations\/(\d+)\/messages$/)[1]);
-  const initial=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{
+  const initial=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot,onTiming:(name,duration)=>recordDatabaseTiming(response,name,duration)},()=>{
    const auth=authenticate(request);if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});
    if(request.headers['x-csrf-token']!==auth.csrfToken)throw Object.assign(new Error('Proteção de sessão inválida. Atualize a página.'),{statusCode:403});
    return {auth,input:prepareConversationTextDelivery(auth.user.companyId,auth.user,id,body)};
   });
   const result=await orderedTextSend(`${initial.auth.user.companyId}:${id}`,async()=>{
    const sent=await initial.input.send();
-   return withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{
+   return withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot,onTiming:(name,duration)=>recordDatabaseTiming(response,name,duration)},async()=>{
     const payload=finishConversationTextDelivery(initial.input,sent);
     await persistDatabaseSnapshot(databasePath,db);return payload;
    });
@@ -550,7 +556,7 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
     || url.pathname === '/api/integrations/meta/callback';
   try {
     return await withSynchronizedDatabase(
-      { write: writesDatabase, reload: reloadDatabaseFromSnapshot },
+      { write: writesDatabase, reload: reloadDatabaseFromSnapshot,onTiming:(name,duration)=>recordDatabaseTiming(response,name,duration) },
       () => {
         if (writesDatabase) promoteConfiguredMasters();
         return handleRequest(request, response);

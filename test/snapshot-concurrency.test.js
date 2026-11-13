@@ -77,3 +77,20 @@ test('retries an interrupted release before the next writer acquires its lease',
     assert.deepEqual(events,['acquire','write','release','release','acquire','write','release']);
   }finally{globalThis.fetch=originalFetch;keys.forEach((key,index)=>{if(previous[index]===undefined)delete process.env[key];else process.env[key]=previous[index];});}
 });
+
+test('reads continue after persistence while lease release is slow; later writers wait',async()=>{
+ const original=globalThis.fetch,keys=['SUPABASE_SNAPSHOT_URL','SUPABASE_ANON_KEY','SNAPSHOT_SYNC_KEY'],env=keys.map(key=>process.env[key]);Object.assign(process.env,{SUPABASE_SNAPSHOT_URL:'https://snapshot.invalid/test',SUPABASE_ANON_KEY:'test',SNAPSHOT_SYNC_KEY:'test'});
+ const gate=deferred(),releasing=deferred();let acquisitions=0,releases=0;
+ globalThis.fetch=async(url,options)=>{if(options.method==='POST'){acquisitions++;return Response.json({lease:'lease-'+acquisitions});}releases++;if(releases===1){releasing.resolve();await gate.promise;}return Response.json({released:true});};
+ try{
+  let settled=false;const first=withSynchronizedDatabase({write:true,reload:async()=>{}},()=>true).then(()=>{settled=true;});await releasing.promise;
+  assert.equal(await withSynchronizedDatabase({reload:async()=>{}},()=>42),42);assert.equal(settled,false);
+  const next=withSynchronizedDatabase({write:true,reload:async()=>{}},()=>true);await new Promise(resolve=>setTimeout(resolve,20));assert.equal(acquisitions,1);
+  gate.resolve();await Promise.all([first,next]);assert.equal(acquisitions,2);
+ }finally{gate.resolve();globalThis.fetch=original;keys.forEach((key,index)=>{if(env[index]===undefined)delete process.env[key];else process.env[key]=env[index];});}
+});
+
+test('timing observers cannot interrupt database callbacks or poison the queue',async()=>{
+ assert.equal(await withSynchronizedDatabase({reload:async()=>{},onTiming:()=>{throw Error('observer');}},()=>7),7);
+ assert.equal(await withSynchronizedDatabase({reload:async()=>{}},()=>8),8);
+});

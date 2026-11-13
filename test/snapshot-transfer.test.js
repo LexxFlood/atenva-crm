@@ -65,3 +65,32 @@ test('quota failures enter a cooldown without importing a substitute database an
  const recovered=makeResponse();await scope.run({},recovered);assert.equal(recovered.status,200);assert.equal(imports,1);assert.equal(reads,2);
 });
 
+
+test('startup reuses the exact downloaded file, while ordinary reads still revalidate remotely',async()=>withStorage(async dir=>{
+ let requests=0;globalThis.fetch=async()=>{requests++;return new Response(bytes,{headers:{etag:'"snapshot-1"'}});};const path=join(dir,'startup.db');await hydrateDatabaseFile(path);assert.equal(requests,1);await hydrateDatabaseFile(path,'',{reuseDownloaded:true});assert.equal(requests,1);await hydrateDatabaseFile(path);assert.equal(requests,2);
+ const changed=Buffer.from(bytes);changed[101]=9;writeFileSync(path,changed);await hydrateDatabaseFile(path,'',{reuseDownloaded:true});assert.equal(requests,3);assert.deepEqual(readFileSync(path),bytes);
+}));
+
+test('confirmed writes and no-op writes keep conditional versions; unpersisted writes discard them',async()=>withStorage(async dir=>{
+ const {withSynchronizedDatabase}=await import('../src/remote-snapshot.js');const path=join(dir,'versions.db'),database={prepare:()=>({get:()=>({busy:0})})};let remote=Buffer.from(bytes),version=1,downloads=0;const sent=[];
+ globalThis.fetch=async(url,options={})=>{
+  if(options.method==='POST')return Response.json({lease:'verified-lease'});
+  if(options.method==='DELETE')return Response.json({released:true});
+  if(options.method==='PUT'){remote=Buffer.from(options.body);version++;return Response.json({version});}
+  const etag=`"snapshot-${version}"`;sent.push(options.headers['If-None-Match']);if(options.headers['If-None-Match']===etag)return new Response(null,{status:304,headers:{etag}});downloads++;return new Response(remote,{headers:{etag}});
+ };
+ const reload=token=>hydrateDatabaseFile(path,token);await reload();
+ await withSynchronizedDatabase({write:true,reload},()=>persistDatabaseSnapshot(path,database));await withSynchronizedDatabase({reload},()=>true);assert.equal(downloads,1);assert.equal(sent.at(-1),'"snapshot-1"');
+ await withSynchronizedDatabase({write:true,reload},()=>{const changed=Buffer.from(remote);changed[100]=4;writeFileSync(path,changed);return persistDatabaseSnapshot(path,database);});await withSynchronizedDatabase({reload},()=>true);assert.equal(downloads,1);assert.equal(sent.at(-1),'"snapshot-2"');
+ await assert.rejects(()=>withSynchronizedDatabase({write:true,reload},()=>{const changed=Buffer.from(remote);changed[101]=5;writeFileSync(path,changed);throw Error('unsaved');}),/unsaved/);await withSynchronizedDatabase({reload},()=>true);assert.equal(downloads,2);assert.equal(sent.at(-1),undefined);assert.deepEqual(readFileSync(path),remote);
+}));
+
+test('Oracle write acknowledgements produce the exact next conditional ETag',async()=>withStorage(async dir=>{
+ const {createHash}=await import('node:crypto');const previous=[process.env.ORACLE_SNAPSHOT_URL,process.env.ORACLE_SNAPSHOT_KEY];Object.assign(process.env,{ORACLE_SNAPSHOT_URL:'https://oracle.invalid/snapshot',ORACLE_SNAPSHOT_KEY:'oracle-test-key-at-least-32-characters'});
+ try{
+  const path=join(dir,'oracle.db'),database={prepare:()=>({get:()=>({busy:0})})};let remote=Buffer.from(bytes),version=1,lastTag,downloads=0;
+  const etag=()=>`"snapshot-${version}-${createHash('sha256').update(remote).digest('hex').slice(0,16)}"`;
+  globalThis.fetch=async(url,options)=>{if(options.method==='PUT'){remote=Buffer.from(options.body);version++;return Response.json({version});}lastTag=options.headers['If-None-Match'];if(lastTag===etag())return new Response(null,{status:304,headers:{etag:etag()}});downloads++;return new Response(remote,{headers:{etag:etag()}});};
+  await hydrateDatabaseFile(path);const changed=Buffer.from(remote);changed[100]=8;writeFileSync(path,changed);await persistDatabaseSnapshot(path,database);await hydrateDatabaseFile(path);assert.equal(lastTag,etag());assert.equal(downloads,1);
+ }finally{for(const [index,key] of ['ORACLE_SNAPSHOT_URL','ORACLE_SNAPSHOT_KEY'].entries()){if(previous[index]===undefined)delete process.env[key];else process.env[key]=previous[index];}}
+}));
