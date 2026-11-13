@@ -1383,8 +1383,8 @@ test('interface oferece agendamento em sequência e lista lembretes da conversa'
   const snapshot=readFileSync(new URL('../src/remote-snapshot.js',import.meta.url),'utf8');
   assert.match(snapshot,/lastError\.code = 'SNAPSHOT_BUSY'/);
   const vercel=JSON.parse(readFileSync(new URL('../vercel.json',import.meta.url),'utf8'));
-  // Cron diário permitido no Hobby; workflow externo opcional pode recuperar a fila a cada cinco minutos.
-  assert.ok(vercel.crons.some(item=>item.path==='/api/cron/scheduled-messages'&&item.schedule==='0 12 * * *'));
+  // Agendamentos precisam de execução frequente; GitHub permanece como redundância.
+  assert.ok(vercel.crons.some(item=>item.path==='/api/cron/scheduled-messages'&&item.schedule==='* * * * *'));
   assert.ok(vercel.crons.some(item=>item.path==='/api/cron/google-ads'&&item.schedule==='15 12 * * *'));
   const workflow=readFileSync(new URL('../.github/workflows/automations.yml',import.meta.url),'utf8');
   assert.match(workflow,/cron: '2-59\/5 \* \* \* \*'/);
