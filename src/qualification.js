@@ -56,7 +56,7 @@ function reachedStage(contact, stageId) {
 export function recalculateContactQualification(contactId) {
   const contact = get(`SELECT ct.*, d.score, d.status AS deal_status, s.pipeline_id,
     COALESCE(ps.local_position,s.local_position,s.position) AS local_position
-    FROM contacts ct LEFT JOIN deals d ON d.id=(SELECT id FROM deals WHERE contact_id=ct.id ORDER BY id DESC LIMIT 1)
+    FROM contacts ct LEFT JOIN approved_deals d ON d.id=(SELECT id FROM approved_deals WHERE contact_id=ct.id ORDER BY id DESC LIMIT 1)
     LEFT JOIN pipeline_stages s ON s.id=d.stage_id
     LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=ct.company_id WHERE ct.id=?`, [contactId]);
   if (!contact) return null;

@@ -11,7 +11,7 @@ export function withInboxFunnelPositions(companyId,conversations){
  const limited=contacts.size<=100,contactFilter=limited?` AND ct.id IN (${[...contacts].map(()=>'?').join(',')})`:'';
  const positions=all(`SELECT d.contact_id,d.id AS deal_id,d.title AS deal_title,d.value_cents,d.score,d.status AS deal_status,d.lost_reason,
  s.id AS stage_id,COALESCE(ps.display_name,s.display_name,s.name) AS stage_name,s.color AS stage_color,p.id AS pipeline_id,p.name AS pipeline_name
- FROM deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id JOIN pipelines p ON p.id=s.pipeline_id
+ FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id JOIN pipelines p ON p.id=s.pipeline_id
  LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=ct.company_id
  WHERE ct.company_id=? ${contactFilter} AND s.company_id=ct.company_id AND p.company_id=ct.company_id AND COALESCE(ps.is_visible,1)=1
  AND (d.status='open' OR (p.kind='customers' AND d.status='won')) ORDER BY julianday(d.updated_at) DESC,d.id DESC`,[companyId,...(limited?[...contacts]:[])]);

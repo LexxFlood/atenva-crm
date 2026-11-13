@@ -1,7 +1,7 @@
 import {all,get,now,run} from './db.js';
 
 export function runStageAutomations(dealId,stageId,companyId,userId=null){
-  const deal=get('SELECT d.* FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE d.id=? AND ct.company_id=?',[dealId,companyId]);
+  const deal=get('SELECT d.* FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id WHERE d.id=? AND ct.company_id=?',[dealId,companyId]);
   if(!deal)return;
   const automations=all("SELECT * FROM pipeline_automations WHERE company_id=? AND is_active=1 AND trigger_type='stage_entered' AND trigger_stage_id=?",[companyId,stageId]);
   for(const automation of automations){

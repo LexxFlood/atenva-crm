@@ -108,11 +108,27 @@ addColumns('pipeline_stages', [
   ['company_id', 'ALTER TABLE pipeline_stages ADD COLUMN company_id INTEGER REFERENCES company_profiles(id)']
 ]);
 addColumns('deals', [
+  ['admission_status',"ALTER TABLE deals ADD COLUMN admission_status TEXT NOT NULL DEFAULT 'approved'"],
+  ['admitted_at','ALTER TABLE deals ADD COLUMN admitted_at TEXT'],
   ['status', "ALTER TABLE deals ADD COLUMN status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'won', 'lost'))"],
   ['closed_at', 'ALTER TABLE deals ADD COLUMN closed_at TEXT'],
   ['recovery_strategy', "ALTER TABLE deals ADD COLUMN recovery_strategy TEXT CHECK (recovery_strategy IN ('retomada', 'remarketing', 'arquivar'))"],
   ['source_deal_id', 'ALTER TABLE deals ADD COLUMN source_deal_id INTEGER REFERENCES deals(id)']
 ]);
+db.exec(`
+CREATE TABLE IF NOT EXISTS deleted_deals(id INTEGER PRIMARY KEY,company_id INTEGER NOT NULL,pipeline_id INTEGER NOT NULL,deleted_at TEXT NOT NULL,payload TEXT NOT NULL);
+CREATE VIEW IF NOT EXISTS approved_deals AS SELECT * FROM deals WHERE admission_status='approved';
+CREATE TRIGGER IF NOT EXISTS pipeline_intake_insert AFTER INSERT ON deals
+WHEN (SELECT value FROM settings WHERE key='pipeline-intake:'||(SELECT pipeline_id FROM pipeline_stages WHERE id=NEW.stage_id))='true'
+BEGIN UPDATE deals SET admission_status='pending' WHERE id=NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS pipeline_intake_move AFTER UPDATE OF stage_id ON deals
+WHEN NEW.admission_status='approved' AND (SELECT pipeline_id FROM pipeline_stages WHERE id=OLD.stage_id)<>(SELECT pipeline_id FROM pipeline_stages WHERE id=NEW.stage_id)
+AND (SELECT value FROM settings WHERE key='pipeline-intake:'||(SELECT pipeline_id FROM pipeline_stages WHERE id=NEW.stage_id))='true'
+BEGIN UPDATE deals SET admission_status='pending',admitted_at=NULL WHERE id=NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS pipeline_intake_protect BEFORE UPDATE OF stage_id,status ON deals
+WHEN OLD.admission_status='pending' AND NEW.admission_status='pending'
+BEGIN SELECT RAISE(ABORT,'Aprove a entrada do negócio antes de avançar ou encerrar.'); END;
+`);
 addColumns('contacts', [
   ['qualification', "ALTER TABLE contacts ADD COLUMN qualification TEXT NOT NULL DEFAULT 'lead' CHECK (qualification IN ('lead', 'mql', 'sql', 'customer'))"],
   ['profile_picture_url', 'ALTER TABLE contacts ADD COLUMN profile_picture_url TEXT'],

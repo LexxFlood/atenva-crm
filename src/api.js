@@ -331,8 +331,8 @@ function dashboard(url, companyId) {
       (SELECT direction FROM messages WHERE conversation_id=c.id ORDER BY id DESC LIMIT 1)='inbound') AS unanswered_conversations,
     (SELECT COUNT(*) FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=:companyId AND c.unread_count > 0) AS unread_conversations,
     (SELECT COUNT(*) FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=:companyId AND c.mode = 'human' AND c.status != 'closed') AS handoffs,
-    (SELECT COALESCE(SUM(d.value_cents),0) FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ct.company_id=:companyId AND d.status='open') AS pipeline_value,
-    (SELECT COUNT(*) FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ct.company_id=:companyId AND d.status='won') AS won_deals,
+    (SELECT COALESCE(SUM(d.value_cents),0) FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ct.company_id=:companyId AND d.status='open') AS pipeline_value,
+    (SELECT COUNT(*) FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ct.company_id=:companyId AND d.status='won') AS won_deals,
     (SELECT AVG(((SELECT MIN(julianday(o.created_at)) FROM messages o WHERE o.conversation_id=i.conversation_id AND o.direction='outbound' AND COALESCE(o.type,'text')<>'reaction' AND o.status NOT IN ('failed','pending','queued') AND julianday(o.created_at)>julianday(i.created_at))-julianday(i.created_at))*1440)
       FROM messages i JOIN conversations c ON c.id=i.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=:companyId AND i.direction='inbound' AND COALESCE(i.type,'text')<>'reaction' AND date(i.created_at) BETWEEN :start AND :end AND EXISTS (SELECT 1 FROM messages o WHERE o.conversation_id=i.conversation_id AND o.direction='outbound' AND COALESCE(o.type,'text')<>'reaction' AND o.status NOT IN ('failed','pending','queued') AND julianday(o.created_at)>julianday(i.created_at))) AS response_minutes,
     (SELECT COUNT(*) FROM agent_runs r JOIN conversations c ON c.id=r.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=:companyId AND r.status='completed') AS ai_resolutions,
@@ -341,7 +341,7 @@ function dashboard(url, companyId) {
   const stages = all(`SELECT s.id, COALESCE(s.display_name,s.name) AS name, s.local_position AS position, s.color, s.probability,
       COUNT(d.id) AS deal_count, COALESCE(SUM(d.value_cents),0) AS value_cents
     FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=? AND p.kind='sales'
-    LEFT JOIN deals d ON d.stage_id=s.id AND d.status='open' AND d.contact_id IN (SELECT id FROM contacts WHERE company_id=?)
+    LEFT JOIN approved_deals d ON d.stage_id=s.id AND d.status='open' AND d.contact_id IN (SELECT id FROM contacts WHERE company_id=?)
     GROUP BY s.id ORDER BY s.local_position`, [companyId,companyId]);
   const recentActivities = all(`SELECT a.*, ct.name AS contact_name, ct.company, ct.phone, ct.profile_picture_url
     FROM activities a LEFT JOIN contacts ct ON ct.id=a.contact_id
@@ -381,7 +381,7 @@ function dashboard(url, companyId) {
       ORDER BY c.last_message_at DESC LIMIT 6`, [companyId]),
     pipeline_value: all(`SELECT d.id, d.title, d.value_cents, d.created_at, ct.name AS contact_name,
         COALESCE(s.display_name,s.name) AS stage_name
-      FROM deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id
+      FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id
       WHERE ct.company_id=? AND d.status='open' ORDER BY d.created_at DESC LIMIT 6`, [companyId])
   };
   return { metrics, stages, recentActivities, tasks, conversations: conversationList(companyId, { limit: 5 }), trend, range, metricDetails };
@@ -1104,7 +1104,7 @@ export async function routeApi(request, response, url, body, context) {
   }
 
   if (method === 'GET' && path === '/api/pipelines') return all(`SELECT p.*,
-    (SELECT COUNT(*) FROM pipeline_stages s JOIN deals d ON d.stage_id=s.id JOIN contacts ct ON ct.id=d.contact_id WHERE s.pipeline_id=p.id AND ct.company_id=?) AS deal_count
+    (SELECT COUNT(*) FROM pipeline_stages s JOIN approved_deals d ON d.stage_id=s.id JOIN contacts ct ON ct.id=d.contact_id WHERE s.pipeline_id=p.id AND ct.company_id=?) AS deal_count
     FROM pipelines p WHERE p.company_id=? ORDER BY p.is_default DESC, p.id`, [context.user.companyId,context.user.companyId]);
   if(method==='GET'&&path==='/api/pipeline-stages')return inboxFunnelStages(context.user.companyId);
   if (method === 'POST' && path === '/api/pipelines') {
@@ -1128,16 +1128,27 @@ export async function routeApi(request, response, url, body, context) {
     const stages = all(`SELECT s.*,COALESCE(ps.display_name,s.display_name,s.name) AS name,COALESCE(ps.local_position,s.local_position) AS effective_position FROM pipeline_stages s
       LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=?
       WHERE s.pipeline_id=? AND s.company_id=? AND COALESCE(ps.is_visible,1)=1 ORDER BY effective_position,s.position`, [context.user.companyId,pipeline.id,context.user.companyId]);
-    const statusClause = pipeline.kind === 'customers' ? "AND d.status IN ('open','won')" : "AND d.status='open'";
-    const deals = all(`SELECT d.*, ct.name AS contact_name, COALESCE(o.name,ct.company) AS company, ct.phone,ct.email,ct.source,ct.segment,ct.notes AS sdr_notes,ct.organization_id, u.name AS owner_name, u.avatar AS owner_avatar,
+    const requestedStatus=url.searchParams.get('status');if(requestedStatus&&!['open','won','lost','all','deleted'].includes(requestedStatus))throw Object.assign(new Error('Status inválido.'),{statusCode:400});
+    const periodStart=url.searchParams.get('start'),periodEnd=url.searchParams.get('end');if((periodStart||periodEnd)&&(!/^\d{4}-\d{2}-\d{2}$/.test(periodStart||'')||!/^\d{4}-\d{2}-\d{2}$/.test(periodEnd||'')||periodStart>periodEnd))throw Object.assign(new Error('Período inválido.'),{statusCode:400});
+    const statusClause = requestedStatus==='all'||requestedStatus==='deleted'?'':requestedStatus?`AND d.status='${requestedStatus}'`:pipeline.kind === 'customers' ? "AND d.status IN ('open','won')" : "AND d.status='open'";
+    let deals = all(`SELECT d.*, ct.name AS contact_name, COALESCE(o.name,ct.company) AS company, ct.phone,ct.email,ct.source,ct.segment,ct.notes AS sdr_notes,ct.organization_id, u.name AS owner_name, u.avatar AS owner_avatar,
       cv.id AS conversation_id, cv.summary AS ai_summary, cv.next_action
       FROM deals d JOIN contacts ct ON ct.id=d.contact_id LEFT JOIN organizations o ON o.id=ct.organization_id LEFT JOIN users u ON u.id=d.owner_id
       LEFT JOIN conversations cv ON cv.contact_id=d.contact_id
       JOIN pipeline_stages s ON s.id=d.stage_id WHERE s.pipeline_id=? AND ct.company_id=? ${statusClause} ORDER BY d.updated_at DESC`, [pipeline.id, context.user.companyId]);
+    const intake_enabled=get('SELECT value FROM settings WHERE key=?',[`pipeline-intake:${pipeline.id}`])?.value==='true';
+    const requests=all("SELECT d.*,ct.name AS contact_name FROM deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE ct.company_id=? AND s.pipeline_id=? AND d.admission_status='pending' ORDER BY d.created_at DESC",[context.user.companyId,pipeline.id]).filter(deal=>!periodStart||(String(deal.created_at).slice(0,10)>=periodStart&&String(deal.created_at).slice(0,10)<=periodEnd));deals=deals.filter(deal=>deal.admission_status!=='pending');
+    if(requestedStatus==='deleted')deals=all('SELECT payload,deleted_at FROM deleted_deals WHERE company_id=? AND pipeline_id=? ORDER BY deleted_at DESC',[context.user.companyId,pipeline.id]).map(row=>({...JSON.parse(row.payload),deleted_at:row.deleted_at,status:'deleted'}));
+    if(periodStart)deals=deals.filter(deal=>{const day=String(deal.deleted_at||(deal.status==='open'?(deal.admitted_at||deal.created_at):deal.closed_at)||'').slice(0,10);return day>=periodStart&&day<=periodEnd;});
     const closed = get(`SELECT SUM(CASE WHEN d.status='won' THEN 1 ELSE 0 END) AS won, SUM(CASE WHEN d.status='lost' THEN 1 ELSE 0 END) AS lost
-      FROM deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE s.pipeline_id=? AND ct.company_id=?`, [pipeline.id, context.user.companyId]);
-    return { pipeline, stages, deals, closed: { won: Number(closed?.won || 0), lost: Number(closed?.lost || 0) } };
+      FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE s.pipeline_id=? AND ct.company_id=?`, [pipeline.id, context.user.companyId]);
+    return { pipeline, stages, deals, requests, intake_enabled, closed: { won: Number(closed?.won || 0), lost: Number(closed?.lost || 0) } };
   }
+
+  const intake=path.match(/^\/api\/pipelines\/(\d+)\/intake$/);
+  if(method==='PUT'&&intake){requireRole(context,['admin','manager']);const id=parseId(intake[1]);if(!get('SELECT id FROM pipelines WHERE id=? AND company_id=?',[id,context.user.companyId]))throw Object.assign(new Error('Funil não encontrado.'),{statusCode:404});if(typeof body.enabled!=='boolean')throw Object.assign(new Error('Informe o estado da aprovação.'),{statusCode:400});if(!body.enabled&&get("SELECT d.id FROM deals d JOIN pipeline_stages s ON s.id=d.stage_id WHERE s.pipeline_id=? AND d.admission_status='pending' LIMIT 1",[id]))throw Object.assign(new Error('Aprove ou recuse as solicitações pendentes antes de desativar.'),{statusCode:409});run('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[`pipeline-intake:${id}`,String(body.enabled),now()]);return {enabled:body.enabled};}
+  const admission=path.match(/^\/api\/deals\/(\d+)\/admission$/);
+  if(method==='POST'&&admission){const id=parseId(admission[1]);const deal=get("SELECT d.*,s.pipeline_id FROM deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.id=? AND ct.company_id=?",[id,context.user.companyId]);if(!deal)throw Object.assign(new Error('Solicitação não encontrada.'),{statusCode:404});if(!['approve','reject'].includes(body.action))throw Object.assign(new Error('Ação inválida.'),{statusCode:400});if(deal.admission_status!=='pending')throw Object.assign(new Error('Esta solicitação já foi tratada.'),{statusCode:409});return transaction(()=>{if(body.action==='approve'){const stage=get('SELECT s.id FROM pipeline_stages s LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=? WHERE s.pipeline_id=? AND COALESCE(ps.is_visible,1)=1 ORDER BY COALESCE(ps.local_position,s.local_position),s.position LIMIT 1',[context.user.companyId,deal.pipeline_id]);run("UPDATE deals SET admission_status='approved',admitted_at=?,created_at=?,stage_id=?,updated_at=? WHERE id=?",[now(),now(),stage.id,now(),id]);runStageAutomations(id,stage.id,context.user.companyId,context.user.id);recalculateContactQualification(deal.contact_id);}else{run('INSERT INTO deleted_deals(company_id,pipeline_id,deleted_at,payload) VALUES(?,?,?,?)',[context.user.companyId,deal.pipeline_id,now(),JSON.stringify({...deal,rejected:true})]);run('DELETE FROM deals WHERE id=?',[id]);}run("INSERT INTO activities(contact_id,actor_type,actor_id,action,description) VALUES(?,'human',?,'pipeline_admission',?)",[deal.contact_id,context.user.id,body.action==='approve'?'Entrada no funil aprovada.':'Entrada no funil recusada.']);return {updated:true};});}
 
   match = path.match(/^\/api\/pipelines\/(\d+)\/stages$/);
   if (method === 'PUT' && match) {
@@ -1241,7 +1252,7 @@ export async function routeApi(request, response, url, body, context) {
     run(`INSERT INTO activities(contact_id,deal_id,actor_type,actor_id,action,description)
       VALUES (?,?,'human',?,'deal_created',?)`, [contact.id,dealId,context.user.id,`Negócio criado manualmente: ${title}.`]);
     recordAttribution({companyId:context.user.companyId,contactId:contact.id,dealId,eventType:'first_touch',source:contactInput.source||'manual',medium:'crm',campaign:String(contactInput.campaign||'').trim()||null,destination:stage.name,metadata:{pipeline_id:stage.pipeline_id,stage_id:stage.id}});
-    runStageAutomations(dealId, stage.id, context.user.companyId, context.user.id);
+    if(get('SELECT admission_status FROM deals WHERE id=?',[dealId])?.admission_status!=='pending')runStageAutomations(dealId, stage.id, context.user.companyId, context.user.id);
     recalculateContactQualification(contact.id);
     return get(`SELECT d.*,ct.name AS contact_name,COALESCE(o.name,ct.company) AS company,
       COALESCE(s.display_name,s.name) AS stage_name,s.pipeline_id
@@ -1253,14 +1264,15 @@ export async function routeApi(request, response, url, body, context) {
   if (method === 'DELETE' && match) {
     requireRole(context, ['admin', 'manager']);
     const id = parseId(match[1]);
-    const deal = get('SELECT d.id FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE d.id=? AND ct.company_id=?', [id,context.user.companyId]);
+    const deal = get('SELECT d.*,s.pipeline_id,ct.name AS contact_name,ct.company,(SELECT name FROM users WHERE id=d.owner_id) AS owner_name FROM deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.id=? AND ct.company_id=?', [id,context.user.companyId]);
     if (!deal) throw Object.assign(new Error('Oportunidade não encontrada.'), { statusCode: 404 });
-    run('DELETE FROM deals WHERE id=?', [id]);
+    transaction(()=>{run('INSERT INTO deleted_deals(company_id,pipeline_id,deleted_at,payload) VALUES(?,?,?,?)',[context.user.companyId,deal.pipeline_id,now(),JSON.stringify(deal)]);run('DELETE FROM deals WHERE id=?', [id]);});
     return { deleted:true };
   }
   if (method === 'PATCH' && match) {
     const id = parseId(match[1]);
     const ownedDeal=get('SELECT d.*,ct.id AS contact_id FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE d.id=? AND ct.company_id=?', [id, context.user.companyId]);
+    if(ownedDeal?.admission_status==='pending'&&(body.stage_id!==undefined||body.status!==undefined))throw Object.assign(new Error('Aprove a entrada do negócio antes de avançar ou encerrar.'),{statusCode:409});
     if (!ownedDeal) throw Object.assign(new Error('Oportunidade não encontrada.'), { statusCode: 404 });
     if (body.title !== undefined) {
       const title=String(body.title||'').trim().slice(0,160);if(!title)throw Object.assign(new Error('Informe o nome do negócio.'),{statusCode:400});
@@ -1400,18 +1412,18 @@ export async function routeApi(request, response, url, body, context) {
   if (method === 'GET' && path === '/api/insights/dashboard') return insightsDashboard(context.user.companyId,url);
 
   if (method === 'GET' && path === '/api/insights') {
-    const reasons=all(`SELECT COALESCE(NULLIF(d.lost_reason,''),'Não informado') AS label,COUNT(*) AS value FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ct.company_id=? AND d.status='lost' GROUP BY label ORDER BY value DESC`,[context.user.companyId]);
-    const recovery=all(`SELECT COALESCE(d.recovery_strategy,'arquivar') AS label,COUNT(*) AS value FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ct.company_id=? AND d.status='lost' GROUP BY label ORDER BY value DESC`,[context.user.companyId]);
+    const reasons=all(`SELECT COALESCE(NULLIF(d.lost_reason,''),'Não informado') AS label,COUNT(*) AS value FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ct.company_id=? AND d.status='lost' GROUP BY label ORDER BY value DESC`,[context.user.companyId]);
+    const recovery=all(`SELECT COALESCE(d.recovery_strategy,'arquivar') AS label,COUNT(*) AS value FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ct.company_id=? AND d.status='lost' GROUP BY label ORDER BY value DESC`,[context.user.companyId]);
     const pipeline=get("SELECT id,name FROM pipelines WHERE company_id=? AND kind='sales' ORDER BY is_default DESC,id LIMIT 1",[context.user.companyId]);
     const rawStages=pipeline?all(`SELECT s.id,COALESCE(ps.display_name,s.display_name,s.name) AS label,COALESCE(ps.local_position,s.local_position,s.position) AS position,s.color,
       COUNT(CASE WHEN d.status='open' THEN 1 END) AS current_value,COALESCE(SUM(CASE WHEN d.status='open' THEN d.value_cents ELSE 0 END),0) AS amount
       FROM pipeline_stages s LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=?
-      LEFT JOIN deals d ON d.stage_id=s.id AND d.contact_id IN(SELECT id FROM contacts WHERE company_id=?)
+      LEFT JOIN approved_deals d ON d.stage_id=s.id AND d.contact_id IN(SELECT id FROM contacts WHERE company_id=?)
       WHERE s.pipeline_id=? AND s.company_id=? AND COALESCE(ps.is_visible,1)=1 GROUP BY s.id ORDER BY position`,[context.user.companyId,context.user.companyId,pipeline.id,context.user.companyId]):[];
     const journey=pipeline?all(`SELECT d.contact_id,d.status,s.pipeline_id,COALESCE(ps.local_position,s.local_position,s.position) AS position
-      FROM deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id
+      FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id
       LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=? WHERE ct.company_id=?`,[context.user.companyId,context.user.companyId]):[];
-    const contacts=Number(get('SELECT COUNT(*) AS value FROM contacts WHERE company_id=?',[context.user.companyId])?.value||0);
+    const contacts=pipeline&&get('SELECT value FROM settings WHERE key=?',[`pipeline-intake:${pipeline.id}`])?.value==='true'?new Set(journey.filter(deal=>deal.pipeline_id===pipeline.id).map(deal=>deal.contact_id)).size:Number(get('SELECT COUNT(*) AS value FROM contacts WHERE company_id=?',[context.user.companyId])?.value||0);
     let previous=contacts;
     const stages=rawStages.map((stage,index)=>{const reached=index===0?contacts:new Set(journey.filter(deal=>deal.status==='won'||(Number(deal.pipeline_id)===Number(pipeline.id)&&Number(deal.position)>=Number(stage.position))).map(deal=>deal.contact_id)).size;const value=Math.min(previous,reached);previous=value;return{...stage,value};});
     const won=new Set(journey.filter(deal=>deal.status==='won').map(deal=>deal.contact_id)).size;

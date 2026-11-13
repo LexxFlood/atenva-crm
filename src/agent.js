@@ -160,6 +160,7 @@ function stageHasRequiredConfirmation(label,deal,contact) {
 }
 
 function automateDealStage(deal, intent, contactId, message='', analysis=null) {
+  if(deal.admission_status==='pending')return deal;
   if (deal.status && deal.status !== 'open') return deal;
   const contact=get('SELECT * FROM contacts WHERE id=?',[contactId]);
   const criteria=qualificationConfig(contact.company_id);

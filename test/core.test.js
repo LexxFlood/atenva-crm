@@ -812,7 +812,7 @@ test('agente possui laboratório e correção viva dentro das conversas',()=>{
   assert.match(css,/\.agent-learning-lab/);assert.match(css,/\.ai-correction-button/);
 });
 
-test('pipeline oferece botão e card para criar novo negócio', () => {
+test('pipeline oferece ação principal para criar negócio sem card na coluna', () => {
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
@@ -825,7 +825,7 @@ test('pipeline oferece botão e card para criar novo negócio', () => {
   assert.match(html, /name="company_socials"/);
   assert.match(html, /name="company_website"/);
   assert.match(app, /id="new-deal"/);
-  assert.match(app, /class="new-deal-card"/);
+  assert.doesNotMatch(app, /class="new-deal-card"/);
   assert.match(app, /api\('\/api\/deals', \{ method: 'POST'/);
   assert.match(app, /Criar um novo lead agora/);
   assert.match(app, /data-create-deal-task/);
@@ -1147,7 +1147,7 @@ test('funis, contatos e tarefas expõem os novos controles operacionais',()=>{
 
 test('card do funil abre edição direta com conversa no topo e anotação do SDR',()=>{
   const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');const css=readFileSync(new URL('../public/styles.css',import.meta.url),'utf8');
-  assert.match(app,/if\(deal\)openDealEditor\(deal\)/);assert.match(app,/deal-conversation-top/);assert.match(app,/name="sdr_notes"/);assert.match(app,/notes:values\.sdr_notes/);
+  assert.match(app,/if\(deal&&deal.status!=='deleted'\)openDealEditor\(deal\)/);assert.match(app,/deal-conversation-top/);assert.match(app,/name="sdr_notes"/);assert.match(app,/notes:values\.sdr_notes/);
   assert.match(css,/\.deal-edit-top/);assert.match(css,/\.sdr-notes-field/);assert.match(css,/grid-auto-columns:minmax\(270px,86vw\)/);assert.match(css,/\.main-content \{ min-width: 0; max-width:100vw; overflow-x:hidden;/);
 });
 
