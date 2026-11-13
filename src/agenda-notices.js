@@ -1,13 +1,13 @@
 import {isHolidayEntry} from '../public/assets/calendar-kind-policy.js';
 import {all} from './db.js';
-import {googleStatus,googleCalendarView} from './google-calendar.js';
+import {googleStatus,googleCalendarView,googleConnectionVersion} from './google-calendar.js';
 const calendarCache=new Map();
 async function upcomingEvents(companyId,clock){
- const cached=calendarCache.get(companyId);if(cached&&clock-cached.at<30000)return cached.promise;
+ const key=`${companyId}:${googleConnectionVersion(companyId)}`;const cached=calendarCache.get(key);if(cached&&clock-cached.at<30000)return cached.promise;
  if(calendarCache.size>=100)calendarCache.delete(calendarCache.keys().next().value);
  const start=new Date(clock-86400000).toISOString().slice(0,10),end=new Date(clock+2*86400000).toISOString().slice(0,10);
  const promise=googleCalendarView(companyId,start,end).then(result=>({events:(result.events||[]).map(event=>({...event,primary_calendar:(result.calendars||[]).some(calendar=>calendar.primary&&calendar.id===event.google_calendar_id)})),sync_error:false})).catch(()=>({events:[],sync_error:true}));
- calendarCache.set(companyId,{at:clock,promise});return promise;
+ calendarCache.set(key,{at:clock,promise});return promise;
 }
 const internal=task=>!(task.google_event_id&&task.created_by==='system');
 export function buildAgendaNotices(tasks,events=[],clock=Date.now()) {
@@ -17,8 +17,8 @@ export function buildAgendaNotices(tasks,events=[],clock=Date.now()) {
  items.sort((a,b)=>Date.parse(a.due_at)-Date.parse(b.due_at));
  return {items:items.slice(0,50),total:items.length,pending_count:tasks.filter(t=>internal(t)&&t.status==='pending').length};
 }
-export async function agendaNotices(companyId) {
- const tasks=all("SELECT id,title,due_at,status,type,created_by,google_event_id,google_calendar_id FROM tasks WHERE company_id=? AND (status='pending' OR google_event_id IS NOT NULL)",[companyId]);
+export function agendaTasks(companyId){return all("SELECT id,title,due_at,status,type,created_by,google_event_id,google_calendar_id FROM tasks WHERE company_id=? AND (status='pending' OR google_event_id IS NOT NULL)",[companyId]);}
+export async function agendaNotices(companyId,{tasks=agendaTasks(companyId)}={}) {
  let events=[],sync_error=false;const clock=Date.now();
  if(googleStatus(companyId).connected){const result=await upcomingEvents(companyId,clock);events=result.events;sync_error=result.sync_error;}
  return {...buildAgendaNotices(tasks,events,clock),sync_error};

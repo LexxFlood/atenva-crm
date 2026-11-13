@@ -1,3 +1,4 @@
+import {inboxNotifications,notificationSummary} from './notification-summary.js';
 import {normalizeSidebarOrder} from '../public/assets/sidebar-order-policy.js';
 import {inboxFunnelStages,withInboxFunnelPositions} from './inbox-funnel.js';
 import {saveConversationSchedules} from './conversation-schedules.js';
@@ -921,7 +922,8 @@ export async function routeApi(request, response, url, body, context) {
   const conversationMedia=path.match(/^\/api\/conversations\/(\d+)\/messages\/(\d+)\/media$/);
   if(method==='GET'&&conversationMedia)return prepareConversationMedia(context.user.companyId,conversationMedia[1],conversationMedia[2],{playback:url.searchParams.get('playback')==='1'})();
   if (method === 'GET' && path === '/api/conversations') return decorateInbox(context.user.companyId,context.user.id,conversationList(context.user.companyId));
-  if(method==='GET'&&path==='/api/inbox/notifications'){const unread=decorateInbox(context.user.companyId,context.user.id,conversationList(context.user.companyId)).filter(c=>c.unread_count>0&&!c.inbox_preferences.archived&&c.inbox_preferences.muted_until!=='forever'&&!(Date.parse(c.inbox_preferences.muted_until)>Date.now())&&!(c.inbox_preferences.deleted_before&&(c.last_message_id||0)<=Math.max(0,c.inbox_preferences.deleted_before)));return {conversations:unread.slice(0,4),total:unread.length};}
+  if(method==='GET'&&path==='/api/inbox/notifications')return inboxNotifications(context.user.companyId,context.user.id);
+  if(method==='GET'&&path==='/api/notifications/summary')return notificationSummary(context.user.companyId,context.user.id);
   const inboxAction=path.match(/^\/api\/conversations\/(\d+)\/list-actions$/);
   if(method==='POST'&&inboxAction)return conversationListAction(context.user.companyId,context.user.id,parseId(inboxAction[1]),body);
   if(path==='/api/inbox/tags'){if(method==='GET')return inboxTags(context.user.companyId);if(['POST','PATCH','DELETE'].includes(method))return editInboxTags(context.user.companyId,method,body);}

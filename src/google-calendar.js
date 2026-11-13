@@ -88,6 +88,7 @@ function readState(value) {
   return payload;
 }
 
+export function googleConnectionVersion(companyId){const value=stored(companyId);return createHash('sha256').update(JSON.stringify([value.refresh_token||value.access_token||'',value.email||'',value.connected_at||'',value.scope||'',value.revoked_at||''])).digest('hex');}
 export function googleStatus(companyId) {
   const cfg = config(); const value = stored(companyId);
   const grantedScopes = String(value.scope || '').split(/\s+/).filter(Boolean);

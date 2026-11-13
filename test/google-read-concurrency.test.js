@@ -77,3 +77,12 @@ test('disconnecting Google during a slow read cannot resurrect credentials or re
   assert.equal(googleStatus(session.user.companyId).connected,false);
   assert.equal(get('SELECT value FROM settings WHERE key=?',[`integration:google-calendar:${session.user.companyId}`]),undefined);
 });
+
+test('avisos da agenda não seguram a fila de contatos enquanto o Google está lento',async()=>{
+ // Restore an active connection if an earlier test disconnected it.
+ const state=new URL(googleAuthorizationUrl(session.user)).searchParams.get('state');await completeGoogleAuthorization({code:'notice-connection',state,user:session.user});
+ let release,notify;gate=new Promise(resolve=>{release=resolve;});const started=new Promise(resolve=>{notify=resolve;});entered=notify;
+ const reading=originalFetch(base+'/api/notifications/agenda',{headers});
+ try{await started;const response=await Promise.race([originalFetch(base+'/api/contacts',{headers}),new Promise((_,reject)=>setTimeout(()=>reject(Error('Agenda bloqueou outras áreas.')),3000))]);assert.equal(response.status,200);await response.arrayBuffer();const saving=await Promise.race([originalFetch(base+'/api/user/preferences/sidebar-order',{method:'PUT',headers:{...headers,'content-type':'application/json','x-csrf-token':session.csrfToken},body:JSON.stringify({order:{main:[],intelligence:[]}})}),new Promise((_,reject)=>setTimeout(()=>reject(Error('Agenda bloqueou a gravação de preferências.')),3000))]);assert.equal(saving.status,200);await saving.arrayBuffer();}finally{gate=null;entered=null;release();}
+ const result=await reading;assert.equal(result.status,200);assert.ok(Array.isArray((await result.json()).items));
+});

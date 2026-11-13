@@ -2,14 +2,17 @@
   "name": "whatscrm-ai",
   "version": "0.1.0",
   "private": true,
-  "description": "CRM WhatsApp-first com agente de IA autónomo e supervisão humana",
+  "description": "CRM WhatsApp-first com agente de IA aut\u00f3nomo e supervis\u00e3o humana",
   "type": "module",
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
     "seed": "node src/seed.js",
     "test": "node --test",
-    "automations": "node scripts/run-automations.mjs"
+    "automations": "node scripts/run-automations.mjs",
+    "build": "node scripts/build-client.mjs",
+    "vercel-build": "npm run build",
+    "pretest": "npm run build"
   },
   "engines": {
     "node": "24.x"
@@ -17,5 +20,8 @@
   "dependencies": {
     "ffmpeg-static": "5.3.0",
     "read-excel-file": "^6.0.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
   }
 }

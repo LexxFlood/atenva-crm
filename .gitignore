@@ -12,3 +12,5 @@ node_modules/
 
 .whatsapp-verify.tmp
 deploy/evolution/tunnel-logs/
+
+public/build/

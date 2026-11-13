@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib';
 
@@ -47,7 +47,7 @@ export function createStaticAssetHandler(publicDir, securityHeaders = () => ({})
     try { decoded = decodeURIComponent(pathname); }
     catch { response.writeHead(400, securityHeaders()); response.end(); return; }
     if (decoded.includes('\0')) { response.writeHead(400, securityHeaders()); response.end(); return; }
-    const requested = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '');
+    const requested = decoded === '/' ? (existsSync(resolve(root,'build/index.html'))?'build/index.html':'index.html') : decoded.replace(/^\/+/, '');
     let filePath = resolve(root, requested);
     const localPath = relative(root, filePath);
     if (isAbsolute(localPath) || localPath === '..' || localPath.startsWith(`..${sep}`) || resolve(filePath) === root) {
@@ -59,11 +59,11 @@ export function createStaticAssetHandler(publicDir, securityHeaders = () => ({})
       // Only application routes receive the SPA shell. Missing CSS/JS must
       // remain a 404 rather than receiving HTML with a successful status.
       if (extname(requested)) { response.writeHead(404, securityHeaders()); response.end(); return; }
-      filePath = resolve(root, 'index.html');
+      filePath = resolve(root,existsSync(resolve(root,'build/index.html'))?'build/index.html':'index.html');
       info = statSync(filePath);
     }
     const asset = load(filePath, info);
-    const headers = { ...securityHeaders(asset.contentType), 'Cache-Control': 'public, max-age=0, must-revalidate', ETag: asset.etag, Vary: 'Accept-Encoding' };
+    const headers = { ...securityHeaders(asset.contentType), 'Cache-Control': /^build\/(?:app|chunk|styles)-[a-zA-Z0-9_-]+\.(?:js|css)$/.test(relative(root,filePath).split(sep).join('/'))?'public, max-age=31536000, immutable':extname(filePath)==='.html'?'no-store':'public, max-age=0, must-revalidate', ETag: asset.etag, Vary: 'Accept-Encoding' };
     const matches = String(request.headers['if-none-match'] || '').split(',').map(value => value.trim().replace(/^W\//, ''));
     if (matches.includes(asset.etag.replace(/^W\//, '')) || matches.includes('*')) {
       response.writeHead(304, headers); response.end(); return;

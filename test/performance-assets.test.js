@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
@@ -59,4 +59,8 @@ test('asset handler respects rejected compression and blocks traversal', () => {
     const gzip = request('/app.js', 'gzip');
     assert.deepEqual(brotliDecompressSync(br.body), gunzipSync(gzip.body));
   } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test('only content-hashed build assets use immutable caching and the current shell never does',()=>{
+ const folder=mkdtempSync(join(tmpdir(),'atenva-build-cache-'));mkdirSync(join(folder,'build'));writeFileSync(join(folder,'build','app-ABC12345.js'),'export const ready=true;');writeFileSync(join(folder,'build','index.html'),'<html>Optimized Atenva</html>');writeFileSync(join(folder,'index.html'),'<html>Source fallback</html>');writeFileSync(join(folder,'app.js'),'export const source=true;');const serve=createStaticAssetHandler(folder);const request=path=>{const result={writeHead(status,headers){this.status=status;this.headers=headers;},end(body){this.body=body;}};serve({method:'GET',headers:{}},result,path);return result;};try{assert.match(request('/build/app-ABC12345.js').headers['Cache-Control'],/immutable/);assert.doesNotMatch(request('/app.js').headers['Cache-Control'],/immutable/);const shell=request('/');assert.equal(shell.headers['Cache-Control'],'no-store');assert.match(shell.body.toString(),/Optimized Atenva/);assert.equal(request('/missing.js').status,404);}finally{rmSync(folder,{recursive:true,force:true});}
 });

@@ -1,3 +1,4 @@
+import {agendaNotices,agendaTasks} from './src/agenda-notices.js';
 import {authorizeAutomationRequest} from './src/cron-auth.js';
 import {prepareConversationAudioInput,deliverConversationAudio} from './src/outbound-audio.js';
 import {logRecentAudioDeliveryFailures} from './src/audio-delivery-diagnostics.js';
@@ -361,17 +362,17 @@ async function handleConversationTranscriptionRequest(request,response,url){
  }catch(error){if(!response.headersSent)return sendJson(response,error.statusCode||503,{error:error.message||'Não foi possível transcrever o áudio.'});}
 }
 
-const googleReadPaths=new Set(['/api/integrations/google/view','/api/integrations/google/events','/api/integrations/google/editor','/api/integrations/google/calendars','/api/email/inbox']);
+const googleReadPaths=new Set(['/api/notifications/agenda','/api/integrations/google/view','/api/integrations/google/events','/api/integrations/google/editor','/api/integrations/google/calendars','/api/email/inbox']);
 async function handleGoogleReadRequest(request,response,url) {
   try {
     if(!allowRate(`global:${clientIp(request)}`,240,60_000))return sendJson(response,429,{error:'Muitas solicitações. Aguarde um minuto.'},{'Retry-After':'60'});
     const prepared=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{
       const auth=authenticate(request);
       if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});
-      return {auth,state:prepareGoogleRead(auth.user.companyId)};
+      return {auth,state:prepareGoogleRead(auth.user.companyId),...(url.pathname==='/api/notifications/agenda'?{agendaTasks:agendaTasks(auth.user.companyId)}:{})};
     });
     let payload,failure;
-    try { payload=await executeGoogleRead(prepared.state,()=>routeApi(request,response,url,{},prepared.auth)); }
+    try { payload=await executeGoogleRead(prepared.state,()=>url.pathname==='/api/notifications/agenda'?agendaNotices(prepared.auth.user.companyId,{tasks:prepared.agendaTasks}):routeApi(request,response,url,{},prepared.auth)); }
     catch(error){failure=error;}
     await withSynchronizedDatabase({write:prepared.state.dirty,reload:reloadDatabaseFromSnapshot},async()=>{
       const auth=authenticate(request);

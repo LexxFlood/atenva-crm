@@ -528,10 +528,10 @@ async function refreshNotifications(renderPanel=true){
  if(!state.user)return;
  const version=++notificationVersion,scope=scopedPreference('notifications');
  const valid=()=>version===notificationVersion&&scope===scopedPreference('notifications');
- const agenda=api('/api/notifications/agenda',{timeoutMs:20000,suppressSessionExpiry:true}).catch(()=>null);
+
  if(renderPanel)document.querySelector('#notification-list').innerHTML='<p class="notification-loading">Carregando avisos…</p>';
  try{
-   const [dashboard,health,google,inboxNotices]=await Promise.all([api('/api/dashboard'),api('/api/health').catch(()=>({whatsappReachable:false,whatsappConnected:false})),api('/api/integrations/google/status').catch(()=>({configured:false,connected:false})),api('/api/inbox/notifications')]);
+   const summary=await api('/api/notifications/summary');const {google,inbox:inboxNotices}=summary;const health={whatsappReachable:summary.whatsapp.reachable,whatsappConnected:summary.whatsapp.connected};
    if(!valid())return;
    const base=[],unread=inboxNotices.conversations,shown=unread.slice(0,4);
    const preview=text=>({'[unsupported]':'Mensagem em formato ainda não disponível','[image]':'Imagem recebida','[sticker]':'Figurinha recebida'})[text]||text||'Nova conversa';
@@ -541,10 +541,10 @@ async function refreshNotifications(renderPanel=true){
    else if(!health.whatsappConnected)base.push({iconName:'link',title:'WhatsApp ainda não conectado',text:'Confira a integração para receber as mensagens.',view:'meta',kind:'integration'});
    if(google.configured&&!google.connected)base.push({iconName:'calendar',title:'Google Agenda desconectado',text:'Conecte a agenda para acompanhar suas reuniões.',view:'meta',kind:'integration'});
    const convert=items=>items.map(item=>({iconName:item.kind==='meeting'?'calendar':'check',title:item.title,text:item.overdue?`Prazo vencido ${relativeTime(item.due_at)}`:item.ongoing?'Compromisso em andamento':`Começa ou vence ${relativeTime(item.due_at)}`,view:'tasks',kind:item.kind,dueAt:item.due_at,taskId:item.kind==='task'?item.id:'',tone:item.overdue?'urgent':'',status:item.overdue?'Vencida':item.ongoing?'Em andamento':'Próximas 24h'}));
-   const preliminary=dashboard.tasks.filter(task=>task.due_at&&dateFromUtc(task.due_at).getTime()<=Date.now()+86400000).map(task=>({...task,kind:['meeting','reuniao'].includes(task.type)?'meeting':'task',overdue:dateFromUtc(task.due_at).getTime()<Date.now()}));
-   paintNotifications([...convert(preliminary),...base],dashboard.tasks.length,true);
-   const result=await agenda;if(!valid())return;
-   paintNotifications([...convert(result?.items||preliminary),...base],result?.pending_count??dashboard.tasks.length,false,Boolean(result?.sync_error||!result));
+   const preliminary=summary.agenda.items;
+   paintNotifications([...convert(preliminary),...base],summary.agenda.pending_count,true);
+   const result=await api('/api/notifications/agenda',{timeoutMs:20000,suppressSessionExpiry:true}).catch(()=>null);if(!valid())return;
+   paintNotifications([...convert(result?.items||preliminary),...base],result?.pending_count??summary.agenda.pending_count,false,Boolean(result?.sync_error||!result));
  }catch(error){if(valid()&&renderPanel)document.querySelector('#notification-list').innerHTML=`<div class="notification-empty error">${icon('info')}<strong>Não foi possível carregar</strong><span>${escapeHtml(error.message)}</span></div>`;}
 }
 

@@ -22,8 +22,11 @@
       }
     },
     {
-      "src": "public/**",
-      "use": "@vercel/static"
+      "src": "package.json",
+      "use": "@vercel/static-build",
+      "config": {
+        "distDir": "public"
+      }
     }
   ],
   "routes": [
@@ -41,8 +44,23 @@
       "continue": true
     },
     {
+      "src": "/build/(.*\\.(?:js|css))",
+      "dest": "/build/$1",
+      "headers": {
+        "Cache-Control": "public, max-age=31536000, immutable",
+        "X-Content-Type-Options": "nosniff"
+      }
+    },
+    {
+      "src": "/build/manifest.json",
+      "dest": "/build/manifest.json",
+      "headers": {
+        "Cache-Control": "no-store"
+      }
+    },
+    {
       "src": "/(app\\.js|meta-own-app\\.js|email\\.js|calendar\\.js|request-pool\\.js|session-recovery\\.js|polling-policy\\.js|date-utils\\.js|relationships\\.js|styles\\.css|whatsapp-onboarding\\.js|whatsapp-onboarding\\.css|assets/.*)",
-      "dest": "/public/$1",
+      "dest": "/$1",
       "headers": {
         "Cache-Control": "public, max-age=0, must-revalidate",
         "X-Content-Type-Options": "nosniff"
@@ -54,14 +72,14 @@
     },
     {
       "src": "/(privacidade|termos|exclusao-de-dados)\\.html",
-      "dest": "/public/$1.html",
+      "dest": "/$1.html",
       "headers": {
         "Cache-Control": "no-store"
       }
     },
     {
       "src": "/(.*)",
-      "dest": "/public/index.html",
+      "dest": "/build/index.html",
       "headers": {
         "Cache-Control": "no-store"
       }
