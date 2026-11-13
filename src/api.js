@@ -1,3 +1,4 @@
+import {normalizeSidebarOrder} from '../public/assets/sidebar-order-policy.js';
 import {inboxFunnelStages,withInboxFunnelPositions} from './inbox-funnel.js';
 import {saveConversationSchedules} from './conversation-schedules.js';
 import {decorateInbox,inboxPreference,conversationListAction,inboxTags,editInboxTags,setInboxContactTags,toggleInboxContactTag} from './inbox-actions.js';
@@ -875,6 +876,12 @@ export async function routeApi(request, response, url, body, context) {
     }
     run("INSERT INTO security_events(user_id,event_type,details) VALUES (?,'automation_retry_reviewed',?)",[context.user.id,JSON.stringify({kind:retryAutomation[1],id,company_id:context.user.companyId})]);
     return {queued:true};
+  }
+  if(path==='/api/user/preferences/sidebar-order'&&['GET','PUT'].includes(method)){
+    const key=`user-sidebar-order:${context.user.id}`;
+    if(method==='GET')return {order:normalizeSidebarOrder(asJson(get('SELECT value FROM settings WHERE key=?',[key])?.value,null))};
+    let order;try{order=normalizeSidebarOrder(body?.order,{strict:true});}catch(error){throw Object.assign(error,{statusCode:400});}
+    run('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[key,JSON.stringify(order),now()]);return {order};
   }
   if(path==='/api/user/preferences/theme'&&['GET','PUT'].includes(method)){
     const key=`user-theme:${context.user.id}`;

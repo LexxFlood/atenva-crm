@@ -1,3 +1,4 @@
+import {createSidebarOrderController} from './assets/sidebar-order.js?v=20261113.1';
 import {openInboxTagPopover,closeInboxTagPopover,tagSymbol,tagColor} from './assets/inbox-tags.js?v=20261113.2';
 import {bindInboxActions} from './assets/inbox-actions.js?v=20261113.2';
 import {bindMessageActions,messageExtras,messageToolsBar,messageSummary} from './assets/message-actions.js?v=20261112.7';
@@ -79,6 +80,7 @@ let voiceRecorderCleanup=null;
 let chatMediaCleanup=null;
 let chatToolsCleanup=null;
 let messageActionsCleanup=null;
+let sidebarOrderController=null;
 const messageDrafts=new Map(),replyTargets=new Map();
 const draftKey=id=>`${scopedPreference('message-draft')}:${id}`;
 let inboxLiveTimer = null;
@@ -144,7 +146,7 @@ window.addEventListener('online',()=>{inboxPolling.activity();scheduleInboxLive(
 for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=>{if(state.view==='inbox'){inboxPolling.activity();if(!inboxLivePending)scheduleInboxLive();}},{passive:true});
 
 function resetCompanyScopedState() {
-  closeInboxTagPopover();
+  closeInboxTagPopover();sidebarOrderController?.close();
   messageActionsCleanup?.();messageActionsCleanup=null;chatToolsCleanup?.();chatToolsCleanup=null;chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;
   stopInboxLive();
   requestPool.invalidate();
@@ -476,6 +478,7 @@ function showApp(user) {
   document.querySelector('#profile-context-label').textContent = user.isMaster ? 'Central de clientes' : 'Perfil da empresa';
   document.querySelectorAll('.admin-only').forEach(element => { element.hidden = !(user.isMaster || user.role === 'admin' || ['owner','admin'].includes(user.companyRole)); });
   document.querySelector('#new-company-button').hidden = !user.isMaster;
+  sidebarOrderController?.load(user);
   document.querySelector('#eyebrow').textContent = new Intl.DateTimeFormat('pt-BR', { weekday: 'long', day: '2-digit', month: 'long' }).format(new Date());
   loadCompanySwitcher();
   api('/api/agent/config').then(config=>{state.agentConfig=config;updateAgentNavigation(config);}).catch(()=>{});
@@ -2561,6 +2564,7 @@ function bindViewLinks() { document.querySelectorAll('[data-view-link]').forEach
 document.querySelectorAll('.nav-item').forEach(button => button.addEventListener('click', () => navigate(button.dataset.view)));
 document.querySelectorAll('.nav-item').forEach(button=>button.title=button.querySelector('span')?.textContent?.trim()||'');
 const sidebar = document.querySelector('#sidebar');
+sidebarOrderController=createSidebarOrderController({nav:sidebar.querySelector('.main-nav'),button:document.querySelector('#organize-sidebar'),api,getUser:()=>state.user,onError:message=>toast('Não foi possível organizar o menu',message,'error')});
 
 function closeProfilePopover() {
   document.querySelector('#profile-popover').hidden = true;

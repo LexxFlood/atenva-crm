@@ -39,6 +39,7 @@
   <link rel="stylesheet" href="/assets/insights-dashboard.css?v=20261111.2" />
   <link rel="stylesheet" href="/assets/voice-recorder.css?v=20261112.3" />
 <link rel="stylesheet" href="/assets/inbox-actions.css?v=20261113.2" />
+<link rel="stylesheet" href="/assets/sidebar-order.css?v=20261113.1" />
 </head>
   <body>
     <section class="app-boot" id="app-boot" aria-live="polite">
@@ -116,6 +117,7 @@
         </div>
 
         <nav class="main-nav" aria-label="Navegação principal">
+          <div data-nav-group="main">
           <button class="nav-item active" data-view="overview"><i data-icon="home"></i><span>Visão geral</span></button>
           <button class="nav-item" data-view="inbox"><i data-icon="message"></i><span>Conversas</span><b id="nav-unread">0</b></button>
           <button class="nav-item" data-view="meta-ads"><i data-icon="chart"></i><span>Canais</span></button>
@@ -125,14 +127,15 @@
           <button class="nav-item" data-view="contacts"><i data-icon="users"></i><span>Contatos</span></button>
           <button class="nav-item" data-view="automations"><i data-icon="spark"></i><span>Automações</span></button>
           <button class="nav-item" data-view="tasks"><i data-icon="calendar"></i><span>Tarefas</span><b id="nav-task-pending" hidden>0</b></button>
-          <div class="nav-label">Inteligência</div>
+          </div><div class="nav-label">Inteligência</div><div data-nav-group="intelligence">
           <button class="nav-item" data-view="agent"><i data-icon="spark"></i><span id="agent-nav-name">Agente Atenva</span><em>Verificando</em></button>
           <button class="nav-item" data-view="knowledge"><i data-icon="book"></i><span>Conhecimento</span></button>
           <button class="nav-item" data-view="meta"><i data-icon="meta"></i><span>Integrações</span></button>
-          <button class="nav-item admin-only" data-view="administration"><i data-icon="settings"></i><span>Administração</span></button>
+          <button class="nav-item admin-only" data-view="administration"><i data-icon="settings"></i><span>Administração</span></button></div>
         </nav>
 
         <div class="sidebar-bottom">
+          <button type="button" class="sidebar-order-button" id="organize-sidebar" title="Organizar menu lateral"><i data-icon="sliders"></i><span>Organizar menu</span></button>
           <div class="sidebar-user"><span class="avatar avatar-dark" id="sidebar-user-avatar">AM</span><span><strong id="sidebar-user-name">Ana Martins</strong><small id="sidebar-user-role">Administradora</small></span></div>
           <button class="sidebar-logout-button" id="sidebar-logout-button" type="button" title="Sair da Atenva"><i data-icon="arrow"></i><span>Sair da conta</span></button>
         </div>
@@ -325,7 +328,7 @@
     </div>
 
     <div class="toast-region" id="toasts" aria-live="polite"></div>
-    <script type="module" src="/app.js?v=20261113.3"></script>
+    <script type="module" src="/app.js?v=20261113.4"></script>
   </body>
 </html>
 
