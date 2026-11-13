@@ -31,3 +31,9 @@ export function editInboxTags(company,method,body){return transaction(()=>{
  run('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[catalogKey(company),JSON.stringify(next),now()]);return inboxTags(company);
  });}
 export function setInboxContactTags(company,contact,tags){if(!get('SELECT id FROM contacts WHERE id=? AND company_id=?',[contact,company]))throw fail('Contato não encontrado.',404);if(!Array.isArray(tags)||tags.length>30)throw fail('Selecione até 30 tags.');const names=[...new Set(tags.map(clean))];return transaction(()=>{run('DELETE FROM contact_tags WHERE contact_id=?',[contact]);for(const name of names)run('INSERT INTO contact_tags(contact_id,tag) VALUES(?,?)',[contact,name]);return names;});}
+// Change one assignment without replacing tags added by another attendant.
+export function toggleInboxContactTag(company,contact,body){
+ if(!get('SELECT id FROM contacts WHERE id=? AND company_id=?',[contact,company]))throw fail('Contato não encontrado.',404);
+ const tag=clean(body?.tag);if(typeof body?.enabled!=='boolean')throw fail('Informe se a tag deve ser atribuída.');
+ return transaction(()=>{if(body.enabled){if(!get('SELECT tag FROM contact_tags WHERE contact_id=? AND tag=?',[contact,tag])&&Number(get('SELECT COUNT(*) AS count FROM contact_tags WHERE contact_id=?',[contact]).count)>=30)throw fail('O contato pode ter até 30 tags.');run('INSERT OR IGNORE INTO contact_tags(contact_id,tag) VALUES(?,?)',[contact,tag]);}else run('DELETE FROM contact_tags WHERE contact_id=? AND tag=?',[contact,tag]);return {tags:all('SELECT tag FROM contact_tags WHERE contact_id=? ORDER BY tag',[contact]).map(row=>row.tag)};});
+}

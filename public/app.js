@@ -1,4 +1,5 @@
-import {bindInboxActions} from './assets/inbox-actions.js?v=20261112.1';
+import {openInboxTagPopover,closeInboxTagPopover,tagSymbol,tagColor} from './assets/inbox-tags.js?v=20261113.1';
+import {bindInboxActions} from './assets/inbox-actions.js?v=20261113.1';
 import {bindMessageActions,messageExtras,messageToolsBar,messageSummary} from './assets/message-actions.js?v=20261112.7';
 import {chatToolsHtml,bindChatTools,attachmentMessageHtml} from './assets/chat-tools.js?v=20261112.7';
 import {voicePlayerHtml,bindVoicePlayers} from './assets/voice-player.js?v=20261112.7';
@@ -10,7 +11,7 @@ import {richMessageBody,bindChatMedia} from './assets/chat-media.js?v=20261112.7
 import { createReadCache } from './assets/read-cache.js?v=20261110.2';
 import { workspaceRoutes, restoredWorkspaceView } from './assets/workspace-navigation.js?v=20261110.1';
 import { funnelStageShape, funnelBarPercent } from './assets/funnel-shape.js?v=20261110.2';
-import { filterInboxConversations, inboxFunnelGroups } from './assets/inbox-filters.js?v=20261112.1';
+import { filterInboxConversations, inboxFunnelGroups } from './assets/inbox-filters.js?v=20261113.1';
 import { calendarEntryKind, filterCalendarEntries } from './assets/calendar-kind.js?v=20261110.3';
 import { bindInboxResize } from './assets/inbox-resize.js?v=20261109.15';
 import { bindDisclosureMotion, setAnimatedContactPanel } from './assets/disclosure-motion.js?v=20261109.15';
@@ -92,13 +93,12 @@ function scheduleInboxLive(delay=inboxPolling.delay()) {
 }
 
 function filteredInboxRows() {
- return filterInboxConversations(state.conversations,{query:state.inboxQuery,unread:state.inboxFilter==='unread',tag:state.inboxTag,folder:state.inboxFolder||'inbox'});
+ return filterInboxConversations(state.conversations,{query:state.inboxQuery,unread:state.inboxFilter==='unread',tag:state.inboxTag,tags:state.inboxSelectedTags||[],folder:state.inboxFolder||'inbox'});
 }
-function inboxTagOptions(){
- return '<option value="">Tags</option>'+[...new Set(state.conversations.flatMap(c=>c.tags||[]))].sort().map(tag=>`<option value="tag:${escapeHtml(tag)}" ${state.inboxTag===`tag:${tag}`?'selected':''}>${escapeHtml(tag)}</option>`).join('')+inboxFunnelGroups(state.conversations,state.inboxStages).map(group=>`<optgroup label="${escapeHtml(group.name)}"><option value="pipeline:${escapeHtml(group.id)}" ${state.inboxTag===`pipeline:${group.id}`?'selected':''}>${escapeHtml(group.name)} · todas as etapas</option>${group.stages.map(stage=>`<option value="stage:${escapeHtml(stage.id)}" ${state.inboxTag===`stage:${stage.id}`?'selected':''}>${escapeHtml(stage.name)}</option>`).join('')}</optgroup>`).join('');
-}
+function refreshInboxTags(){const button=document.querySelector('#inbox-tag-filter');if(button){const count=(state.inboxSelectedTags||[]).length,active=count||Boolean(state.inboxTag);button.classList.toggle('active',Boolean(active));button.innerHTML=`${tagSymbol}<span>${count?`Tags (${count})`:state.inboxTag?'Etapa selecionada':'Tags'}</span><span aria-hidden="true">⌄</span>`;}}
+function bindInboxTagFilter(){const button=document.querySelector('#inbox-tag-filter');if(!button)return;const scope=scopedPreference('inbox-tags');button.onclick=()=>openInboxTagPopover({anchor:button,api,getItems:()=>state.conversations,groups:inboxFunnelGroups(state.conversations,state.inboxStages),selection:{tags:state.inboxSelectedTags||[],stage:state.inboxTag},isCurrent:()=>state.view==='inbox'&&scope===scopedPreference('inbox-tags'),onFilter:selection=>{state.inboxSelectedTags=selection.tags;state.inboxTag=selection.stage;refreshInboxTags();const list=document.querySelector('#conversation-list');if(list)updateInboxList(list,filteredInboxRows(),state.selectedConversation?.id);},onChange:refreshInboxTagData});}
+async function refreshInboxTagData(change={}){const scope=scopedPreference('inbox-tags');if(change.rename){state.inboxSelectedTags=(state.inboxSelectedTags||[]).map(name=>name===change.rename.from?change.rename.to:name);}if(change.removed)state.inboxSelectedTags=(state.inboxSelectedTags||[]).filter(name=>name!==change.removed);const conversations=await api('/api/conversations');if(state.view!=='inbox'||scope!==scopedPreference('inbox-tags'))return;state.conversations=conversations;refreshInboxTags();const list=document.querySelector('#conversation-list');if(list)updateInboxList(list,filteredInboxRows(),state.selectedConversation?.id);if(state.selectedConversation){const item=state.conversations.find(c=>c.id===state.selectedConversation.id);if(item){state.selectedConversation.tags=item.tags;state.selectedConversation.inbox_preferences=item.inbox_preferences;}redrawMessageHistory();}}
 
-function refreshInboxTags(){if(state.inboxTag?.startsWith('tag:')&&!state.conversations.some(c=>(c.tags||[]).includes(state.inboxTag.slice(4))))state.inboxTag='';const select=document.querySelector('#inbox-tag-filter');if(select){const html=inboxTagOptions();if(select.innerHTML!==html)select.innerHTML=html;}}
 
 async function refreshInboxLive() {
   if(inboxLivePending||!state.user||state.view!=='inbox'||document.hidden||navigator.onLine===false){scheduleInboxLive();return;}
@@ -142,6 +142,7 @@ window.addEventListener('online',()=>{inboxPolling.activity();scheduleInboxLive(
 for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=>{if(state.view==='inbox'){inboxPolling.activity();if(!inboxLivePending)scheduleInboxLive();}},{passive:true});
 
 function resetCompanyScopedState() {
+  closeInboxTagPopover();
   messageActionsCleanup?.();messageActionsCleanup=null;chatToolsCleanup?.();chatToolsCleanup=null;chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;
   stopInboxLive();
   requestPool.invalidate();
@@ -839,7 +840,7 @@ function inboxLoadingRows() {
 let inboxResize=null;
 function paintInbox(selectedId = null, options = {}) {
   const { listLoading = false, detailLoading = false } = options;
-  const scope=scopedPreference('inbox-filters');if(state.inboxFilterScope!==scope){state.inboxFilterScope=scope;state.inboxFilter='all';state.inboxTag='';state.inboxQuery='';state.inboxStages=[];state.inboxFolder='inbox';}
+  const scope=scopedPreference('inbox-filters');if(state.inboxFilterScope!==scope){state.inboxFilterScope=scope;state.inboxFilter='all';state.inboxTag='';state.inboxQuery='';state.inboxStages=[];state.inboxFolder='inbox';state.inboxSelectedTags=[];}
   const selected = Number(state.selectedConversation?.id) === Number(selectedId) ? state.selectedConversation : null;
   const host = document.querySelector('#view-inbox');
   if (!host) return;
@@ -848,7 +849,7 @@ function paintInbox(selectedId = null, options = {}) {
   host.innerHTML = `
     <div class="inbox-layout ${selectedId ? 'chat-open' : 'list-open'} ${listLoading ? 'inbox-loading' : ''} ${contactDetailsAreOpen() ? '' : 'details-hidden'}">
       <aside class="conversation-column">
-        <div class="conversation-tools"><div class="conversation-tools-heading"><div><strong>Caixa de entrada</strong><span>${listLoading ? 'Carregando contatos…' : `${state.conversations.length} contatos`}</span></div><span class="whatsapp-channel-badge">${icon('message')} ${state.conversations.some(c=>c.channel==='instagram')?'WhatsApp e Instagram':'WhatsApp'}</span></div><div class="inbox-search">${icon('search')}<input id="conversation-search" value="${escapeHtml(state.inboxQuery)}" placeholder="Pesquisar ou iniciar nova conversa" ${listLoading ? 'disabled' : ''} /></div><div class="inbox-filters"><button class="filter-chip ${state.inboxFilter==='all'?'active':''}" data-filter="all" aria-pressed="${state.inboxFilter==='all'}">Todas</button><button class="filter-chip ${state.inboxFilter==='unread'?'active':''}" data-filter="unread" aria-pressed="${state.inboxFilter==='unread'}">Não lidas</button><label class="inbox-tag-filter"><span>Tags</span><select id="inbox-tag-filter" aria-label="Filtrar conversas por tags e etapas">${inboxTagOptions()}</select></label></div><label class="inbox-folder-label">Lista<select id="inbox-folder">${[['inbox','Caixa de entrada'],['favorites','Favoritas'],['archived','Arquivadas'],['hidden','Ocultas para mim']].map(([value,label])=>`<option value="${value}" ${(state.inboxFolder||'inbox')===value?'selected':''}>${label}</option>`).join('')}</select></label></div>
+        <div class="conversation-tools"><div class="conversation-tools-heading"><div><strong>Caixa de entrada</strong><span>${listLoading ? 'Carregando contatos…' : `${state.conversations.length} contatos`}</span></div><span class="whatsapp-channel-badge">${icon('message')} ${state.conversations.some(c=>c.channel==='instagram')?'WhatsApp e Instagram':'WhatsApp'}</span></div><div class="inbox-search">${icon('search')}<input id="conversation-search" value="${escapeHtml(state.inboxQuery)}" placeholder="Pesquisar ou iniciar nova conversa" ${listLoading ? 'disabled' : ''} /></div><div class="inbox-filters"><button class="filter-chip ${state.inboxFilter==='all'?'active':''}" data-filter="all" aria-pressed="${state.inboxFilter==='all'}">Todas</button><button class="filter-chip ${state.inboxFilter==='unread'?'active':''}" data-filter="unread" aria-pressed="${state.inboxFilter==='unread'}">Não lidas</button><button type="button" id="inbox-tag-filter" class="filter-chip inbox-tags-trigger" aria-haspopup="dialog" aria-expanded="false">${tagSymbol}<span>Tags</span><span aria-hidden="true">⌄</span></button></div><label class="inbox-folder-label">Lista<select id="inbox-folder">${[['inbox','Caixa de entrada'],['favorites','Favoritas'],['archived','Arquivadas'],['hidden','Ocultas para mim']].map(([value,label])=>`<option value="${value}" ${(state.inboxFolder||'inbox')===value?'selected':''}>${label}</option>`).join('')}</select></label></div>
         <div class="conversation-list" id="conversation-list">${listLoading ? inboxLoadingRows() : conversationRows(filteredInboxRows(), selectedId)}</div>
       </aside>
       <div class="inbox-divider" role="separator" tabindex="0" aria-label="Ajustar largura da caixa de entrada" aria-orientation="vertical" aria-controls="conversation-list" title="Arraste para ajustar a conversa. Clique duas vezes para restaurar."></div>
@@ -887,7 +888,7 @@ async function renderInbox(preselectedId) {
 
   const cached = Number(state.selectedConversation?.id) === Number(selectedId) ? state.selectedConversation : null;
   if(!listIsFresh)paintInbox(selectedId, { detailLoading: Boolean(selectedId && !cached) });
-  if(!state.inboxStages.length){const scope=state.inboxFilterScope;api('/api/pipeline-stages').then(stages=>{if(state.inboxFilterScope!==scope||state.inboxRequestId!==requestId)return;state.inboxStages=stages;const select=document.querySelector('#inbox-tag-filter');if(select)select.innerHTML=inboxTagOptions();}).catch(()=>{});}
+  if(!state.inboxStages.length){const scope=state.inboxFilterScope;api('/api/pipeline-stages').then(stages=>{if(state.inboxFilterScope!==scope||state.inboxRequestId!==requestId)return;state.inboxStages=stages;refreshInboxTags();}).catch(()=>{});}
   if (!selectedId) return;
 
   try {
@@ -902,7 +903,8 @@ async function renderInbox(preselectedId) {
   }
 }
 
-function bindInboxList(list){bindInboxActions({list,api,getItems:()=>state.conversations,onError:message=>toast('Não foi possível concluir',message,'error'),onChange:async()=>{state.conversations=await api('/api/conversations');refreshInboxTags();if(list.isConnected)updateInboxList(list,filteredInboxRows(),state.selectedConversation?.id);if(state.selectedConversation){state.selectedConversation.inbox_preferences=state.conversations.find(c=>c.id===state.selectedConversation.id)?.inbox_preferences||{};redrawMessageHistory();}}});}
+function bindInboxList(list){const scope=scopedPreference('inbox-tags');bindInboxActions({list,api,getItems:()=>state.conversations,onError:message=>toast('Não foi possível concluir',message,'error'),isCurrent:()=>state.view==='inbox'&&scope===scopedPreference('inbox-tags'),onChange:refreshInboxTagData});}
+
 const inboxListMarkup=new WeakMap();
 function updateInboxList(list,items,selectedId){
   const markup=conversationRows(items,selectedId);
@@ -915,8 +917,8 @@ function conversationRows(items, selectedId) {
   if(!items.length)return '<div class="inbox-filter-empty" role="status">Nenhuma conversa corresponde aos filtros.</div>';
   return items.map(c => `<div class="conversation-row ${c.id === selectedId ? 'active' : ''}" data-inbox-row="${c.id}"><button type="button" class="conversation-open" data-conversation="${c.id}">
     ${contactAvatar(c)}
-    <span class="inbox-row-preview"><strong>${escapeHtml(contactDisplayName(c))}</strong><p>${c.last_sender === 'ai' ? `${escapeHtml(agentLabel())}: ` : ''}${escapeHtml(String(c.last_message==='[Áudio enviado pelo atendente]'?'Mensagem de voz':c.last_message || '').replace(/^\*([^*\r\n]{1,101}:)\*\n\n/,'$1 '))}</p><span class="inbox-row-tags">${(c.tags||[]).map(tag=>`<small>${escapeHtml(tag)}</small>`).join('')}</span></span>
-    <span class="conversation-meta"><time>${relativeTime(c.last_message_at)}</time><span class="inbox-row-flags">${c.inbox_preferences?.pinned?'📌':''}${c.inbox_preferences?.favorite?'★':''}${c.inbox_preferences?.muted_until==='forever'||Date.parse(c.inbox_preferences?.muted_until)>Date.now()?'🔕':''}${c.inbox_blocked?'⊘':''}</span>${c.unread_count ? `<b class="unread">${c.unread_count}</b>` : ''}</span></button><button type="button" class="inbox-row-menu" data-inbox-menu aria-label="Opções da conversa com ${escapeHtml(contactDisplayName(c))}" aria-haspopup="menu" aria-expanded="false">⌄</button>
+    <span class="inbox-row-preview"><strong>${escapeHtml(contactDisplayName(c))}</strong><p>${c.last_sender === 'ai' ? `${escapeHtml(agentLabel())}: ` : ''}${escapeHtml(String(c.last_message==='[Áudio enviado pelo atendente]'?'Mensagem de voz':c.last_message || '').replace(/^\*([^*\r\n]{1,101}:)\*\n\n/,'$1 '))}</p></span>
+    <span class="conversation-meta"><time>${relativeTime(c.last_message_at)}</time><span class="inbox-row-flags">${c.inbox_preferences?.pinned?'📌':''}${c.inbox_preferences?.favorite?'★':''}${c.inbox_preferences?.muted_until==='forever'||Date.parse(c.inbox_preferences?.muted_until)>Date.now()?'🔕':''}${c.inbox_blocked?'⊘':''}</span>${c.unread_count ? `<b class="unread">${c.unread_count}</b>` : ''}</span></button><div class="inbox-row-tags">${(c.tags||[]).slice(0,2).map(tag=>`<button type="button" class="inbox-tag-chip" data-color="${tagColor(tag)}" data-contact-tags="${c.id}" aria-label="Editar tags de ${escapeHtml(contactDisplayName(c))}: ${escapeHtml(tag)}" aria-haspopup="dialog">${escapeHtml(tag)}</button>`).join('')}${(c.tags||[]).length>2?`<button type="button" class="inbox-tag-chip" data-contact-tags="${c.id}" aria-label="Ver todas as tags de ${escapeHtml(contactDisplayName(c))}">+${c.tags.length-2}</button>`:''}<button type="button" class="inbox-add-tag" data-contact-tags="${c.id}" aria-haspopup="dialog" aria-expanded="false" aria-label="Atribuir tags a ${escapeHtml(contactDisplayName(c))}">＋ Tag</button></div><button type="button" class="inbox-row-menu" data-inbox-menu aria-label="Opções da conversa com ${escapeHtml(contactDisplayName(c))}" aria-haspopup="menu" aria-expanded="false">⌄</button>
   </div>`).join('');
 }
 
@@ -1067,7 +1069,7 @@ function bindInbox() {
   const updateFilteredInbox=()=>{const list=document.querySelector('#conversation-list');if(list)updateInboxList(list,filteredInboxRows(),state.selectedConversation?.id);};
   document.querySelector('#conversation-search')?.addEventListener('input',event=>{state.inboxQuery=event.target.value;updateFilteredInbox();});
   document.querySelector('#inbox-folder')?.addEventListener('change',event=>{state.inboxFolder=event.target.value;updateFilteredInbox();});
-  document.querySelector('#inbox-tag-filter')?.addEventListener('change',event=>{state.inboxTag=event.target.value;updateFilteredInbox();});
+  bindInboxTagFilter();refreshInboxTags();
   document.querySelectorAll('[data-filter]').forEach(button=>button.addEventListener('click',()=>{
     state.inboxFilter=button.dataset.filter;document.querySelectorAll('[data-filter]').forEach(item=>{item.classList.toggle('active',item===button);item.setAttribute('aria-pressed',String(item===button));});updateFilteredInbox();
   }));
@@ -2507,7 +2509,7 @@ async function navigate(view, payload) {
   if(view==='relationships'||view==='campaigns'){state.automationTab=view;view='automations';}
   if (!renderers[view]) return;
   const token = ++navigationToken;
-  if(view!=='inbox'){messageActionsCleanup?.();messageActionsCleanup=null;chatToolsCleanup?.();chatToolsCleanup=null;chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;}
+  if(view!=='inbox'){closeInboxTagPopover();messageActionsCleanup?.();messageActionsCleanup=null;chatToolsCleanup?.();chatToolsCleanup=null;chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;}
   state.view = view;
   try{localStorage.setItem(scopedPreference('last-view'),view);history.replaceState({},'',location.pathname+location.search+'#'+workspaceRoutes[view]);}catch{}
   if(view!=='inbox')stopInboxLive();

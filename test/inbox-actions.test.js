@@ -32,3 +32,17 @@ test('arquivo favoritos não lidas e exclusão da visualização são reversíve
 test('bloqueio local impede envio sem modificar consentimento nem o histórico',async()=>{
  await act(recent,{action:'block',enabled:true});assert.ok(inboxBlocked(company,recent.contact));await assert.rejects(()=>sendWhatsAppText(recent.phone,'Teste',company),e=>e.statusCode===409);assert.equal(get('SELECT consent_status FROM contacts WHERE id=?',[recent.contact]).consent_status,'unknown');await act(recent,{action:'block',enabled:false});assert.equal(inboxBlocked(company,recent.contact),false);
 });
+test('atribuição pontual preserva tags existentes, é idempotente e respeita empresa e limite',async()=>{
+ const path=`/api/contacts/${recent.contact}/tags`;
+ await api('PATCH',path,{tag:'Tag A',enabled:true});await api('PATCH',path,{tag:'Tag B',enabled:true});await api('PATCH',path,{tag:'Tag A',enabled:true});
+ assert.deepEqual((await api('PATCH',path,{tag:'Tag A',enabled:false})).tags,['Tag B']);
+ await assert.rejects(()=>api('PATCH',`/api/contacts/${other.contact}/tags`,{tag:'Fora',enabled:true}),e=>e.statusCode===404);
+ await assert.rejects(()=>api('PATCH',path,{tag:'Falha',enabled:'true'}),e=>e.statusCode===400);
+ await assert.rejects(()=>api('PATCH',path,{tag:' ',enabled:true}),e=>e.statusCode===400);
+ await api('PUT',path,{tags:Array.from({length:30},(_,n)=>`Tag ${n}`)});await assert.rejects(()=>api('PATCH',path,{tag:'Outra',enabled:true}),e=>e.statusCode===400);
+ assert.equal((await api('PATCH',path,{tag:'Tag 0',enabled:true})).tags.length,30);
+});
+test('filtros combinam múltiplas tags com busca, leitura e etapa sem perder seleções',()=>{
+ const items=[{id:1,name:'Ana',tags:['A'],unread_count:1,stage_id:10},{id:2,name:'Ana',tags:['B'],unread_count:1,stage_id:10},{id:3,name:'Bia',tags:['A'],unread_count:0,stage_id:11}];
+ assert.deepEqual(filterInboxConversations(items,{tags:['A','B'],query:'Ana',unread:true,tag:'stage:10'}).map(c=>c.id),[1,2]);assert.deepEqual(filterInboxConversations(items,{tags:['B']}).map(c=>c.id),[2]);
+});

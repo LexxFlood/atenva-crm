@@ -37,7 +37,7 @@ test('unchanged inbox polls preserve DOM nodes, scroll and focus targets; change
 test('inbox search and funnel selection remain combined with unread state across rerenders',()=>{
  const state={inboxQuery:'daniel',inboxFilter:'unread',inboxTag:'stage:10',conversations:[{id:1,name:'Daniel',stage_id:10,unread_count:1},{id:2,name:'Daniel',stage_id:11,unread_count:0},{id:3,name:'Maria',stage_id:10,unread_count:1}]};
  const context={state,filterInboxConversations};
- runInNewContext(app.slice(app.indexOf('function filteredInboxRows('),app.indexOf('function inboxTagOptions('))+';this.filter=filteredInboxRows;',context);
+ runInNewContext(app.slice(app.indexOf('function filteredInboxRows('),app.indexOf('function refreshInboxTags('))+';this.filter=filteredInboxRows;',context);
  assert.deepEqual(Array.from(context.filter(),c=>c.id),[1]);state.inboxFilter='all';assert.deepEqual(Array.from(context.filter(),c=>c.id),[1]);state.inboxTag='';assert.deepEqual(Array.from(context.filter(),c=>c.id),[1,2]);
 });
 

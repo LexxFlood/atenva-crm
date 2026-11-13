@@ -127,7 +127,7 @@ async function handleRequest(request, response) {
     }
 
     if (url.pathname.startsWith('/api/')) {
-      const rawBody = ['POST', 'PUT', 'PATCH'].includes(request.method) ? await readBody(request) : Buffer.alloc(0);
+      const rawBody = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method) ? await readBody(request) : Buffer.alloc(0);
       if(url.pathname==='/api/webhooks/instagram'&&request.method==='POST'&&!verifyInstagramSignature(rawBody,request.headers['x-hub-signature-256']))return sendJson(response,401,{error:'Assinatura do Instagram inválida.'});
       const ownMetaPath=url.pathname.startsWith('/api/webhooks/meta-client/');
       if(ownMetaPath){const hook=clientMetaWebhook(url.pathname);if(!hook)return sendJson(response,404,{error:'Webhook não encontrado.'});if(request.method!=='POST')return sendJson(response,405,{error:'Método não permitido.'});if(!verifyClientMetaSignature(hook,rawBody,request.headers['x-hub-signature-256']))return sendJson(response,401,{error:'Assinatura do aplicativo inválida.'});request.clientMetaWebhook={companyId:hook.companyId,channel:hook.channel};}

@@ -1,4 +1,4 @@
-import {decorateInbox,inboxPreference,conversationListAction,inboxTags,editInboxTags,setInboxContactTags} from './inbox-actions.js';
+import {decorateInbox,inboxPreference,conversationListAction,inboxTags,editInboxTags,setInboxContactTags,toggleInboxContactTag} from './inbox-actions.js';
 import {prepareConversationAudioInput,deliverConversationAudio} from './outbound-audio.js';
 import {bufferAudioReceipt} from './audio-receipts.js';
 import {messagePreferences,messageAction,ownedMessage,replyContext} from './message-actions.js';
@@ -923,6 +923,7 @@ export async function routeApi(request, response, url, body, context) {
   if(method==='POST'&&inboxAction)return conversationListAction(context.user.companyId,context.user.id,parseId(inboxAction[1]),body);
   if(path==='/api/inbox/tags'){if(method==='GET')return inboxTags(context.user.companyId);if(['POST','PATCH','DELETE'].includes(method))return editInboxTags(context.user.companyId,method,body);}
   const contactTags=path.match(/^\/api\/contacts\/(\d+)\/tags$/);
+  if(method==='PATCH'&&contactTags)return toggleInboxContactTag(context.user.companyId,parseId(contactTags[1]),body);
   if(method==='PUT'&&contactTags)return {tags:setInboxContactTags(context.user.companyId,parseId(contactTags[1]),body?.tags)};
   if(method==='GET'&&path==='/api/inbox/updates'){
     const conversations=decorateInbox(context.user.companyId,context.user.id,conversationList(context.user.companyId));
