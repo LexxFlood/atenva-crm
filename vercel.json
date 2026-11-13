@@ -4,7 +4,7 @@
   "crons": [
     {
       "path": "/api/cron/scheduled-messages",
-      "schedule": "0 12 * * *"
+      "schedule": "* * * * *"
     },
     {
       "path": "/api/cron/google-ads",

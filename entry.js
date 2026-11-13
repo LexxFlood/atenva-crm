@@ -1,6 +1,7 @@
 import './src/env.js';
 import {join} from 'node:path';
 import {hydrateDatabaseFile} from './src/remote-snapshot.js';
+import {registerBackgroundTask} from './src/background-task.js';
 
 let runtime;
 let retryAt=0;
@@ -16,7 +17,10 @@ export default async function entry(request,response) {
       return import('./server.js');
     })().catch(error=>{runtime=null;throw error;});
     const server=await runtime;
-    return await server.default(request,response);
+    const completion=server.default(request,response);
+    // Keep lease cleanup alive even after response.end() completes the HTTP request.
+    registerBackgroundTask(()=>completion);
+    return await completion;
   } catch(error) {
     if(!error.cooldown){
       unavailableCode=error.code||'INITIALIZATION_FAILED';
