@@ -21,7 +21,7 @@ test('overlapping reads share one snapshot and later reads refresh', async () =>
   assert.equal(reloads, 2);
 });
 
-test('writes separate read batches, reload under a lease and serialize callbacks', async () => {
+test('writers revalidate under their lease while readers can finish during reservation', async () => {
   const originalFetch = globalThis.fetch;
   const keys = ['SUPABASE_SNAPSHOT_URL', 'SUPABASE_ANON_KEY', 'SNAPSHOT_SYNC_KEY'];
   const originalEnv = keys.map(key => process.env[key]);
@@ -41,7 +41,14 @@ test('writes separate read batches, reload under a lease and serialize callbacks
     const extra = withSynchronizedDatabase({ reload }, () => events.push('read-after-shared'));
     gate.resolve();
     await Promise.all([first, write, last, extra]);
-    assert.deepEqual(events, ['reload-read', 'read-before', 'acquire', 'reload-write', 'write', 'release', 'reload-read', 'read-after', 'read-after-shared']);
+    assert.equal(events.filter(event=>event==='reload-read').length,2);
+    assert.ok(events.indexOf('acquire')<events.indexOf('reload-write'));
+    assert.ok(events.indexOf('reload-write')<events.indexOf('write'));
+    assert.ok(events.indexOf('write')<events.indexOf('release'));
+    assert.ok(events.indexOf('read-before')<events.indexOf('read-after'));
+    await withSynchronizedDatabase({reload},()=>events.push('read-committed'));
+    assert.equal(events.filter(event=>event==='reload-read').length,3);
+    assert.equal(events.at(-1),'read-committed');
   } finally {
     globalThis.fetch = originalFetch;
     keys.forEach((key, index) => { if (originalEnv[index] === undefined) delete process.env[key]; else process.env[key] = originalEnv[index]; });
@@ -93,4 +100,16 @@ test('reads continue after persistence while lease release is slow; later writer
 test('timing observers cannot interrupt database callbacks or poison the queue',async()=>{
  assert.equal(await withSynchronizedDatabase({reload:async()=>{},onTiming:()=>{throw Error('observer');}},()=>7),7);
  assert.equal(await withSynchronizedDatabase({reload:async()=>{}},()=>8),8);
+});
+
+
+test('a slow distributed reservation does not block a read of committed data',async()=>{
+ const original=globalThis.fetch,keys=['SUPABASE_SNAPSHOT_URL','SUPABASE_ANON_KEY','SNAPSHOT_SYNC_KEY'],env=keys.map(key=>process.env[key]);Object.assign(process.env,{SUPABASE_SNAPSHOT_URL:'https://snapshot.invalid/test',SUPABASE_ANON_KEY:'test',SNAPSHOT_SYNC_KEY:'test'});
+ const waiting=deferred(),gate=deferred();let written=false;
+ globalThis.fetch=async(url,options)=>{if(options.method==='POST'){waiting.resolve();await gate.promise;return Response.json({lease:'slow-lease'});}return Response.json({released:true});};
+ try{
+  const writing=withSynchronizedDatabase({write:true,reload:async()=>{}},()=>{written=true;});await waiting.promise;
+  let timer;const value=await Promise.race([withSynchronizedDatabase({reload:async()=>{}},()=>42),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('read blocked by reservation')),500);})]);clearTimeout(timer);
+  assert.equal(value,42);assert.equal(written,false);gate.resolve();await writing;assert.equal(written,true);
+ }finally{gate.resolve();globalThis.fetch=original;keys.forEach((key,index)=>{if(env[index]===undefined)delete process.env[key];else process.env[key]=env[index];});}
 });

@@ -32,7 +32,8 @@ function headers(config, additional = {}) {
 const retryDelays = [0, 200, 500, 1_000, 2_000];
 let pendingPersistence = Promise.resolve();
 let pendingRequest = Promise.resolve();
-let pendingLeaseRelease = Promise.resolve();
+let pendingWriters = Promise.resolve();
+let databaseEpoch=0;
 let activeLeaseToken = '';
 let readBatch = null;
 const downloadedVersions = new Map();
@@ -174,34 +175,39 @@ async function releaseDatabaseLease(lease) {
 export function withSynchronizedDatabase({ write = false, reload, onTiming=()=>{} }, callback) {
   const queuedAt=performance.now();
   const reportTiming=(name,duration)=>{try{onTiming(name,duration);}catch{}};
-  const batch=write?null:(readBatch||={loaded:false,pending:0});
+  const batch=write?null:(readBatch||={loadedEpoch:-1,pending:0});
   if(batch)batch.pending+=1;else readBatch=null;
-  let localFinished;const localCompletion=new Promise(resolve=>{localFinished=resolve;});
-  const previous=pendingRequest;
-  const operation=async()=>{
-    let lease=null,completed=false;
-    const started=performance.now();reportTiming('db_queue',started-queuedAt);
-    try{
-      if(write){const reserving=performance.now();await pendingLeaseRelease;lease=await acquireDatabaseLease();reportTiming('db_lease',performance.now()-reserving);}
-      activeLeaseToken=lease?.token||'';
-      if(!batch?.loaded){const loading=performance.now();await reload(activeLeaseToken);reportTiming('db_reload',performance.now()-loading);if(batch)batch.loaded=true;}
-      // Invalidate before any mutation. Only verified persistence can restore
-      // a conditional version for this local file.
-      if(write)downloadedVersions.clear();
-      const result=await callback();completed=true;return result;
-    }finally{
-      if(write&&!completed)downloadedVersions.clear();
-      if(batch&&--batch.pending===0&&readBatch===batch)readBatch=null;
-      activeLeaseToken='';
-      const releasing=releaseDatabaseLease(lease).catch(error=>console.error('Não foi possível liberar imediatamente a reserva do snapshot:',error));
-      if(lease)pendingLeaseRelease=releasing;
-      // Persisted data can be read while the storage service acknowledges the
-      // release. A subsequent writer still waits for that release to finish.
-      localFinished();
-      await releasing;
-    }
-  };
-  const result=previous.catch(()=>{}).then(operation);
-  pendingRequest=previous.catch(()=>{}).then(()=>localCompletion);
+  function enqueueLocal(lease=null){
+    const localQueuedAt=performance.now();
+    let localFinished;const localCompletion=new Promise(resolve=>{localFinished=resolve;});
+    const previous=pendingRequest;
+    const operation=async()=>{
+      let completed=false;reportTiming('db_queue',performance.now()-localQueuedAt);
+      try{
+        activeLeaseToken=lease?.token||'';
+        if(!batch||batch.loadedEpoch!==databaseEpoch){const loading=performance.now();await reload(activeLeaseToken);reportTiming('db_reload',performance.now()-loading);if(batch)batch.loadedEpoch=databaseEpoch;}
+        // Only verified persistence can restore a conditional version.
+        if(write){downloadedVersions.clear();databaseEpoch++;}
+        const result=await callback();completed=true;return result;
+      }finally{
+        if(write&&!completed)downloadedVersions.clear();
+        if(batch&&--batch.pending===0&&readBatch===batch)readBatch=null;
+        activeLeaseToken='';
+        const releasing=releaseDatabaseLease(lease).catch(error=>console.error('Não foi possível liberar imediatamente a reserva do snapshot:',error));
+        localFinished();await releasing;
+      }
+    };
+    const result=previous.catch(()=>{}).then(operation);
+    pendingRequest=previous.catch(()=>{}).then(()=>localCompletion);
+    return result;
+  }
+  if(!write)return enqueueLocal();
+  // Waiting for a distributed write reservation must not occupy SQLite's
+  // local queue: reads can still revalidate and serve committed data.
+  const result=pendingWriters.catch(()=>{}).then(async()=>{
+    const start=performance.now();reportTiming('db_write_queue',start-queuedAt);const lease=await acquireDatabaseLease();reportTiming('db_lease',performance.now()-start);
+    return enqueueLocal(lease);
+  });
+  pendingWriters=result.then(()=>undefined,()=>undefined);
   return result;
 }
