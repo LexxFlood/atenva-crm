@@ -855,8 +855,8 @@ function paintInbox(selectedId = null, options = {}) {
   if (!host) return;
   const oldComposer=host.querySelector('#message-form'),oldText=oldComposer?.querySelector('textarea'),wasTyping=oldText===document.activeElement;
   if(oldComposer?.dataset.draftKey&&oldText)messageDrafts.set(oldComposer.dataset.draftKey,{value:oldText.value,start:oldText.selectionStart,end:oldText.selectionEnd});
-  host.innerHTML = `
-    <div class="inbox-layout ${selectedId ? 'chat-open' : 'list-open'} ${listLoading ? 'inbox-loading' : ''} ${contactDetailsAreOpen() ? '' : 'details-hidden'}">
+  const markup = `
+    <div data-inbox-scope="${escapeHtml(scope)}" class="inbox-layout ${selectedId ? 'chat-open' : 'list-open'} ${listLoading ? 'inbox-loading' : ''} ${contactDetailsAreOpen() ? '' : 'details-hidden'}">
       <aside class="conversation-column">
         <div class="conversation-tools"><div class="conversation-tools-heading"><div><strong>Caixa de entrada</strong><span>${listLoading ? 'Carregando contatos…' : `${state.conversations.length} contatos`}</span></div><span class="whatsapp-channel-badge">${icon('message')} ${state.conversations.some(c=>c.channel==='instagram')?'WhatsApp e Instagram':'WhatsApp'}</span></div><div class="inbox-search">${icon('search')}<input id="conversation-search" value="${escapeHtml(state.inboxQuery)}" placeholder="Pesquisar ou iniciar nova conversa" ${listLoading ? 'disabled' : ''} /></div><div class="inbox-filters"><button class="filter-chip ${state.inboxFilter==='all'?'active':''}" data-filter="all" aria-pressed="${state.inboxFilter==='all'}">Todas</button><button class="filter-chip ${state.inboxFilter==='unread'?'active':''}" data-filter="unread" aria-pressed="${state.inboxFilter==='unread'}">Não lidas</button><button type="button" id="inbox-tag-filter" class="filter-chip inbox-tags-trigger" aria-haspopup="dialog" aria-expanded="false">${tagSymbol}<span>Tags</span><span aria-hidden="true">⌄</span></button></div><label class="inbox-folder-label">Lista<select id="inbox-folder">${[['inbox','Caixa de entrada'],['favorites','Favoritas'],['archived','Arquivadas'],['hidden','Ocultas para mim']].map(([value,label])=>`<option value="${value}" ${(state.inboxFolder||'inbox')===value?'selected':''}>${label}</option>`).join('')}</select></label></div>
         <div class="conversation-list" id="conversation-list">${listLoading ? inboxLoadingRows() : conversationRows(filteredInboxRows(), selectedId)}</div>
@@ -865,12 +865,22 @@ function paintInbox(selectedId = null, options = {}) {
       ${selected ? renderChat(selected) : detailLoading ? '<section class="chat-column chat-loading"><div class="chat-loading-header"><i></i><span><b></b><small></small></span></div><div class="chat-loading-body"><span></span><span></span><span></span></div></section>' : '<div class="empty-state inbox-empty"><h3>Selecione uma conversa</h3><p>Escolha um contato para abrir o atendimento.</p></div>'}
       ${selected ? renderContactDetail(selected) : ''}
     </div>`;
-  bindInbox();
-  inboxResize?.destroy();const resizeScope=scopedPreference('inbox-width');inboxResize=bindInboxResize({root:host.querySelector('.inbox-layout'),key:resizeScope,isCurrent:()=>resizeScope===scopedPreference('inbox-width')});
+  const layout=host.querySelector('.inbox-layout'),preserveList=Boolean(layout&&layout.dataset.inboxScope===scope&&!listLoading&&!layout.classList.contains('inbox-loading'));
+  if(preserveList){
+    const template=document.createElement('template');template.innerHTML=markup;
+    const next=template.content.querySelector('.inbox-layout');
+    layout.className=next.className;
+    for(const child of [...layout.children])if(!child.matches('.conversation-column,.inbox-divider'))child.remove();
+    for(const child of [...next.children])if(!child.matches('.conversation-column,.inbox-divider'))layout.append(child);
+    updateInboxList(layout.querySelector('#conversation-list'),filteredInboxRows(),selectedId);
+  }else host.innerHTML=markup;
+  bindInbox({bindList:!preserveList});
+  if(preserveList)inboxResize?.reflow();
+  else {inboxResize?.destroy();const resizeScope=scopedPreference('inbox-width');inboxResize=bindInboxResize({root:host.querySelector('.inbox-layout'),key:resizeScope,isCurrent:()=>resizeScope===scopedPreference('inbox-width')});}
   const composer=host.querySelector('#message-form'),textarea=composer?.querySelector('textarea'),saved=selectedId?messageDrafts.get(draftKey(selectedId)):null;
   if(composer)composer.dataset.draftKey=draftKey(selectedId);if(textarea&&saved){textarea.value=saved.value;if(wasTyping&&oldComposer?.dataset.draftKey===composer.dataset.draftKey){textarea.focus({preventScroll:true});textarea.setSelectionRange(saved.start,saved.end);}}
   updateReplyPreview();
-  const live=document.createElement('small');live.dataset.inboxLive='';live.className='inbox-live-state';live.textContent='Atualização automática';host.querySelector('.conversation-tools-heading')?.append(live);
+  const live=document.createElement('small');live.dataset.inboxLive='';live.className='inbox-live-state';live.textContent='Atualização automática';if(!host.querySelector('[data-inbox-live]'))host.querySelector('.conversation-tools-heading')?.append(live);
 }
 
 const inboxReadRequests=new Map();
@@ -894,7 +904,7 @@ function acknowledgeInboxRead(conversation){
  inboxReadRequests.set(key,request);
 }
 
-function selectInboxConversation(id){if(state.selectedConversation?.id===id&&document.querySelector('#message-form')){acknowledgeInboxRead(state.selectedConversation);document.querySelector('#message-form textarea')?.focus();return;}renderInbox(id);}
+function selectInboxConversation(id){if(state.selectedConversation?.id===id&&document.querySelector('#message-form')&&!document.querySelector('#view-inbox .chat-column[aria-busy="true"]')){acknowledgeInboxRead(state.selectedConversation);document.querySelector('#message-form textarea')?.focus({preventScroll:true});return;}renderInbox(id);}
 
 async function renderInbox(preselectedId) {
   const requestId = ++state.inboxRequestId;
@@ -902,14 +912,17 @@ async function renderInbox(preselectedId) {
   const listIsFresh = state.conversations.length && Date.now() - state.conversationsLoadedAt < 30000;
   let selectedId = preselectedId || (!mobile ? state.selectedConversation?.id || state.conversations[0]?.id : null);
 
-  paintInbox(selectedId, { listLoading: !state.conversations.length, detailLoading: Boolean(selectedId && Number(state.selectedConversation?.id) !== Number(selectedId)) });
+  const currentChat=document.querySelector('#view-inbox .chat-column');
+  const keepChat=Boolean(currentChat&&state.selectedConversation&&selectedId);
+  if(keepChat){currentChat.inert=true;currentChat.setAttribute('aria-busy','true');}
+  else paintInbox(selectedId, { listLoading: !state.conversations.length, detailLoading: Boolean(selectedId && Number(state.selectedConversation?.id) !== Number(selectedId)) });
 
   if (!listIsFresh) {
     try {
       state.conversations = await api('/api/conversations');
       state.conversationsLoadedAt = Date.now();
     } catch (error) {
-      if (requestId === state.inboxRequestId) toast('Não foi possível carregar as conversas', error.message, 'error');
+      if(requestId===state.inboxRequestId){if(currentChat){currentChat.inert=false;currentChat.removeAttribute('aria-busy');}toast('Não foi possível carregar as conversas',error.message,'error');}
       return;
     }
     if (requestId !== state.inboxRequestId) return;
@@ -917,7 +930,7 @@ async function renderInbox(preselectedId) {
   }
 
   const cached = Number(state.selectedConversation?.id) === Number(selectedId) ? state.selectedConversation : null;
-  if(!listIsFresh)paintInbox(selectedId, { detailLoading: Boolean(selectedId && !cached) });
+  if(!listIsFresh&&!keepChat)paintInbox(selectedId, { detailLoading: Boolean(selectedId && !cached) });
 
   if (!selectedId) return;
 
@@ -929,7 +942,7 @@ async function renderInbox(preselectedId) {
     acknowledgeInboxRead(conversation);
   } catch (error) {
     if (requestId !== state.inboxRequestId) return;
-    paintInbox(null);
+    if(keepChat){currentChat.inert=false;currentChat.removeAttribute('aria-busy');}else paintInbox(null);
     toast('Não foi possível abrir a conversa', error.message, 'error');
   }
 }
@@ -1060,7 +1073,7 @@ function renderContactDetail(c) {
   </aside>`;
 }
 
-function bindInbox() {
+function bindInbox({bindList=true}={}) {
   document.querySelector('#edit-message-signature')?.addEventListener('click',openMessageSignature);
   messageActionsCleanup?.();messageActionsCleanup=null;chatToolsCleanup?.();chatToolsCleanup=null;chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;
   if(state.selectedConversation?.rich_media_enabled){const id=state.selectedConversation.id,scope=scopedPreference('rich-media');chatMediaCleanup=bindChatMedia({root:document.querySelector('#view-inbox'),scope,conversationId:id,api,isCurrent:()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scopedPreference('rich-media')===scope});}
@@ -1070,7 +1083,7 @@ function bindInbox() {
     document.querySelectorAll('#contact-side-form input[name=phone]').forEach(input=>{input.disabled=true;});
     const input=document.querySelector('#message-form textarea');if(input){input.maxLength=1000;input.placeholder='Responder pelo Instagram (até 24 horas da última mensagem)';}
   }
-  document.querySelectorAll('[data-conversation]').forEach(button => button.addEventListener('click', () => selectInboxConversation(Number(button.dataset.conversation))));bindInboxList(document.querySelector('#conversation-list'));
+  if(bindList){document.querySelectorAll('[data-conversation]').forEach(button=>button.onclick=()=>selectInboxConversation(Number(button.dataset.conversation)));bindInboxList(document.querySelector('#conversation-list'));}
   const scroll = document.querySelector('#message-scroll'); if (scroll) scroll.scrollTop = scroll.scrollHeight;
   if(scroll)scroll.onclick=event=>{if(event.target.closest('[data-load-older]'))return void loadOlderMessages();const button=event.target.closest('[data-correct-ai]');if(button)openAiCorrection(Number(button.dataset.correctAi));};
   document.querySelector('#message-form')?.addEventListener('submit', sendMessage);
@@ -1098,6 +1111,7 @@ function bindInbox() {
   document.querySelectorAll('[data-cancel-schedule]').forEach(button=>button.addEventListener('click',async()=>{if(!confirm('Cancelar este follow-up agendado?'))return;await api(`/api/scheduled-messages/${button.dataset.cancelSchedule}`,{method:'DELETE'});toast('Agendamento cancelado','A mensagem não será enviada.');await renderInbox(state.selectedConversation.id);}));
   document.querySelector('#refresh-summary')?.addEventListener('click', async () => { await api(`/api/conversations/${state.selectedConversation.id}/summary`, { method: 'POST' }); toast('Resumo atualizado', `${agentLabel()} consolidou o progresso mais recente.`); await renderInbox(state.selectedConversation.id); });
   document.querySelector('#contact-tag-form')?.addEventListener('submit', async event => { event.preventDefault(); const data = Object.fromEntries(new FormData(event.currentTarget)); await api(`/api/contacts/${state.selectedConversation.contact_id}/tags`, { method: 'POST', body: data }); toast('Tag adicionada', 'O contato foi atualizado.'); await renderInbox(state.selectedConversation.id); });
+  if(!bindList)return;
   const updateFilteredInbox=()=>{const list=document.querySelector('#conversation-list');if(list)updateInboxList(list,filteredInboxRows(),state.selectedConversation?.id);};
   document.querySelector('#conversation-search')?.addEventListener('input',event=>{state.inboxQuery=event.target.value;updateFilteredInbox();});
   document.querySelector('#inbox-folder')?.addEventListener('change',event=>{state.inboxFolder=event.target.value;updateFilteredInbox();});
