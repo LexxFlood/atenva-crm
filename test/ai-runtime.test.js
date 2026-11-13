@@ -266,3 +266,13 @@ test('desligar durante a geração descarta a resposta antes do envio',async()=>
   assert.equal(result.reason,'agent_disabled');
   assert.equal(get("SELECT COUNT(*) n FROM messages WHERE conversation_id=? AND direction='outbound'",[f.conversationId]).n,0);
 });
+
+
+test('background worker waits only the remainder of the persisted batching window',async()=>{
+ const {inboundBackgroundDelay}=await import('../src/agent-runtime.js');
+ const start=Date.parse('2026-11-13T12:00:00Z'),jobs=[{nextAttemptAt:new Date(start+7000).toISOString()}];
+ assert.equal(inboundBackgroundDelay(jobs,start+3000),4000);
+ assert.equal(inboundBackgroundDelay(jobs,start+9000),0);
+ assert.equal(inboundBackgroundDelay([{nextAttemptAt:new Date(start+60000).toISOString()}],start),60000);
+ assert.equal(inboundBackgroundDelay([],start),7000);
+});

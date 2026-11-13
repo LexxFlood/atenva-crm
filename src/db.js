@@ -312,6 +312,7 @@ function ensurePerformanceIndexes() {
   // created_at forced a scan and sort for every row ordered by message id.
   db.exec(`CREATE INDEX IF NOT EXISTS idx_messages_conversation_id ON messages(conversation_id,id DESC);
     CREATE INDEX IF NOT EXISTS idx_messages_conversation_chronology ON messages(conversation_id,julianday(created_at) DESC,id DESC);
+    CREATE INDEX IF NOT EXISTS idx_messages_conversation_direction_id ON messages(conversation_id,direction,id);
     CREATE INDEX IF NOT EXISTS idx_messages_conversation_direction_date ON messages(conversation_id,direction,created_at);
     CREATE INDEX IF NOT EXISTS idx_deals_contact_latest ON deals(contact_id,id DESC);
     CREATE INDEX IF NOT EXISTS idx_deals_stage_status ON deals(stage_id,status,contact_id);

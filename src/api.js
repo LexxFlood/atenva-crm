@@ -6,6 +6,7 @@ import {saveConversationSchedules} from './conversation-schedules.js';
 import {decorateInbox,inboxPreference,conversationListAction,inboxTags,editInboxTags,setInboxContactTags,toggleInboxContactTag} from './inbox-actions.js';
 import {prepareConversationAudioInput,deliverConversationAudio} from './outbound-audio.js';
 import {bufferAudioReceipt} from './audio-receipts.js';
+import {bufferTextReceipt,takeTextReceipt} from './text-receipts.js';
 import {messagePreferences,messageAction,ownedMessage,replyContext} from './message-actions.js';
 import {validateChatAttachment} from './chat-attachments.js';
 import {normalizeVoiceAudio} from './voice-audio.js';
@@ -17,11 +18,11 @@ import { integrationSummary } from './integration-summary.js';
 import { deleteCompanyProfile, restoreCompanyProfile } from './company-lifecycle.js';
 import { agendaNotices } from './agenda-notices.js';
 import { contactBrowser, contactRecord, searchRecords, dealRecord, taskRecord } from './record-browser.js';
-import {instagramStatus,instagramAccounts,connectInstagram,disconnectInstagram,instagramBinding,sendInstagramText,configureInstagramWebhook,processInstagramWebhook} from './instagram.js';
+import {instagramStatus,instagramAccounts,connectInstagram,disconnectInstagram,instagramBinding,prepareInstagramTextDelivery,configureInstagramWebhook,processInstagramWebhook} from './instagram.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { all, asJson, db, databasePath, ensureCompanyPipelines, get, now, run, transaction } from './db.js';
 import { agentModelStatus, companyAgentConfig, ensureCompanyAgentConfig, prepareAgentCommand, completeAgentCommand, planAgentCommand, previewAgentResponse, processInboundMessage, processPendingInboundMessages, queueInboundMessage } from './agent.js';
-import { customerWindowIsOpen, downloadWhatsAppMedia, extractWebhookEvents, prepareMetaMedia, sendWhatsAppMedia, sendWhatsAppAudio, sendWhatsAppTemplate, sendWhatsAppText, whatsappDeliveryStatus } from './whatsapp.js';
+import { customerWindowIsOpen, downloadWhatsAppMedia, extractWebhookEvents, prepareMetaMedia, sendWhatsAppMedia, sendWhatsAppAudio, sendWhatsAppTemplate, sendWhatsAppText, prepareWhatsAppTextDelivery, whatsappDeliveryStatus } from './whatsapp.js';
 import { inboundAudioText, transcribeAudio } from './audio-transcription.js';
 import { persistDatabaseSnapshot } from './remote-snapshot.js';
 import { validateAgentConfig } from './automation-policy.js';
@@ -403,6 +404,35 @@ function getConversation(id, companyId, window = null) {
   return { ...conversation, agent_available:conversationAgentAvailable(companyId),rich_media_enabled:true, messages, tags, activities, tasks, schedules, ...(messagePage?{message_page:messagePage}:{}) };
 }
 
+export function prepareConversationTextDelivery(companyId,user,conversationId,body){
+  const conversation=get(`SELECT c.id,ct.phone,ct.whatsapp_id,EXISTS(SELECT 1 FROM instagram_bindings ib WHERE ib.conversation_id=c.id AND ib.company_id=ct.company_id) AS instagram
+    FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.company_id=?`,[conversationId,companyId]);
+  if(!conversation)throw Object.assign(new Error('Conversa não encontrada'),{statusCode:404});
+  if(typeof body?.content!=='string'||!body.content.trim())throw Object.assign(new Error('A mensagem não pode estar vazia'),{statusCode:400});
+  if(body.content.length>4096)throw Object.assign(new Error('Use até 4.096 caracteres.'),{statusCode:400});
+  const reply=replyContext(companyId,conversationId,body.reply_to_id);
+  if(reply&&conversation.instagram)throw Object.assign(new Error('Resposta vinculada disponível no WhatsApp.'),{statusCode:409});
+  const content=appendHumanSignature(companyId,user.id,body.content);
+  if(content.length>4096)throw Object.assign(new Error('A mensagem com assinatura deve ter até 4.096 caracteres.'),{statusCode:400});
+  const send=conversation.instagram?prepareInstagramTextDelivery(companyId,conversationId,content):prepareWhatsAppTextDelivery(whatsappRecipient(conversation),content,companyId,{conversationId,replyTo:reply?.message_id});
+  return {companyId,userId:user.id,senderAvatar:user.avatar,conversationId,content,reply,send};
+}
+export function finishConversationTextDelivery(input,sent){
+  return transaction(()=>{
+    const owned=get('SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.company_id=?',[input.conversationId,input.companyId]);
+    if(!owned)throw Object.assign(new Error('Envio aceito; a conversa não está mais disponível. Confira o WhatsApp antes de reenviar.'),{statusCode:409});
+    const previous=get('SELECT * FROM messages WHERE whatsapp_message_id=?',[sent.id]);
+    if(previous&&previous.conversation_id!==input.conversationId)throw Object.assign(new Error('Identificador de mensagem associado a outra conversa.'),{statusCode:409});
+    const receipt=takeTextReceipt(input.companyId,sent.id),metadata={...asJson(previous?.metadata,{}),simulated:sent.simulated,provider:sent.provider||'whatsapp',...(input.reply?{reply:input.reply}:{}),...(receipt?.times?{delivery_times:receipt.times}:{}),...(receipt?.error?{delivery_error:receipt.error}:{})};
+    const rank={queued:0,sent:1,delivered:2,read:3,failed:4},status=[sent.status,previous?.status,receipt?.status].filter(Boolean).sort((a,b)=>(rank[b]||0)-(rank[a]||0))[0];
+    let id=previous?.id;
+    if(id)run("UPDATE messages SET sender_type='human',sender_id=?,content=?,status=?,metadata=? WHERE id=?",[input.userId,input.content,status,JSON.stringify(metadata),id]);
+    else id=Number(run(`INSERT INTO messages(conversation_id,whatsapp_message_id,direction,sender_type,sender_id,content,status,metadata) VALUES (?,?,'outbound','human',?,?,?,?)`,[input.conversationId,sent.id,input.userId,input.content,status,JSON.stringify(metadata)]).lastInsertRowid);
+    run("UPDATE conversations SET mode='human',unread_count=0,last_message_at=?,updated_at=? WHERE id=?",[now(),now(),input.conversationId]);
+    return {...sent,status,provider_message_id:sent.id,id,message:{...get('SELECT * FROM messages WHERE id=?',[id]),sender_avatar:input.senderAvatar,metadata}};
+  });
+}
+
 export async function processScheduledMessages(companyId = null, { inboundResult = null, withDatabase = null } = {}) {
   const deadline=Date.now()+90_000;
   // Each phase owns a short database reservation. The provider request runs
@@ -585,6 +615,7 @@ async function processWebhook(payload, {resolveCompany = companyForMetaIdentifie
     if (event.kind === 'status') {
       const mapped = event.status==='played'?'read':['sent', 'delivered', 'read', 'failed'].includes(event.status) ? event.status : 'sent';
       bufferAudioReceipt(companyId,event,mapped);
+      bufferTextReceipt(companyId,event,mapped);
       run(`UPDATE messages SET status=? WHERE whatsapp_message_id=? AND conversation_id IN
         (SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=?)`, [mapped, event.externalId,companyId]);
       const timestamp=Number(event.raw?.timestamp);if(Number.isFinite(timestamp)&&timestamp>0&&timestamp<8640000000000)run(`UPDATE messages SET metadata=json_set(COALESCE(metadata,'{}'),?,?) WHERE whatsapp_message_id=? AND conversation_id IN (SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=?)`,[`$.delivery_times.${event.status==='played'?'played':mapped}`,new Date(timestamp*1000).toISOString(),event.externalId,companyId]);
@@ -631,7 +662,7 @@ async function processWebhook(payload, {resolveCompany = companyForMetaIdentifie
     if (!incoming.duplicate) {
       queueInboundMessage(incoming.conversation.id,incoming.messageId);
       if(deferAgent){
-        onAgentQueued?.({companyId,conversationId:incoming.conversation.id,messageId:incoming.messageId});
+        onAgentQueued?.({companyId,conversationId:incoming.conversation.id,messageId:incoming.messageId,nextAttemptAt:get('SELECT next_attempt_at FROM inbound_agent_jobs WHERE message_id=?',[incoming.messageId])?.next_attempt_at});
         outcomes.push({kind:'message',conversationId:incoming.conversation.id,agent:{status:'queued'}});
       }else{
         const result = await processPendingInboundMessages(companyId,incoming.messageId);
@@ -940,6 +971,12 @@ export async function routeApi(request, response, url, body, context) {
   }
   const conversationMedia=path.match(/^\/api\/conversations\/(\d+)\/messages\/(\d+)\/media$/);
   if(method==='GET'&&conversationMedia)return prepareConversationMedia(context.user.companyId,conversationMedia[1],conversationMedia[2],{playback:url.searchParams.get('playback')==='1'})();
+  if(method==='GET'&&path==='/api/inbox/bootstrap'){
+    const conversations=decorateInbox(context.user.companyId,context.user.id,conversationList(context.user.companyId));
+    const selected=url.searchParams.get('conversation_id')?parseId(url.searchParams.get('conversation_id')):url.searchParams.get('open_first')==='1'?conversations[0]?.id:null;
+    const conversation=selected?{...getConversation(selected,context.user.companyId,{limit:50,before:null}),inbox_preferences:inboxPreference(context.user.companyId,context.user.id,selected),message_preferences:messagePreferences(context.user.companyId,context.user.id,selected)}:null;
+    return {conversations,conversation};
+  }
   if (method === 'GET' && path === '/api/conversations') return decorateInbox(context.user.companyId,context.user.id,conversationList(context.user.companyId));
   if(method==='GET'&&path==='/api/inbox/notifications')return inboxNotifications(context.user.companyId,context.user.id);
   if(method==='GET'&&path==='/api/notifications/summary')return notificationSummary(context.user.companyId,context.user.id);
@@ -1009,23 +1046,9 @@ export async function routeApi(request, response, url, body, context) {
     WHERE sm.id=? AND ct.company_id=? AND sm.status='scheduled'`,[id,context.user.companyId]);if(!item)throw Object.assign(new Error('Agendamento não encontrado ou já processado.'),{statusCode:404});run("UPDATE scheduled_messages SET status='cancelled' WHERE id=?",[id]);return {cancelled:true};}
 
   match = path.match(/^\/api\/conversations\/(\d+)\/messages$/);
-  if (method === 'POST' && match) {
-    const id = parseId(match[1]);
-    const conversation = conversationList(context.user.companyId,{id,limit:1})[0];
-    if(!conversation)throw Object.assign(new Error('Conversa não encontrada'),{statusCode:404});
-    if(String(body?.content||'').length>4096)throw Object.assign(new Error('Use até 4.096 caracteres.'),{statusCode:400});
-    const reply=replyContext(context.user.companyId,id,body?.reply_to_id);
-    if(reply&&conversation.channel==='instagram')throw Object.assign(new Error('Resposta vinculada disponível no WhatsApp.'),{statusCode:409});
-    if (!body?.content?.trim()) throw Object.assign(new Error('A mensagem não pode estar vazia'), { statusCode: 400 });
-    const signedContent = appendHumanSignature(context.user.companyId, context.user.id, body.content);
-    if(signedContent.length>4096)throw Object.assign(new Error('A mensagem com assinatura deve ter até 4.096 caracteres.'),{statusCode:400});
-    const sendResult = conversation.channel==='instagram' ? await sendInstagramText(context.user.companyId,id,signedContent) : await sendWhatsAppText(whatsappRecipient(conversation), signedContent, context.user.companyId, { conversationId: id,replyTo:reply?.message_id });
-    const result = run(`INSERT INTO messages
-      (conversation_id, whatsapp_message_id, direction, sender_type, sender_id, content, status, metadata)
-      VALUES (?, ?, 'outbound', 'human', ?, ?, ?, ?)`,
-    [id, sendResult.id, context.user.id, signedContent, sendResult.status, JSON.stringify({ simulated: sendResult.simulated,provider:sendResult.provider||'whatsapp',...(reply?{reply}:{} ) })]);
-    run(`UPDATE conversations SET mode='human', unread_count=0, last_message_at=?, updated_at=? WHERE id=?`, [now(), now(), id]);
-    return { ...sendResult, provider_message_id: sendResult.id, id: Number(result.lastInsertRowid),message:{...get('SELECT * FROM messages WHERE id=?',[Number(result.lastInsertRowid)]),sender_avatar:context.user.avatar,metadata:{simulated:sendResult.simulated,...(reply?{reply}:{})}} };
+  if(method==='POST'&&match){
+    const input=prepareConversationTextDelivery(context.user.companyId,context.user,parseId(match[1]),body);
+    return finishConversationTextDelivery(input,await input.send());
   }
 
   match=path.match(/^\/api\/conversations\/(\d+)\/attachments$/);

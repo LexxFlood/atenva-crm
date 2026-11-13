@@ -1,4 +1,6 @@
 import {publicForm,submitForm} from './src/forms.js';
+import {inboundBackgroundDelay} from './src/agent-runtime.js';
+import {encodeJsonResponse} from './src/json-response.js';
 import {agendaNotices,agendaTasks} from './src/agenda-notices.js';
 import {authorizeAutomationRequest} from './src/cron-auth.js';
 import {prepareConversationAudioInput,deliverConversationAudio} from './src/outbound-audio.js';
@@ -10,7 +12,7 @@ import {instagramChallenge,verifyInstagramSignature} from './src/instagram.js';
 import { createServer } from 'node:http';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { beginAgentCommandMessage, finishAgentCommandMessage, processScheduledMessages, prepareConversationMedia, prepareConversationTranscription, saveConversationTranscription, routeApi } from './src/api.js';
+import { beginAgentCommandMessage, finishAgentCommandMessage, prepareConversationTextDelivery, finishConversationTextDelivery, processScheduledMessages, prepareConversationMedia, prepareConversationTranscription, saveConversationTranscription, routeApi } from './src/api.js';
 import { seed } from './src/seed.js';
 import { verifyChallenge, verifySignature, whatsappDeliveryStatus } from './src/whatsapp.js';
 import { authenticate, clearCookie, ensureAdminCredentials, login, logout, promoteConfiguredMasters, refreshCookie } from './src/auth.js';
@@ -85,8 +87,9 @@ function sameOrigin(request) {
 }
 
 function sendJson(response, status, payload, additionalHeaders = {}) {
-  response.writeHead(status, { ...securityHeaders('application/json; charset=utf-8'), 'Cache-Control': 'no-store', ...additionalHeaders });
-  response.end(JSON.stringify(payload));
+  const encoded=encodeJsonResponse(payload,response.req?.headers?.['accept-encoding']);
+  response.writeHead(status, { ...securityHeaders('application/json; charset=utf-8'), 'Cache-Control': 'no-store',Vary:'Accept-Encoding',...(encoded.encoding?{'Content-Encoding':encoded.encoding}:{}), ...additionalHeaders });
+  response.end(encoded.body);
 }
 
 function readBody(request) {
@@ -322,6 +325,38 @@ async function handleAgentModelRequest(request, response, url) {
   }
 }
 
+const textSendQueues=new Map();
+async function orderedTextSend(key,callback){
+ const previous=textSendQueues.get(key)||Promise.resolve();
+ const next=previous.catch(()=>{}).then(callback);textSendQueues.set(key,next);
+ try{return await next;}finally{if(textSendQueues.get(key)===next)textSendQueues.delete(key);}
+}
+
+async function handleConversationTextRequest(request,response,url){
+ try{
+  if(!sameOrigin(request))return sendJson(response,403,{error:'Origem da solicitação recusada.'});
+  if(!allowRate(`global:${clientIp(request)}`,240,60_000))return sendJson(response,429,{error:'Aguarde um momento antes de enviar outra mensagem.'});
+  const raw=await readBody(request);let body;try{body=JSON.parse(raw.toString('utf8'));}catch{return sendJson(response,400,{error:'Mensagem inválida.'});}
+  const id=Number(url.pathname.match(/^\/api\/conversations\/(\d+)\/messages$/)[1]);
+  const initial=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{
+   const auth=authenticate(request);if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});
+   if(request.headers['x-csrf-token']!==auth.csrfToken)throw Object.assign(new Error('Proteção de sessão inválida. Atualize a página.'),{statusCode:403});
+   return {auth,input:prepareConversationTextDelivery(auth.user.companyId,auth.user,id,body)};
+  });
+  const result=await orderedTextSend(`${initial.auth.user.companyId}:${id}`,async()=>{
+   const sent=await initial.input.send();
+   return withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{
+    const payload=finishConversationTextDelivery(initial.input,sent);
+    await persistDatabaseSnapshot(databasePath,db);return payload;
+   });
+  });
+  return sendJson(response,200,result);
+ }catch(error){
+  console.error('[text-send]',JSON.stringify({code:error.code||'TEXT_SEND_ERROR',status:error.statusCode||503}));
+  if(!response.headersSent)return sendJson(response,error.statusCode||503,{error:error.message||'Não foi possível confirmar o envio. Confira o histórico antes de reenviar.',code:error.code||'TEXT_SEND_ERROR'});
+ }
+}
+
 async function handleConversationAudioRequest(request,response,url){
  try{
   if(!sameOrigin(request))return sendJson(response,403,{error:'Origem da solicitação recusada.'});
@@ -401,6 +436,7 @@ async function handleGoogleReadRequest(request,response,url) {
 const requestHandler = (request, response) => runWithRequestContext(request, async () => {
   const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
   if (!url.pathname.startsWith('/api/')) return handleRequest(request, response);
+  if(request.method==='POST'&&/^\/api\/conversations\/\d+\/messages$/.test(url.pathname))return handleConversationTextRequest(request,response,url);
   if(request.method==='POST'&&/^\/api\/conversations\/\d+\/audio$/.test(url.pathname))return handleConversationAudioRequest(request,response,url);
   if(request.method==='POST'&&/^\/api\/conversations\/\d+\/messages\/\d+\/transcription$/.test(url.pathname))return handleConversationTranscriptionRequest(request,response,url);
   if(request.method==='GET'&&/^\/api\/conversations\/\d+\/messages\/\d+\/media$/.test(url.pathname))return handleConversationMediaRequest(request,response,url);
@@ -424,7 +460,8 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
       // Cada novo webhook renova a janela persistida. O processamento externo
       // ocorre sem segurar a reserva de escrita do Supabase.
       const backgroundTask=async()=>{
-        await new Promise(resolve=>setTimeout(resolve,7000));
+        const remaining=inboundBackgroundDelay(jobs);
+        if(remaining)await new Promise(resolve=>setTimeout(resolve,remaining));
         const withDatabase=callback=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{
           const value=await callback();
           await persistDatabaseSnapshot(databasePath,db);

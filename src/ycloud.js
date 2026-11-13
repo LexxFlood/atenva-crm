@@ -439,11 +439,20 @@ async function send(to, companyId, options, message, template = false) {
   if (!result.id && !result.wamid) throw fail('O provedor não retornou o identificador da mensagem. Confira o histórico antes de reenviar.', 502, 'DELIVERY_UNKNOWN');
   return { simulated: false, provider: 'ycloud', id: result.wamid || result.id, status: result.status === 'sent' ? 'sent' : 'queued', raw: result };
 }
-export async function sendYCloudText(to, body, companyId, options = {}) {
-  const text = String(body || '').trim();
-  if (!text || text.length > 4096) throw fail('A mensagem deve conter entre 1 e 4.096 caracteres.');
-  return send(to, companyId, options, { type: 'text', text: { body: text, preview_url: false },...(options.replyTo?{context:{message_id:options.replyTo}}:{}) });
+export function prepareYCloudTextDelivery(to,body,companyId,options={}){
+  const text=String(body||'').trim();
+  if(!text||text.length>4096)throw fail('A mensagem deve conter entre 1 e 4.096 caracteres.');
+  const from=sender(companyId,options).phoneNumber,destination=recipient(to,companyId,options),config=stored(companyId);
+  const apiKey=config.credentials?companyCredentials(companyId)?.apiKey:process.env.YCLOUD_API_KEY?.trim();
+  if(!apiKey)throw fail('A chave da integração WhatsApp está indisponível.',503,'YCLOUD_NOT_CONFIGURED');
+  const payload={from,to:destination,type:'text',text:{body:text,preview_url:false},...(options.replyTo?{context:{message_id:options.replyTo}}:{})};
+  return async()=>{
+    const result=await request('/whatsapp/messages/sendDirectly',{apiKey,companyId,method:'POST',body:payload,delivery:true});
+    if(!result.id&&!result.wamid)throw fail('O provedor não retornou o identificador da mensagem. Confira o histórico antes de reenviar.',502,'DELIVERY_UNKNOWN');
+    return {simulated:false,provider:'ycloud',id:result.wamid||result.id,status:result.status==='sent'?'sent':'queued',raw:result};
+  };
 }
+export async function sendYCloudText(to,body,companyId,options={}){return prepareYCloudTextDelivery(to,body,companyId,options)();}
 export async function sendYCloudTemplate(to, template, companyId, options = {}) {
   if (!/^[a-z0-9_]+$/.test(template?.name || '')) throw fail('Nome de modelo WhatsApp inválido.');
   const payload = { name: template.name, language: { code: template.language || 'pt_BR' } };

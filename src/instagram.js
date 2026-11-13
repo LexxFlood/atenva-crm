@@ -75,16 +75,20 @@ export async function connectInstagram(companyId,selectedId){
 }
 export function disconnectInstagram(companyId){run('DELETE FROM instagram_connections WHERE company_id=?',[companyId]);run('DELETE FROM settings WHERE key=?',[authorizationKey(companyId)]);return instagramStatus(companyId);}
 export function instagramBinding(conversationId,companyId){return get(`SELECT b.* FROM instagram_bindings b JOIN conversations c ON c.id=b.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE b.conversation_id=? AND b.company_id=? AND ct.company_id=?`,[conversationId,companyId,companyId]);}
-export async function sendInstagramText(companyId,conversationId,text){
+export function prepareInstagramTextDelivery(companyId,conversationId,text){
  const contact=get('SELECT contact_id FROM conversations WHERE id=?',[conversationId]);if(contact&&inboxBlocked(companyId,contact.contact_id))throw fail('Envios para este contato estão bloqueados no Atenva.',409);
  const binding=instagramBinding(conversationId,companyId);if(!binding)throw fail('Conversa do Instagram não encontrada.',404);
  const account=get('SELECT * FROM instagram_connections WHERE company_id=? AND instagram_id=?',[companyId,binding.instagram_id]);if(!account)throw fail('Reconecte a conta original do Instagram para responder a esta conversa.',409);
  const message=String(text||'').trim();if(!message||message.length>1000)throw fail('A resposta do Instagram deve ter entre 1 e 1.000 caracteres.');
  const last=Date.parse(binding.last_inbound_at);if(!Number.isFinite(last)||Date.now()-last>=86400000||last>Date.now()+300000)throw fail('A janela de 24 horas do Instagram terminou. Aguarde uma nova mensagem do contato.',409);
- const sent=await graph(`/${encodeURIComponent(account.page_id)}/messages`,unseal(account.token_cipher),{method:'POST',body:JSON.stringify({recipient:{id:binding.sender_id},message:{text:message}})});
+ const token=unseal(account.token_cipher);
+ return async()=>{
+ const sent=await graph(`/${encodeURIComponent(account.page_id)}/messages`,token,{method:'POST',body:JSON.stringify({recipient:{id:binding.sender_id},message:{text:message}})});
  if(!sent.message_id)throw fail('A Meta não confirmou o envio.');
  return {id:`instagram:${account.instagram_id}:${sent.message_id}`,status:'sent',simulated:false,provider:'instagram'};
+ };
 }
+export async function sendInstagramText(companyId,conversationId,text){return prepareInstagramTextDelivery(companyId,conversationId,text)();}
 export async function configureInstagramWebhook(publicUrl,companyId=null){
  const cfg=metaOauthStatus(companyId);if(!cfg.configured)throw fail('Configure o aplicativo Meta no servidor.',503);
  const own=companyId?clientMetaAppSetup(companyId,publicUrl):null;const callback=new URL(own?.configured?own.webhooks.instagram:'/api/webhooks/instagram',publicUrl);if(callback.protocol!=='https:')throw fail('O webhook precisa de HTTPS.');

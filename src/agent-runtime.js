@@ -14,6 +14,13 @@ export function inboundAgentTiming(companyId = 1) {
   };
 }
 
+export function inboundBackgroundDelay(jobs,at=Date.now()){
+  const deadlines=jobs.map(job=>Date.parse(job.nextAttemptAt||'')).filter(Number.isFinite);
+  // Database preparation and snapshot persistence already consumed part of the
+  // configured batching window. Wait only for its remaining duration.
+  return deadlines.length?Math.max(0,Math.min(60_000,Math.min(...deadlines)-at)):7_000;
+}
+
 export function queueAgentInbound(conversationId, messageId) {
   const message = get(`SELECT m.id,ct.company_id FROM messages m
     JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id

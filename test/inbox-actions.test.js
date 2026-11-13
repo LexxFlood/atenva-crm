@@ -58,3 +58,9 @@ test('abrir conversa confirma leitura até a mensagem exibida e preserva mensage
  await act(old,{action:'read',unread:false,through_message_id:next});assert.equal((await list()).find(row=>row.id===old.id).unread_count,0);
  await assert.rejects(()=>act(other,{action:'read',unread:false,through_message_id:next}),e=>e.statusCode===404);
 });
+
+test('inbox bootstrap returns list and first history in one tenant-scoped read',async()=>{
+ const bootstrap=await api('GET','/api/inbox/bootstrap?open_first=1');assert.ok(bootstrap.conversations.length);assert.equal(bootstrap.conversation.id,bootstrap.conversations[0].id);assert.ok(Array.isArray(bootstrap.conversation.messages));assert.ok(bootstrap.conversation.message_page);
+ const mobile=await api('GET','/api/inbox/bootstrap?open_first=0');assert.equal(mobile.conversation,null);
+ await assert.rejects(()=>api('GET',`/api/inbox/bootstrap?conversation_id=${other.id}`),error=>error.statusCode===404);
+});

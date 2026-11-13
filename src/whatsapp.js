@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { acceptsMetaVerifyToken, companyForMetaIdentifiers, companyForMetaWebhook, metaConfig, metaIsConfigured } from './integrations.js';
 import { get } from './db.js';
-import { companyForYCloudIdentifiers, downloadYCloudMedia, prepareYCloudAudioDelivery, sendYCloudReaction, sendYCloudMedia, sendYCloudAudio, sendYCloudTemplate, sendYCloudText, ycloudConfigured, ycloudStatus } from './ycloud.js';
+import { companyForYCloudIdentifiers, downloadYCloudMedia, prepareYCloudAudioDelivery, prepareYCloudTextDelivery, sendYCloudReaction, sendYCloudMedia, sendYCloudAudio, sendYCloudTemplate, ycloudConfigured, ycloudStatus } from './ycloud.js';
 
 function useYCloud(companyId, options = {}) {
   if (!ycloudConfigured(companyId)) return false;
@@ -125,18 +125,18 @@ export function verifySignature(rawBody, signatureHeader) {
   return [...new Set(secrets)].every(secret=>{const expected=createHmac('sha256',secret).update(rawBody).digest();return received.length===expected.length&&timingSafeEqual(received,expected);});
 }
 
-export async function sendWhatsAppText(to, body, companyId = 1, options = {}) {
+export function prepareWhatsAppTextDelivery(to, body, companyId = 1, options = {}) {
   if(String(to||'').startsWith('instagram:'))throw Object.assign(new Error('Este destinatário pertence ao Instagram; use a conversa do Direct.'),{statusCode:409});
-  if (useYCloud(companyId, options)) return sendYCloudText(to, body, companyId, options);
+  if (useYCloud(companyId, options)) return prepareYCloudTextDelivery(to, body, companyId, options);
   validateRecipient(to,companyId,options);
   if(!String(body||'').trim())throw Object.assign(new Error('Mensagem vazia.'),{statusCode:400,retryable:false});
   const cfg = config(companyId,options);
   if (!cfg.token || !cfg.phoneNumberId) {
-    return simulationOrThrow(companyId);
+    const result=simulationOrThrow(companyId);return async()=>result;
   }
-  if(!cfg.connected)return simulationOrThrow(companyId);
+  if(!cfg.connected){const result=simulationOrThrow(companyId);return async()=>result;}
 
-  return providerRequest(
+  return ()=>providerRequest(
     `https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/messages`,
     {
       method: 'POST',
@@ -156,6 +156,8 @@ export async function sendWhatsAppText(to, body, companyId = 1, options = {}) {
   );
 
 }
+
+export async function sendWhatsAppText(to,body,companyId=1,options={}){return prepareWhatsAppTextDelivery(to,body,companyId,options)();}
 
 export async function sendWhatsAppReaction(to,messageId,emoji,companyId,options={}){
  if(useYCloud(companyId,options))return sendYCloudReaction(to,messageId,emoji,companyId,options);

@@ -388,8 +388,10 @@ function api(path, options = {}) {
   const method = (options.method || 'GET').toUpperCase();
   if (method !== 'GET' || options.signal || options.dedupe === false) return apiRequest(path, options);
   const headers = { ...companyRequestHeaders(), ...(options.headers || {}) };
-  const key = JSON.stringify([path, headers, options.timeoutMs || 12000, Boolean(options.suppressSessionExpiry)]);
-  return requestPool.read(key, signal => apiRequest(path, { ...options, signal }), { maxAge: referenceReads.has(path) ? 15000 : 0 });
+  const history=path.match(/^\/api\/conversations\/(\d+)\?message_limit=50$/),row=history?state.conversations.find(item=>Number(item.id)===Number(history[1])):null;
+  const version=row?[row.last_message_id,row.unread_count,row.mode]:null;
+  const key = JSON.stringify([path, headers, options.timeoutMs || 12000, Boolean(options.suppressSessionExpiry),version]);
+  return requestPool.read(key, signal => apiRequest(path, { ...options, signal }), { maxAge: referenceReads.has(path) ? 15000 : history ? 6000 : 0 });
 }
 
 async function apiRequest(path, options = {}) {
@@ -917,9 +919,12 @@ async function renderInbox(preselectedId) {
   if(keepChat){currentChat.inert=true;currentChat.setAttribute('aria-busy','true');}
   else paintInbox(selectedId, { listLoading: !state.conversations.length, detailLoading: Boolean(selectedId && Number(state.selectedConversation?.id) !== Number(selectedId)) });
 
+  let loadedConversation=null;
   if (!listIsFresh) {
     try {
-      state.conversations = await api('/api/conversations');
+      const query=new URLSearchParams(selectedId?{conversation_id:String(selectedId)}:{open_first:mobile?'0':'1'});
+      const bootstrap=await api(`/api/inbox/bootstrap?${query}`);
+      state.conversations=bootstrap.conversations;loadedConversation=bootstrap.conversation;
       state.conversationsLoadedAt = Date.now();
     } catch (error) {
       if(requestId===state.inboxRequestId){if(currentChat){currentChat.inert=false;currentChat.removeAttribute('aria-busy');}toast('Não foi possível carregar as conversas',error.message,'error');}
@@ -935,7 +940,7 @@ async function renderInbox(preselectedId) {
   if (!selectedId) return;
 
   try {
-    const conversation = await api(`/api/conversations/${selectedId}?message_limit=50`);
+    const conversation=loadedConversation||await api(`/api/conversations/${selectedId}?message_limit=50`);
     if (requestId !== state.inboxRequestId) return;
     state.selectedConversation = conversation;
     paintInbox(selectedId);
