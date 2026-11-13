@@ -1,3 +1,4 @@
+import {linkifyMessageText} from './message-links.js';
 // Local emoji catalog: Emojibase 18.0.0 (Portuguese), MIT; see emojis-LICENSE.txt.
 let emojiData;
 const groups=['Carinhas e emoções','Pessoas e corpo','Tons de pele','Animais e natureza','Comidas e bebidas','Viagens e lugares','Atividades','Objetos','Símbolos','Bandeiras'];
@@ -13,7 +14,7 @@ export function attachmentMessageHtml(message){
  if(a.type==='image')body=`<a href="${source}" download="${escape(a.filename)}"><img class="attachment-photo" src="${source}" alt="${escape(a.caption||a.filename)}" loading="lazy"></a>`;
  else if(a.type==='video')body=`<video class="attachment-photo" src="${source}" controls preload="metadata"></video>`;
  else body=`<a class="attachment-document" href="${source}" download="${escape(a.filename)}">📄 ${escape(a.filename)} ↓</a>`;
- return body+(a.caption?`<p>${escape(a.caption)}</p>`:'');
+ return body+(a.caption?`<p>${linkifyMessageText(a.caption)}</p>`:'');
 }
 export function bindChatTools({root,api,conversationId,isCurrent,onSent,onError,whatsapp=true}){
  const controller=new AbortController(),signal=controller.signal;const on=(el,event,fn)=>el?.addEventListener(event,fn,{signal});

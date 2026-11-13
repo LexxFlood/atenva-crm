@@ -159,3 +159,18 @@ test('echo preserva janela e não lidos e encerra trabalhos automáticos pendent
 
 after(()=>{db.close();rmSync(folder,{recursive:true,force:true});});
 
+
+test('reações enviadas pelo celular aparecem na mensagem alvo sem bolha reaction nem novo contato',async()=>{
+ const companyId=tenant(),payload=appEcho({id:'wamid.reaction.target',body:'Veja https://example.com'});const first=await processWebhook(payload,{resolveCompany:()=>companyId,deferAgent:true}),conversationId=first[0].conversationId;
+ const count=get('SELECT COUNT(*) AS n FROM messages').n,contacts=get('SELECT COUNT(*) AS n FROM contacts').n;
+ const echo=(emoji,timestamp=String(Math.floor(Date.now()/1000)),to='5561999911122')=>{const value=appEcho({id:'wamid.reaction.echo',to,timestamp});const message=value.entry[0].changes[0].value.message_echoes[0];message.type='reaction';delete message.text;message.reaction={message_id:'wamid.reaction.target',emoji};return value;};
+ const result=await processWebhook(echo('❤️'),{resolveCompany:()=>companyId,deferAgent:true});assert.equal(result[0].kind,'reaction');assert.equal(result[0].updated,true);assert.equal(get('SELECT COUNT(*) AS n FROM messages').n,count);assert.equal(get('SELECT COUNT(*) AS n FROM contacts').n,contacts);
+ const feed=await api(companyId,'GET',`/api/inbox/updates?conversation_id=${conversationId}&after_id=${first[0].messageId}`);assert.equal(feed.statuses.find(row=>row.id===first[0].messageId).reaction,'❤️');
+ await processWebhook(echo('👍',String(Math.floor(Date.now()/1000)-60)),{resolveCompany:()=>companyId});assert.equal(JSON.parse(get('SELECT metadata FROM messages WHERE id=?',[first[0].messageId]).metadata).reaction,'❤️');
+ await processWebhook(echo(''),{resolveCompany:()=>companyId});assert.equal(JSON.parse(get('SELECT metadata FROM messages WHERE id=?',[first[0].messageId]).metadata).reaction,'');
+ await processWebhook(echo('😮',undefined,'5561999919999'),{resolveCompany:()=>companyId});assert.equal(JSON.parse(get('SELECT metadata FROM messages WHERE id=?',[first[0].messageId]).metadata).reaction,'');
+ const foreign=tenant();const rejected=await processWebhook(echo('🔥'),{resolveCompany:()=>foreign});assert.equal(rejected[0].updated,false);
+ run("INSERT INTO messages(conversation_id,direction,sender_type,type,content,status) VALUES (?,'outbound','human','reaction','[reaction]','sent')",[conversationId]);
+ const detail=await api(companyId,'GET',`/api/conversations/${conversationId}?message_limit=50`);assert.ok(detail.messages.every(message=>message.type!=='reaction'));
+ const rows=await api(companyId,'GET','/api/conversations');assert.ok(!rows.find(row=>row.id===conversationId).last_message.includes('[reaction]'));
+});

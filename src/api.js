@@ -1,3 +1,4 @@
+import {persistWhatsAppReaction} from './whatsapp-reactions.js';
 import {formsApi} from './forms.js';
 import {inboxNotifications,notificationSummary} from './notification-summary.js';
 import {normalizeSidebarOrder} from '../public/assets/sidebar-order-policy.js';
@@ -305,8 +306,8 @@ function conversationList(companyId, { id = null, limit = null } = {}) {
       u.name AS assigned_name, u.avatar AS assigned_avatar,
       (SELECT json_group_array(tag) FROM contact_tags WHERE contact_id=ct.id) AS tag_names,
       (SELECT MAX(id) FROM messages WHERE conversation_id=c.id) AS last_message_id,
-      (SELECT substr(content,1,300) FROM messages m WHERE m.conversation_id = c.id ORDER BY julianday(m.created_at) DESC,m.id DESC LIMIT 1) AS last_message,
-      (SELECT sender_type FROM messages m WHERE m.conversation_id = c.id ORDER BY julianday(m.created_at) DESC,m.id DESC LIMIT 1) AS last_sender
+      (SELECT substr(content,1,300) FROM messages m WHERE m.conversation_id = c.id AND COALESCE(m.type,'text')<>'reaction' ORDER BY julianday(m.created_at) DESC,m.id DESC LIMIT 1) AS last_message,
+      (SELECT sender_type FROM messages m WHERE m.conversation_id = c.id AND COALESCE(m.type,'text')<>'reaction' ORDER BY julianday(m.created_at) DESC,m.id DESC LIMIT 1) AS last_sender
     FROM conversations c
     JOIN contacts ct ON ct.id = c.contact_id
     LEFT JOIN instagram_bindings ib ON ib.conversation_id=c.id AND ib.company_id=ct.company_id
@@ -396,13 +397,13 @@ export function messageForClient(message){
 function getConversation(id, companyId, window = null) {
   const conversation = conversationList(companyId, { id, limit: 1 })[0];
   if (!conversation) throw Object.assign(new Error('Conversa não encontrada'), { statusCode: 404 });
-  const select=`SELECT m.*,u.name AS sender_name,u.avatar AS sender_avatar FROM messages m LEFT JOIN users u ON u.id=m.sender_id WHERE m.conversation_id=?`;
+  const select=`SELECT m.*,u.name AS sender_name,u.avatar AS sender_avatar FROM messages m LEFT JOIN users u ON u.id=m.sender_id WHERE m.conversation_id=? AND COALESCE(m.type,'text')<>'reaction'`;
   const params=[id];if(window?.before){params.push(window.before);}
   const query=window?`SELECT * FROM (${select}${window.before?' AND m.id<?':''} ORDER BY m.id DESC LIMIT ?) ORDER BY datetime(created_at),id`:`${select} ORDER BY datetime(m.created_at),m.id`;
   if(window)params.push(window.limit);
   const messages=all(query,params).map(messageForClient);
   const oldest=messages.length?Math.min(...messages.map(m=>m.id)):null;
-  const messagePage=window?{oldest_id:oldest,has_older:Boolean(oldest&&get('SELECT 1 FROM messages WHERE conversation_id=? AND id<? LIMIT 1',[id,oldest]))}:null;
+  const messagePage=window?{oldest_id:oldest,has_older:Boolean(oldest&&get("SELECT 1 FROM messages WHERE conversation_id=? AND id<? AND COALESCE(type,'text')<>'reaction' LIMIT 1",[id,oldest]))}:null;
   const tags = all('SELECT tag FROM contact_tags WHERE contact_id=? ORDER BY tag', [conversation.contact_id]).map(row => row.tag);
   const activities = all('SELECT * FROM activities WHERE conversation_id=? ORDER BY created_at DESC LIMIT 20', [id]);
   const tasks = all(`SELECT t.*, u.name AS assigned_name FROM tasks t LEFT JOIN users u ON u.id=t.assigned_to
@@ -633,11 +634,7 @@ async function processWebhook(payload, {resolveCompany = companyForMetaIdentifie
       outcomes.push({ kind: 'status', id: event.externalId, status: mapped });
       continue;
     }
-    if(event.type==='reaction'){
-      const reaction=event.raw?.reaction,target=get(`SELECT m.id FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE m.whatsapp_message_id=? AND ct.company_id=? AND (ct.whatsapp_id=? OR replace(ct.phone,'+','')=?)`,[reaction?.message_id,companyId,event.from,event.from]);
-      if(target)run("UPDATE messages SET metadata=json_set(COALESCE(metadata,'{}'),'$.reaction_received',?) WHERE id=?",[String(reaction.emoji||'').slice(0,32),target.id]);
-      outcomes.push({kind:'reaction',updated:Boolean(target)});continue;
-    }
+    if(event.type==='reaction'){outcomes.push(persistWhatsAppReaction(event,companyId));continue;}
     if(previouslyReceived(event,companyId)){outcomes.push({kind:'duplicate',id:event.externalId});continue;}
     // O recebimento HTTP apenas persiste os dados necessários à transcrição.
     // Downloads e Whisper são executados pelo job, sem bloquear o banco.

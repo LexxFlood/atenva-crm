@@ -1,3 +1,4 @@
+import {linkifyMessageText} from './message-links.js';
 import {voicePlayerHtml,bindVoicePlayers,disposeVoicePlayers} from './voice-player.js?v=20261112.7';
 const escape=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 export function richMessageBody(message,enabled=false){
@@ -9,9 +10,9 @@ export function richMessageBody(message,enabled=false){
   const data=String(metadata.audio_data||'');
   const player=/^data:audio\/[a-z0-9.+-]+(?:;codecs=[a-z0-9., -]+)?;base64,[A-Za-z0-9+/=]+$/i.test(data)?voicePlayerHtml(data,{duration:metadata.duration_seconds,waveform:metadata.waveform||[]}):`<div class="chat-media" data-chat-media="${escape(message.id)}" data-media-type="audio" data-duration="${Number(metadata.duration_seconds)||0}">${voicePlayerHtml('',{duration:metadata.duration_seconds,remote:true})}</div>`;
   const wrapped=metadata.audio_data?`<div class="chat-media" data-chat-media="${escape(message.id)}" data-media-type="audio" data-duration="${Number(metadata.duration_seconds)||0}">${player}</div>`:player;
-  return `<div class="chat-voice" aria-label="Mensagem de voz">${wrapped}<div data-transcript-id="${escape(message.id)}">${transcript?`<details class="chat-transcript"><summary>Transcrição</summary><p>${escape(transcript)}</p></details>`:'<button type="button" data-transcribe>Transcrever</button>'}</div></div>`;
+  return `<div class="chat-voice" aria-label="Mensagem de voz">${wrapped}<div data-transcript-id="${escape(message.id)}">${transcript?`<details class="chat-transcript"><summary>Transcrição</summary><p>${linkifyMessageText(transcript)}</p></details>`:'<button type="button" data-transcribe>Transcrever</button>'}</div></div>`;
  }
- if(media&&['image','sticker','video','document'].includes(media.type))return `<div class="chat-media" data-chat-media="${escape(message.id)}" data-media-type="${escape(media.type)}" data-filename="${escape(media.filename||'arquivo')}"><span role="status">${media.type==='image'?'Carregando imagem…':media.type==='sticker'?'Carregando figurinha…':''}</span>${['video','document'].includes(media.type)?`<button type="button" data-load-media>Abrir ${media.type==='video'?'vídeo':'arquivo'}</button>`:''}</div>${media.caption?`<p>${escape(media.caption)}</p>`:''}`;
+ if(media&&['image','sticker','video','document'].includes(media.type))return `<div class="chat-media" data-chat-media="${escape(message.id)}" data-media-type="${escape(media.type)}" data-filename="${escape(media.filename||'arquivo')}"><span role="status">${media.type==='image'?'Carregando imagem…':media.type==='sticker'?'Carregando figurinha…':''}</span>${['video','document'].includes(media.type)?`<button type="button" data-load-media>Abrir ${media.type==='video'?'vídeo':'arquivo'}</button>`:''}</div>${media.caption?`<p>${linkifyMessageText(media.caption)}</p>`:''}`;
  if(message.type==='unsupported'||message.content==='[unsupported]')return '<p class="chat-unavailable">Conteúdo não disponibilizado pelo WhatsApp.</p><small class="chat-media-help">Consulte esta mensagem no aplicativo do celular. A API não enviou o texto ou arquivo.</small>';
  return null;
 }

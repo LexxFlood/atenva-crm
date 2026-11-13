@@ -1,3 +1,4 @@
+import {linkifyMessageText} from './assets/message-links.js';
 import {createSidebarOrderController} from './assets/sidebar-order.js?v=20261113.1';
 import {openInboxTagPopover,closeInboxTagPopover,tagSymbol,tagColor} from './assets/inbox-tags.js?v=20261113.2';
 import {bindInboxActions} from './assets/inbox-actions.js?v=20261113.2';
@@ -989,7 +990,7 @@ function conversationHistory(conversation) {
   let previousDay=null;
   const today=dateKey(new Date());
   const visible=conversation.message_filter?conversation.filtered_messages||[]:conversation.messages;
-  const content=visible.filter(m=>m.id>(conversation.inbox_preferences?.clear_before||0)).filter(m=>conversation.message_filter==='hidden'||!(conversation.message_preferences?.hidden||[]).includes(m.id)).map(message=>{
+  const content=visible.filter(m=>m.type!=='reaction').filter(m=>m.id>(conversation.inbox_preferences?.clear_before||0)).filter(m=>conversation.message_filter==='hidden'||!(conversation.message_preferences?.hidden||[]).includes(m.id)).map(message=>{
     const date=dateFromUtc(message.created_at),day=dateKey(date);
     const divider=day!==previousDay?`<div class="date-divider">${Number.isFinite(date.getTime())?escapeHtml(day===today?'Hoje':date.toLocaleDateString('pt-BR')):'Data indisponível'}</div>`:'';
     previousDay=day;return divider+renderMessage(message,conversation);
@@ -1048,11 +1049,12 @@ function messageTextHtml(message){
  const text=String(message.content||'');
  if(message.type==='audio'&&text==='[Áudio enviado pelo atendente]')return '';
  const signature=message.direction==='outbound'&&['human','system'].includes(message.sender_type)?text.match(/^\*([^*\r\n]{1,101}:)\*\n\n([\s\S]*)$/):null;
- if(signature)return `<strong class="message-attendant-name">${escapeHtml(signature[1])}</strong>\n\n${escapeHtml(signature[2])}`;
- return escapeHtml(({ '[unsupported]':'Mensagem em formato ainda não disponível', '[image]':'Imagem recebida', '[sticker]':'Figurinha recebida' })[text]||text);
+ if(signature)return `<strong class="message-attendant-name">${escapeHtml(signature[1])}</strong>\n\n${linkifyMessageText(signature[2])}`;
+ return linkifyMessageText(({ '[unsupported]':'Mensagem em formato ainda não disponível', '[image]':'Imagem recebida', '[sticker]':'Figurinha recebida' })[text]||text);
 }
 
 function renderMessage(message, conversation) {
+  if(message.type==='reaction')return '';
   const outbound = message.direction === 'outbound';
   const ai = message.sender_type === 'ai';
   return `<div data-message-id="${escapeHtml(message.id)}" class="message ${outbound ? 'outbound' : ''} ${ai ? 'ai' : ''}">

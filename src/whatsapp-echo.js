@@ -1,8 +1,10 @@
+import {persistWhatsAppReaction} from './whatsapp-reactions.js';
 import { get, now, run, transaction } from './db.js';
 
 // App-originated sends are human outbound messages. They do not open the
 // customer service window, increment unread counts or enqueue the SDR.
 export function persistWhatsAppEcho(event, companyId) {
+  if(event.type==='reaction')return persistWhatsAppReaction(event,companyId,{outbound:true});
   return transaction(() => {
     const previous=get(`SELECT m.id,m.conversation_id,ct.company_id FROM messages m
       JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id

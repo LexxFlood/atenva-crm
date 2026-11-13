@@ -1678,3 +1678,7 @@ html[data-theme="dark"] .chat-popover,html[data-theme="dark"] .chat-attachment-d
 .attachment-icon.document{color:#7f5bff}.attachment-icon.visual{color:#0088ff}.attachment-icon.camera{color:#ff2d79}.attachment-icon.audio{color:#ff7138}.composer-leading .attachment-icon svg{width:25px;height:25px}
 
 .schedule-help,.schedule-timezone{font-size:12px;line-height:1.6;color:var(--muted)}.schedule-error,#schedule-form-error{color:var(--danger);font-size:12px;line-height:1.5}[data-followup-options]{display:grid;gap:10px}
+
+.message-bubble a.message-link{color:#006b9f;text-decoration:underline;text-underline-offset:2px;overflow-wrap:anywhere}
+.message-bubble a.message-link:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+html[data-theme="dark"] .message-bubble a.message-link{color:#7dcfff}
