@@ -837,6 +837,92 @@ export function saveConversationTranscription(companyId,conversationId,messageId
  return {transcript};
 }
 
+function mutateDeal(method,id,body,context){
+  if (method === 'DELETE') {
+    requireRole(context, ['admin', 'manager']);
+    const deal = get('SELECT d.*,s.pipeline_id,ct.name AS contact_name,ct.company,(SELECT name FROM users WHERE id=d.owner_id) AS owner_name FROM deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.id=? AND ct.company_id=?', [id,context.user.companyId]);
+    if (!deal) throw Object.assign(new Error('Oportunidade não encontrada.'), { statusCode: 404 });
+    transaction(()=>{run('INSERT INTO deleted_deals(company_id,pipeline_id,deleted_at,payload) VALUES(?,?,?,?)',[context.user.companyId,deal.pipeline_id,now(),JSON.stringify(deal)]);run('DELETE FROM deals WHERE id=?', [id]);});
+    return { deleted:true };
+  }
+  if (method === 'PATCH') {
+    const ownedDeal=get('SELECT d.*,ct.id AS contact_id FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE d.id=? AND ct.company_id=?', [id, context.user.companyId]);
+    if(ownedDeal?.admission_status==='pending'&&(body.stage_id!==undefined||body.status!==undefined))throw Object.assign(new Error('Aprove a entrada do negócio antes de avançar ou encerrar.'),{statusCode:409});
+    if (!ownedDeal) throw Object.assign(new Error('Oportunidade não encontrada.'), { statusCode: 404 });
+    if (body.title !== undefined) {
+      const title=String(body.title||'').trim().slice(0,160);if(!title)throw Object.assign(new Error('Informe o nome do negócio.'),{statusCode:400});
+      run('UPDATE deals SET title=?,updated_at=? WHERE id=?',[title,now(),id]);
+    }
+    if (body.score !== undefined) run('UPDATE deals SET score=?,updated_at=? WHERE id=?',[Math.min(100,Math.max(0,Math.round(Number(body.score)||0))),now(),id]);
+    if (body.expected_close_at !== undefined) {
+      const expected=/^\d{4}-\d{2}-\d{2}$/.test(String(body.expected_close_at||''))?body.expected_close_at:null;
+      run('UPDATE deals SET expected_close_at=?,updated_at=? WHERE id=?',[expected,now(),id]);
+    }
+    if (body.owner_id !== undefined) {
+      const ownerId=parseId(body.owner_id);
+      const membership=get('SELECT 1 FROM user_company_memberships WHERE company_id=? AND user_id=? AND is_active=1',[context.user.companyId,ownerId]);
+      if(!membership)throw Object.assign(new Error('O responsável não pertence a esta empresa.'),{statusCode:400});
+      run('UPDATE deals SET owner_id=?,updated_at=? WHERE id=?',[ownerId,now(),id]);
+    }
+    if (body.contact && typeof body.contact==='object') {
+      const input=body.contact;const updates=[];const params=[];
+      if(input.name!==undefined){updates.push('name=?');params.push(String(input.name||'').trim().slice(0,120)||'Contato sem nome');}
+      if(input.email!==undefined){const email=String(input.email||'').trim().toLowerCase().slice(0,160);if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw Object.assign(new Error('Informe um e-mail válido.'),{statusCode:400});updates.push('email=?');params.push(email||null);}
+      if(input.phone!==undefined){const raw=String(input.phone||'').trim();const phone=raw?normalizedPhone(raw):`manual:${context.user.companyId}:${Date.now()}:${randomBytes(4).toString('hex')}`;const duplicate=get('SELECT id FROM contacts WHERE phone=? AND id<>?',[phone,ownedDeal.contact_id]);if(duplicate)throw Object.assign(new Error('Este telefone já pertence a outro contato.'),{statusCode:409});updates.push('phone=?');params.push(phone);}
+      if(input.source!==undefined){const source=['manual','whatsapp','instagram','facebook','meta_ads','google_ads','indicacao','organico','outro'].includes(input.source)?input.source:'manual';updates.push('source=?');params.push(source);}
+      if(input.segment!==undefined){updates.push('segment=?');params.push(String(input.segment||'').trim().slice(0,100)||null);}
+      if(input.notes!==undefined){updates.push('notes=?');params.push(String(input.notes||'').trim().slice(0,1000)||null);}
+      if(input.company!==undefined){const company=String(input.company||'').trim().slice(0,120)||null;let organizationId=null;if(company){run('INSERT OR IGNORE INTO organizations(company_id,name) VALUES (?,?)',[context.user.companyId,company]);organizationId=get('SELECT id FROM organizations WHERE company_id=? AND lower(name)=lower(?)',[context.user.companyId,company])?.id||null;}updates.push('company=?','organization_id=?');params.push(company,organizationId);}
+      if(updates.length)run(`UPDATE contacts SET ${updates.join(',')},updated_at=? WHERE id=? AND company_id=?`,[...params,now(),ownedDeal.contact_id,context.user.companyId]);
+    }
+    if (body.stage_id) {
+      const stage = get(`SELECT s.*, COALESCE(ps.display_name,s.display_name,s.name) AS label, p.kind AS pipeline_kind
+        FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=?
+        WHERE s.id=? AND p.company_id=? AND s.company_id=? AND COALESCE(ps.is_visible,1)=1`, [context.user.companyId,parseId(body.stage_id),context.user.companyId,context.user.companyId]);
+      if (!stage) throw Object.assign(new Error('Etapa não encontrada'), { statusCode: 404 });
+      if (stage.label === 'Ganho') body.status = 'won';
+      else {
+        run("UPDATE deals SET stage_id=?, status=CASE WHEN status='lost' THEN 'open' ELSE status END, updated_at=? WHERE id=?", [stage.id, now(), id]);
+        recordAttribution({companyId:context.user.companyId,contactId:ownedDeal.contact_id,dealId:id,eventType:'stage_change',source:null,medium:'crm',destination:stage.label,metadata:{pipeline_id:stage.pipeline_id,stage_id:stage.id}});
+        runStageAutomations(id, stage.id, context.user.companyId, context.user.id);
+      }
+    }
+    if (Number.isFinite(body.value_cents)) run('UPDATE deals SET value_cents=?, updated_at=? WHERE id=?', [body.value_cents, now(), id]);
+    if (body.status === 'won') {
+      const deal = get('SELECT d.*,s.pipeline_id FROM deals d JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.id=?', [id]);
+      const configuredTarget=configuredOutcomeTarget(context.user.companyId,deal.pipeline_id,'won');
+      const customerStage = get(`SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id
+        WHERE p.company_id=? AND p.kind='customers' ORDER BY s.local_position LIMIT 1`,[context.user.companyId]);
+      const wonStage=configuredTarget?.kind==='customers'?configuredTarget.stage_id:customerStage?.id;
+      run("UPDATE deals SET status='won', stage_id=COALESCE(?,stage_id), lost_reason=NULL, closed_at=?, updated_at=? WHERE id=?", [wonStage, now(), now(), id]);
+      const followupDealId=configuredTarget?.kind!=='customers'?createOutcomeFollowup(deal,configuredTarget,'won',context.user.id):null;
+      run("UPDATE contacts SET lifecycle='customer', updated_at=? WHERE id=?", [now(), deal.contact_id]);
+      run(`INSERT INTO activities (contact_id,deal_id,actor_type,actor_id,action,description) VALUES (?,?,'human',?,'deal_won','Oportunidade marcada como ganha e enviada ao pipeline de clientes.')`, [deal.contact_id, id, context.user.id]);
+      recordAttribution({companyId:context.user.companyId,contactId:deal.contact_id,dealId:id,eventType:'outcome',medium:'crm',destination:'Ganho · Base de clientes',metadata:{status:'won',value_cents:deal.value_cents}});
+      stopCadencesForContact(context.user.companyId,deal.contact_id,'deal_won',false);
+    }
+    if (body.status === 'lost') {
+      const reason = String(body.lost_reason || '').trim();
+      if (!reason) throw Object.assign(new Error('Selecione o motivo da perda'), { statusCode: 400 });
+      const strategy = ['retomada','remarketing','arquivar'].includes(body.recovery_strategy) ? body.recovery_strategy : null;
+      if (!strategy) throw Object.assign(new Error('Escolha se o contato vai para retomada, remarketing ou arquivo'), { statusCode: 400 });
+      const deal = get('SELECT d.*,s.pipeline_id FROM deals d JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.id=?', [id]);
+      run("UPDATE deals SET status='lost', lost_reason=?, recovery_strategy=?, closed_at=?, updated_at=? WHERE id=?", [reason, strategy, now(), now(), id]);
+      run("UPDATE contacts SET lifecycle='inactive',updated_at=? WHERE id=?", [now(),deal.contact_id]);
+      run('INSERT OR IGNORE INTO contact_tags(contact_id,tag) VALUES (?,?)', [deal.contact_id,strategy === 'retomada' ? 'Retomada' : strategy === 'remarketing' ? 'Remarketing' : 'Arquivado']);
+      const configuredTarget=configuredOutcomeTarget(context.user.companyId,deal.pipeline_id,'lost');
+      const recoveryDealId = configuredTarget ? createOutcomeFollowup(deal,configuredTarget,'lost',context.user.id) : createRecoveryDeal(deal,strategy,reason,context.user.id,context.user.companyId);
+      run(`INSERT INTO activities (contact_id,deal_id,actor_type,actor_id,action,description,metadata) VALUES (?,?,'human',?,'deal_lost',?,?)`, [deal.contact_id, id, context.user.id, `Oportunidade perdida: ${reason}.`,JSON.stringify({recovery_strategy:strategy,recovery_deal_id:recoveryDealId})]);
+      recordAttribution({companyId:context.user.companyId,contactId:deal.contact_id,dealId:id,eventType:'outcome',medium:'crm',destination:`Perda · ${strategy}`,metadata:{status:'lost',reason,recovery_strategy:strategy}});
+      stopCadencesForContact(context.user.companyId,deal.contact_id,'deal_lost',false);
+    }
+    const updatedDeal = get('SELECT contact_id FROM deals WHERE id=?', [id]);
+    if (updatedDeal) recalculateContactQualification(updatedDeal.contact_id);
+    return get(`SELECT d.*,ct.name AS contact_name,COALESCE(o.name,ct.company) AS company,ct.phone,ct.email,ct.source,ct.segment,ct.notes AS sdr_notes,COALESCE(s.display_name,s.name) AS stage_name,s.pipeline_id,u.name AS owner_name,u.avatar AS owner_avatar FROM deals d JOIN contacts ct ON ct.id=d.contact_id LEFT JOIN organizations o ON o.id=ct.organization_id LEFT JOIN users u ON u.id=d.owner_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.id=?`, [id]);
+  }
+
+}
+
 export async function routeApi(request, response, url, body, context) {
   const method = request.method;
   const path = url.pathname;
@@ -1262,91 +1348,18 @@ export async function routeApi(request, response, url, body, context) {
       JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.id=?`, [dealId]);
   }
 
+  if(method==='POST'&&path==='/api/deals/bulk'){
+    const input=body?.ids;if(!Array.isArray(input)||!input.length||input.length>500||input.some(id=>!Number.isSafeInteger(id)||id<1))throw Object.assign(new Error('Selecione de 1 a 500 negócios.'),{statusCode:400});
+    const ids=[...new Set(input)],action=body.action;if(!['stage','owner','won','lost','delete'].includes(action))throw Object.assign(new Error('Ação inválida.'),{statusCode:400});
+    const pipelineId=parseId(body.pipeline_id);if(!get('SELECT id FROM pipelines WHERE id=? AND company_id=?',[pipelineId,context.user.companyId]))throw Object.assign(new Error('Funil não encontrado.'),{statusCode:404});
+    const rows=all(`SELECT d.id,d.status,d.admission_status FROM deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.id IN (${ids.map(()=>'?').join(',')}) AND ct.company_id=? AND s.pipeline_id=?`,[...ids,context.user.companyId,pipelineId]);
+    if(rows.length!==ids.length)throw Object.assign(new Error('Há negócios indisponíveis neste funil. Atualize a lista.'),{statusCode:409});
+    if(rows.some(row=>row.admission_status!=='approved'||(['stage','won','lost'].includes(action)&&row.status!=='open')))throw Object.assign(new Error('Esta ação exige negócios aprovados e em aberto.'),{statusCode:409});
+    const change=action==='stage'?{stage_id:parseId(body.stage_id)}:action==='owner'?{owner_id:parseId(body.owner_id)}:action==='lost'?{status:'lost',lost_reason:body.lost_reason,recovery_strategy:body.recovery_strategy}:action==='won'?{status:'won'}:{};
+    return transaction(()=>{for(const id of ids)mutateDeal(action==='delete'?'DELETE':'PATCH',id,{...change},context);return {updated:ids.length,ids};});
+  }
   match = path.match(/^\/api\/deals\/(\d+)$/);
-  if (method === 'DELETE' && match) {
-    requireRole(context, ['admin', 'manager']);
-    const id = parseId(match[1]);
-    const deal = get('SELECT d.*,s.pipeline_id,ct.name AS contact_name,ct.company,(SELECT name FROM users WHERE id=d.owner_id) AS owner_name FROM deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.id=? AND ct.company_id=?', [id,context.user.companyId]);
-    if (!deal) throw Object.assign(new Error('Oportunidade não encontrada.'), { statusCode: 404 });
-    transaction(()=>{run('INSERT INTO deleted_deals(company_id,pipeline_id,deleted_at,payload) VALUES(?,?,?,?)',[context.user.companyId,deal.pipeline_id,now(),JSON.stringify(deal)]);run('DELETE FROM deals WHERE id=?', [id]);});
-    return { deleted:true };
-  }
-  if (method === 'PATCH' && match) {
-    const id = parseId(match[1]);
-    const ownedDeal=get('SELECT d.*,ct.id AS contact_id FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE d.id=? AND ct.company_id=?', [id, context.user.companyId]);
-    if(ownedDeal?.admission_status==='pending'&&(body.stage_id!==undefined||body.status!==undefined))throw Object.assign(new Error('Aprove a entrada do negócio antes de avançar ou encerrar.'),{statusCode:409});
-    if (!ownedDeal) throw Object.assign(new Error('Oportunidade não encontrada.'), { statusCode: 404 });
-    if (body.title !== undefined) {
-      const title=String(body.title||'').trim().slice(0,160);if(!title)throw Object.assign(new Error('Informe o nome do negócio.'),{statusCode:400});
-      run('UPDATE deals SET title=?,updated_at=? WHERE id=?',[title,now(),id]);
-    }
-    if (body.score !== undefined) run('UPDATE deals SET score=?,updated_at=? WHERE id=?',[Math.min(100,Math.max(0,Math.round(Number(body.score)||0))),now(),id]);
-    if (body.expected_close_at !== undefined) {
-      const expected=/^\d{4}-\d{2}-\d{2}$/.test(String(body.expected_close_at||''))?body.expected_close_at:null;
-      run('UPDATE deals SET expected_close_at=?,updated_at=? WHERE id=?',[expected,now(),id]);
-    }
-    if (body.owner_id !== undefined) {
-      const ownerId=parseId(body.owner_id);
-      const membership=get('SELECT 1 FROM user_company_memberships WHERE company_id=? AND user_id=? AND is_active=1',[context.user.companyId,ownerId]);
-      if(!membership)throw Object.assign(new Error('O responsável não pertence a esta empresa.'),{statusCode:400});
-      run('UPDATE deals SET owner_id=?,updated_at=? WHERE id=?',[ownerId,now(),id]);
-    }
-    if (body.contact && typeof body.contact==='object') {
-      const input=body.contact;const updates=[];const params=[];
-      if(input.name!==undefined){updates.push('name=?');params.push(String(input.name||'').trim().slice(0,120)||'Contato sem nome');}
-      if(input.email!==undefined){const email=String(input.email||'').trim().toLowerCase().slice(0,160);if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw Object.assign(new Error('Informe um e-mail válido.'),{statusCode:400});updates.push('email=?');params.push(email||null);}
-      if(input.phone!==undefined){const raw=String(input.phone||'').trim();const phone=raw?normalizedPhone(raw):`manual:${context.user.companyId}:${Date.now()}:${randomBytes(4).toString('hex')}`;const duplicate=get('SELECT id FROM contacts WHERE phone=? AND id<>?',[phone,ownedDeal.contact_id]);if(duplicate)throw Object.assign(new Error('Este telefone já pertence a outro contato.'),{statusCode:409});updates.push('phone=?');params.push(phone);}
-      if(input.source!==undefined){const source=['manual','whatsapp','instagram','facebook','meta_ads','google_ads','indicacao','organico','outro'].includes(input.source)?input.source:'manual';updates.push('source=?');params.push(source);}
-      if(input.segment!==undefined){updates.push('segment=?');params.push(String(input.segment||'').trim().slice(0,100)||null);}
-      if(input.notes!==undefined){updates.push('notes=?');params.push(String(input.notes||'').trim().slice(0,1000)||null);}
-      if(input.company!==undefined){const company=String(input.company||'').trim().slice(0,120)||null;let organizationId=null;if(company){run('INSERT OR IGNORE INTO organizations(company_id,name) VALUES (?,?)',[context.user.companyId,company]);organizationId=get('SELECT id FROM organizations WHERE company_id=? AND lower(name)=lower(?)',[context.user.companyId,company])?.id||null;}updates.push('company=?','organization_id=?');params.push(company,organizationId);}
-      if(updates.length)run(`UPDATE contacts SET ${updates.join(',')},updated_at=? WHERE id=? AND company_id=?`,[...params,now(),ownedDeal.contact_id,context.user.companyId]);
-    }
-    if (body.stage_id) {
-      const stage = get(`SELECT s.*, COALESCE(ps.display_name,s.display_name,s.name) AS label, p.kind AS pipeline_kind
-        FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=?
-        WHERE s.id=? AND p.company_id=? AND s.company_id=? AND COALESCE(ps.is_visible,1)=1`, [context.user.companyId,parseId(body.stage_id),context.user.companyId,context.user.companyId]);
-      if (!stage) throw Object.assign(new Error('Etapa não encontrada'), { statusCode: 404 });
-      if (stage.label === 'Ganho') body.status = 'won';
-      else {
-        run("UPDATE deals SET stage_id=?, status=CASE WHEN status='lost' THEN 'open' ELSE status END, updated_at=? WHERE id=?", [stage.id, now(), id]);
-        recordAttribution({companyId:context.user.companyId,contactId:ownedDeal.contact_id,dealId:id,eventType:'stage_change',source:null,medium:'crm',destination:stage.label,metadata:{pipeline_id:stage.pipeline_id,stage_id:stage.id}});
-        runStageAutomations(id, stage.id, context.user.companyId, context.user.id);
-      }
-    }
-    if (Number.isFinite(body.value_cents)) run('UPDATE deals SET value_cents=?, updated_at=? WHERE id=?', [body.value_cents, now(), id]);
-    if (body.status === 'won') {
-      const deal = get('SELECT d.*,s.pipeline_id FROM deals d JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.id=?', [id]);
-      const configuredTarget=configuredOutcomeTarget(context.user.companyId,deal.pipeline_id,'won');
-      const customerStage = get(`SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id
-        WHERE p.company_id=? AND p.kind='customers' ORDER BY s.local_position LIMIT 1`,[context.user.companyId]);
-      const wonStage=configuredTarget?.kind==='customers'?configuredTarget.stage_id:customerStage?.id;
-      run("UPDATE deals SET status='won', stage_id=COALESCE(?,stage_id), lost_reason=NULL, closed_at=?, updated_at=? WHERE id=?", [wonStage, now(), now(), id]);
-      const followupDealId=configuredTarget?.kind!=='customers'?createOutcomeFollowup(deal,configuredTarget,'won',context.user.id):null;
-      run("UPDATE contacts SET lifecycle='customer', updated_at=? WHERE id=?", [now(), deal.contact_id]);
-      run(`INSERT INTO activities (contact_id,deal_id,actor_type,actor_id,action,description) VALUES (?,?,'human',?,'deal_won','Oportunidade marcada como ganha e enviada ao pipeline de clientes.')`, [deal.contact_id, id, context.user.id]);
-      recordAttribution({companyId:context.user.companyId,contactId:deal.contact_id,dealId:id,eventType:'outcome',medium:'crm',destination:'Ganho · Base de clientes',metadata:{status:'won',value_cents:deal.value_cents}});
-      stopCadencesForContact(context.user.companyId,deal.contact_id,'deal_won',false);
-    }
-    if (body.status === 'lost') {
-      const reason = String(body.lost_reason || '').trim();
-      if (!reason) throw Object.assign(new Error('Selecione o motivo da perda'), { statusCode: 400 });
-      const strategy = ['retomada','remarketing','arquivar'].includes(body.recovery_strategy) ? body.recovery_strategy : null;
-      if (!strategy) throw Object.assign(new Error('Escolha se o contato vai para retomada, remarketing ou arquivo'), { statusCode: 400 });
-      const deal = get('SELECT d.*,s.pipeline_id FROM deals d JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.id=?', [id]);
-      run("UPDATE deals SET status='lost', lost_reason=?, recovery_strategy=?, closed_at=?, updated_at=? WHERE id=?", [reason, strategy, now(), now(), id]);
-      run("UPDATE contacts SET lifecycle='inactive',updated_at=? WHERE id=?", [now(),deal.contact_id]);
-      run('INSERT OR IGNORE INTO contact_tags(contact_id,tag) VALUES (?,?)', [deal.contact_id,strategy === 'retomada' ? 'Retomada' : strategy === 'remarketing' ? 'Remarketing' : 'Arquivado']);
-      const configuredTarget=configuredOutcomeTarget(context.user.companyId,deal.pipeline_id,'lost');
-      const recoveryDealId = configuredTarget ? createOutcomeFollowup(deal,configuredTarget,'lost',context.user.id) : createRecoveryDeal(deal,strategy,reason,context.user.id,context.user.companyId);
-      run(`INSERT INTO activities (contact_id,deal_id,actor_type,actor_id,action,description,metadata) VALUES (?,?,'human',?,'deal_lost',?,?)`, [deal.contact_id, id, context.user.id, `Oportunidade perdida: ${reason}.`,JSON.stringify({recovery_strategy:strategy,recovery_deal_id:recoveryDealId})]);
-      recordAttribution({companyId:context.user.companyId,contactId:deal.contact_id,dealId:id,eventType:'outcome',medium:'crm',destination:`Perda · ${strategy}`,metadata:{status:'lost',reason,recovery_strategy:strategy}});
-      stopCadencesForContact(context.user.companyId,deal.contact_id,'deal_lost',false);
-    }
-    const updatedDeal = get('SELECT contact_id FROM deals WHERE id=?', [id]);
-    if (updatedDeal) recalculateContactQualification(updatedDeal.contact_id);
-    return get(`SELECT d.*,ct.name AS contact_name,COALESCE(o.name,ct.company) AS company,ct.phone,ct.email,ct.source,ct.segment,ct.notes AS sdr_notes,COALESCE(s.display_name,s.name) AS stage_name,s.pipeline_id,u.name AS owner_name,u.avatar AS owner_avatar FROM deals d JOIN contacts ct ON ct.id=d.contact_id LEFT JOIN organizations o ON o.id=ct.organization_id LEFT JOIN users u ON u.id=d.owner_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.id=?`, [id]);
-  }
+  if(match&&['PATCH','DELETE'].includes(method))return mutateDeal(method,parseId(match[1]),body,context);
 
   if(method==='GET'&&path==='/api/contacts/page')return contactBrowser(context.user.companyId,url);
   if(method==='GET'&&path==='/api/search')return searchRecords(context.user.companyId,url.searchParams.get('q'));
