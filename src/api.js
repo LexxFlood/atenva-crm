@@ -1111,13 +1111,15 @@ export async function routeApi(request, response, url, body, context) {
     requireRole(context, ['admin', 'manager']);
     const name = String(body.name || '').trim().slice(0, 80);
     if (!name) throw Object.assign(new Error('Informe o nome do funil'), { statusCode: 400 });
-    const result = run(`INSERT INTO pipelines (company_id,name,kind,color) VALUES (?,?,'custom',?)`, [context.user.companyId,name,body.color || '#246044']);
-    const pipelineId = Number(result.lastInsertRowid);
-    const labels = Array.isArray(body.stages) && body.stages.length ? body.stages : ['Entrada', 'Em andamento', 'Concluído'];
-    labels.slice(0, 10).forEach((label, index) => run(`INSERT INTO pipeline_stages
-      (name,position,color,probability,is_closed,pipeline_id,display_name,local_position,company_id)
-      VALUES (?,?,?,?,0,?,?,?,?)`, [`${pipelineId}:${context.user.companyId}:${String(label).trim()}`, pipelineId * 100 + index + 1, body.color || '#62B98C', Math.min(100, index * 40), pipelineId, String(label).trim(), index + 1,context.user.companyId]));
-    return get('SELECT * FROM pipelines WHERE id=?', [pipelineId]);
+    const input=body.stages===undefined?['Entrada','Em andamento','Concluído']:body.stages;
+    if(!Array.isArray(input)||input.length<1||input.length>12||input.some(label=>typeof label!=='string'||!label.trim()||label.trim().length>80))throw Object.assign(new Error('Informe de 1 a 12 etapas, com nomes de até 80 caracteres.'),{statusCode:400});
+    const labels=input.map(label=>label.trim());if(new Set(labels.map(label=>label.toLocaleLowerCase('pt-BR'))).size!==labels.length)throw Object.assign(new Error('Use nomes diferentes para cada etapa.'),{statusCode:400});
+    return transaction(()=>{
+      const result = run(`INSERT INTO pipelines (company_id,name,kind,color) VALUES (?,?,'custom',?)`, [context.user.companyId,name,body.color || '#246044']);
+      const pipelineId = Number(result.lastInsertRowid);
+      labels.forEach((label,index)=>run(`INSERT INTO pipeline_stages (name,position,color,probability,is_closed,pipeline_id,display_name,local_position,company_id) VALUES (?,?,?,?,0,?,?,?,?)`,[`${pipelineId}:${context.user.companyId}:${label}`,pipelineId*100+index+1,body.color||'#62B98C',Math.min(100,index*40),pipelineId,label,index+1,context.user.companyId]));
+      return get('SELECT * FROM pipelines WHERE id=?',[pipelineId]);
+    });
   }
 
   if (method === 'GET' && path === '/api/pipeline') {

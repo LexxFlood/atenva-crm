@@ -221,7 +221,7 @@
     <div class="modal-backdrop" id="pipeline-modal" hidden>
       <div class="modal" role="dialog" aria-modal="true"><button class="modal-close" data-close-modal aria-label="Fechar"><i data-icon="x"></i></button>
         <div class="modal-icon"><i data-icon="pipeline"></i></div><p class="overline">Novo fluxo</p><h2>Criar funil</h2><p>Separe processos comerciais, onboarding ou qualquer outro fluxo.</p>
-        <form id="pipeline-form"><label>Nome<input name="name" placeholder="Ex.: Parcerias" required /></label><label>Etapas<textarea name="stages" rows="3" placeholder="Entrada, Negociação, Concluído"></textarea></label><div class="modal-actions"><button type="button" class="ghost-button" data-close-modal>Cancelar</button><button type="submit" class="primary-button">Criar funil</button></div></form>
+        <form id="pipeline-form"><label>Nome<input name="name" placeholder="Ex.: Parcerias" required /></label><label>Etapas</label><p class="new-pipeline-stage-help">Adicione as etapas e use as setas para definir a ordem.</p><div class="pipeline-stage-editor" id="new-pipeline-stage-editor" aria-label="Etapas do novo funil"></div><button class="ghost-button add-stage-button" type="button" id="add-new-pipeline-stage"><i data-icon="plus"></i> Adicionar etapa</button><div class="modal-actions"><button type="button" class="ghost-button" data-close-modal>Cancelar</button><button type="submit" class="primary-button">Criar funil</button></div></form>
       </div>
     </div>
 

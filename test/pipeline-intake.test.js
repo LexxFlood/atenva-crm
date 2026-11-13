@@ -16,3 +16,7 @@ test('automatic creation and transfers into an enabled funnel also require appro
  const automatic=Number(run('INSERT INTO deals(contact_id,stage_id,title) VALUES(?,?,?)',[contact,targetStage.id,'Automatic entry']).lastInsertRowid);assert.equal(get('SELECT admission_status FROM deals WHERE id=?',[automatic]).admission_status,'pending');await assert.rejects(()=>api('PUT',`/api/pipelines/${target.id}/intake`,{enabled:false}),e=>e.statusCode===409);
  const moving=Number(run('INSERT INTO deals(contact_id,stage_id,title) VALUES(?,?,?)',[contact,sourceStage.id,'Moving entry']).lastInsertRowid);await api('PATCH',`/api/deals/${moving}`,{stage_id:targetStage.id});assert.equal(get('SELECT admission_status FROM deals WHERE id=?',[moving]).admission_status,'pending');
 });
+test('creating a funnel preserves up to twelve ordered stages and rejects invalid lists atomically',async()=>{
+ const names=Array.from({length:12},(_,index)=>`Etapa ${index+1}`);const created=await api('POST','/api/pipelines',{name:'Twelve stages',stages:names});const view=await api('GET',`/api/pipeline?pipeline_id=${created.id}`);assert.deepEqual(view.stages.map(stage=>stage.name),names);
+ const before=(await api('GET','/api/pipelines')).length;for(const stages of [[],[''],['Entrada','entrada'],['A'.repeat(81)],Array(13).fill('Etapa')])await assert.rejects(()=>api('POST','/api/pipelines',{name:'Invalid stages',stages}),e=>e.statusCode===400);assert.equal((await api('GET','/api/pipelines')).length,before);
+});

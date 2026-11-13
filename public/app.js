@@ -1281,7 +1281,7 @@ async function renderPipeline() {
   switcher.addEventListener('click',event=>{event.stopPropagation();const open=menu.hidden;menu.hidden=!open;switcher.setAttribute('aria-expanded',String(open));});
   document.querySelectorAll('[data-funnel-id]').forEach(button=>button.addEventListener('click',()=>{state.selectedPipelineId=Number(button.dataset.funnelId);renderPipeline();}));
   document.addEventListener('click',()=>{if(menu?.isConnected){menu.hidden=true;switcher.setAttribute('aria-expanded','false');}},{once:true});
-  document.querySelector('#new-pipeline').addEventListener('click', () => openModal('pipeline-modal'));
+  document.querySelector('#new-pipeline').addEventListener('click', openNewPipeline);
   document.querySelector('#new-deal').addEventListener('click', () => openNewDeal());
   document.querySelector('#edit-pipeline').addEventListener('click', openPipelineEditor);
   document.querySelectorAll('[data-new-deal-stage]').forEach(button => button.addEventListener('click', () => openNewDeal(Number(button.dataset.newDealStage))));
@@ -1303,13 +1303,17 @@ function bindPipelineTools(){
  document.querySelectorAll('[data-open-list-deal]').forEach(button=>button.onclick=()=>openDealEditor(state.pipeline.deals.find(deal=>deal.id===Number(button.dataset.openListDeal))));
 }
 
-function pipelineStageRow(stage = {}, triggerPhrases = []) {
+function openNewPipeline(){
+ const form=document.querySelector('#pipeline-form'),host=document.querySelector('#new-pipeline-stage-editor');form.reset();host.innerHTML=['Entrada','Em andamento','Concluído'].map(name=>pipelineStageRow({name},[],false)).join('');bindPipelineEditorRows(host);openModal('pipeline-modal');
+}
+document.querySelector('#add-new-pipeline-stage').addEventListener('click',()=>{const host=document.querySelector('#new-pipeline-stage-editor');if(host.children.length>=12)return toast('Limite de etapas','Use no máximo 12 etapas por funil.','error');host.insertAdjacentHTML('beforeend',pipelineStageRow({},[],false));bindPipelineEditorRows(host);host.lastElementChild.querySelector('[data-stage-name]').focus();});
+
+function pipelineStageRow(stage = {}, triggerPhrases = [], showTriggers = true) {
   const count = stage.id ? state.pipeline.deals.filter(deal => deal.stage_id === stage.id).length : 0;
-  return `<div class="pipeline-stage-row" data-stage-id="${stage.id || ''}"><div class="pipeline-stage-main"><span class="stage-grip">${icon('menu')}</span><input data-stage-name aria-label="Nome da etapa" maxlength="80" value="${escapeHtml(stage.name || '')}" placeholder="Nome da etapa" required><small>${count} negócio(s)</small><div><button type="button" data-stage-up aria-label="Mover para cima">↑</button><button type="button" data-stage-down aria-label="Mover para baixo">↓</button><button type="button" data-remove-stage aria-label="Remover etapa" ${count ? 'title="Mova os negócios antes de remover"' : ''}>${icon('trash')}</button></div></div><label class="conversation-trigger-field">${icon('spark')}<span><strong>Avançar pela conversa</strong><small>Palavras ou frases separadas por vírgula</small></span><input data-stage-triggers value="${escapeHtml(triggerPhrases.join(', '))}" placeholder="Ex.: quero uma proposta, pode enviar o orçamento"></label></div>`;
+  return `<div class="pipeline-stage-row" data-stage-id="${stage.id || ''}"><div class="pipeline-stage-main"><span class="stage-grip">${icon('menu')}</span><input data-stage-name aria-label="Nome da etapa" maxlength="80" value="${escapeHtml(stage.name || '')}" placeholder="Nome da etapa" required><small>${count} negócio(s)</small><div><button type="button" data-stage-up aria-label="Mover para cima">↑</button><button type="button" data-stage-down aria-label="Mover para baixo">↓</button><button type="button" data-remove-stage aria-label="Remover etapa" ${count ? 'title="Mova os negócios antes de remover"' : ''}>${icon('trash')}</button></div></div>${showTriggers?`<label class="conversation-trigger-field">${icon('spark')}<span><strong>Avançar pela conversa</strong><small>Palavras ou frases separadas por vírgula</small></span><input data-stage-triggers value="${escapeHtml(triggerPhrases.join(', '))}" placeholder="Ex.: quero uma proposta, pode enviar o orçamento"></label>`:''}</div>`;
 }
 
-function bindPipelineEditorRows() {
-  const host = document.querySelector('#pipeline-stage-editor');
+function bindPipelineEditorRows(host = document.querySelector('#pipeline-stage-editor')) {
   host.querySelectorAll('[data-stage-up]').forEach(button => button.onclick = () => { const row=button.closest('.pipeline-stage-row'); if(row.previousElementSibling)host.insertBefore(row,row.previousElementSibling); });
   host.querySelectorAll('[data-stage-down]').forEach(button => button.onclick = () => { const row=button.closest('.pipeline-stage-row'); if(row.nextElementSibling)host.insertBefore(row.nextElementSibling,row); });
   host.querySelectorAll('[data-remove-stage]').forEach(button => button.onclick = () => { const row=button.closest('.pipeline-stage-row'); const count=Number(row.querySelector('small').textContent.match(/\d+/)?.[0]||0); if(count)return toast('Etapa em uso','Mova os negócios desta coluna antes de removê-la.','error'); if(host.children.length===1)return toast('Mantenha uma etapa','O funil precisa ter pelo menos uma coluna.','error'); row.remove(); });
@@ -2986,9 +2990,10 @@ document.querySelector('#task-form').addEventListener('submit', async event => {
 document.querySelector('#delete-task').addEventListener('click',async()=>{const id=document.querySelector('#task-form').elements.task_id.value;if(!id||!confirm('Excluir esta tarefa?'))return;try{await api(`/api/tasks/${id}`,{method:'DELETE'});closeModals();toast('Tarefa excluída','Ela também foi removida do Google Agenda, quando sincronizada.');await renderTasks();}catch(error){toast('Não foi possível excluir',error.message,'error');}});
 
 document.querySelector('#pipeline-form').addEventListener('submit', async event => {
-  event.preventDefault(); const form = event.currentTarget; const data = Object.fromEntries(new FormData(form)); data.stages = data.stages.split(',').map(item => item.trim()).filter(Boolean);
+  event.preventDefault(); const form = event.currentTarget; const data = Object.fromEntries(new FormData(form)); data.stages=[...form.querySelectorAll('[data-stage-name]')].map(input=>input.value.trim());if(!data.stages.length||data.stages.some(name=>!name))return toast('Nome obrigatório','Preencha o nome de todas as etapas.','error');const button=form.querySelector('[type=submit]');button.disabled=true;
   try { const pipeline = await api('/api/pipelines', { method: 'POST', body: data }); state.pipelines = []; state.selectedPipelineId = pipeline.id; closeModals(); toast('Funil criado', 'O novo fluxo já está disponível.'); await renderPipeline(); }
   catch (error) { toast('Não foi possível criar', error.message, 'error'); }
+  finally{button.disabled=false;}
 });
 
 document.querySelector('#deal-form').addEventListener('submit', async event => {
