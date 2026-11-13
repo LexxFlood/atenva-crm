@@ -1,3 +1,4 @@
+import {saveConversationSchedules} from './conversation-schedules.js';
 import {decorateInbox,inboxPreference,conversationListAction,inboxTags,editInboxTags,setInboxContactTags,toggleInboxContactTag} from './inbox-actions.js';
 import {prepareConversationAudioInput,deliverConversationAudio} from './outbound-audio.js';
 import {bufferAudioReceipt} from './audio-receipts.js';
@@ -978,41 +979,7 @@ export async function routeApi(request, response, url, body, context) {
 
   match = path.match(/^\/api\/conversations\/(\d+)\/schedules$/);
   if (method === 'GET' && match) return getConversation(parseId(match[1]),context.user.companyId).schedules;
-  if (method === 'POST' && match) {
-    const id=parseId(match[1]);const conversation=getConversation(id,context.user.companyId);
-    if(conversation.channel==='instagram')throw Object.assign(new Error('Follow-ups automáticos de WhatsApp não se aplicam ao Instagram.'),{statusCode:409});
-    const items=Array.isArray(body?.items)?body.items.slice(0,12):[];
-    if(!items.length)throw Object.assign(new Error('Adicione pelo menos um follow-up ou lembrete.'),{statusCode:400});
-    const created=[];
-    for(const entry of items){
-      const kind=['followup','reminder','calendar'].includes(entry.kind)?entry.kind:'followup';
-      let content=String(entry.content||'').trim().slice(0,4000);const date=new Date(entry.send_at);
-      if(!content)throw Object.assign(new Error('Preencha a mensagem ou descrição de cada item.'),{statusCode:400});
-      if(Number.isNaN(date.getTime())||date.getTime()<Date.now()+30_000)throw Object.assign(new Error('Escolha uma data futura para todos os itens.'),{statusCode:400});
-      const sendAt=date.toISOString();
-      if(kind==='followup'){
-        const templateId=entry.template_id?parseId(entry.template_id):null;
-        const template=templateId?get("SELECT * FROM message_templates WHERE id=? AND company_id=? AND source='meta' AND status='approved'",[templateId,context.user.companyId]):null;
-        if(templateId&&!template)throw Object.assign(new Error('Modelo aprovado não encontrado nesta empresa.'),{statusCode:400});
-        const variables=Array.isArray(entry.variables)?entry.variables.map(value=>String(value).trim()).slice(0,20):[];
-        if(template){
-          const count=Math.max(0,...[...template.body.matchAll(/\{\{\s*(\d+)\s*\}\}/g)].map(match=>Number(match[1])));
-          if(variables.length!==count||variables.some(value=>!value||value.length>1024))throw Object.assign(new Error(`Informe ${count} valor(es) para as variáveis deste modelo.`),{statusCode:400});
-          content=template.body.replace(/\{\{\s*(\d+)\s*\}\}/g,(_,number)=>variables[Number(number)-1]);
-        }
-        if(!templateId&&whatsappDeliveryStatus(context.user.companyId).configured&&!customerWindowIsOpen(conversation.customer_window_until,date.getTime()))throw Object.assign(new Error('Este horário está fora da janela de atendimento. Selecione um modelo aprovado.'),{statusCode:400});
-        const result=run(`INSERT INTO scheduled_messages(conversation_id,template_id,send_at,payload,status) VALUES (?,?,?,?,'scheduled')`,[id,templateId,sendAt,JSON.stringify({kind,content,variables,created_by:context.user.id})]);
-        created.push({kind,id:Number(result.lastInsertRowid),send_at:sendAt,content,status:'scheduled'});
-      }else{
-        const result=run(`INSERT INTO tasks(company_id,contact_id,conversation_id,assigned_to,title,description,due_at,type,priority,created_by)
-          VALUES (?,?,?,?,?,?,?,?,?,'human')`,[context.user.companyId,conversation.contact_id,id,context.user.id,kind==='calendar'?'Compromisso da conversa':'Lembrete da conversa',content,sendAt,kind==='calendar'?'meeting':'followup','normal']);
-        const task=get('SELECT * FROM tasks WHERE id=?',[Number(result.lastInsertRowid)]);let calendar_sync_warning=null;
-        if(kind==='calendar')try{const event=await createGoogleTaskEvent(context.user.companyId,task);if(event?.id){run("UPDATE tasks SET google_event_id=?,google_calendar_id='primary' WHERE id=?",[event.id,task.id]);task.google_event_id=event.id;task.google_calendar_id='primary';}}catch(error){calendar_sync_warning=error.message;}
-        created.push({kind,id:task.id,send_at:sendAt,content,status:'pending',google_event_id:task.google_event_id||null,calendar_sync_warning});
-      }
-    }
-    return {created};
-  }
+  if(method==='POST'&&match)return saveConversationSchedules(context.user.companyId,context.user.id,parseId(match[1]),body);
 
   match = path.match(/^\/api\/scheduled-messages\/(\d+)$/);
   if(method==='DELETE'&&match){const id=parseId(match[1]);const item=get(`SELECT sm.id FROM scheduled_messages sm JOIN conversations c ON c.id=sm.conversation_id JOIN contacts ct ON ct.id=c.contact_id

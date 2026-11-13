@@ -261,11 +261,12 @@ async function calendarRequest(companyId, path, options = {}) {
   const token = await accessToken(companyId);
   const response = await fetch(`https://www.googleapis.com/calendar/v3${path}`, {
     ...options,
+    signal:options.signal||AbortSignal.timeout(15000),
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(options.headers || {}) }
   });
   if (response.status === 204) return null;
   const payload = await response.json().catch(() => ({}));
-  if (!response.ok) throw Object.assign(new Error(payload.error?.message || 'Não foi possível sincronizar a tarefa com o Google Agenda.'), { statusCode: 400 });
+  if (!response.ok) throw Object.assign(new Error(payload.error?.message || 'Não foi possível sincronizar a tarefa com o Google Agenda.'), { statusCode: 400,upstreamStatus:response.status });
   return payload;
 }
 
@@ -275,9 +276,10 @@ function taskEvent(task) {
   return { summary: task.title, description: task.description || 'Criado pelo Atenva', start: { dateTime: start.toISOString(), timeZone: 'America/Sao_Paulo' }, end: { dateTime: end.toISOString(), timeZone: 'America/Sao_Paulo' } };
 }
 
-export async function createGoogleTaskEvent(companyId, task) {
+export async function createGoogleTaskEvent(companyId, task, {eventId=null}={}) {
   if (!googleStatus(companyId).connected || !task.due_at) return null;
-  return calendarRequest(companyId, '/calendars/primary/events', { method: 'POST', body: JSON.stringify(taskEvent(task)) });
+  const payload={...taskEvent(task),...(eventId?{id:eventId}:{})};
+  try{return await calendarRequest(companyId, '/calendars/primary/events', { method: 'POST', body: JSON.stringify(payload) });}catch(error){if(eventId&&error.upstreamStatus===409)return calendarRequest(companyId,`/calendars/primary/events/${encodeURIComponent(eventId)}`);throw error;}
 }
 
 export async function updateGoogleTaskEvent(companyId, task) {

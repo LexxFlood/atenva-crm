@@ -1387,8 +1387,8 @@ test('interface oferece agendamento em sequência e lista lembretes da conversa'
   assert.ok(vercel.crons.some(item=>item.path==='/api/cron/scheduled-messages'&&item.schedule==='0 12 * * *'));
   assert.ok(vercel.crons.some(item=>item.path==='/api/cron/google-ads'&&item.schedule==='15 12 * * *'));
   const workflow=readFileSync(new URL('../.github/workflows/automations.yml',import.meta.url),'utf8');
-  assert.match(workflow,/cron: '\*\/5 \* \* \* \*'/);
-  assert.match(workflow,/vars\.CRM_AUTOMATIONS_ENABLED == 'true'/);
+  assert.match(workflow,/cron: '2-59\/5 \* \* \* \*'/);
+  assert.doesNotMatch(workflow,/CRM_AUTOMATIONS_ENABLED/);assert.match(workflow,/id-token: write/);
 });
 
 test('relacionamento rastreia origem, destino e jornada comercial por empresa',async()=>{

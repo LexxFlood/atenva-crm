@@ -1,3 +1,4 @@
+import {authorizeAutomationRequest} from './src/cron-auth.js';
 import {prepareConversationAudioInput,deliverConversationAudio} from './src/outbound-audio.js';
 import {logRecentAudioDeliveryFailures} from './src/audio-delivery-diagnostics.js';
 import {voiceAudioReady} from './src/voice-audio.js';
@@ -13,7 +14,7 @@ import { verifyChallenge, verifySignature, whatsappDeliveryStatus } from './src/
 import { authenticate, clearCookie, ensureAdminCredentials, login, logout, promoteConfiguredMasters, refreshCookie } from './src/auth.js';
 import { completeMetaAuthorization, metaIsConfigured, metaOauthStatus, verifyMetaLeadChallenge, verifyMetaLeadSignature } from './src/integrations.js';
 import { recalculateQualifications } from './src/qualification.js';
-import { db, databasePath, get, reloadDatabaseFromSnapshot } from './src/db.js';
+import { db, databasePath, get, run, now, reloadDatabaseFromSnapshot } from './src/db.js';
 import { persistDatabaseSnapshot, withSynchronizedDatabase } from './src/remote-snapshot.js';
 import { completeGoogleAuthorization, prepareGoogleRead, executeGoogleRead, finishGoogleRead } from './src/google-calendar.js';
 import { agentModelStatus, completeAgentCommand, completeAgentPreview, prepareAgentPreview, processPendingInboundMessagesWithDatabase } from './src/agent.js';
@@ -174,9 +175,7 @@ async function handleRequest(request, response) {
         return sendJson(response,200,result);
       }
       if (url.pathname === '/api/cron/scheduled-messages' && request.method === 'GET') {
-        const secret=String(process.env.CRON_SECRET||'');
-        if(!secret)return sendJson(response,503,{error:'Executor de agendamentos não configurado.'});
-        if(request.headers.authorization!==`Bearer ${secret}`)return sendJson(response,401,{error:'Executor não autorizado.'});
+        if(!await authorizeAutomationRequest(request))return sendJson(response,401,{error:'Executor não autorizado.'});
         const result=await processScheduledMessages();
         await persistDatabaseSnapshot(databasePath,db);
         return sendJson(response,200,result);
@@ -436,18 +435,19 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
     return;
   }
   if(request.method==='GET'&&url.pathname==='/api/cron/scheduled-messages'){
-    const secret=String(process.env.CRON_SECRET||'');
-    if(!secret)return sendJson(response,503,{error:'Executor de agendamentos não configurado.'});
-    if(request.headers.authorization!==`Bearer ${secret}`)return sendJson(response,401,{error:'Executor não autorizado.'});
+    if(!await authorizeAutomationRequest(request))return sendJson(response,401,{error:'Executor não autorizado.'});
+    if(url.searchParams.get('check')==='1')return sendJson(response,200,{authenticated:true});
     const withDatabase=callback=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{
       const result=await callback();
       await persistDatabaseSnapshot(databasePath,db);
       return result;
     });
     try{
-      // Groq e o envio da IA não bloqueiam a base durante a execução do cron.
-      const inboundResult=await processPendingInboundMessagesWithDatabase(null,null,Date.now()+85_000,withDatabase);
-      const result=await processScheduledMessages(null,{inboundResult,withDatabase});
+      // Scheduled follow-ups run first; share one budget with pending AI work.
+      const deadline=Date.now()+100_000;
+      const result=await processScheduledMessages(null,{inboundResult:{processed:0,failed:0,results:[]},withDatabase});
+      if(Date.now()+25_000<deadline){const inbound=await processPendingInboundMessagesWithDatabase(null,null,deadline,withDatabase);result.processed+=inbound.processed;result.failed+=inbound.failed;result.inbound=inbound;}
+      await withDatabase(()=>run('UPDATE automation_health SET last_run_at=?,result=? WHERE id=1',[now(),JSON.stringify({processed:result.processed,failed:result.failed})]));
       return sendJson(response,200,result);
     }catch(error){
       if(error.code==='SNAPSHOT_BUSY')return sendJson(response,200,{processed:0,sent:0,failed:0,skipped:'database_busy'});
