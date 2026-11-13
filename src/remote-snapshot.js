@@ -46,7 +46,7 @@ function isTransientStatus(status) {
   return status === 408 || status === 425 || status === 429 || status >= 500;
 }
 
-async function fetchWithRetry(url, options = {}) {
+async function fetchWithRetry(url, options = {}, {attemptTimeoutMs=0} = {}) {
   const timeout = AbortSignal.timeout(15_000);
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   let lastError;
@@ -54,7 +54,8 @@ async function fetchWithRetry(url, options = {}) {
     if (retryDelays[attempt]) await wait(retryDelays[attempt]);
     try {
       signal.throwIfAborted();
-      const response = await fetch(url, { ...options, signal });
+      const attemptSignal=attemptTimeoutMs?AbortSignal.any([signal,AbortSignal.timeout(attemptTimeoutMs)]):signal;
+      const response = await fetch(url, { ...options, signal:attemptSignal });
       if (!isTransientStatus(response.status) || attempt === retryDelays.length - 1) return response;
       await response.arrayBuffer().catch(() => {});
       lastError = new Error(`Serviço de persistência temporariamente indisponível (${response.status})`);
@@ -146,7 +147,7 @@ async function acquireDatabaseLease() {
     if (!payload?.lease) throw new Error('Serviço de persistência não retornou a reserva do banco.');
     return { config, token: payload.lease };
   }
-  throw lastError || new Error('Banco persistente ocupado. Tente novamente em instantes.');
+  throw Object.assign(lastError || new Error('Banco persistente ocupado. Tente novamente em instantes.'),{statusCode:503});
 }
 
 async function releaseDatabaseLease(lease) {
@@ -154,9 +155,9 @@ async function releaseDatabaseLease(lease) {
   await fetchWithRetry(`${lease.config.endpoint}?action=release&company=${encodeURIComponent(lease.config.company)}`, {
     method: 'DELETE',
     headers: headers(lease.config, { 'x-atenva-snapshot-lease': lease.token })
-  }).then(async response => {
+  },{attemptTimeoutMs:2500}).then(async response => {
+    await response.arrayBuffer().catch(() => {});
     if (!response.ok && response.status !== 404) {
-      await response.arrayBuffer().catch(() => {});
       throw new Error(`Falha ao liberar banco persistente (${response.status})`);
     }
   });

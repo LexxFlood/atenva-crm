@@ -238,6 +238,18 @@ function normalizedPhone(value = '') {
   return `+${digits}`;
 }
 
+function savePipelineOutcomes(companyId,pipelineId,input) {
+  const outcomes=['won','lost'].map(outcome=>{
+    const stageId=Number(input?.[`${outcome}_stage_id`])||null;
+    if(stageId&&!get('SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE s.id=? AND s.company_id=? AND p.company_id=?',[stageId,companyId,companyId]))throw Object.assign(new Error('Etapa de destino inválida.'),{statusCode:400});
+    return {outcome,stageId};
+  });
+  for(const {outcome,stageId} of outcomes){
+    if(!stageId){run('DELETE FROM pipeline_outcome_rules WHERE company_id=? AND source_pipeline_id=? AND outcome=?',[companyId,pipelineId,outcome]);continue;}
+    run(`INSERT INTO pipeline_outcome_rules(company_id,source_pipeline_id,outcome,target_stage_id,is_active,updated_at) VALUES (?,?,?,?,1,?) ON CONFLICT(company_id,source_pipeline_id,outcome) DO UPDATE SET target_stage_id=excluded.target_stage_id,is_active=1,updated_at=excluded.updated_at`,[companyId,pipelineId,outcome,stageId,now()]);
+  }
+}
+
 function recoveryPipeline(companyId) {
   const savedId=Number(get('SELECT value FROM settings WHERE key=?',[`company:${companyId}:recovery_pipeline_id`])?.value);
   return get("SELECT p.id AS pipeline_id,s.id AS stage_id FROM pipelines p JOIN pipeline_stages s ON s.pipeline_id=p.id WHERE p.company_id=? AND (p.id=? OR lower(p.name)='retomada') ORDER BY (p.id=?) DESC,s.local_position LIMIT 1", [companyId,savedId||0,savedId||0]);
@@ -1089,6 +1101,9 @@ export async function routeApi(request, response, url, body, context) {
       run('UPDATE pipelines SET name=? WHERE id=? AND company_id=?',[name,pipelineId,context.user.companyId]);
       for (const stage of existing.filter(item => !requestedIds.has(item.id))) run(`INSERT INTO pipeline_stage_settings(company_id,stage_id,display_name,local_position,is_visible) VALUES (?,?,?,?,0)
         ON CONFLICT(company_id,stage_id) DO UPDATE SET is_visible=0`, [context.user.companyId,stage.id,'Etapa removida',999]);
+      if(body?.automations)savePipelineOutcomes(context.user.companyId,pipelineId,body.automations);
+      const saveConversationRules=requested.some(item=>Object.hasOwn(item,'trigger_phrases'));
+      if(saveConversationRules)run('DELETE FROM conversation_stage_rules WHERE company_id=? AND stage_id IN (SELECT id FROM pipeline_stages WHERE pipeline_id=?)',[context.user.companyId,pipelineId]);
       requested.forEach((item,index) => {
         const label = String(item.name || '').trim().slice(0,80);
         if (!label) throw Object.assign(new Error('Todas as etapas precisam de um nome.'), { statusCode: 400 });
@@ -1103,6 +1118,10 @@ export async function routeApi(request, response, url, body, context) {
         }
         run(`INSERT INTO pipeline_stage_settings(company_id,stage_id,display_name,local_position,is_visible) VALUES (?,?,?,?,1)
           ON CONFLICT(company_id,stage_id) DO UPDATE SET display_name=excluded.display_name,local_position=excluded.local_position,is_visible=1`, [context.user.companyId,stageId,label,index+1]);
+        if(saveConversationRules){
+          const phrases=[...new Set((Array.isArray(item.trigger_phrases)?item.trigger_phrases:String(item.trigger_phrases||'').split(/[,;\n]/)).map(value=>String(value).trim().slice(0,120)).filter(Boolean))].slice(0,20);
+          if(phrases.length)run('INSERT INTO conversation_stage_rules(company_id,stage_id,trigger_phrases,is_active,updated_at) VALUES (?,?,?,1,?)',[context.user.companyId,stageId,JSON.stringify(phrases),now()]);
+        }
       });
     });
     const stages=all(`SELECT s.id,COALESCE(ps.display_name,s.display_name,s.name) AS name,COALESCE(ps.local_position,s.local_position,s.position) AS local_position
@@ -1364,7 +1383,7 @@ export async function routeApi(request, response, url, body, context) {
   if (method === 'PUT' && path === '/api/pipeline-outcome-rules') {
     requireRole(context,['admin','manager']);const pipelineId=parseId(body?.pipeline_id);
     if(!get('SELECT 1 FROM pipelines WHERE id=? AND company_id=?',[pipelineId,context.user.companyId]))throw Object.assign(new Error('Funil não encontrado.'),{statusCode:404});
-    for(const outcome of ['won','lost']){const stageId=Number(body?.[`${outcome}_stage_id`]);if(!stageId){run('DELETE FROM pipeline_outcome_rules WHERE company_id=? AND source_pipeline_id=? AND outcome=?',[context.user.companyId,pipelineId,outcome]);continue;}const stage=get(`SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE s.id=? AND s.company_id=? AND p.company_id=?`,[stageId,context.user.companyId,context.user.companyId]);if(!stage)throw Object.assign(new Error('Etapa de destino inválida.'),{statusCode:400});run(`INSERT INTO pipeline_outcome_rules(company_id,source_pipeline_id,outcome,target_stage_id,is_active,updated_at) VALUES (?,?,?,?,1,?) ON CONFLICT(company_id,source_pipeline_id,outcome) DO UPDATE SET target_stage_id=excluded.target_stage_id,is_active=1,updated_at=excluded.updated_at`,[context.user.companyId,pipelineId,outcome,stageId,now()]);}
+    transaction(()=>savePipelineOutcomes(context.user.companyId,pipelineId,body));
     return {updated:true};
   }
   if (method === 'POST' && path === '/api/pipeline-automations') {

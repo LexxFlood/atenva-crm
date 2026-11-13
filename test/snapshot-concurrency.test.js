@@ -57,3 +57,23 @@ test('a failed reload is retried by the next reader without poisoning the queue'
   assert.equal(await recovered, 'recovered');
   assert.equal(attempts, 2);
 });
+
+test('retries an interrupted release before the next writer acquires its lease', async () => {
+  const originalFetch=globalThis.fetch;
+  const keys=['SUPABASE_SNAPSHOT_URL','SUPABASE_ANON_KEY','SNAPSHOT_SYNC_KEY'];
+  const previous=keys.map(key=>process.env[key]);
+  Object.assign(process.env,{SUPABASE_SNAPSHOT_URL:'https://snapshot.invalid/test',SUPABASE_ANON_KEY:'test',SNAPSHOT_SYNC_KEY:'test'});
+  let releases=0,acquires=0;
+  const events=[];
+  globalThis.fetch=async(url,options)=>{
+    if(options.method==='POST'){events.push('acquire');acquires++;return Response.json({lease:'test-lease'});}
+    events.push('release');releases++;
+    if(releases===1)return new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>reject(options.signal.reason),{once:true}));
+    return Response.json({released:true});
+  };
+  try{
+    await Promise.all([withSynchronizedDatabase({write:true,reload:async()=>{}},()=>events.push('write')),withSynchronizedDatabase({write:true,reload:async()=>{}},()=>events.push('write'))]);
+    assert.equal(acquires,2);assert.equal(releases,3);
+    assert.deepEqual(events,['acquire','write','release','release','acquire','write','release']);
+  }finally{globalThis.fetch=originalFetch;keys.forEach((key,index)=>{if(previous[index]===undefined)delete process.env[key];else process.env[key]=previous[index];});}
+});

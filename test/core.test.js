@@ -1662,3 +1662,23 @@ test('renomear Retomada preserva o destino automático de oportunidades perdidas
     assert.equal(get('SELECT s.pipeline_id FROM deals d JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.source_deal_id=?',[deal.id]).pipeline_id,pipeline.id);
   } finally {await api('PUT',`/api/pipelines/${pipeline.id}/stages`,{name:pipeline.name,stages});}
 });
+
+test('editor salva nome, etapas novas, gatilhos e resultados em uma única transação', async () => {
+  const context={user:{id:1,role:'manager',companyId:1}};
+  const api=(method,path,body={})=>routeApi({method},null,new URL(`http://local${path}`),body,context);
+  const pipeline=await api('POST','/api/pipelines',{name:'Editor atômico',stages:['Entrada']});
+  const board=await api('GET',`/api/pipeline?pipeline_id=${pipeline.id}`);
+  const first=board.stages[0];
+  const saved=await api('PUT',`/api/pipelines/${pipeline.id}/stages`,{name:'Editor completo',stages:[{id:first.id,name:'Contato',trigger_phrases:['Olá','Olá']},{name:'Proposta',trigger_phrases:['quero proposta']}],automations:{won_stage_id:first.id,lost_stage_id:first.id}});
+  assert.equal(saved.stages.length,2);
+  const rules=await api('GET',`/api/pipeline-conversation-rules?pipeline_id=${pipeline.id}`);
+  assert.equal(rules.length,2);assert.deepEqual(rules.find(rule=>rule.stage_id===saved.stages[1].id).trigger_phrases,['quero proposta']);
+  const outcomes=await api('GET',`/api/pipeline-outcome-rules?pipeline_id=${pipeline.id}`);assert.equal(outcomes.length,2);
+  await assert.rejects(()=>api('PUT',`/api/pipelines/${pipeline.id}/stages`,{name:'Não pode salvar',stages:[{id:first.id,name:'Outra etapa',trigger_phrases:[]}],automations:{won_stage_id:first.id,lost_stage_id:999999}}),/Etapa de destino inválida/);
+  assert.equal(get('SELECT name FROM pipelines WHERE id=?',[pipeline.id]).name,'Editor completo');
+  assert.equal((await api('GET',`/api/pipeline?pipeline_id=${pipeline.id}`)).stages.length,2);
+  assert.equal((await api('GET',`/api/pipeline-conversation-rules?pipeline_id=${pipeline.id}`)).length,2);
+  await api('PUT',`/api/pipelines/${pipeline.id}/stages`,{name:'Editor completo',stages:saved.stages.map(stage=>({...stage,trigger_phrases:[]})),automations:{won_stage_id:null,lost_stage_id:null}});
+  assert.equal((await api('GET',`/api/pipeline-conversation-rules?pipeline_id=${pipeline.id}`)).length,0);
+  assert.equal((await api('GET',`/api/pipeline-outcome-rules?pipeline_id=${pipeline.id}`)).length,0);
+});

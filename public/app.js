@@ -2887,12 +2887,17 @@ document.querySelector('#deal-form').addEventListener('submit', async event => {
 document.querySelector('#edit-pipeline-form').addEventListener('submit', async event => {
   event.preventDefault(); const form=event.currentTarget; const button=form.querySelector('[type=submit]');
   const rows=[...document.querySelectorAll('#pipeline-stage-editor .pipeline-stage-row')];
-  const stages=rows.map(row=>({id:row.dataset.stageId?Number(row.dataset.stageId):null,name:row.querySelector('[data-stage-name]').value.trim()}));
+  const stages=rows.map(row=>({id:row.dataset.stageId?Number(row.dataset.stageId):null,name:row.querySelector('[data-stage-name]').value.trim(),trigger_phrases:row.querySelector('[data-stage-triggers]').value.split(/[,;\n]/).map(value=>value.trim()).filter(Boolean)}));
   if(stages.some(stage=>!stage.name))return toast('Nome obrigatório','Preencha o nome de todas as etapas.','error');
   const name=form.elements.pipeline_name.value.trim();
   if(!name)return toast('Nome obrigatório','Preencha o nome do funil.','error');
   button.disabled=true;button.textContent='Salvando…';
-  try{const updated=await api(`/api/pipelines/${state.selectedPipelineId}/stages`,{method:'PUT',body:{name,stages}});state.pipelines=state.pipelines.map(pipeline=>pipeline.id===state.selectedPipelineId?{...pipeline,name:updated.name}:pipeline);const conversationRules=updated.stages.map((stage,index)=>({stage_id:stage.id,trigger_phrases:rows[index].querySelector('[data-stage-triggers]').value.split(/[,;\n]/).map(value=>value.trim()).filter(Boolean)}));await Promise.all([api('/api/pipeline-outcome-rules',{method:'PUT',body:{pipeline_id:state.selectedPipelineId,won_stage_id:Number(form.elements.won_stage_id.value)||null,lost_stage_id:Number(form.elements.lost_stage_id.value)||null}}),api('/api/pipeline-conversation-rules',{method:'PUT',body:{pipeline_id:state.selectedPipelineId,rules:conversationRules}})]);closeModals();toast('Funil atualizado','Nome, etapas e automações foram salvos.');await renderPipeline();}
+  try{
+    const updated=await api(`/api/pipelines/${state.selectedPipelineId}/stages`,{method:'PUT',timeoutMs:90000,body:{name,stages,automations:{won_stage_id:Number(form.elements.won_stage_id.value)||null,lost_stage_id:Number(form.elements.lost_stage_id.value)||null}}});
+    state.pipelines=state.pipelines.map(pipeline=>pipeline.id===state.selectedPipelineId?{...pipeline,name:updated.name}:pipeline);
+    closeModals();toast('Funil atualizado','Nome, etapas e automações foram salvos.');
+    await renderPipeline().catch(error=>toast('Funil salvo','Não foi possível atualizar a visualização. Reabra a seção Funis.','error'));
+  }
   catch(error){toast('Não foi possível editar',error.message,'error');}
   finally{button.disabled=false;button.textContent='Salvar funil';}
 });
