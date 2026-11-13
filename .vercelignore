@@ -17,3 +17,8 @@ test/
 scripts/
 *.zip
 *.log
+
+# Required to generate the optimized browser assets during deployment.
+!scripts/
+scripts/*
+!scripts/build-client.mjs
