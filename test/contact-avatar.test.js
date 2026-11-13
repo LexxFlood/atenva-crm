@@ -51,3 +51,9 @@ test('foto carregada passa a aparecer e eventos de outras imagens são ignorados
   listeners.get('load').listener({ target: { matches: () => true, closest: () => avatar } });
   assert.equal(classes.has('is-photo-ready'), true);
 });
+
+test('nome do perfil do WhatsApp aparece na foto sem substituir o nome do Instagram',()=>{
+ const {contactAvatar}=runtime();
+ assert.match(contactAvatar({name:'Cadastro antigo',whatsapp_profile_name:'Nome do WhatsApp',phone:'+5561999999999'}),/aria-label="Nome do WhatsApp"/);
+ assert.match(contactAvatar({name:'Nome Instagram',whatsapp_profile_name:'WhatsApp',channel:'instagram'}),/aria-label="Nome Instagram"/);
+});

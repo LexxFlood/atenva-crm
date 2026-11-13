@@ -404,7 +404,7 @@ export async function processYCloudWebhook(rawBody, signatureHeader, receiverId 
   const from = e164(message.from)?.slice(1);
   if (!from) return { ...base, companyId, ignored: true, reason: 'recipient_phone_unavailable' };
   const normalized = { ...message, id, from, timestamp: seconds(message.sendTime), provider: 'ycloud' };
-  return { ...base, companyId, payload: envelope(message.wabaId, number, { contacts: [{ wa_id: from, profile: { name: String(message.customerProfile?.name || 'Novo contato').slice(0, 200), ...(ycloudRichInboxEnabled(companyId)?{profile_picture_url:message.customerProfile?.profile_picture_url||message.customerProfile?.picture_url}: {}) } }], messages: [normalized] }) };
+  return { ...base, companyId, payload: envelope(message.wabaId, number, { contacts: [{ wa_id: from, profile: { name: String(message.customerProfile?.name || 'Novo contato').slice(0, 200), profile_picture_url:message.customerProfile?.profile_picture_url||message.customerProfile?.profilePictureUrl||message.customerProfile?.picture_url } }], messages: [normalized] }) };
 }
 
 function sender(companyId, options = {}) {

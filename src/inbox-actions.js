@@ -13,13 +13,25 @@ export function conversationListAction(company,user,id,body){
  const p=inboxPreference(company,user,id),action=body?.action;
  if(['archive','pin','favorite'].includes(action)){if(typeof body.enabled!=='boolean')throw fail('Informe o estado da opção.');p[{archive:'archived',pin:'pinned',favorite:'favorite'}[action]]=body.enabled;}
  else if(action==='mute'){if(![0,8,168,-1].includes(body.hours))throw fail('Duração inválida.');p.muted_until=body.hours===-1?'forever':body.hours?new Date(Date.now()+body.hours*3600000).toISOString():null;}
- else if(action==='read'){if(typeof body.unread!=='boolean')throw fail('Informe o estado de leitura.');p.manual_unread=body.unread;if(!body.unread)run('UPDATE conversations SET unread_count=0 WHERE id=?',[id]);}
+ else if(action==='read'){
+  if(typeof body.unread!=='boolean')throw fail('Informe o estado de leitura.');
+  p.manual_unread=body.unread;
+  if(!body.unread){
+   let remaining=0;
+   if(body.through_message_id!==undefined){
+    const through=Number(body.through_message_id);
+    if(!Number.isSafeInteger(through)||through<0||(through>0&&!get('SELECT id FROM messages WHERE id=? AND conversation_id=?',[through,id])))throw fail('Mensagem de leitura inválida.');
+    remaining=Math.min(c.unread_count,Number(get("SELECT COUNT(*) AS count FROM messages WHERE conversation_id=? AND direction='inbound' AND id>?",[id,through]).count));
+   }
+   run('UPDATE conversations SET unread_count=? WHERE id=?',[remaining,id]);
+  }
+ }
  else if(action==='assign'){const assigned=body.user_id===null?null:Number(body.user_id);if(assigned!==null&&!get("SELECT u.id FROM users u JOIN user_company_memberships cm ON cm.user_id=u.id WHERE u.id=? AND cm.company_id=? AND cm.is_active=1 AND u.is_active=1",[assigned,company]))throw fail('Selecione uma pessoa ativa desta empresa.');run('UPDATE conversations SET assigned_to=?,updated_at=? WHERE id=?',[assigned,now(),id]);}
  else if(action==='block'){if(typeof body.enabled!=='boolean')throw fail('Informe o estado do bloqueio.');run('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[`inbox-block:${company}:${c.contact_id}`,String(body.enabled),now()]);if(body.enabled){run("UPDATE conversations SET mode='human',updated_at=? WHERE contact_id=?",[now(),c.contact_id]);run("UPDATE scheduled_messages SET status='cancelled' WHERE conversation_id IN (SELECT id FROM conversations WHERE contact_id=?) AND status='scheduled' AND claimed_at IS NULL",[c.contact_id]);}}
  else if(action==='clear'||action==='delete'){if(body.confirm!==true)throw fail('Confirme a ação.');const last=get('SELECT MAX(id) AS id FROM messages WHERE conversation_id=?',[id])?.id||0;p.clear_before=last;if(action==='delete')p.deleted_before=last||-1;}
  else if(action==='restore'){delete p.deleted_before;p.clear_before=0;}
  else throw fail('Ação inválida.');
- run('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[key(company,user,id),JSON.stringify(p),now()]);return {preferences:p};
+ run('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[key(company,user,id),JSON.stringify(p),now()]);return {preferences:p,unread_count:get('SELECT unread_count FROM conversations WHERE id=?',[id]).unread_count};
 }
 const catalogKey=company=>`inbox-tags:${company}`;
 const clean=value=>{const name=String(value||'').trim();if(!name||name.length>40||/[\x00-\x1f]/.test(name))throw fail('Use uma tag de 1 a 40 caracteres.');return name;};

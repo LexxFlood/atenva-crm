@@ -296,7 +296,7 @@ function conversationList(companyId, { id = null, limit = null } = {}) {
   return withInboxFunnelPositions(companyId,all(`SELECT
       c.id, c.assigned_to, c.status, c.mode, c.priority, c.intent, c.sentiment, c.summary, c.next_action,
       c.customer_window_until, c.unread_count, c.last_message_at, CASE WHEN ib.conversation_id IS NULL THEN 'whatsapp' ELSE 'instagram' END AS channel, ib.instagram_id,
-      ct.id AS contact_id, ct.name, ct.phone, ct.whatsapp_id, ct.email, COALESCE(o.name,ct.company) AS company, ct.organization_id, ct.segment, ct.location, ct.notes, ct.qualification, ct.profile_picture_url,
+      ct.id AS contact_id, ct.name, ct.phone, ct.whatsapp_id, ct.email, COALESCE(o.name,ct.company) AS company, ct.organization_id, ct.segment, ct.location, ct.notes, ct.qualification, ct.profile_picture_url, ct.whatsapp_profile_name,
       u.name AS assigned_name, u.avatar AS assigned_avatar,
       (SELECT json_group_array(tag) FROM contact_tags WHERE contact_id=ct.id) AS tag_names,
       (SELECT MAX(id) FROM messages WHERE conversation_id=c.id) AS last_message_id,
@@ -504,6 +504,8 @@ function persistInbound({ phone, name, content, whatsappId, externalId, timestam
       whatsapp_id=COALESCE(whatsapp_id, ?), profile_picture_url=COALESCE(?,profile_picture_url), last_seen_at=?, updated_at=? WHERE id=?`,
     [name || contact.name, whatsappId || phoneDigits, profilePictureUrl, timestamp, now(), contact.id]);
   }
+  const profileName=String(name||'').trim().slice(0,200);
+  if(profileName&&profileName!=='Novo contato')run('UPDATE contacts SET whatsapp_profile_name=? WHERE id=? AND company_id=?',[profileName,contact.id,companyId]);
   if(optedOut)run("UPDATE contacts SET consent_status='revoked',updated_at=? WHERE id=?",[now(),contact.id]);
 
   let conversation = get(`SELECT * FROM conversations WHERE contact_id=? AND status!='closed' ORDER BY id DESC LIMIT 1`, [contact.id]);
@@ -562,10 +564,12 @@ function syncWhatsAppContact(event, companyId) {
     run(`UPDATE contacts SET name=CASE WHEN name IN ('Novo contato','Contato do WhatsApp','') THEN ? ELSE name END,
       whatsapp_id=COALESCE(whatsapp_id,?),profile_picture_url=COALESCE(?,profile_picture_url),updated_at=? WHERE id=? AND company_id=?`,
       [name || existing.name,digits,event.profilePictureUrl,now(),existing.id,companyId]);
+    if(name)run('UPDATE contacts SET whatsapp_profile_name=? WHERE id=? AND company_id=?',[name,existing.id,companyId]);
     return {kind:'contact',contactId:existing.id};
   }
   const result=run(`INSERT INTO contacts (company_id,phone,whatsapp_id,name,consent_status,profile_picture_url)
     VALUES (?,?,?,?,'unknown',?)`,[companyId,`+${digits}`,digits,name || 'Novo contato',event.profilePictureUrl]);
+  if(name)run('UPDATE contacts SET whatsapp_profile_name=? WHERE id=? AND company_id=?',[name,Number(result.lastInsertRowid),companyId]);
   return {kind:'contact',contactId:Number(result.lastInsertRowid)};
 }
 

@@ -116,6 +116,7 @@ addColumns('deals', [
 addColumns('contacts', [
   ['qualification', "ALTER TABLE contacts ADD COLUMN qualification TEXT NOT NULL DEFAULT 'lead' CHECK (qualification IN ('lead', 'mql', 'sql', 'customer'))"],
   ['profile_picture_url', 'ALTER TABLE contacts ADD COLUMN profile_picture_url TEXT'],
+  ['whatsapp_profile_name', 'ALTER TABLE contacts ADD COLUMN whatsapp_profile_name TEXT'],
   ['company_id', 'ALTER TABLE contacts ADD COLUMN company_id INTEGER REFERENCES company_profiles(id)'],
   ['organization_id', 'ALTER TABLE contacts ADD COLUMN organization_id INTEGER REFERENCES organizations(id)']
 ]);

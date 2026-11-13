@@ -131,7 +131,10 @@ async function refreshInboxLive() {
     }
     for(const message of result.messages){if(message.id>(state.selectedConversation.inbox_preferences?.clear_before||0)&&!byId.has(message.id)){messages.push(message);byId.set(message.id,message);changed=true;const scroll=document.querySelector('#message-scroll');if(scroll&&!state.selectedConversation.message_filter&&!(state.selectedConversation.message_preferences?.hidden||[]).includes(message.id)){const atBottom=scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<100;scroll.insertAdjacentHTML('beforeend',renderMessage(message,state.selectedConversation));if(atBottom)scroll.scrollTop=scroll.scrollHeight;}}}
     Object.assign(state.selectedConversation,result.conversation,{messages});
+    const header=document.querySelector('.chat-header'),profile=state.selectedConversation;
+    if(header){const title=header.querySelector('.chat-header-copy strong');if(title)title.textContent=contactDisplayName(profile);const avatar=header.querySelector('.contact-avatar');if(avatar&&(avatar.getAttribute('aria-label')!==contactDisplayName(profile)||(avatar.querySelector('img')?.getAttribute('src')||'')!==(profile.profile_picture_url||'')))avatar.outerHTML=contactAvatar(profile);}
     syncConversationMode();const stageLabel=document.querySelector('[data-contact-stage]');if(stageLabel)stageLabel.textContent=state.selectedConversation.stage_name?`${state.selectedConversation.pipeline_name} · ${state.selectedConversation.stage_name}`:'Sem etapa no funil';
+    if(document.hasFocus()&&state.selectedConversation.unread_count>0)acknowledgeInboxRead(state.selectedConversation);
     if(changed){messages.sort((a,b)=>dateFromUtc(a.created_at)-dateFromUtc(b.created_at)||Number(a.id)-Number(b.id));voicePlayersCleanup=bindVoicePlayers(document.querySelector('#view-inbox'));}
 
   }catch(error){
@@ -634,7 +637,7 @@ function initials(name = '') {
   return String(name || '').match(/[\p{L}\p{N}]+/gu)?.slice(0, 2).map(part => part[0]).join('').toUpperCase() || 'WA';
 }
 function contactDisplayName(contact = {}) {
-  const name = String(contact.name || '').trim();
+  const name = String(contact.channel==='instagram'?contact.name:(contact.whatsapp_profile_name||contact.name)||'').trim();
   if (/[\p{L}\p{N}]/u.test(name)) return name;
   const digits = String(contact.phone || '').replace(/\D/g, '');
   return digits ? `Contato • ${digits.slice(-4)}` : 'Contato do WhatsApp';
@@ -870,7 +873,28 @@ function paintInbox(selectedId = null, options = {}) {
   const live=document.createElement('small');live.dataset.inboxLive='';live.className='inbox-live-state';live.textContent='Atualização automática';host.querySelector('.conversation-tools-heading')?.append(live);
 }
 
-function selectInboxConversation(id){if(state.selectedConversation?.id===id&&document.querySelector('#message-form')){document.querySelector('#message-form textarea')?.focus();return;}renderInbox(id);}
+const inboxReadRequests=new Map();
+function acknowledgeInboxRead(conversation){
+ if(!conversation||(!conversation.unread_count&&!conversation.inbox_preferences?.manual_unread))return;
+ const scope=scopedPreference('inbox-read'),id=conversation.id,key=`${scope}:${id}`;
+ if(inboxReadRequests.has(key))return;
+ const through=Number(conversation.last_message_id)||Math.max(0,...(conversation.messages||[]).map(message=>Number(message.id)||0));
+ const apply=(count,preferences)=>{
+  if(scope!==scopedPreference('inbox-read'))return;
+  for(const row of [conversation,state.selectedConversation,...state.conversations])if(row?.id===id){row.unread_count=count;row.inbox_preferences={...row.inbox_preferences,...preferences};}
+  const list=document.querySelector('#conversation-list');if(list)updateInboxList(list,filteredInboxRows(),state.selectedConversation?.id);
+  const badge=document.querySelector('#nav-unread');if(badge)badge.textContent=state.conversations.filter(row=>row.unread_count>0).length;
+ };
+ const previous={count:conversation.unread_count,preferences:{...conversation.inbox_preferences}};
+ apply(0,{manual_unread:false});
+ const request=api(`/api/conversations/${id}/list-actions`,{method:'POST',timeoutMs:90000,body:{action:'read',unread:false,through_message_id:through}})
+  .then(result=>{apply(result.unread_count,result.preferences);refreshNotifications(false);})
+  .catch(error=>{if(scope!==scopedPreference('inbox-read'))return;apply(previous.count,previous.preferences);toast('Leitura não confirmada',error.message,'error');scheduleInboxLive(0);})
+  .finally(()=>inboxReadRequests.delete(key));
+ inboxReadRequests.set(key,request);
+}
+
+function selectInboxConversation(id){if(state.selectedConversation?.id===id&&document.querySelector('#message-form')){acknowledgeInboxRead(state.selectedConversation);document.querySelector('#message-form textarea')?.focus();return;}renderInbox(id);}
 
 async function renderInbox(preselectedId) {
   const requestId = ++state.inboxRequestId;
@@ -902,6 +926,7 @@ async function renderInbox(preselectedId) {
     if (requestId !== state.inboxRequestId) return;
     state.selectedConversation = conversation;
     paintInbox(selectedId);
+    acknowledgeInboxRead(conversation);
   } catch (error) {
     if (requestId !== state.inboxRequestId) return;
     paintInbox(null);

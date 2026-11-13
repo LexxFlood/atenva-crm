@@ -254,7 +254,7 @@ export function prepareMetaMedia(mediaId,companyId,phoneNumberId,{maxBytes=16*10
 export function contactProfilePicture(contact = {}) {
   // Standard Cloud API contacts do not include personal photos. Preserve images
   // if an authorized connector supplies one; never guess a lookup endpoint.
-  const image = contact.profile_picture_url || contact.profile?.profile_picture_url || contact.profile?.picture_url || contact.profile?.picture;
+  const image = contact.profile_picture_url || contact.profilePictureUrl || contact.profile?.profile_picture_url || contact.profile?.profilePictureUrl || contact.profile?.picture_url || contact.profile?.picture;
   if (typeof image !== 'string' || image.length > 1000) return null;
   try { const url = new URL(image); return url.protocol === 'https:' && !url.username && !url.password ? url.href : null; }
   catch { return null; }

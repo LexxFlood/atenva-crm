@@ -46,3 +46,15 @@ test('filtros combinam múltiplas tags com busca, leitura e etapa sem perder sel
  const items=[{id:1,name:'Ana',tags:['A'],unread_count:1,stage_id:10},{id:2,name:'Ana',tags:['B'],unread_count:1,stage_id:10},{id:3,name:'Bia',tags:['A'],unread_count:0,stage_id:11}];
  assert.deepEqual(filterInboxConversations(items,{tags:['A','B'],query:'Ana',unread:true,tag:'stage:10'}).map(c=>c.id),[1,2]);assert.deepEqual(filterInboxConversations(items,{tags:['B']}).map(c=>c.id),[2]);
 });
+
+test('abrir conversa confirma leitura até a mensagem exibida e preserva mensagens novas',async()=>{
+ const first=Number(run("INSERT INTO messages(conversation_id,direction,sender_type,content,status) VALUES (?,'inbound','contact','Primeira','received')",[old.id]).lastInsertRowid);
+ const next=Number(run("INSERT INTO messages(conversation_id,direction,sender_type,content,status) VALUES (?,'inbound','contact','Chegou depois','received')",[old.id]).lastInsertRowid);
+ run('UPDATE conversations SET unread_count=2 WHERE id=?',[old.id]);await act(old,{action:'read',unread:true});
+ const result=await act(old,{action:'read',unread:false,through_message_id:first});assert.equal(result.unread_count,1);assert.equal(result.preferences.manual_unread,false);
+ assert.equal((await list()).find(row=>row.id===old.id).unread_count,1);
+ await assert.rejects(()=>act(old,{action:'read',unread:false,through_message_id:get('SELECT id FROM messages WHERE conversation_id=?',[other.id]).id}),e=>e.statusCode===400);
+ assert.equal(get('SELECT unread_count FROM conversations WHERE id=?',[old.id]).unread_count,1);
+ await act(old,{action:'read',unread:false,through_message_id:next});assert.equal((await list()).find(row=>row.id===old.id).unread_count,0);
+ await assert.rejects(()=>act(other,{action:'read',unread:false,through_message_id:next}),e=>e.statusCode===404);
+});

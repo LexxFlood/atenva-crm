@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS contacts (
   segment TEXT,
   location TEXT,
   profile_picture_url TEXT,
+  whatsapp_profile_name TEXT,
   source TEXT NOT NULL DEFAULT 'whatsapp',
   lifecycle TEXT NOT NULL DEFAULT 'lead' CHECK (lifecycle IN ('lead', 'customer', 'inactive')),
   qualification TEXT NOT NULL DEFAULT 'lead' CHECK (qualification IN ('lead', 'mql', 'sql', 'customer')),

@@ -28,3 +28,13 @@ test('all connected tenants preserve media references/photos with scoped downloa
 test('unsupported payload stores the provider reason without manufacturing message content',async()=>{const message=await receive(own,'unsupported','wamid.unsupported',{type:'poll_creation'});assert.equal(JSON.parse(message.metadata).unsupported_type,'poll_creation');assert.equal(get('SELECT content FROM messages WHERE id=?',[message.id]).content,'[unsupported]');});
 after(()=>{db.close();rmSync(folder,{recursive:true,force:true});});
 
+
+test('perfil recebido atualiza nome e foto na conta correta sem depender da abertura de mídia',async()=>{
+ const row=await receive(other,'text','wamid.profile-update',{body:'Perfil'});
+ const c=await api(other.id,'GET',`/api/conversations/${row.conversation_id}`);
+ assert.equal(c.whatsapp_profile_name,'Pessoa');assert.equal(c.profile_picture_url,'https://example.test/photo.jpg');
+ const contact=get('SELECT id FROM contacts WHERE company_id=? AND whatsapp_id=?',[other.id,'5561888800000']);run('UPDATE contacts SET name=?,whatsapp_profile_name=? WHERE id=?',['Nome do cadastro','Perfil anterior',contact.id]);
+ await receive(other,'text','wamid.profile-refresh',{body:'Novo evento'});
+ const updated=await api(other.id,'GET',`/api/conversations/${row.conversation_id}`);assert.equal(updated.name,'Nome do cadastro');assert.equal(updated.whatsapp_profile_name,'Pessoa');
+ const foreign=await api(own.id,'GET','/api/conversations');assert.ok(foreign.every(item=>item.contact_id!==contact.id));
+});
