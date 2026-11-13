@@ -47,6 +47,23 @@ export function setInboxContactTags(company,contact,tags){if(!get('SELECT id FRO
 // Change one assignment without replacing tags added by another attendant.
 export function toggleInboxContactTag(company,contact,body){
  if(!get('SELECT id FROM contacts WHERE id=? AND company_id=?',[contact,company]))throw fail('Contato não encontrado.',404);
- const tag=clean(body?.tag);if(typeof body?.enabled!=='boolean')throw fail('Informe se a tag deve ser atribuída.');
- return transaction(()=>{if(body.enabled){if(!get('SELECT tag FROM contact_tags WHERE contact_id=? AND tag=?',[contact,tag])&&Number(get('SELECT COUNT(*) AS count FROM contact_tags WHERE contact_id=?',[contact]).count)>=30)throw fail('O contato pode ter até 30 tags.');run('INSERT OR IGNORE INTO contact_tags(contact_id,tag) VALUES(?,?)',[contact,tag]);}else run('DELETE FROM contact_tags WHERE contact_id=? AND tag=?',[contact,tag]);return {tags:all('SELECT tag FROM contact_tags WHERE contact_id=? ORDER BY tag',[contact]).map(row=>row.tag)};});
+ const input=Object.hasOwn(body||{},'changes')?body.changes:[body];
+ if(!Array.isArray(input)||!input.length||input.length>60)throw fail('Envie de 1 a 60 alterações de tags.');
+ const changes=input.map(item=>{
+  const tag=clean(item?.tag);if(typeof item?.enabled!=='boolean')throw fail('Informe se a tag deve ser atribuída.');
+  if(item.create!==undefined&&typeof item.create!=='boolean')throw fail('Informe se a tag deve ser criada.');
+  return {tag,enabled:item.enabled,create:item.create===true};
+ });
+ return transaction(()=>{
+  const selected=new Set(all('SELECT tag FROM contact_tags WHERE contact_id=?',[contact]).map(row=>row.tag));
+  for(const change of changes)change.enabled?selected.add(change.tag):selected.delete(change.tag);
+  if(selected.size>30)throw fail('O contato pode ter até 30 tags.');
+  for(const change of changes){
+   if(change.enabled)run('INSERT OR IGNORE INTO contact_tags(contact_id,tag) VALUES(?,?)',[contact,change.tag]);
+   else run('DELETE FROM contact_tags WHERE contact_id=? AND tag=?',[contact,change.tag]);
+  }
+  const created=changes.filter(change=>change.create&&change.enabled);
+  if(created.length){const names=[...new Set([...inboxTags(company),...created.map(change=>change.tag)])];run('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[catalogKey(company),JSON.stringify(names),now()]);}
+  return {tags:all('SELECT tag FROM contact_tags WHERE contact_id=? ORDER BY tag',[contact]).map(row=>row.tag),...(created.length?{catalog:inboxTags(company)}:{})};
+ });
 }

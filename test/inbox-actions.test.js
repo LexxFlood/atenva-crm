@@ -64,3 +64,11 @@ test('inbox bootstrap returns list and first history in one tenant-scoped read',
  const mobile=await api('GET','/api/inbox/bootstrap?open_first=0');assert.equal(mobile.conversation,null);
  await assert.rejects(()=>api('GET',`/api/inbox/bootstrap?conversation_id=${other.id}`),error=>error.statusCode===404);
 });
+
+test('batch tag assignment is atomic, preserves teammate tags and can create and assign in one write',async()=>{
+ const path=`/api/contacts/${old.contact}/tags`;await api('PUT',path,{tags:['Da equipe']});
+ const result=await api('PATCH',path,{changes:[{tag:'Origem rápida',enabled:true,create:true},{tag:'Prioridade',enabled:true}]});assert.deepEqual(result.tags,['Da equipe','Origem rápida','Prioridade']);assert.ok(result.catalog.includes('Origem rápida'));
+ await assert.rejects(()=>api('PATCH',path,{changes:[{tag:'Não salvar',enabled:true},{tag:'',enabled:true}]}),error=>error.statusCode===400);assert.ok(!get('SELECT tag FROM contact_tags WHERE contact_id=? AND tag=?',[old.contact,'Não salvar']));
+ await api('PATCH',path,{changes:[{tag:'Origem rápida',enabled:false},{tag:'Prioridade',enabled:false}]});assert.deepEqual((await list()).find(row=>row.id===old.id).tags,['Da equipe']);
+ await assert.rejects(()=>api('PATCH',`/api/contacts/${other.contact}/tags`,{changes:[{tag:'Inválida',enabled:true}]}),error=>error.statusCode===404);
+});

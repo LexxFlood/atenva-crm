@@ -1,6 +1,6 @@
 import {linkifyMessageText} from './assets/message-links.js';
 import {createSidebarOrderController} from './assets/sidebar-order.js?v=20261113.1';
-import {openInboxTagPopover,closeInboxTagPopover,tagSymbol,tagColor} from './assets/inbox-tags.js?v=20261113.2';
+import {openInboxTagPopover,closeInboxTagPopover,warmInboxTagCatalog,tagSymbol,tagColor} from './assets/inbox-tags.js?v=20261113.2';
 import {bindInboxActions} from './assets/inbox-actions.js?v=20261113.2';
 import {bindMessageActions,messageExtras,messageToolsBar,messageSummary} from './assets/message-actions.js?v=20261112.7';
 import {chatToolsHtml,bindChatTools,attachmentMessageHtml} from './assets/chat-tools.js?v=20261112.7';
@@ -107,9 +107,33 @@ function filteredInboxRows() {
 }
 function refreshInboxTags(){const button=document.querySelector('#inbox-tag-filter');if(button){const count=(state.inboxSelectedTags||[]).length,active=count||Boolean(state.inboxTag);button.classList.toggle('active',Boolean(active));button.innerHTML=`${tagSymbol}<span>${count?`Tags (${count})`:state.inboxTag?'Etapa selecionada':'Tags'}</span><span aria-hidden="true">⌄</span>`;}}
 function syncInboxFunnelStages(stages){if(!Array.isArray(stages))return;const changed=JSON.stringify(state.inboxStages)!==JSON.stringify(stages);state.inboxStages=stages;const value=state.inboxTag||'';if(value.startsWith('stage:')&&!stages.some(s=>String(s.id)===value.slice(6))||value.startsWith('pipeline:')&&!stages.some(s=>String(s.pipeline_id)===value.slice(9)))state.inboxTag='';if(changed)window.dispatchEvent(new Event('inbox-funnels-updated'));refreshInboxTags();}
-function bindInboxTagFilter(){const button=document.querySelector('#inbox-tag-filter');if(!button)return;const scope=scopedPreference('inbox-tags'),current=()=>state.view==='inbox'&&scope===scopedPreference('inbox-tags');button.onclick=async()=>{button.disabled=true;try{const stages=await api('/api/pipeline-stages',{dedupe:false});if(!current())return;syncInboxFunnelStages(stages);}catch(error){if(!current())return;syncInboxFunnelStages([]);toast('Não foi possível carregar as etapas',error.message,'error');}finally{button.disabled=false;}if(!current())return;openInboxTagPopover({anchor:button,api,getItems:()=>state.conversations,groups:()=>inboxFunnelGroups([],state.inboxStages),selection:{tags:state.inboxSelectedTags||[],stage:state.inboxTag},isCurrent:current,onFilter:selection=>{state.inboxSelectedTags=selection.tags;state.inboxTag=selection.stage;refreshInboxTags();const list=document.querySelector('#conversation-list');if(list)updateInboxList(list,filteredInboxRows(),state.selectedConversation?.id);},onChange:refreshInboxTagData});};}
+function inboxTagApi(){const headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken};return(path,options={})=>api(path,{...options,headers:{...headers,...options.headers}});}
+function bindInboxTagFilter(){
+ const button=document.querySelector('#inbox-tag-filter');if(!button)return;
+ const scope=scopedPreference('inbox-tags'),current=()=>state.view==='inbox'&&scope===scopedPreference('inbox-tags'),tagApi=inboxTagApi();
+ button.onclick=()=>{
+  void openInboxTagPopover({anchor:button,api:tagApi,scope,getItems:()=>state.conversations,groups:()=>inboxFunnelGroups([],state.inboxStages),selection:{tags:state.inboxSelectedTags||[],stage:state.inboxTag},isCurrent:current,onError:message=>toast('Tags',message,'error'),onFilter:selection=>{state.inboxSelectedTags=selection.tags;state.inboxTag=selection.stage;refreshInboxTags();const list=document.querySelector('#conversation-list');if(list)updateInboxList(list,filteredInboxRows(),state.selectedConversation?.id);},onChange:refreshInboxTagData});
+  void tagApi('/api/pipeline-stages').then(stages=>{if(current())syncInboxFunnelStages(stages);}).catch(error=>{if(current())toast('Não foi possível atualizar as etapas',error.message,'error');});
+ };
+}
 
-async function refreshInboxTagData(change={}){const scope=scopedPreference('inbox-tags');if(change.rename){state.inboxSelectedTags=(state.inboxSelectedTags||[]).map(name=>name===change.rename.from?change.rename.to:name);}if(change.removed)state.inboxSelectedTags=(state.inboxSelectedTags||[]).filter(name=>name!==change.removed);const conversations=await api('/api/conversations');if(state.view!=='inbox'||scope!==scopedPreference('inbox-tags'))return;state.conversations=conversations;refreshInboxTags();const list=document.querySelector('#conversation-list');if(list)updateInboxList(list,filteredInboxRows(),state.selectedConversation?.id);if(state.selectedConversation){const item=state.conversations.find(c=>c.id===state.selectedConversation.id);if(item){state.selectedConversation.tags=item.tags;state.selectedConversation.inbox_preferences=item.inbox_preferences;}redrawMessageHistory();}}
+async function refreshInboxTagData(change={}){
+ const scope=scopedPreference('inbox-tags');
+ if(change.rename)state.inboxSelectedTags=(state.inboxSelectedTags||[]).map(name=>name===change.rename.from?change.rename.to:name);
+ if(change.removed)state.inboxSelectedTags=(state.inboxSelectedTags||[]).filter(name=>name!==change.removed);
+ const local=Boolean(change.contact_id||change.rename||change.removed||change.catalog);
+ if(local){
+  state.conversations=state.conversations.map(item=>{
+   if(change.contact_id&&item.contact_id===change.contact_id)return {...item,tags:[...change.tags]};
+   if(change.rename||change.removed)return {...item,tags:[...new Set((item.tags||[]).map(name=>change.rename&&name===change.rename.from?change.rename.to:name).filter(name=>name!==change.removed))]};
+   return item;
+  });
+ }else{
+  const conversations=await api('/api/conversations');if(state.view!=='inbox'||scope!==scopedPreference('inbox-tags'))return;state.conversations=conversations;
+ }
+ refreshInboxTags();const list=document.querySelector('#conversation-list');if(list)updateInboxList(list,filteredInboxRows(),state.selectedConversation?.id);
+ if(state.selectedConversation){const item=state.conversations.find(row=>row.id===state.selectedConversation.id);if(item){state.selectedConversation.tags=item.tags;state.selectedConversation.inbox_preferences=item.inbox_preferences;}const tags=document.querySelector('#contact-detail .detail-profile .tags');if(tags)tags.innerHTML=(item?.tags||[]).map(tag=>`<span class="tag">${escapeHtml(tag)}</span>`).join('');if(!local)redrawMessageHistory();}
+}
 
 
 async function refreshInboxLive() {
@@ -892,6 +916,7 @@ function paintInbox(selectedId = null, options = {}) {
   if(composer)composer.dataset.draftKey=draftKey(selectedId);if(textarea&&saved){textarea.value=saved.value;if(wasTyping&&oldComposer?.dataset.draftKey===composer.dataset.draftKey){textarea.focus({preventScroll:true});textarea.setSelectionRange(saved.start,saved.end);}}
   updateReplyPreview();
   const live=document.createElement('small');live.dataset.inboxLive='';live.className='inbox-live-state';live.textContent='Atualização automática';if(!host.querySelector('[data-inbox-live]'))host.querySelector('.conversation-tools-heading')?.append(live);
+  void warmInboxTagCatalog(scopedPreference('inbox-tags'),inboxTagApi()).catch(()=>{});
 }
 
 const inboxReadRequests=new Map();
@@ -964,7 +989,7 @@ async function renderInbox(preselectedId) {
   }
 }
 
-function bindInboxList(list){list.querySelectorAll('[data-conversation]').forEach(button=>{button.addEventListener('pointerenter',()=>prefetchConversation(Number(button.dataset.conversation)),{passive:true});button.addEventListener('focus',()=>prefetchConversation(Number(button.dataset.conversation)));});const scope=scopedPreference('inbox-tags');bindInboxActions({list,api,getItems:()=>state.conversations,onError:message=>toast('Não foi possível concluir',message,'error'),isCurrent:()=>state.view==='inbox'&&scope===scopedPreference('inbox-tags'),onChange:refreshInboxTagData});}
+function bindInboxList(list){list.querySelectorAll('[data-conversation]').forEach(button=>{button.addEventListener('pointerenter',()=>prefetchConversation(Number(button.dataset.conversation)),{passive:true});button.addEventListener('focus',()=>prefetchConversation(Number(button.dataset.conversation)));});const scope=scopedPreference('inbox-tags');bindInboxActions({list,api:inboxTagApi(),scope,getItems:()=>state.conversations,onError:message=>toast('Não foi possível concluir',message,'error'),isCurrent:()=>state.view==='inbox'&&scope===scopedPreference('inbox-tags'),onChange:refreshInboxTagData});}
 
 const inboxListMarkup=new WeakMap();
 function updateInboxList(list,items,selectedId){
