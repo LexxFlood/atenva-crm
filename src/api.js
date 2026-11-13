@@ -4,7 +4,7 @@ import {inboxNotifications,notificationSummary} from './notification-summary.js'
 import {normalizeSidebarOrder} from '../public/assets/sidebar-order-policy.js';
 import {inboxFunnelStages,withInboxFunnelPositions} from './inbox-funnel.js';
 import {saveConversationSchedules} from './conversation-schedules.js';
-import {decorateInbox,inboxPreference,conversationListAction,inboxTags,editInboxTags,setInboxContactTags,toggleInboxContactTag} from './inbox-actions.js';
+import {decorateInbox,inboxPreference,conversationListAction,inboxTagColors,inboxTags,editInboxTags,setInboxContactTags,toggleInboxContactTag} from './inbox-actions.js';
 import {prepareConversationAudioInput,deliverConversationAudio} from './outbound-audio.js';
 import {bufferAudioReceipt} from './audio-receipts.js';
 import {bufferTextReceipt,takeTextReceipt} from './text-receipts.js';
@@ -1010,7 +1010,7 @@ export async function routeApi(request, response, url, body, context) {
   if(method==='GET'&&path==='/api/notifications/summary')return notificationSummary(context.user.companyId,context.user.id);
   const inboxAction=path.match(/^\/api\/conversations\/(\d+)\/list-actions$/);
   if(method==='POST'&&inboxAction)return conversationListAction(context.user.companyId,context.user.id,parseId(inboxAction[1]),body);
-  if(path==='/api/inbox/tags'){if(method==='GET')return inboxTags(context.user.companyId);if(['POST','PATCH','DELETE'].includes(method))return editInboxTags(context.user.companyId,method,body);}
+  if(path==='/api/inbox/tags'){if(method==='GET')return url.searchParams.get('details')==='1'?{names:inboxTags(context.user.companyId),colors:inboxTagColors(context.user.companyId)}:inboxTags(context.user.companyId);if(['POST','PATCH','DELETE'].includes(method))return editInboxTags(context.user.companyId,method,body);}
   const contactTags=path.match(/^\/api\/contacts\/(\d+)\/tags$/);
   if(method==='PATCH'&&contactTags)return toggleInboxContactTag(context.user.companyId,parseId(contactTags[1]),body);
   if(method==='PUT'&&contactTags)return {tags:setInboxContactTags(context.user.companyId,parseId(contactTags[1]),body?.tags)};

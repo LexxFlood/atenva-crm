@@ -34,13 +34,19 @@ export function conversationListAction(company,user,id,body){
  run('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[key(company,user,id),JSON.stringify(p),now()]);return {preferences:p,unread_count:get('SELECT unread_count FROM conversations WHERE id=?',[id]).unread_count};
 }
 const catalogKey=company=>`inbox-tags:${company}`;
+const colorsKey=company=>`inbox-tag-colors:${company}`;
+export function inboxTagColors(company){return asJson(get('SELECT value FROM settings WHERE key=?',[colorsKey(company)])?.value,{});}
+const validColor=value=>{if(typeof value!=='string'||!/^#[0-9a-f]{6}$/i.test(value))throw fail('Selecione uma cor válida.');return value.toLowerCase();};
+
 const clean=value=>{const name=String(value||'').trim();if(!name||name.length>40||/[\x00-\x1f]/.test(name))throw fail('Use uma tag de 1 a 40 caracteres.');return name;};
 export function inboxTags(company){return [...new Set([...asJson(get('SELECT value FROM settings WHERE key=?',[catalogKey(company)])?.value,[]),...all('SELECT DISTINCT t.tag FROM contact_tags t JOIN contacts c ON c.id=t.contact_id WHERE c.company_id=?',[company]).map(r=>r.tag)])].sort((a,b)=>a.localeCompare(b,'pt-BR'));}
 export function editInboxTags(company,method,body){return transaction(()=>{
- const name=clean(body?.name),names=inboxTags(company);let next=names;
+ const name=clean(body?.name),names=inboxTags(company),colors=inboxTagColors(company),color=body?.color===undefined?undefined:validColor(body.color);let next=names;
  if(method==='POST'){next=[...new Set([...names,name])];}
- else if(method==='PATCH'){const replacement=clean(body?.new_name);if(!names.includes(name))throw fail('Tag não encontrada.',404);run('INSERT OR IGNORE INTO contact_tags(contact_id,tag) SELECT t.contact_id,? FROM contact_tags t JOIN contacts c ON c.id=t.contact_id WHERE c.company_id=? AND t.tag=?',[replacement,company,name]);if(replacement!==name)run('DELETE FROM contact_tags WHERE tag=? AND contact_id IN (SELECT id FROM contacts WHERE company_id=?)',[name,company]);next=[...new Set(names.map(n=>n===name?replacement:n))];}
+ else if(method==='PATCH'){const replacement=body?.new_name===undefined?name:clean(body.new_name);if(!names.includes(name))throw fail('Tag não encontrada.',404);if(replacement!==name){run('INSERT OR IGNORE INTO contact_tags(contact_id,tag) SELECT t.contact_id,? FROM contact_tags t JOIN contacts c ON c.id=t.contact_id WHERE c.company_id=? AND t.tag=?',[replacement,company,name]);run('DELETE FROM contact_tags WHERE tag=? AND contact_id IN (SELECT id FROM contacts WHERE company_id=?)',[name,company]);}next=[...new Set(names.map(n=>n===name?replacement:n))];if(replacement!==name){if(Object.hasOwn(colors,name)&&!Object.hasOwn(colors,replacement))Object.defineProperty(colors,replacement,{value:colors[name],enumerable:true,writable:true,configurable:true});delete colors[name];}}
  else if(method==='DELETE'){run('DELETE FROM contact_tags WHERE tag=? AND contact_id IN (SELECT id FROM contacts WHERE company_id=?)',[name,company]);next=names.filter(n=>n!==name);}
+ if(method==='DELETE')delete colors[name];else if(color!==undefined)Object.defineProperty(colors,method==='PATCH'?(body.new_name===undefined?name:clean(body.new_name)):name,{value:color,enumerable:true,writable:true,configurable:true});
+ run('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[colorsKey(company),JSON.stringify(colors),now()]);
  run('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[catalogKey(company),JSON.stringify(next),now()]);return inboxTags(company);
  });}
 export function setInboxContactTags(company,contact,tags){if(!get('SELECT id FROM contacts WHERE id=? AND company_id=?',[contact,company]))throw fail('Contato não encontrado.',404);if(!Array.isArray(tags)||tags.length>30)throw fail('Selecione até 30 tags.');const names=[...new Set(tags.map(clean))];return transaction(()=>{run('DELETE FROM contact_tags WHERE contact_id=?',[contact]);for(const name of names)run('INSERT INTO contact_tags(contact_id,tag) VALUES(?,?)',[contact,name]);return names;});}

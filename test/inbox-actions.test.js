@@ -72,3 +72,17 @@ test('batch tag assignment is atomic, preserves teammate tags and can create and
  await api('PATCH',path,{changes:[{tag:'Origem rápida',enabled:false},{tag:'Prioridade',enabled:false}]});assert.deepEqual((await list()).find(row=>row.id===old.id).tags,['Da equipe']);
  await assert.rejects(()=>api('PATCH',`/api/contacts/${other.contact}/tags`,{changes:[{tag:'Inválida',enabled:true}]}),error=>error.statusCode===404);
 });
+
+test('cores das tags persistem por empresa, acompanham renomeação e são validadas antes de alterar contatos',async()=>{
+ await api('POST','/api/inbox/tags',{name:'Cor personalizada',color:'#F03A70'});
+ await api('PATCH',`/api/contacts/${old.contact}/tags`,{tag:'Cor personalizada',enabled:true});
+ let details=await api('GET','/api/inbox/tags?details=1');assert.equal(details.colors['Cor personalizada'],'#f03a70');
+ assert.equal((await api('GET','/api/inbox/tags?details=1',{}, {user:{id:1,companyId:foreign,role:'admin'}})).colors['Cor personalizada'],undefined);
+ await assert.rejects(()=>api('PATCH','/api/inbox/tags',{name:'Cor personalizada',new_name:'Não deve renomear',color:'red;display:none'}),/cor válida/);
+ assert.ok((await api('GET','/api/inbox/tags')).includes('Cor personalizada'));
+ await api('PATCH','/api/inbox/tags',{name:'Cor personalizada',new_name:'Cor renomeada'});
+ details=await api('GET','/api/inbox/tags?details=1');assert.equal(details.colors['Cor renomeada'],'#f03a70');assert.equal(details.colors['Cor personalizada'],undefined);
+ await api('PATCH','/api/inbox/tags',{name:'Cor renomeada',color:'#123456'});assert.equal((await api('GET','/api/inbox/tags?details=1')).colors['Cor renomeada'],'#123456');
+ await api('PATCH','/api/inbox/tags',{name:'Cor renomeada',new_name:'__proto__'});assert.equal((await api('GET','/api/inbox/tags?details=1')).colors['__proto__'],'#123456');await api('PATCH','/api/inbox/tags',{name:'__proto__',new_name:'Cor renomeada'});
+ await api('DELETE','/api/inbox/tags',{name:'Cor renomeada'});assert.equal((await api('GET','/api/inbox/tags?details=1')).colors['Cor renomeada'],undefined);
+});
