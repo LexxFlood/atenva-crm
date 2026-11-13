@@ -239,7 +239,8 @@ function normalizedPhone(value = '') {
 }
 
 function recoveryPipeline(companyId) {
-  return get("SELECT p.id AS pipeline_id,s.id AS stage_id FROM pipelines p JOIN pipeline_stages s ON s.pipeline_id=p.id WHERE p.company_id=? AND lower(p.name)='retomada' ORDER BY s.local_position LIMIT 1", [companyId]);
+  const savedId=Number(get('SELECT value FROM settings WHERE key=?',[`company:${companyId}:recovery_pipeline_id`])?.value);
+  return get("SELECT p.id AS pipeline_id,s.id AS stage_id FROM pipelines p JOIN pipeline_stages s ON s.pipeline_id=p.id WHERE p.company_id=? AND (p.id=? OR lower(p.name)='retomada') ORDER BY (p.id=?) DESC,s.local_position LIMIT 1", [companyId,savedId||0,savedId||0]);
 }
 
 function createRecoveryDeal(deal, strategy, reason, userId, companyId) {
@@ -1069,7 +1070,11 @@ export async function routeApi(request, response, url, body, context) {
   if (method === 'PUT' && match) {
     requireRole(context, ['admin', 'manager']);
     const pipelineId = parseId(match[1]);
-    if (!get('SELECT 1 FROM pipelines WHERE id=? AND company_id=?', [pipelineId,context.user.companyId])) throw Object.assign(new Error('Funil não encontrado.'), { statusCode: 404 });
+    const pipeline=get('SELECT * FROM pipelines WHERE id=? AND company_id=?',[pipelineId,context.user.companyId]);
+    if (!pipeline) throw Object.assign(new Error('Funil não encontrado.'), { statusCode: 404 });
+    const name=body?.name===undefined?pipeline.name:String(body.name??'').trim();
+    if (!name || name.length>80) throw Object.assign(new Error('Informe um nome de funil com até 80 caracteres.'),{statusCode:400});
+    if (get('SELECT 1 FROM pipelines WHERE company_id=? AND id<>? AND lower(name)=lower(?)',[context.user.companyId,pipelineId,name])) throw Object.assign(new Error('Já existe um funil com esse nome nesta conta.'),{statusCode:409});
     const requested = Array.isArray(body?.stages) ? body.stages.slice(0, 12) : [];
     if (!requested.length) throw Object.assign(new Error('Mantenha pelo menos uma etapa no pipeline.'), { statusCode: 400 });
     const existing = all(`SELECT s.id FROM pipeline_stages s LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=?
@@ -1080,6 +1085,8 @@ export async function routeApi(request, response, url, body, context) {
       if (used.count) throw Object.assign(new Error('Mova os negócios da etapa antes de removê-la.'), { statusCode: 409 });
     }
     transaction(() => {
+      if (pipeline.name.toLowerCase()==='retomada') run('INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)',[`company:${context.user.companyId}:recovery_pipeline_id`,String(pipelineId)]);
+      run('UPDATE pipelines SET name=? WHERE id=? AND company_id=?',[name,pipelineId,context.user.companyId]);
       for (const stage of existing.filter(item => !requestedIds.has(item.id))) run(`INSERT INTO pipeline_stage_settings(company_id,stage_id,display_name,local_position,is_visible) VALUES (?,?,?,?,0)
         ON CONFLICT(company_id,stage_id) DO UPDATE SET is_visible=0`, [context.user.companyId,stage.id,'Etapa removida',999]);
       requested.forEach((item,index) => {
@@ -1101,7 +1108,7 @@ export async function routeApi(request, response, url, body, context) {
     const stages=all(`SELECT s.id,COALESCE(ps.display_name,s.display_name,s.name) AS name,COALESCE(ps.local_position,s.local_position,s.position) AS local_position
       FROM pipeline_stages s LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=?
       WHERE s.pipeline_id=? AND s.company_id=? AND COALESCE(ps.is_visible,1)=1 ORDER BY local_position`,[context.user.companyId,pipelineId,context.user.companyId]);
-    return { updated: true, stages };
+    return { updated: true, name, stages };
   }
 
   if (method === 'POST' && path === '/api/deals') {

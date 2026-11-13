@@ -1625,3 +1625,40 @@ test('sandbox normaliza celular brasileiro sem alterar produção ou outros paí
  assert.equal(metaTestRecipient('556196267091',{...cfg,verifiedName:'Cliente'}),'556196267091');
  assert.equal(metaTestRecipient('556196267091',{...cfg,displayPhoneNumber:'+5511999990000'}),'556196267091');
 });
+
+
+test('renomeia funil com isolamento, validação e rollback das etapas', async () => {
+  const context={user:{id:1,role:'manager',companyId:1}};
+  const api=(method,path,body={},ctx=context)=>routeApi({method},null,new URL(`http://local${path}`),body,ctx);
+  const pipeline=await api('POST','/api/pipelines',{name:'Renomear teste',stages:['Entrada']});
+  const board=await api('GET',`/api/pipeline?pipeline_id=${pipeline.id}`);
+  const stages=board.stages.map(({id,name})=>({id,name}));
+  const path=`/api/pipelines/${pipeline.id}/stages`;
+  await api('PUT',path,{name:'  Comercial personalizado  ',stages});
+  assert.equal((await api('GET',`/api/pipeline?pipeline_id=${pipeline.id}`)).pipeline.name,'Comercial personalizado');
+  assert.equal((await api('GET','/api/pipelines')).find(item=>item.id===pipeline.id).name,'Comercial personalizado');
+  assert.equal((await api('GET','/api/pipeline-stages')).find(item=>item.id===stages[0].id).pipeline_name,'Comercial personalizado');
+  for(const name of ['', ' '.repeat(3), 'a'.repeat(81)]) await assert.rejects(()=>api('PUT',path,{name,stages}),/Informe um nome/);
+  await api('POST','/api/pipelines',{name:'Nome ocupado',stages:['Entrada']});
+  await assert.rejects(()=>api('PUT',path,{name:'nome ocupado',stages}),/Já existe um funil/);
+  await assert.rejects(()=>api('PUT',path,{name:'Inválido',stages:[{id:stages[0].id,name:''}]}),/Todas as etapas/);
+  assert.equal(get('SELECT name FROM pipelines WHERE id=?',[pipeline.id]).name,'Comercial personalizado');
+  await assert.rejects(()=>api('PUT',path,{name:'Outro cliente',stages},{user:{id:1,role:'manager',companyId:999999}}),/Funil não encontrado/);
+  await api('PUT',path,{stages});
+  assert.equal(get('SELECT name FROM pipelines WHERE id=?',[pipeline.id]).name,'Comercial personalizado');
+});
+
+test('renomear Retomada preserva o destino automático de oportunidades perdidas', async () => {
+  const context={user:{id:1,role:'manager',companyId:1}};
+  const api=(method,path,body={})=>routeApi({method},null,new URL(`http://local${path}`),body,context);
+  const pipeline=get("SELECT id,name FROM pipelines WHERE company_id=1 AND lower(name)='retomada'");
+  const board=await api('GET',`/api/pipeline?pipeline_id=${pipeline.id}`);
+  const stages=board.stages.map(({id,name})=>({id,name}));
+  try {
+    await api('PUT',`/api/pipelines/${pipeline.id}/stages`,{name:'Reativação comercial',stages});
+    const source=get("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=1 AND p.kind='sales' ORDER BY s.local_position LIMIT 1");
+    const deal=await api('POST','/api/deals',{title:'Teste retomada renomeada',contact_id:1,stage_id:source.id});
+    await api('PATCH',`/api/deals/${deal.id}`,{status:'lost',lost_reason:'Preço',recovery_strategy:'retomada'});
+    assert.equal(get('SELECT s.pipeline_id FROM deals d JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.source_deal_id=?',[deal.id]).pipeline_id,pipeline.id);
+  } finally {await api('PUT',`/api/pipelines/${pipeline.id}/stages`,{name:pipeline.name,stages});}
+});

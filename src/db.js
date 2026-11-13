@@ -218,6 +218,9 @@ function cloneCompanyPipelines(companyId, templateCompanyId = 1) {
       }
     }
 
+    const recoveryId=Number(db.prepare('SELECT value FROM settings WHERE key=?').get(`company:${templateCompanyId}:recovery_pipeline_id`)?.value);
+    if (pipelineMap.has(recoveryId)) db.prepare('INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)').run(`company:${companyId}:recovery_pipeline_id`,String(pipelineMap.get(recoveryId)));
+
     for (const [oldStageId,newStageId] of stageMap) {
       db.prepare(`UPDATE deals SET stage_id=? WHERE stage_id=? AND contact_id IN
         (SELECT id FROM contacts WHERE company_id=?)`).run(newStageId,oldStageId,companyId);
@@ -263,7 +266,8 @@ if (firstCustomerStage) db.prepare(`UPDATE deals SET stage_id=? WHERE status='wo
   (SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=1 AND p.kind='sales')
   AND contact_id IN (SELECT id FROM contacts WHERE company_id=1)`).run(firstCustomerStage.id);
 
-let recoveryPipeline = db.prepare("SELECT id FROM pipelines WHERE company_id=1 AND lower(name)='retomada' ORDER BY id LIMIT 1").get();
+const savedRecoveryId=Number(db.prepare('SELECT value FROM settings WHERE key=?').get('company:1:recovery_pipeline_id')?.value)||0;
+let recoveryPipeline = db.prepare("SELECT id FROM pipelines WHERE company_id=1 AND (id=? OR lower(name)='retomada') ORDER BY (id=?) DESC,id LIMIT 1").get(savedRecoveryId,savedRecoveryId);
 if (!recoveryPipeline) {
   const result = db.prepare("INSERT INTO pipelines (company_id,name,kind,color) VALUES (1,'Retomada','custom','#B8892A')").run();
   recoveryPipeline = { id: Number(result.lastInsertRowid) };
