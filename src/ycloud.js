@@ -1,4 +1,5 @@
 import {assertVoiceNoteFormat} from './voice-note-format.js';
+import {validateMediaRange,mediaError} from './media-stream.js';
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { all, get, now, run, transaction } from './db.js';
 import { companyForMetaIdentifiers } from './integrations.js';
@@ -516,7 +517,17 @@ export function prepareYCloudMedia(media, companyId, phoneNumberId, {maxBytes=16
 }
 export async function downloadYCloudMedia(media,companyId,phoneNumberId,options){return prepareYCloudMedia(media,companyId,phoneNumberId,options)();}
 
+export function prepareYCloudMediaStream(media,companyId,phoneNumberId){
+ if(!phoneNumberId||companyForYCloudIdentifiers({phoneNumberId})!==assertCompany(companyId))throw mediaError('Mídia de outra empresa ou número inválido.',403);
+ assertConfigured(companyId);let url;try{url=new URL(media?.link);}catch{}
+ if(!url||url.protocol!=='https:'||url.hostname!=='api.ycloud.com'||url.username||url.password||url.port||!/^\/v2\/whatsapp\/media\/download\/\d+$/.test(url.pathname))throw mediaError('Endereço de mídia WhatsApp inválido.',400);
+ const cfg=stored(companyId),token=cfg.credentials?companyCredentials(companyId)?.apiKey:process.env.YCLOUD_API_KEY?.trim();
+ if(!token)throw mediaError('Credencial WhatsApp indisponível.',503);
+ return async({range='',signal}={})=>{validateMediaRange(range);return fetch(url,{headers:{'X-API-Key':token,...(range?{Range:range}:{})},redirect:'error',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(90_000)]):AbortSignal.timeout(90_000)});};
+}
+
 export { createYCloudOnboardingLink as createOnboardingLink };
 // Server-side consumers use the same tenant credential selection and error handling.
 export { request as ycloudRequest };
+
 

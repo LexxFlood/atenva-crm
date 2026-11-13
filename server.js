@@ -1,4 +1,6 @@
 import {publicForm,submitForm} from './src/forms.js';
+import {pipeMediaResponse,validateMediaRange,mediaError} from './src/media-stream.js';
+import {prepareConversationMediaStream} from './src/api.js';
 import {inboundBackgroundDelay} from './src/agent-runtime.js';
 import {encodeJsonResponse} from './src/json-response.js';
 import {agendaNotices,agendaTasks} from './src/agenda-notices.js';
@@ -379,7 +381,8 @@ async function handleConversationAudioRequest(request,response,url){
 
 async function handleConversationMediaRequest(request,response,url){
  try{
-  if(!allowRate(`media:${clientIp(request)}`,60,60_000))return sendJson(response,429,{error:'Aguarde um momento para carregar mais arquivos.'});
+  if(url.searchParams.get('binary')==='1')return await handleBinaryConversationMedia(request,response,url);
+  if(!allowRate(`media:${clientIp(request)}`,180,60_000))return sendJson(response,429,{error:'Aguarde um momento para carregar mais arquivos.'});
   const ids=url.pathname.match(/^\/api\/conversations\/(\d+)\/messages\/(\d+)\/media$/);
   const prepared=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{const auth=authenticate(request);if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});return {auth,download:prepareConversationMedia(auth.user.companyId,ids[1],ids[2],{playback:url.searchParams.get('playback')==='1'})};});
   // Download without holding the database queue or writing media into snapshots.
@@ -387,6 +390,33 @@ async function handleConversationMediaRequest(request,response,url){
   await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{const auth=authenticate(request);if(!auth||auth.user.id!==prepared.auth.user.id||auth.user.companyId!==prepared.auth.user.companyId)throw Object.assign(new Error('Sessão alterada.'),{statusCode:403});prepareConversationMedia(auth.user.companyId,ids[1],ids[2],{playback:url.searchParams.get('playback')==='1'});});
   return sendJson(response,200,payload);
  }catch(error){if(!response.headersSent)return sendJson(response,error.statusCode||503,{error:error.message||'Não foi possível carregar o arquivo.'});}
+}
+
+async function handleBinaryConversationMedia(request,response,url){
+ const range=validateMediaRange(String(request.headers.range||''));
+ if(request.headers['sec-fetch-site']==='cross-site')throw mediaError('Origem da mídia recusada.',403);
+ const slug=url.searchParams.get('company')||'';
+ if(!/^[a-z0-9-]{1,120}$/.test(slug))throw mediaError('Empresa da mídia inválida.',400);
+ if(request.headers['x-atenva-company']&&request.headers['x-atenva-company']!==slug)throw mediaError('Empresa da mídia divergente.',403);
+ // Native image/video requests cannot set custom headers. The same membership
+ // check used by every API request validates this explicit, non-secret slug.
+ const scopedRequest={headers:{...request.headers,'x-atenva-company':slug}};
+ const ids=url.pathname.match(/^\/api\/conversations\/(\d+)\/messages\/(\d+)\/media$/);
+ const prepared=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{
+  const auth=authenticate(scopedRequest);if(!auth)throw mediaError('Inicie sessão para continuar.',401);
+  if(!allowRate(`media-binary:${auth.user.id}:${auth.user.companyId}:${clientIp(request)}`,360,60_000))throw mediaError('Aguarde um momento para carregar mais arquivos.',429);
+  return {auth,media:prepareConversationMediaStream(auth.user.companyId,ids[1],ids[2],{playback:url.searchParams.get('playback')==='1'})};
+ });
+ const headers={...securityHeaders(),'Cache-Control':'private, max-age=0, must-revalidate',Vary:'Cookie',ETag:prepared.media.etag};
+ if(request.headers['if-none-match']===prepared.media.etag&&!range){response.writeHead(304,headers);response.end();return;}
+ const abort=new AbortController();const disconnect=()=>abort.abort();response.once?.('close',disconnect);
+ let upstream;
+ try{
+  upstream=await prepared.media.open({range,signal:abort.signal});
+  await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{const auth=authenticate(scopedRequest);if(!auth||auth.user.id!==prepared.auth.user.id||auth.user.companyId!==prepared.auth.user.companyId)throw mediaError('Sessão alterada.',403);prepareConversationMediaStream(auth.user.companyId,ids[1],ids[2]);});
+  await pipeMediaResponse(upstream,response,{...prepared.media,range,head:request.method==='HEAD',headers});
+ }catch(error){if(!response.headersSent)await upstream?.body?.cancel().catch(()=>{});throw error;}
+ finally{abort.abort();response.removeListener?.('close',disconnect);}
 }
 
 async function handleConversationTranscriptionRequest(request,response,url){
@@ -439,7 +469,7 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
   if(request.method==='POST'&&/^\/api\/conversations\/\d+\/messages$/.test(url.pathname))return handleConversationTextRequest(request,response,url);
   if(request.method==='POST'&&/^\/api\/conversations\/\d+\/audio$/.test(url.pathname))return handleConversationAudioRequest(request,response,url);
   if(request.method==='POST'&&/^\/api\/conversations\/\d+\/messages\/\d+\/transcription$/.test(url.pathname))return handleConversationTranscriptionRequest(request,response,url);
-  if(request.method==='GET'&&/^\/api\/conversations\/\d+\/messages\/\d+\/media$/.test(url.pathname))return handleConversationMediaRequest(request,response,url);
+  if(['GET','HEAD'].includes(request.method)&&/^\/api\/conversations\/\d+\/messages\/\d+\/media$/.test(url.pathname))return handleConversationMediaRequest(request,response,url);
   if(request.method==='GET'&&(googleReadPaths.has(url.pathname)||/^\/api\/email\/messages\/[A-Za-z0-9_-]+$/.test(url.pathname)))return handleGoogleReadRequest(request,response,url);
   if (request.method === 'POST' && (url.pathname === '/api/agent/preview' || /^\/api\/agent\/command\/sessions\/\d+\/messages$/.test(url.pathname))) {
     return handleAgentModelRequest(request,response,url);
@@ -553,6 +583,7 @@ function shutdown() {
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+
 
 
 

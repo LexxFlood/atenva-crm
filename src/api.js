@@ -9,6 +9,9 @@ import {bufferAudioReceipt} from './audio-receipts.js';
 import {bufferTextReceipt,takeTextReceipt} from './text-receipts.js';
 import {messagePreferences,messageAction,ownedMessage,replyContext} from './message-actions.js';
 import {validateChatAttachment} from './chat-attachments.js';
+import {mediaLimits,mediaError} from './media-stream.js';
+import {prepareMetaMediaStream} from './whatsapp.js';
+import {prepareYCloudMediaStream} from './ycloud.js';
 import {normalizeVoiceAudio} from './voice-audio.js';
 import {insightsDashboard} from './insights-dashboard.js';
 import { persistWhatsAppEcho } from './whatsapp-echo.js';
@@ -384,6 +387,12 @@ function dashboard(url, companyId) {
 
 function conversationAgentAvailable(companyId){const config=get('SELECT enabled,autonomy_level FROM company_agent_config WHERE company_id=?',[companyId]);return Boolean(config&&config.enabled!==0&&config.autonomy_level>0);}
 
+export function messageForClient(message){
+ const metadata={...asJson(message.metadata,{})};
+ if(metadata.audio_data){metadata.media_available=true;delete metadata.audio_data;}
+ if(metadata.attachment){const {data,...attachment}=metadata.attachment;metadata.attachment=attachment;if(data)metadata.media_available=true;metadata.media||={type:attachment.type,mime_type:attachment.mime_type,filename:attachment.filename,caption:attachment.caption};}
+ return {...message,metadata};
+}
 function getConversation(id, companyId, window = null) {
   const conversation = conversationList(companyId, { id, limit: 1 })[0];
   if (!conversation) throw Object.assign(new Error('Conversa não encontrada'), { statusCode: 404 });
@@ -391,7 +400,7 @@ function getConversation(id, companyId, window = null) {
   const params=[id];if(window?.before){params.push(window.before);}
   const query=window?`SELECT * FROM (${select}${window.before?' AND m.id<?':''} ORDER BY m.id DESC LIMIT ?) ORDER BY datetime(created_at),id`:`${select} ORDER BY datetime(m.created_at),m.id`;
   if(window)params.push(window.limit);
-  const messages=all(query,params).map(message=>({...message,metadata:asJson(message.metadata)}));
+  const messages=all(query,params).map(messageForClient);
   const oldest=messages.length?Math.min(...messages.map(m=>m.id)):null;
   const messagePage=window?{oldest_id:oldest,has_older:Boolean(oldest&&get('SELECT 1 FROM messages WHERE conversation_id=? AND id<? LIMIT 1',[id,oldest]))}:null;
   const tags = all('SELECT tag FROM contact_tags WHERE contact_id=? ORDER BY tag', [conversation.contact_id]).map(row => row.tag);
@@ -786,6 +795,28 @@ export function prepareConversationMedia(companyId,conversationId,messageId,{pla
  return {data:`data:${mime};base64,${file.base64}`,mime_type:mime,filename:media.filename||(media.type==='audio'?`audio.${({'audio/ogg':'ogg','audio/mpeg':'mp3','audio/mp4':'m4a','audio/amr':'amr','audio/aac':'aac','audio/webm':'webm','audio/wav':'wav'})[mime]||'ogg'}`:'arquivo'),type:media.type};};
 }
 
+export function prepareConversationMediaStream(companyId,conversationId,messageId,{playback=false}={}){
+ const {message,metadata,media}=conversationMediaRecord(companyId,conversationId,messageId);
+ const attachment=metadata.attachment;
+ const type=message.type==='audio'?'audio':media?.type||attachment?.type;
+ if(!Object.hasOwn(mediaLimits,type||''))throw mediaError('Arquivo não disponibilizado nesta conversa.',404);
+ const local=type==='audio'?metadata.audio_data:attachment?.data;
+ const fingerprint=createHash('sha256').update(JSON.stringify([companyId,conversationId,messageId,type,playback,media||null,local||null])).digest('hex');
+ const filename=attachment?.filename||media?.filename||`${type==='video'?'video':type==='audio'?'audio':'arquivo'}.${type==='video'?'mp4':type==='audio'?'ogg':type==='sticker'?'webp':'jpg'}`;
+ let open;
+ if(local){
+  if(!/^data:[a-z0-9.+/-]+(?:;codecs=[a-z0-9., -]+)?;base64,[A-Za-z0-9+/=]+$/i.test(local))throw mediaError('Arquivo local inválido.',415);
+  open=async()=>{let mime=local.slice(5).split(';')[0],buffer=Buffer.from(local.split(',')[1],'base64');
+   if(buffer.length>mediaLimits[type])throw mediaError('Arquivo grande demais.',413);
+   if(type==='audio'&&playback){const audio=await normalizeVoiceAudio(buffer.toString('base64'),mime,{voiceNote:false,forceMp3:true,maxInputBytes:mediaLimits.audio});mime=audio.mimeType;buffer=Buffer.from(audio.base64,'base64');}
+   return new Response(buffer,{headers:{'Content-Type':mime,'Content-Length':String(buffer.length)}});
+  };
+ }else if(type==='audio'&&playback){
+  const download=prepareConversationMedia(companyId,conversationId,messageId,{playback:true});open=async()=>{const file=await download(),buffer=Buffer.from(file.data.split(',')[1],'base64');return new Response(buffer,{headers:{'Content-Type':file.mime_type,'Content-Length':String(buffer.length)}});};
+ }else open=metadata.provider==='ycloud'||media?.link?prepareYCloudMediaStream(media,companyId,metadata.phone_number_id):prepareMetaMediaStream(media?.id,companyId,metadata.phone_number_id,{maxBytes:mediaLimits[type]});
+ return {open,type,filename,etag:`"${fingerprint}"`,maxBytes:mediaLimits[type]};
+}
+
 export function prepareConversationTranscription(companyId,conversationId,messageId){
  const {message,metadata}=conversationMediaRecord(companyId,conversationId,messageId);
  if(message.type!=='audio')throw Object.assign(new Error('Esta mensagem não é um áudio.'),{statusCode:400});
@@ -960,7 +991,7 @@ export async function routeApi(request, response, url, body, context) {
     const preferences=messagePreferences(context.user.companyId,context.user.id,id),filter=url.searchParams.get('filter'),query=String(url.searchParams.get('q')||'').slice(0,200);
     if(!['favorites','pinned','hidden','search'].includes(filter))throw Object.assign(new Error('Filtro inválido.'),{statusCode:400});
     const ids=filter==='search'?null:preferences[filter]||[];
-    const messages=ids?.length===0?[]:all(`SELECT m.*,u.name AS sender_name,u.avatar AS sender_avatar FROM messages m LEFT JOIN users u ON u.id=m.sender_id WHERE m.conversation_id=? ${ids?'AND m.id IN ('+ids.map(()=>'?').join(',')+')':'AND instr(lower(m.content),lower(?))>0'} ORDER BY m.id DESC LIMIT 100`,[id,...(ids||[query])]).reverse().map(m=>({...m,metadata:asJson(m.metadata,{})}));
+    const messages=ids?.length===0?[]:all(`SELECT m.*,u.name AS sender_name,u.avatar AS sender_avatar FROM messages m LEFT JOIN users u ON u.id=m.sender_id WHERE m.conversation_id=? ${ids?'AND m.id IN ('+ids.map(()=>'?').join(',')+')':'AND instr(lower(m.content),lower(?))>0'} ORDER BY m.id DESC LIMIT 100`,[id,...(ids||[query])]).reverse().map(messageForClient);
     return {messages,preferences,limit:100};
   }
   const actionMatch=path.match(/^\/api\/conversations\/(\d+)\/messages\/(\d+)\/actions$/);
@@ -975,7 +1006,7 @@ export async function routeApi(request, response, url, body, context) {
     const conversations=decorateInbox(context.user.companyId,context.user.id,conversationList(context.user.companyId));
     const selected=url.searchParams.get('conversation_id')?parseId(url.searchParams.get('conversation_id')):url.searchParams.get('open_first')==='1'?conversations[0]?.id:null;
     const conversation=selected?{...getConversation(selected,context.user.companyId,{limit:50,before:null}),inbox_preferences:inboxPreference(context.user.companyId,context.user.id,selected),message_preferences:messagePreferences(context.user.companyId,context.user.id,selected)}:null;
-    return {conversations,conversation};
+    return {conversations,conversation,list_version:createHash('sha256').update(JSON.stringify(conversations)).digest('hex')};
   }
   if (method === 'GET' && path === '/api/conversations') return decorateInbox(context.user.companyId,context.user.id,conversationList(context.user.companyId));
   if(method==='GET'&&path==='/api/inbox/notifications')return inboxNotifications(context.user.companyId,context.user.id);
@@ -994,9 +1025,10 @@ export async function routeApi(request, response, url, body, context) {
     const selected=selectedId?conversations.find(item=>item.id===selectedId):null;
     if(selectedId&&!selected)throw Object.assign(new Error('Conversa não encontrada.'),{statusCode:404});
     const messages=selectedId?all(`SELECT m.*,u.name AS sender_name,u.avatar AS sender_avatar FROM messages m LEFT JOIN users u ON u.id=m.sender_id
-      WHERE m.conversation_id=? AND m.id>? ORDER BY m.id LIMIT 100`,[selectedId,afterId]).map(message=>({...message,metadata:asJson(message.metadata,{})})):[];
+      WHERE m.conversation_id=? AND m.id>? ORDER BY m.id LIMIT 100`,[selectedId,afterId]).map(messageForClient):[];
     const statuses=selectedId?all("SELECT id,status,whatsapp_message_id,json_extract(metadata,'$.reaction') AS reaction,json_extract(metadata,'$.reaction_received') AS reaction_received FROM messages WHERE conversation_id=? AND id<=? ORDER BY id DESC LIMIT 100",[selectedId,afterId]):[];
-    return {conversations,funnel_stages:inboxFunnelStages(context.user.companyId),conversation:selected?{...selected,agent_available:conversationAgentAvailable(context.user.companyId),inbox_preferences:inboxPreference(context.user.companyId,context.user.id,selectedId),message_preferences:messagePreferences(context.user.companyId,context.user.id,selectedId)}:null,messages,statuses,cursor:Math.max(afterId,...messages.map(message=>message.id))};
+    const listVersion=createHash('sha256').update(JSON.stringify(conversations)).digest('hex');
+    return {conversations:url.searchParams.get('list_version')===listVersion?null:conversations,list_version:listVersion,funnel_stages:inboxFunnelStages(context.user.companyId),conversation:selected?{...selected,agent_available:conversationAgentAvailable(context.user.companyId),inbox_preferences:inboxPreference(context.user.companyId,context.user.id,selectedId),message_preferences:messagePreferences(context.user.companyId,context.user.id,selectedId)}:null,messages,statuses,cursor:Math.max(afterId,...messages.map(message=>message.id))};
   }
   if(method==='GET'&&path==='/api/email/inbox')return gmailInbox(context.user.companyId,{query:url.searchParams.get('q')||'',maxResults:url.searchParams.get('limit')||30,folder:url.searchParams.get('folder')||'inbox',start:url.searchParams.get('start')||'',end:url.searchParams.get('end')||'',pageToken:url.searchParams.get('page_token')||'',force:url.searchParams.get('refresh')==='1'});
   let emailMessageMatch=path.match(/^\/api\/email\/messages\/([A-Za-z0-9_-]+)$/);
@@ -2137,6 +2169,7 @@ export async function routeApi(request, response, url, body, context) {
 }
 
 export { processMetaLeadWebhook, processWebhook };
+
 
 
 

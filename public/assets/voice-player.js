@@ -5,10 +5,11 @@ export const voiceIcons={play:'<svg viewBox="0 0 24 24" aria-hidden="true"><path
 export const voiceTime=value=>{const seconds=Math.max(0,Math.floor(Number(value)||0));return `${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}`;};
 const rateLabel=rate=>`${String(rate).replace('.',',')}x`;
 export function voicePlayerHtml(source,{duration=0,waveform=[],remote=false}={}){
- const valid=/^data:audio\/[a-z0-9.+-]+(?:;codecs=[a-z0-9., -]+)?;base64,[A-Za-z0-9+/=]+$/i.test(String(source||''));
+ const streamed=/^\/api\/conversations\/\d+\/messages\/\d+\/media\?binary=1&company=[a-z0-9-]+(?:&[a-z_]+=[a-z0-9.-]+)*$/.test(String(source||''));
+ const valid=streamed||/^data:audio\/[a-z0-9.+-]+(?:;codecs=[a-z0-9., -]+)?;base64,[A-Za-z0-9+/=]+$/i.test(String(source||''));
  if(!valid&&!remote)return '<span class="chat-media-help">Áudio indisponível para reprodução.</span>';
  const realWave=waveform.length===40,samples=realWave?waveform:Array(40).fill(8);
- return `<div class="wa-voice-player" role="group" aria-label="Mensagem de voz" data-duration="${Math.max(0,Number(duration)||0)}" data-waveform-ready="${realWave}"><audio preload="metadata"${valid?` src="${escape(source)}"`:''}></audio><button type="button" class="voice-play" data-voice-play${!valid?' data-load-media':''} aria-label="${valid?'Reproduzir áudio':'Baixar e reproduzir áudio'}">${voiceIcons.play}</button><div class="voice-player-center"><div class="voice-player-track"><div class="voice-waveform" aria-hidden="true">${samples.map(value=>`<i style="height:${Math.max(6,Math.min(100,Number(value)||0))}%"></i>`).join('')}</div><input type="range" min="0" max="1000" value="0" step="1" aria-label="Progresso do áudio" aria-valuetext="0:00 de ${voiceTime(duration)}"></div><div class="voice-player-caption"><time>${voiceTime(duration)}</time><span class="voice-player-status" role="status"></span></div></div><button type="button" class="voice-speed" title="Alterar velocidade de reprodução" aria-label="Velocidade de reprodução: ${rateLabel(preferredRate)}. Alterar velocidade">${rateLabel(preferredRate)}</button></div>`;
+ return `<div class="wa-voice-player" role="group" aria-label="Mensagem de voz" data-duration="${Math.max(0,Number(duration)||0)}" data-waveform-ready="${realWave}"><audio preload="none"${valid?` src="${escape(source)}"`:''}></audio><button type="button" class="voice-play" data-voice-play${!valid?' data-load-media':''} aria-label="${valid?'Reproduzir áudio':'Baixar e reproduzir áudio'}">${voiceIcons.play}</button><div class="voice-player-center"><div class="voice-player-track"><div class="voice-waveform" aria-hidden="true">${samples.map(value=>`<i style="height:${Math.max(6,Math.min(100,Number(value)||0))}%"></i>`).join('')}</div><input type="range" min="0" max="1000" value="0" step="1" aria-label="Progresso do áudio" aria-valuetext="0:00 de ${voiceTime(duration)}"></div><div class="voice-player-caption"><time>${voiceTime(duration)}</time><span class="voice-player-status" role="status"></span></div></div><button type="button" class="voice-speed" title="Alterar velocidade de reprodução" aria-label="Velocidade de reprodução: ${rateLabel(preferredRate)}. Alterar velocidade">${rateLabel(preferredRate)}</button></div>`;
 }
 export function bindVoicePlayers(root){
  const disposers=[];if(!root)return ()=>{};
@@ -23,7 +24,7 @@ export function bindVoicePlayers(root){
    play.innerHTML=audio.paused?voiceIcons.play:voiceIcons.pause;play.setAttribute('aria-label',!audio.hasAttribute('src')?'Baixar e reproduzir áudio':audio.paused?'Reproduzir áudio':'Pausar áudio');player.classList.toggle('is-playing',!audio.paused);
   };
   async function analyse(){
-   if(analysed||player.dataset.waveformReady==='true'||!audio.src)return;analysed=true;
+   if(analysed||player.dataset.waveformReady==='true'||!audio.src||!audio.getAttribute('src')?.startsWith('data:'))return;analysed=true;
    let context;
    try{
     const Context=globalThis.AudioContext||globalThis.webkitAudioContext;if(!Context)return;
@@ -45,3 +46,4 @@ export function bindVoicePlayers(root){
 }
 
 export function disposeVoicePlayers(root){for(const player of root.querySelectorAll('.wa-voice-player'))playerBindings.get(player)?.();}
+

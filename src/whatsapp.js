@@ -1,4 +1,5 @@
 import {inboxBlocked} from './inbox-actions.js';
+import {validateMediaRange,mediaError} from './media-stream.js';
 import {assertVoiceNoteFormat} from './voice-note-format.js';
 import {createHash} from 'node:crypto';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -253,6 +254,35 @@ export function prepareMetaMedia(mediaId,companyId,phoneNumberId,{maxBytes=16*10
   };
 }
 
+const mediaLocations=new Map();
+export function prepareMetaMediaStream(mediaId,companyId,phoneNumberId,{maxBytes=64*1024*1024}={}){
+ if(!phoneNumberId||companyForMetaIdentifiers({phoneNumberId})!==Number(companyId))throw mediaError('Mídia de outra empresa ou número inválido.',404);
+ const cfg=config(companyId,{phoneNumberId});
+ if(!cfg.token||!/^\d+$/.test(String(mediaId||'')))throw mediaError('Mídia WhatsApp indisponível.',404);
+ const token=cfg.token,version=cfg.apiVersion,id=String(mediaId);
+ const key=createHash('sha256').update(`${companyId}:${phoneNumberId}:${id}:${token}`).digest('hex');
+ async function locate(){
+  const cached=mediaLocations.get(key);if(cached&&cached.until>Date.now())return cached.promise;
+  const entry={until:Date.now()+120_000};
+  entry.promise=(async()=>{
+   const r=await fetch(`https://graph.facebook.com/${version}/${id}?phone_number_id=${encodeURIComponent(phoneNumberId)}`,{headers:{Authorization:`Bearer ${token}`},redirect:'error',signal:AbortSignal.timeout(12_000)});
+   const meta=await r.json();if(!r.ok||!meta.url)throw mediaError('Não foi possível localizar a mídia na Meta.');
+   let url;try{url=new URL(meta.url);}catch{}
+   if(!url||url.protocol!=='https:'||url.hostname!=='lookaside.fbsbx.com'||url.username||url.password||url.port)throw mediaError('Endereço de mídia WhatsApp inválido.');
+   return {url:url.href,size:Number(meta.file_size)||0};
+  })().catch(error=>{if(mediaLocations.get(key)===entry)mediaLocations.delete(key);throw error;});
+  mediaLocations.set(key,entry);while(mediaLocations.size>128)mediaLocations.delete(mediaLocations.keys().next().value);return entry.promise;
+ }
+ return async({range='',signal}={})=>{
+  validateMediaRange(range);let location=await locate();
+  if(location.size>maxBytes)throw mediaError('Arquivo maior que o limite de reprodução.',413);
+  const open=()=>fetch(location.url,{headers:{Authorization:`Bearer ${token}`,...(range?{Range:range}:{})},redirect:'error',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(90_000)]):AbortSignal.timeout(90_000)});
+  let response=await open();
+  if([401,403,404].includes(response.status)){await response.body?.cancel();mediaLocations.delete(key);location=await locate();if(location.size>maxBytes)throw mediaError('Arquivo maior que o limite de reprodução.',413);response=await open();}
+  return response;
+ };
+}
+
 export function contactProfilePicture(contact = {}) {
   // Standard Cloud API contacts do not include personal photos. Preserve images
   // if an authorized connector supplies one; never guess a lookup endpoint.
@@ -329,5 +359,6 @@ export function extractWebhookEvents(payload) {
   }
   return events;
 }
+
 
 
