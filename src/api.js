@@ -1,3 +1,4 @@
+import {formsApi} from './forms.js';
 import {inboxNotifications,notificationSummary} from './notification-summary.js';
 import {normalizeSidebarOrder} from '../public/assets/sidebar-order-policy.js';
 import {inboxFunnelStages,withInboxFunnelPositions} from './inbox-funnel.js';
@@ -779,6 +780,7 @@ export function saveConversationTranscription(companyId,conversationId,messageId
 export async function routeApi(request, response, url, body, context) {
   const method = request.method;
   const path = url.pathname;
+  if(path==='/api/forms'||path.startsWith('/api/forms/'))return formsApi(method,path,body,context,url.searchParams);
   if(method==='POST'&&request.clientMetaWebhook){
     const {companyId,channel}=request.clientMetaWebhook;assertActiveWhatsAppCompany(companyId);let outcomes=[];
     if(channel==='leads'){

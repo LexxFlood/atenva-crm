@@ -1,4 +1,4 @@
-export const sidebarGroups={main:['overview','inbox','meta-ads','email','pipeline','qualification','contacts','automations','tasks'],intelligence:['agent','knowledge','meta','administration']};
+export const sidebarGroups={main:['overview','inbox','meta-ads','email','pipeline','qualification','contacts','forms','automations','tasks'],intelligence:['agent','knowledge','meta','administration']};
 export function normalizeSidebarOrder(value,{strict=false}={}){
  if(strict&&(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(key=>!Object.hasOwn(sidebarGroups,key))))throw Error('Formato da ordem do menu inválido.');
  return Object.fromEntries(Object.entries(sidebarGroups).map(([group,defaults])=>{

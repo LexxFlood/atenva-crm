@@ -707,3 +707,28 @@ CREATE TABLE IF NOT EXISTS instagram_oauth_states (
  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
  expires_at INTEGER NOT NULL
 );
+
+-- Formulários compartilham o snapshot transacional e o isolamento do CRM.
+CREATE TABLE IF NOT EXISTS crm_forms (
+  id TEXT PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES company_profiles(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  config TEXT NOT NULL,
+  published_config TEXT,
+  status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','published','paused')),
+  is_template INTEGER NOT NULL DEFAULT 0 CHECK(is_template IN (0,1)),
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_crm_forms_company ON crm_forms(company_id,is_template,updated_at);
+CREATE TABLE IF NOT EXISTS crm_form_responses (
+  id TEXT PRIMARY KEY,
+  form_id TEXT NOT NULL REFERENCES crm_forms(id) ON DELETE CASCADE,
+  answers TEXT NOT NULL,
+  field_snapshot TEXT NOT NULL,
+  contact_id INTEGER REFERENCES contacts(id) ON DELETE SET NULL,
+  submission_key TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(form_id,submission_key)
+);
+CREATE INDEX IF NOT EXISTS idx_crm_form_responses ON crm_form_responses(form_id,created_at);

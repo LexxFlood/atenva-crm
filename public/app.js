@@ -1539,7 +1539,7 @@ function invalidateViewData(){requestPool.clearCache();taskWindows.clear();taskL
 function calendarCompanyKey(){return `${state.user?.companyId||state.user?.company_id||''}:${state.user?.id||''}:${state.taskOwnerFilter||''}:${state.taskView==='list'?'tasks':'calendar'}`;}
 function scopedPreference(key){return `atenva:${key}:${state.user?.companyId||state.user?.company_id||state.activeCompany?.id||''}:${state.user?.id||''}`;}
 function setPageHeading(view,label=titles[view]){
-  const symbols={overview:'home',inbox:'message',email:'send',pipeline:'flag',qualification:'trend',contacts:'users',automations:'sparkles',tasks:'calendar',agent:'sparkles',knowledge:'file','meta-ads':'chart',meta:'link',administration:'settings'};
+  const symbols={forms:'file',overview:'home',inbox:'message',email:'send',pipeline:'flag',qualification:'trend',contacts:'users',automations:'sparkles',tasks:'calendar',agent:'sparkles',knowledge:'file','meta-ads':'chart',meta:'link',administration:'settings'};
   document.querySelector('#page-title').innerHTML=`<span class="page-title-icon" aria-hidden="true">${document.querySelector(`.nav-item[data-view="${view}"] i`)?.innerHTML||icon(symbols[view]||'home')}</span><span>${escapeHtml(label)}</span>`;
 }
 async function loadTaskWindow(range,key,onLocal=()=>{}){
@@ -2553,8 +2553,10 @@ async function renderAutomations(){
   host.querySelectorAll('[data-automation-tab]').forEach(button=>button.addEventListener('click',()=>selectTab(button.dataset.automationTab).catch(error=>toast('Não foi possível carregar',error.message,'error'))));
   await selectTab(state.automationTab);
 }
-const renderers = { overview: renderOverview, inbox: renderInbox, email:renderEmail, pipeline: renderPipeline, qualification: renderQualification, contacts: renderContacts, automations:renderAutomations, tasks: renderTasks, agent: renderAgent, knowledge: renderKnowledge, 'meta-ads': renderChannels, meta: renderMeta, administration: renderAdministration };
-const titles = { overview: 'Visão geral', inbox: 'Conversas', email:'E-mail', pipeline: 'Funis', qualification: 'Insights', contacts: 'Contatos', automations:'Automações', tasks: 'Tarefas', agent: 'Agente Atenva', knowledge: 'Conhecimento', 'meta-ads': 'Canais', meta: 'Integrações', administration: 'Administração' };
+let formsWorkspace;
+async function renderForms(){const {createFormsWorkspace}=await import('./assets/forms.js');formsWorkspace ||= createFormsWorkspace({api,toast});return formsWorkspace.render();}
+const renderers = { forms:renderForms, overview: renderOverview, inbox: renderInbox, email:renderEmail, pipeline: renderPipeline, qualification: renderQualification, contacts: renderContacts, automations:renderAutomations, tasks: renderTasks, agent: renderAgent, knowledge: renderKnowledge, 'meta-ads': renderChannels, meta: renderMeta, administration: renderAdministration };
+const titles = { forms:'Formulários', overview: 'Visão geral', inbox: 'Conversas', email:'E-mail', pipeline: 'Funis', qualification: 'Insights', contacts: 'Contatos', automations:'Automações', tasks: 'Tarefas', agent: 'Agente Atenva', knowledge: 'Conhecimento', 'meta-ads': 'Canais', meta: 'Integrações', administration: 'Administração' };
 
 function rememberedWorkspaceView(){
  let saved='';try{saved=localStorage.getItem(scopedPreference('last-view'))||'';}catch{}
@@ -2566,6 +2568,7 @@ let navigationToken = 0;
 async function navigate(view, payload) {
   if(view==='relationships'||view==='campaigns'){state.automationTab=view;view='automations';}
   if (!renderers[view]) return;
+  if(state.view==='forms'&&view!=='forms'&&formsWorkspace&&!formsWorkspace.canLeave())return;
   const token = ++navigationToken;
   if(view!=='inbox'){closeInboxTagPopover();messageActionsCleanup?.();messageActionsCleanup=null;chatToolsCleanup?.();chatToolsCleanup=null;chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;}
   state.view = view;
@@ -3193,7 +3196,8 @@ new ResizeObserver(() => {
   document.documentElement.style.setProperty('--topbar-height', `${topbar.getBoundingClientRect().height}px`);
 }).observe(topbar);
 
-bootstrap();
+const publicFormRoute=location.pathname.match(/^\/f\/([a-f0-9-]{36})\/?$/);
+if(publicFormRoute){const {showPublicForm}=await import('./assets/forms.js');await showPublicForm(publicFormRoute[1]);}else bootstrap();
 
 
 

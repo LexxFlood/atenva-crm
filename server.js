@@ -1,3 +1,4 @@
+import {publicForm,submitForm} from './src/forms.js';
 import {agendaNotices,agendaTasks} from './src/agenda-notices.js';
 import {authorizeAutomationRequest} from './src/cron-auth.js';
 import {prepareConversationAudioInput,deliverConversationAudio} from './src/outbound-audio.js';
@@ -188,6 +189,17 @@ async function handleRequest(request, response) {
           WHERE slug=? AND deleted_at IS NULL AND (status='active' OR (status='trial' AND (trial_ends_at IS NULL OR trial_ends_at>?)))`, [publicCompanyMatch[1],new Date().toISOString()]);
         if (!company) return sendJson(response, 404, { error: 'Ambiente do cliente não encontrado ou indisponível.' });
         return sendJson(response, 200, company);
+      }
+
+      const publicFormMatch=url.pathname.match(/^\/api\/public\/forms\/([a-f0-9-]{36})$/);
+      if(publicFormMatch){
+        if(request.method==='GET')return sendJson(response,200,publicForm(publicFormMatch[1]));
+        if(request.method!=='POST')return sendJson(response,405,{error:'Método não permitido.'});
+        if(!sameOrigin(request))return sendJson(response,403,{error:'Origem da solicitação recusada.'});
+        if(!allowRate(`form-submit:${ip}`,15,60_000))return sendJson(response,429,{error:'Muitos envios. Aguarde um minuto.'},{'Retry-After':'60'});
+        const result=submitForm(publicFormMatch[1],body);
+        await persistDatabaseSnapshot(databasePath,db);
+        return sendJson(response,200,result);
       }
 
       const auth = authenticate(request);
