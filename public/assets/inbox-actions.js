@@ -1,4 +1,4 @@
-import {openInboxTagPopover} from './inbox-tags.js?v=20261113.1';
+import {openInboxTagPopover} from './inbox-tags.js?v=20261113.2';
 const bound=new WeakSet(),escape=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export function bindInboxActions({list,api,getItems,onChange,onError,isCurrent=()=>list?.isConnected}){
  if(!list||bound.has(list))return;bound.add(list);

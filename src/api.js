@@ -1,3 +1,4 @@
+import {inboxFunnelStages,withInboxFunnelPositions} from './inbox-funnel.js';
 import {saveConversationSchedules} from './conversation-schedules.js';
 import {decorateInbox,inboxPreference,conversationListAction,inboxTags,editInboxTags,setInboxContactTags,toggleInboxContactTag} from './inbox-actions.js';
 import {prepareConversationAudioInput,deliverConversationAudio} from './outbound-audio.js';
@@ -277,14 +278,11 @@ function conversationList(companyId, { id = null, limit = null } = {}) {
   const params = [companyId];
   if (id !== null) params.push(id);
   if (limit !== null) params.push(limit);
-  return all(`SELECT
+  return withInboxFunnelPositions(companyId,all(`SELECT
       c.id, c.assigned_to, c.status, c.mode, c.priority, c.intent, c.sentiment, c.summary, c.next_action,
       c.customer_window_until, c.unread_count, c.last_message_at, CASE WHEN ib.conversation_id IS NULL THEN 'whatsapp' ELSE 'instagram' END AS channel, ib.instagram_id,
       ct.id AS contact_id, ct.name, ct.phone, ct.whatsapp_id, ct.email, COALESCE(o.name,ct.company) AS company, ct.organization_id, ct.segment, ct.location, ct.notes, ct.qualification, ct.profile_picture_url,
       u.name AS assigned_name, u.avatar AS assigned_avatar,
-      d.id AS deal_id, d.title AS deal_title, d.value_cents, d.score, d.status AS deal_status, d.lost_reason,
-      s.id AS stage_id, COALESCE(s.display_name,s.name) AS stage_name, s.color AS stage_color,
-      p.id AS pipeline_id, p.name AS pipeline_name,
       (SELECT json_group_array(tag) FROM contact_tags WHERE contact_id=ct.id) AS tag_names,
       (SELECT MAX(id) FROM messages WHERE conversation_id=c.id) AS last_message_id,
       (SELECT substr(content,1,300) FROM messages m WHERE m.conversation_id = c.id ORDER BY julianday(m.created_at) DESC,m.id DESC LIMIT 1) AS last_message,
@@ -294,11 +292,8 @@ function conversationList(companyId, { id = null, limit = null } = {}) {
     LEFT JOIN instagram_bindings ib ON ib.conversation_id=c.id AND ib.company_id=ct.company_id
     LEFT JOIN organizations o ON o.id = ct.organization_id
     LEFT JOIN users u ON u.id = c.assigned_to
-    LEFT JOIN deals d ON d.id = (SELECT id FROM deals WHERE contact_id = ct.id ORDER BY id DESC LIMIT 1)
-    LEFT JOIN pipeline_stages s ON s.id = d.stage_id
-    LEFT JOIN pipelines p ON p.id = s.pipeline_id
     WHERE ct.company_id = ? ${id !== null ? 'AND c.id = ?' : ''}
-    ORDER BY julianday(c.last_message_at) DESC,c.id DESC ${limit !== null ? 'LIMIT ?' : ''}`, params);
+    ORDER BY julianday(c.last_message_at) DESC,c.id DESC ${limit !== null ? 'LIMIT ?' : ''}`, params));
 }
 
 function dashboard(url, companyId) {
@@ -936,7 +931,7 @@ export async function routeApi(request, response, url, body, context) {
     const messages=selectedId?all(`SELECT m.*,u.name AS sender_name,u.avatar AS sender_avatar FROM messages m LEFT JOIN users u ON u.id=m.sender_id
       WHERE m.conversation_id=? AND m.id>? ORDER BY m.id LIMIT 100`,[selectedId,afterId]).map(message=>({...message,metadata:asJson(message.metadata,{})})):[];
     const statuses=selectedId?all("SELECT id,status,whatsapp_message_id,json_extract(metadata,'$.reaction') AS reaction,json_extract(metadata,'$.reaction_received') AS reaction_received FROM messages WHERE conversation_id=? AND id<=? ORDER BY id DESC LIMIT 100",[selectedId,afterId]):[];
-    return {conversations,conversation:selected?{...selected,agent_available:conversationAgentAvailable(context.user.companyId),inbox_preferences:inboxPreference(context.user.companyId,context.user.id,selectedId),message_preferences:messagePreferences(context.user.companyId,context.user.id,selectedId)}:null,messages,statuses,cursor:Math.max(afterId,...messages.map(message=>message.id))};
+    return {conversations,funnel_stages:inboxFunnelStages(context.user.companyId),conversation:selected?{...selected,agent_available:conversationAgentAvailable(context.user.companyId),inbox_preferences:inboxPreference(context.user.companyId,context.user.id,selectedId),message_preferences:messagePreferences(context.user.companyId,context.user.id,selectedId)}:null,messages,statuses,cursor:Math.max(afterId,...messages.map(message=>message.id))};
   }
   if(method==='GET'&&path==='/api/email/inbox')return gmailInbox(context.user.companyId,{query:url.searchParams.get('q')||'',maxResults:url.searchParams.get('limit')||30,folder:url.searchParams.get('folder')||'inbox',start:url.searchParams.get('start')||'',end:url.searchParams.get('end')||'',pageToken:url.searchParams.get('page_token')||'',force:url.searchParams.get('refresh')==='1'});
   let emailMessageMatch=path.match(/^\/api\/email\/messages\/([A-Za-z0-9_-]+)$/);
@@ -1028,7 +1023,7 @@ export async function routeApi(request, response, url, body, context) {
   if (method === 'GET' && path === '/api/pipelines') return all(`SELECT p.*,
     (SELECT COUNT(*) FROM pipeline_stages s JOIN deals d ON d.stage_id=s.id JOIN contacts ct ON ct.id=d.contact_id WHERE s.pipeline_id=p.id AND ct.company_id=?) AS deal_count
     FROM pipelines p WHERE p.company_id=? ORDER BY p.is_default DESC, p.id`, [context.user.companyId,context.user.companyId]);
-  if (method === 'GET' && path === '/api/pipeline-stages') return all(`SELECT s.id,s.pipeline_id,COALESCE(ps.display_name,s.display_name,s.name) AS name,p.name AS pipeline_name,p.kind,COALESCE(ps.local_position,s.local_position) AS local_position FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=? WHERE p.company_id=? AND s.company_id=? AND COALESCE(ps.is_visible,1)=1 ORDER BY p.is_default DESC,p.id,COALESCE(ps.local_position,s.local_position)`, [context.user.companyId,context.user.companyId,context.user.companyId]);
+  if(method==='GET'&&path==='/api/pipeline-stages')return inboxFunnelStages(context.user.companyId);
   if (method === 'POST' && path === '/api/pipelines') {
     requireRole(context, ['admin', 'manager']);
     const name = String(body.name || '').trim().slice(0, 80);
