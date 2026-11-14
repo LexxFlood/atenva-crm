@@ -13,7 +13,7 @@ export function resolveMediaRange(value,size){
 }
 
 // No provider URL or authorization header is returned to the browser.
-export async function pipeMediaResponse(upstream,response,{type,filename='arquivo',range='',head=false,headers={},maxBytes=mediaLimits[type],onComplete,cacheMaxBytes=0}={}){
+export async function pipeMediaResponse(upstream,response,{type,filename='arquivo',range='',head=false,headers={},maxBytes=Infinity,onComplete,cacheMaxBytes=0}={}){
  if(![200,206].includes(upstream.status)){await upstream.body?.cancel();throw mediaError('Não foi possível carregar a mídia.',upstream.status===416?416:502);}
  let mime;try{mime=mediaMime(type,upstream.headers.get('content-type'));}catch(error){await upstream.body?.cancel();throw error;}
  const length=Number(upstream.headers.get('content-length'))||null;
@@ -28,7 +28,7 @@ export async function pipeMediaResponse(upstream,response,{type,filename='arquiv
  }else if(range&&length!==null){
   const part=resolveMediaRange(range,length);start=part.start;end=part.end;skip=start;status=206;
  }
- if(total!==null&&total>maxBytes){await upstream.body?.cancel();throw mediaError('Arquivo maior que o limite de reprodução (64 MB para vídeos).',413);}
+ if(total!==null&&total>maxBytes){await upstream.body?.cancel();throw mediaError('Arquivo maior que o limite de processamento configurado.',413);}
  const safeName=String(filename).replace(/[\r\n"\\/]/g,'_').slice(0,180)||'arquivo';
  const download=type==='document';
  const out={...headers,'Content-Type':mime,'Accept-Ranges':'bytes','Content-Disposition':`${download?'attachment':'inline'}; filename*=UTF-8''${encodeURIComponent(safeName)}`};

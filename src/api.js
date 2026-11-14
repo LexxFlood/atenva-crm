@@ -808,14 +808,13 @@ export function prepareConversationMediaStream(companyId,conversationId,messageI
  if(local){
   if(!/^data:[a-z0-9.+/-]+(?:;codecs=[a-z0-9., -]+)?;base64,[A-Za-z0-9+/=]+$/i.test(local))throw mediaError('Arquivo local inválido.',415);
   open=async()=>{let mime=local.slice(5).split(';')[0],buffer=Buffer.from(local.split(',')[1],'base64');
-   if(buffer.length>mediaLimits[type])throw mediaError('Arquivo grande demais.',413);
    if(type==='audio'&&playback){const audio=await normalizeVoiceAudio(buffer.toString('base64'),mime,{voiceNote:false,forceMp3:true,maxInputBytes:mediaLimits.audio});mime=audio.mimeType;buffer=Buffer.from(audio.base64,'base64');}
    return new Response(buffer,{headers:{'Content-Type':mime,'Content-Length':String(buffer.length)}});
   };
  }else if(type==='audio'&&playback){
   const download=prepareConversationMedia(companyId,conversationId,messageId,{playback:true});open=async()=>{const file=await download(),buffer=Buffer.from(file.data.split(',')[1],'base64');return new Response(buffer,{headers:{'Content-Type':file.mime_type,'Content-Length':String(buffer.length)}});};
- }else open=metadata.provider==='ycloud'||media?.link?prepareYCloudMediaStream(media,companyId,metadata.phone_number_id):prepareMetaMediaStream(media?.id,companyId,metadata.phone_number_id,{maxBytes:mediaLimits[type]});
- return {open,type,filename,etag:`"${fingerprint}"`,maxBytes:mediaLimits[type]};
+ }else open=metadata.provider==='ycloud'||media?.link?prepareYCloudMediaStream(media,companyId,metadata.phone_number_id):prepareMetaMediaStream(media?.id,companyId,metadata.phone_number_id);
+ return {open,type,filename,etag:`"${fingerprint}"`,maxBytes:Infinity};
 }
 
 export function prepareConversationTranscription(companyId,conversationId,messageId){

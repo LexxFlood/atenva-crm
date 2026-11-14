@@ -255,7 +255,7 @@ export function prepareMetaMedia(mediaId,companyId,phoneNumberId,{maxBytes=16*10
 }
 
 const mediaLocations=new Map();
-export function prepareMetaMediaStream(mediaId,companyId,phoneNumberId,{maxBytes=64*1024*1024}={}){
+export function prepareMetaMediaStream(mediaId,companyId,phoneNumberId,{maxBytes=Infinity}={}){
  if(!phoneNumberId||companyForMetaIdentifiers({phoneNumberId})!==Number(companyId))throw mediaError('Mídia de outra empresa ou número inválido.',404);
  const cfg=config(companyId,{phoneNumberId});
  if(!cfg.token||!/^\d+$/.test(String(mediaId||'')))throw mediaError('Mídia WhatsApp indisponível.',404);

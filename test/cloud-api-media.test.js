@@ -8,7 +8,7 @@ process.env.DATABASE_PATH=join(folder,'test.db');process.env.SESSION_SECRET='med
 const {db,run,get}=await import('../src/db.js');
 const {ensureAdminCredentials}=await import('../src/auth.js');ensureAdminCredentials();
 const {saveMetaConfig}=await import('../src/integrations.js');
-const {processWebhook,prepareConversationMedia,prepareConversationTranscription,saveConversationTranscription,routeApi}=await import('../src/api.js');
+const {processWebhook,prepareConversationMedia,prepareConversationMediaStream,prepareConversationTranscription,saveConversationTranscription,routeApi}=await import('../src/api.js');
 const {richMessageBody}=await import('../public/assets/chat-media.js');
 function tenant(slug){const id=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES (?,?,'active')",[slug,slug]).lastInsertRowid);run('INSERT INTO company_agent_config(company_id,enabled,autonomy_level) VALUES (?,0,0)',[id]);return id;}
 const own=tenant('media-own'),other=tenant('media-other');
@@ -55,3 +55,13 @@ test('voice transcript is collapsed and HTML is escaped in the conversation',()=
  assert.match(richMessageBody({id:6,type:'audio',metadata:{}},true),/data-transcribe/);
 });
 after(()=>{db.close();rmSync(folder,{recursive:true,force:true});});
+
+test('native playback bypasses the buffered preview cap and keeps tenant validation',async()=>{
+ const original=globalThis.fetch;let calls=0;
+ globalThis.fetch=async(url)=>{calls++;return String(url).includes('graph.facebook.com')?Response.json({url:'https://lookaside.fbsbx.com/large',file_size:2*1024*1024*1024}):new Response('file',{headers:{'content-type':'image/jpeg'}});};
+ try{
+  assert.throws(()=>prepareConversationMediaStream(other,image.conversation_id,image.id),error=>error.statusCode===404);assert.equal(calls,0);
+  const media=prepareConversationMediaStream(own,image.conversation_id,image.id);assert.equal(media.maxBytes,Infinity);
+  const response=await media.open();assert.equal(await response.text(),'file');assert.equal(calls,2);
+ }finally{globalThis.fetch=original;}
+});
