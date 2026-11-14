@@ -742,7 +742,7 @@ test('central de notificações abre um painel com pendências e atalhos', () =>
 });
 
 test('tarefas exibem edição completa na lista e no calendário', () => {
-  const app = readFileSync(join(root, 'public', 'app.js'), 'utf8');
+  const app = readFileSync(join(root, 'public', 'app.js'), 'utf8')+readFileSync(join(root,'public/assets/task-table.js'),'utf8');
   const html = readFileSync(join(root, 'public', 'index.html'), 'utf8');
   const css = readFileSync(join(root, 'public', 'styles.css'), 'utf8');
   assert.match(html, /name="due_date" type="date"/);
@@ -769,8 +769,8 @@ test('tarefas exibem edição completa na lista e no calendário', () => {
   assert.match(app, /\/api\/tasks\/bulk/);
   assert.match(app, /data-task-delete-button/);
   assert.match(app, /data-task-complete-button/);
-  assert.match(app, /data-task-edit-button[\s\S]{0,160}Editar<\/button>/);
-  assert.match(app, /data-task-delete-button[\s\S]{0,160}Excluir<\/button>/);
+  assert.match(app, /data-task-edit-button[\s\S]{0,160}aria-label="Editar tarefa/);
+  assert.match(app, /data-task-delete-button[\s\S]{0,160}aria-label="Excluir tarefa/);
   assert.match(app, /'Reabrir':'Concluir'/);
   assert.match(css, /\.task-action-button\{/);
   assert.match(css, /\.task-action-button\.delete/);
@@ -949,7 +949,7 @@ test('slug reservado recebe sufixo de cliente e não conflita com rotas do siste
 });
 
 test('tarefas deixam a seleção em lote explícita e acessível', () => {
-  const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+  const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8')+readFileSync(new URL('../public/assets/task-table.js',import.meta.url),'utf8');
   const css=readFileSync(new URL('../public/styles.css',import.meta.url),'utf8');
   assert.match(app,/id="select-visible-tasks"/);
   assert.match(app,/Selecionar todas as tarefas exibidas/);
