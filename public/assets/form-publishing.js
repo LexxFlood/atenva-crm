@@ -1,0 +1,11 @@
+export function normalizeFormDomain(value){
+ const raw=String(value||'').trim();const url=new URL(/^[a-z]+:\/\//i.test(raw)?raw:`https://${raw}`);
+ if(url.protocol!=='https:'||url.username||url.password||url.port||url.pathname!=='/'||url.search||url.hash||!url.hostname.includes('.')||!url.hostname.split('.').every(label=>/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label)))throw Error('Digite apenas um domínio válido, como formularios.suaempresa.com.br.');
+ return url.origin;
+}
+export function chooseFormDomain(value){return new Promise(resolve=>{
+ const dialog=document.createElement('dialog');dialog.className='form-publish-dialog';dialog.setAttribute('aria-labelledby','form-domain-title');
+ dialog.innerHTML='<form><h2 id="form-domain-title">Domínio do formulário</h2><p>Digite o domínio em que deseja compartilhar seu formulário.</p><label>Domínio<input name="domain" required autocomplete="url" placeholder="formularios.suaempresa.com.br" list="form-domain-suggestions"></label><datalist id="form-domain-suggestions"><option value="atenva.com.br"><option value="mais-tracao-atenva.vercel.app"><option value="atenva-crm-atenva1.vercel.app"></datalist><p class="form-domain-hint">O domínio padrão já funciona. Para usar um domínio próprio, ele precisa estar conectado à hospedagem do Atenva.</p><p role="alert" class="form-domain-error" hidden></p><div class="form-domain-actions"><button type="button" class="ghost-button" data-cancel>Cancelar</button><button type="submit" class="primary-button">Usar domínio e publicar</button></div></form>';
+ const finish=value=>{dialog.close();dialog.remove();resolve(value);};dialog.querySelector('input').value=value||'atenva.com.br';dialog.querySelector('[data-cancel]').onclick=()=>finish(null);dialog.addEventListener('cancel',event=>{event.preventDefault();finish(null);});dialog.querySelector('form').onsubmit=event=>{event.preventDefault();try{finish(normalizeFormDomain(dialog.querySelector('input').value));}catch(error){const box=dialog.querySelector('[role=alert]');box.hidden=false;box.textContent=error.message;}};
+ document.body.append(dialog);dialog.showModal();dialog.querySelector('input').focus();dialog.querySelector('input').select();
+});}

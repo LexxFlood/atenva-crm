@@ -26,8 +26,10 @@ Validação: `node --test test/forms.test.js` e `npm test`. O fluxo de navegador
 
 ## Personalização avançada
 
-O editor permite digitar cores em hexadecimal (#RRGGBB) e reutilizar a paleta salva da empresa. Inclui um catálogo de fontes hospedadas no próprio Atenva e aceita nomes de fontes instaladas no dispositivo do respondente. A exibição de fontes personalizadas depende de elas estarem disponíveis nesse dispositivo.
+O editor permite digitar cores em hexadecimal (#RRGGBB) e reutilizar a paleta salva da empresa. Inclui a lista completa de 1.961 famílias disponibilizadas pelo catálogo Google Fonts na data desta atualização, com busca por nome. A fonte escolhida é carregada sob demanda para não baixar o catálogo inteiro de arquivos em cada visita. O catálogo de nomes e pesos está versionado em `public/assets/google-font-catalog.js` e foi obtido em https://fonts.google.com/metadata/fonts. Algumas fontes também possuem arquivos locais para compatibilidade.
 
 Imagem e vídeo são adicionados por URL HTTPS; para vídeo, use um link direto de arquivo MP4 ou WebM. As alternativas têm campos individuais. A lógica condicional pode mostrar uma pergunta quando uma alternativa de uma pergunta anterior for selecionada; também é validada no servidor. Perguntas podem ser arrastadas pela alça ou movidas pelas setas, preservando a ordem das dependências.
 
-Após o agradecimento, pode haver um botão com link HTTPS. O botão de envio permanece separado. Salvar pergunta se deseja criar um modelo. Publicar pede um domínio conectado, salva uma cópia como modelo e retorna para **Modelos salvos**, mostrando o link público. Domínios novos precisam primeiro ser conectados à hospedagem do Atenva.
+Após o agradecimento, pode haver um botão com link HTTPS. O botão de envio permanece separado. Salvar pergunta se deseja criar um modelo. Publicar abre uma janela interna com um campo para digitar o domínio (inclusive domínio próprio), salva uma cópia como modelo e retorna para **Modelos salvos**, mostrando o link público. Domínios novos precisam primeiro ser conectados à hospedagem do Atenva.
+
+O símbolo do WhatsApp usa a geometria do logotipo disponibilizada pelo Simple Icons v11.15.0 (CC0): https://github.com/simple-icons/simple-icons/blob/11.15.0/icons/whatsapp.svg.
