@@ -3,7 +3,7 @@
 A aba **Formulários** está disponível na aplicação compartilhada, para todas as empresas atuais e futuras e todos os seus usuários autenticados. Formulários, modelos e respostas pertencem à empresa selecionada.
 
 1. Clique em **Criar formulário** ou escolha um modelo em **Modelos salvos**.
-2. Personalize título, descrição, cores, fonte e experiência: tradicional ou uma pergunta por vez.
+2. Personalize título, descrição, cores, fonte e sequência: todas as perguntas de uma vez ou uma pergunta por vez.
 3. Adicione, remova ou reordene perguntas. Tipos disponíveis: texto curto/longo, e-mail, telefone, número, data, lista, escolha única e aceite.
 4. Configure perguntas obrigatórias, opções e associação com nome, e-mail, telefone ou empresa do contato.
 5. **Salvar rascunho** preserva as alterações sem mudar a versão pública. **Publicar e gerar link** publica a configuração salva em `/f/<id>`.
