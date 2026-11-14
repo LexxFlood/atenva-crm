@@ -1,4 +1,4 @@
-import {formFonts,visibleFormFields} from '../public/assets/form-policy.js';
+import {routedFormFields} from '../public/assets/form-policy.js';
 import {randomUUID} from 'node:crypto';
 import {all,get,run,transaction,asJson} from './db.js';
 
@@ -23,9 +23,13 @@ export function normalizeForm(input) {
     const options=Array.isArray(field.options)?[...new Set(field.options.map(v=>text(v,200)).filter(Boolean))]:[];
     if(['select','radio'].includes(field.type)&&(!options.length||options.length>30))fail('Informe de 1 a 30 opções.');
     let condition={enabled:false};if(field.condition?.enabled){const source=fields.slice(0,fields.indexOf(field)).find(f=>f.id===field.condition.fieldId);if(!source||!['select','radio'].includes(source.type)||!source.options?.includes(field.condition.equals))fail('A lógica deve usar uma alternativa de uma pergunta anterior.');condition={enabled:true,fieldId:source.id,equals:text(field.condition.equals,200)};}
-    return {condition,id,label,type:field.type,required:field.required===true,placeholder:text(field.placeholder),options:['select','radio'].includes(field.type)?options:[],mapping};
+    const branches={};if(field.type==='select'&&field.branches&&typeof field.branches==='object'){for(const option of options){const target=field.branches[option];if(!target)continue;if(target!=='end'&&!fields.slice(fields.indexOf(field)+1).some(f=>f.id===target))fail('Cada alternativa deve levar a uma pergunta posterior ou ao agradecimento.');branches[option]=target;}}
+    return {branches,condition,id,label,type:field.type,required:field.required===true,placeholder:text(field.placeholder),options:['select','radio'].includes(field.type)?options:[],mapping};
   });
-  return {title:text(input.title)||'Vamos conversar?',description:text(input.description,2000),button:text(input.button,60)||'Enviar',thankYou:text(input.thankYou,2000)||'Obrigado! Recebemos suas respostas.',layout:input.layout==='steps'?'steps':'classic',primaryColor:color(input.primaryColor,'#234c3a'),backgroundColor:color(input.backgroundColor,'#f4f6f2'),textColor:color(input.textColor,'#182a22'),font:typeof input.font==='string'&&/^[\p{L}\p{N} -]{1,80}$/u.test(input.font)?input.font:'sans-serif',imageUrl:safeUrl(input.imageUrl),videoUrl:safeUrl(input.videoUrl),thankYouButton:text(input.thankYouButton,60)||'Continuar',buttonUrl:safeUrl(input.buttonUrl),publicOrigin:input.publicOrigin?new URL(safeUrl(input.publicOrigin)).origin:'',createContact:input.createContact===true,fields:normalized};
+  const backgroundType=['color','gradient','image'].includes(input.backgroundType)?input.backgroundType:'color';
+  const backgroundImage=String(input.backgroundImage||'');
+  if(backgroundImage&&(!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(backgroundImage)||backgroundImage.length>2000000))fail('Envie uma imagem PNG, JPG ou WebP de até 1,5 MB após otimização.');
+  return {logicEnabled:typeof input.logicEnabled==='boolean'?input.logicEnabled:undefined,backgroundType,backgroundImage,gradientColor:color(input.gradientColor,'#b8e3cb'),gradientAngle:Number.isFinite(Number(input.gradientAngle))?Math.max(0,Math.min(360,Number(input.gradientAngle))):135,title:text(input.title)||'Vamos conversar?',description:text(input.description,2000),button:text(input.button,60)||'Enviar',thankYou:text(input.thankYou,2000)||'Obrigado! Recebemos suas respostas.',layout:input.layout==='steps'?'steps':'classic',primaryColor:color(input.primaryColor,'#234c3a'),backgroundColor:color(input.backgroundColor,'#f4f6f2'),textColor:color(input.textColor,'#182a22'),font:typeof input.font==='string'&&/^[\p{L}\p{N} -]{1,80}$/u.test(input.font)?input.font:'sans-serif',imageUrl:safeUrl(input.imageUrl),videoUrl:safeUrl(input.videoUrl),thankYouButton:text(input.button,60)||'Enviar',buttonUrl:safeUrl(input.buttonUrl),publicOrigin:input.publicOrigin?new URL(safeUrl(input.publicOrigin)).origin:'',createContact:input.createContact===true,fields:normalized};
 }
 function owned(id,companyId){const form=get('SELECT * FROM crm_forms WHERE id=? AND company_id=?',[id,companyId]);if(!form)fail('Formulário não encontrado.',404);return form;}
 function serialize(row){return {...row,config:asJson(row.config),published_config:row.published_config?asJson(row.published_config):null,is_template:Boolean(row.is_template)};}
@@ -82,7 +86,7 @@ export function submitForm(id,body){
   if(get('SELECT id FROM crm_form_responses WHERE form_id=? AND submission_key=?',[id,key]))return {received:true,thankYou:config.thankYou};
   if(!body.answers||typeof body.answers!=='object'||Array.isArray(body.answers))fail('Respostas inválidas.');
   const answers={},mapped={};
-  for(const field of visibleFormFields(config.fields,body.answers)){
+  for(const field of routedFormFields(config,body.answers)){
     const raw=body.answers[field.id];let value;
     if(field.type==='checkbox') {if(raw!==undefined&&typeof raw!=='boolean')fail(`Resposta inválida: ${field.label}`);value=raw===true;}
     else {if(raw!==undefined&&typeof raw!=='string'&&typeof raw!=='number')fail(`Resposta inválida: ${field.label}`);if(String(raw??'').length>5000)fail(`Resposta muito longa: ${field.label}`);value=text(raw,5000);}
@@ -109,7 +113,7 @@ export function submitForm(id,body){
       const existing=phone?get('SELECT id FROM contacts WHERE company_id=? AND phone=?',[form.company_id,phone]):get('SELECT id FROM contacts WHERE company_id=? AND lower(email)=?',[form.company_id,email]);
       contactId=existing?.id??Number(run('INSERT INTO contacts(company_id,name,phone,email,company,source) VALUES (?,?,?,?,?,?)',[form.company_id,text(mapped.name,200)||'Lead do formulário',phone||`form:${randomUUID()}`,email,text(mapped.company,200),`form:${id}`]).lastInsertRowid);
     }
-    run('INSERT INTO crm_form_responses(id,form_id,answers,field_snapshot,contact_id,submission_key) VALUES (?,?,?,?,?,?)',[randomUUID(),id,JSON.stringify(answers),JSON.stringify(visibleFormFields(config.fields,answers)),contactId,key]);
+    run('INSERT INTO crm_form_responses(id,form_id,answers,field_snapshot,contact_id,submission_key) VALUES (?,?,?,?,?,?)',[randomUUID(),id,JSON.stringify(answers),JSON.stringify(routedFormFields(config,answers)),contactId,key]);
     return {received:true,thankYou:config.thankYou};
   });
 }

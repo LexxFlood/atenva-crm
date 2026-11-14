@@ -33,3 +33,11 @@ Imagem e vídeo são adicionados por URL HTTPS; para vídeo, use um link direto 
 Após o agradecimento, pode haver um botão com link HTTPS. O botão de envio permanece separado. Salvar pergunta se deseja criar um modelo. Publicar abre uma janela interna com um campo para digitar o domínio (inclusive domínio próprio), salva uma cópia como modelo e retorna para **Modelos salvos**, mostrando o link público. Domínios novos precisam primeiro ser conectados à hospedagem do Atenva.
 
 O símbolo do WhatsApp usa a geometria do logotipo disponibilizada pelo Simple Icons v11.15.0 (CC0): https://github.com/simple-icons/simple-icons/blob/11.15.0/icons/whatsapp.svg.
+
+## Editor de fundo e roteamento por alternativa
+
+Os controles de cor e suas paletas ficam recolhidos até clicar na amostra. O fundo pode ser uma cor, um gradiente com duas cores e direção, ou uma imagem enviada como arquivo PNG, JPG ou WebP. A imagem é otimizada no navegador e incorporada à configuração persistida do formulário; o editor não oferece mais vídeo.
+
+O interruptor de lógica fica no topo de Perguntas. Somente perguntas do tipo **Múltipla escolha** exibem destinos por alternativa: próxima pergunta, uma pergunta posterior ou agradecimento. O caminho também é validado no servidor; perguntas puladas não geram erro de obrigatoriedade nem respostas armazenadas. Ciclos e destinos inexistentes são recusados. A lógica anterior de formulários já salvos permanece compatível até ser substituída no editor.
+
+Um único campo **Texto do botão** configura o texto de envio e do link opcional após o agradecimento.
