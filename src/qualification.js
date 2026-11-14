@@ -1,3 +1,4 @@
+import {isProspect,contactType} from '../public/assets/contact-type-policy.js';
 import { all, asJson, get, now, run } from './db.js';
 import { missingProfileFields, profileLabels } from './lead-profile.js';
 
@@ -61,17 +62,17 @@ export function recalculateContactQualification(contactId) {
     LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=ct.company_id WHERE ct.id=?`, [contactId]);
   if (!contact) return null;
   const config = qualificationConfig(contact.company_id || 1);
-  let qualification = contact.lifecycle === 'customer' || contact.deal_status === 'won' ? 'customer' : 'lead';
+  let qualification = contactType(contact)==='customer' || contact.lifecycle === 'customer' || contact.deal_status === 'won' ? 'customer' : 'lead';
   const complete = missingProfileFields(contact, config.required_fields).length === 0;
   const sqlComplete = missingProfileFields(contact, config.sql_required_fields).length === 0;
-  if (qualification !== 'customer' && complete && (Number(contact.score || 0) >= config.mql_min_score || reachedStage(contact,config.mql_stage_id))) qualification = 'mql';
-  if (qualification !== 'customer' && complete && sqlComplete && (Number(contact.score || 0) >= config.sql_min_score || reachedStage(contact,config.sql_stage_id))) qualification = 'sql';
+  if (qualification !== 'customer' && isProspect(contact) && complete && (Number(contact.score || 0) >= config.mql_min_score || reachedStage(contact,config.mql_stage_id))) qualification = 'mql';
+  if (qualification !== 'customer' && isProspect(contact) && complete && sqlComplete && (Number(contact.score || 0) >= config.sql_min_score || reachedStage(contact,config.sql_stage_id))) qualification = 'sql';
   run('UPDATE contacts SET qualification=?,updated_at=? WHERE id=?', [qualification, now(), contactId]);
   return qualification;
 }
 
 export function recalculateQualifications(companyId = 1) {
-  const contacts = all('SELECT id FROM contacts WHERE company_id=?', [companyId]);
+  const contacts = all("SELECT id FROM contacts WHERE company_id=? AND COALESCE(commercial_type,CASE WHEN lifecycle='customer' OR qualification='customer' THEN 'customer' ELSE 'lead' END) IN ('lead','customer')", [companyId]);
   const totals = { lead: 0, mql: 0, sql: 0, customer: 0 };
   for (const contact of contacts) totals[recalculateContactQualification(contact.id)] += 1;
   return totals;

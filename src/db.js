@@ -1,3 +1,4 @@
+import {applyCommercialContactSchema} from './commercial-contact-schema.js';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -117,17 +118,6 @@ addColumns('deals', [
 ]);
 db.exec(`
 CREATE TABLE IF NOT EXISTS deleted_deals(id INTEGER PRIMARY KEY,company_id INTEGER NOT NULL,pipeline_id INTEGER NOT NULL,deleted_at TEXT NOT NULL,payload TEXT NOT NULL);
-CREATE VIEW IF NOT EXISTS approved_deals AS SELECT * FROM deals WHERE admission_status='approved';
-CREATE TRIGGER IF NOT EXISTS pipeline_intake_insert AFTER INSERT ON deals
-WHEN (SELECT value FROM settings WHERE key='pipeline-intake:'||(SELECT pipeline_id FROM pipeline_stages WHERE id=NEW.stage_id))='true'
-BEGIN UPDATE deals SET admission_status='pending' WHERE id=NEW.id; END;
-CREATE TRIGGER IF NOT EXISTS pipeline_intake_move AFTER UPDATE OF stage_id ON deals
-WHEN NEW.admission_status='approved' AND (SELECT pipeline_id FROM pipeline_stages WHERE id=OLD.stage_id)<>(SELECT pipeline_id FROM pipeline_stages WHERE id=NEW.stage_id)
-AND (SELECT value FROM settings WHERE key='pipeline-intake:'||(SELECT pipeline_id FROM pipeline_stages WHERE id=NEW.stage_id))='true'
-BEGIN UPDATE deals SET admission_status='pending',admitted_at=NULL WHERE id=NEW.id; END;
-CREATE TRIGGER IF NOT EXISTS pipeline_intake_protect BEFORE UPDATE OF stage_id,status ON deals
-WHEN OLD.admission_status='pending' AND NEW.admission_status='pending'
-BEGIN SELECT RAISE(ABORT,'Aprove a entrada do negócio antes de avançar ou encerrar.'); END;
 `);
 addColumns('contacts', [
   ['qualification', "ALTER TABLE contacts ADD COLUMN qualification TEXT NOT NULL DEFAULT 'lead' CHECK (qualification IN ('lead', 'mql', 'sql', 'customer'))"],
@@ -342,6 +332,7 @@ function ensurePerformanceIndexes() {
     CREATE INDEX IF NOT EXISTS idx_scheduled_messages_conversation ON scheduled_messages(conversation_id,status,send_at);
     CREATE INDEX IF NOT EXISTS idx_contacts_company_created_day ON contacts(company_id,date(created_at));`);
 }
+applyCommercialContactSchema(db);
 ensurePerformanceIndexes();
 
 function invoke(statement, method, params) {
@@ -414,6 +405,7 @@ export async function reloadDatabaseFromSnapshot(leaseToken = '') {
     migrateCompanyContactIdentity(db);
     applyAutomationMigrations();
     normalizeCanonicalCompanySlugs(db);
+    applyCommercialContactSchema(db);
     ensurePerformanceIndexes();
     return true;
   } catch (error) {

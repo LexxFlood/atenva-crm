@@ -54,7 +54,7 @@ export function insightsDashboard(companyId,url){
 }
 
 function filteredOverview(companyId,{start,end,owner}){
- const cohort=`SELECT ct.id FROM contacts ct WHERE ct.company_id=? AND date(ct.created_at) BETWEEN ? AND ? AND
+ const cohort=`SELECT ct.id FROM contacts ct WHERE ct.company_id=? AND (COALESCE(ct.commercial_type,CASE WHEN ct.lifecycle='customer' OR ct.qualification='customer' THEN 'customer' ELSE 'lead' END)='lead' OR EXISTS(SELECT 1 FROM approved_deals known WHERE known.contact_id=ct.id AND known.status='won')) AND date(ct.created_at) BETWEEN ? AND ? AND
  (? IS NULL OR EXISTS(SELECT 1 FROM approved_deals d WHERE d.contact_id=ct.id AND d.owner_id=?) OR EXISTS(SELECT 1 FROM conversations c WHERE c.contact_id=ct.id AND c.assigned_to=?))`;
  const params=[companyId,start,end,owner,owner,owner];
  const totals=get(`SELECT COALESCE(SUM(qualification='lead'),0) AS lead,COALESCE(SUM(qualification='mql'),0) AS mql,

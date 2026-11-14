@@ -1,3 +1,4 @@
+import {canProspectContact} from './contact-classification.js';
 import { all, asJson, db, databasePath, get, now, run } from './db.js';
 import { nextBusinessTime } from './automation-policy.js';
 import { persistDatabaseSnapshot } from './remote-snapshot.js';
@@ -559,7 +560,7 @@ function* inboundMessageSteps(conversationId, triggerMessageId) {
       if(unsafe){
         if(config.autonomy_level===1)responseText='Encaminhar esta conversa para atendimento humano: '+unsafe.replaceAll('_',' ')+'.';
         else {responseText=handoff(conversation,contact,runId,unsafe);runStatus='handoff';}
-      } else if(config.autonomy_level!==1){
+      } else if(config.autonomy_level!==1&&canProspectContact(contact.id,contact.company_id)){
         const changes=collectProfileUpdates(contact.id,trigger,generation?.contactUpdates);
         if(changes.length)logTool(runId,'coletar_dados_cliente',{message_id:trigger.id},{changes});
         contact=get('SELECT * FROM contacts WHERE id=?',[contact.id]);
