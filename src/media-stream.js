@@ -13,7 +13,7 @@ export function resolveMediaRange(value,size){
 }
 
 // No provider URL or authorization header is returned to the browser.
-export async function pipeMediaResponse(upstream,response,{type,filename='arquivo',range='',head=false,headers={},maxBytes=mediaLimits[type]}={}){
+export async function pipeMediaResponse(upstream,response,{type,filename='arquivo',range='',head=false,headers={},maxBytes=mediaLimits[type],onComplete,cacheMaxBytes=0}={}){
  if(![200,206].includes(upstream.status)){await upstream.body?.cancel();throw mediaError('Não foi possível carregar a mídia.',upstream.status===416?416:502);}
  let mime;try{mime=mediaMime(type,upstream.headers.get('content-type'));}catch(error){await upstream.body?.cancel();throw error;}
  const length=Number(upstream.headers.get('content-length'))||null;
@@ -38,10 +38,11 @@ export async function pipeMediaResponse(upstream,response,{type,filename='arquiv
  response.writeHead(status,out);
  if(head){await upstream.body?.cancel();response.end();return;}
  // write() flushes bytes progressively instead of constructing a base64 JSON body.
- let consumed=0,sent=0;
+ let consumed=0,sent=0,capture=onComplete&&status===200&&!range?[]:null;
  try{
   for await(const chunk of upstream.body||[]){
    const buffer=Buffer.from(chunk);const previous=consumed;consumed+=buffer.length;
+   if(capture){if(consumed<=cacheMaxBytes)capture.push(buffer);else capture=null;}
    if(consumed>maxBytes&&upstream.status!==206)throw mediaError('Arquivo de mídia grande demais.',413);
    if(consumed<=skip)continue;
    const data=buffer.subarray(Math.max(0,skip-previous),expected===null?undefined:Math.max(0,Math.min(buffer.length,skip+expected-previous)));
@@ -49,6 +50,7 @@ export async function pipeMediaResponse(upstream,response,{type,filename='arquiv
    if(expected!==null&&sent>=expected)break;
   }
   if(expected!==null&&sent!==expected)throw mediaError('A transferência da mídia foi interrompida.');
+  if(capture&&sent)onComplete({buffer:Buffer.concat(capture),mime});
   response.end();
  }catch(error){response.destroy?.(error);throw error;}
 }

@@ -1,3 +1,4 @@
+import {mutationAffectedViews,createViewLoads} from '../public/assets/workspace-performance.js';
 import test,{after} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
@@ -50,7 +51,7 @@ test('create and edit synchronize Google and tenant-owned tasks; forbidden and f
 test('day/week/month changes share one month load; cache is isolated by company and invalidated on writes',async()=>{
  const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');const begin=source.indexOf('const taskWindows = new Map()');const end=source.indexOf('function localInputDate',begin);const calls=[];
  const state={user:{id:1,companyId:1},view:'tasks',taskView:'week',taskCalendarDate:new Date('2026-11-06T12:00:00'),users:[],tasks:[]};
- const context={state,taskFilters:{scope:'',period:'todo',type:'all',custom:{}},taskDeadlineRange:()=>({start:'0001-01-01',end:'9999-12-31'}),ensureTaskTypes:async()=>[],toast:()=>{},calendarRange,eventBounds,Map,Date,Promise,URLSearchParams,conversationReads:{clear(){}},requestPool:{clearCache(){}},requestAnimationFrame:fn=>{queueMicrotask(fn);return 1;},cancelAnimationFrame(){},paintTasks:()=>{},api:async path=>{calls.push(path);if(path.startsWith('/api/tasks'))return [{id:state.user.companyId,due_at:'2026-11-06T09:00:00'}];if(path.startsWith('/api/users'))return [{id:1}];return {status:{connected:false},events:[],calendars:[],colors:{}};}};
+ const context={mutationAffectedViews,viewLoads:createViewLoads(),state,taskFilters:{scope:'',period:'todo',type:'all',custom:{}},taskDeadlineRange:()=>({start:'0001-01-01',end:'9999-12-31'}),ensureTaskTypes:async()=>[],toast:()=>{},calendarRange,eventBounds,Map,Date,Promise,URLSearchParams,conversationReads:{clear(){}},requestPool:{clearCache(){}},requestAnimationFrame:fn=>{queueMicrotask(fn);return 1;},cancelAnimationFrame(){},paintTasks:()=>{},api:async path=>{calls.push(path);if(path.startsWith('/api/tasks'))return [{id:state.user.companyId,due_at:'2026-11-06T09:00:00'}];if(path.startsWith('/api/users'))return [{id:1}];return {status:{connected:false},events:[],calendars:[],colors:{}};}};
  runInNewContext(source.slice(begin,end)+'\nthis.render=renderTasks;this.invalidate=invalidateViewData;',context);
  await context.render();const initial=calls.length;
  state.taskView='day';await context.render();state.taskView='month';await context.render();assert.equal(calls.length,initial);
@@ -62,7 +63,7 @@ test('local tasks paint before a slow Google response; tenant switches discard t
  const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');const begin=source.indexOf('const taskWindows = new Map()');const end=source.indexOf('function localInputDate',begin);
  let finishGoogle;const google=new Promise(resolve=>{finishGoogle=resolve;});const frames=[];
  const state={user:{id:1,companyId:1},view:'tasks',taskView:'week',taskCalendarDate:new Date('2026-11-06T12:00:00'),users:[],tasks:[]};
- const context={state,taskFilters:{scope:'',period:'todo',type:'all',custom:{}},taskDeadlineRange:()=>({start:'0001-01-01',end:'9999-12-31'}),ensureTaskTypes:async()=>[],toast:()=>{},calendarRange,eventBounds,Map,Date,Promise,URLSearchParams,requestAnimationFrame:fn=>{queueMicrotask(fn);return 1;},cancelAnimationFrame(){},paintTasks:()=>frames.push(state.tasks.map(t=>t.id)),api:async path=>path.startsWith('/api/tasks')?[{id:41,due_at:'2026-11-06T09:00:00'}]:path.startsWith('/api/users')?[{id:1}]:google};
+ const context={mutationAffectedViews,viewLoads:createViewLoads(),state,taskFilters:{scope:'',period:'todo',type:'all',custom:{}},taskDeadlineRange:()=>({start:'0001-01-01',end:'9999-12-31'}),ensureTaskTypes:async()=>[],toast:()=>{},calendarRange,eventBounds,Map,Date,Promise,URLSearchParams,requestAnimationFrame:fn=>{queueMicrotask(fn);return 1;},cancelAnimationFrame(){},paintTasks:()=>frames.push(state.tasks.map(t=>t.id)),api:async path=>path.startsWith('/api/tasks')?[{id:41,due_at:'2026-11-06T09:00:00'}]:path.startsWith('/api/users')?[{id:1}]:google};
  runInNewContext(source.slice(begin,end)+'\nthis.render=renderTasks;',context);
  const loading=context.render();await new Promise(resolve=>setImmediate(resolve));
  assert.ok(frames.some(ids=>ids.includes(41)),'Local data must appear without waiting for Google');
@@ -75,7 +76,7 @@ test('switching views while Google is pending keeps local appointments and paint
  const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');const begin=source.indexOf('const taskWindows = new Map()');const end=source.indexOf('function localInputDate',begin);
  let finishGoogle,googleCalls=0;const google=new Promise(resolve=>{finishGoogle=resolve;});const frames=[];
  const state={user:{id:1,companyId:1},view:'tasks',taskView:'week',taskCalendarDate:new Date('2026-11-06T12:00:00'),users:[],tasks:[]};
- const context={state,taskFilters:{scope:'',period:'todo',type:'all',custom:{}},taskDeadlineRange:()=>({start:'0001-01-01',end:'9999-12-31'}),ensureTaskTypes:async()=>[],toast:()=>{},calendarRange,eventBounds,Map,Date,Promise,URLSearchParams,requestAnimationFrame:fn=>{queueMicrotask(fn);return 1;},cancelAnimationFrame(){},paintTasks:()=>frames.push([...state.tasks]),api:async path=>{
+ const context={mutationAffectedViews,viewLoads:createViewLoads(),state,taskFilters:{scope:'',period:'todo',type:'all',custom:{}},taskDeadlineRange:()=>({start:'0001-01-01',end:'9999-12-31'}),ensureTaskTypes:async()=>[],toast:()=>{},calendarRange,eventBounds,Map,Date,Promise,URLSearchParams,requestAnimationFrame:fn=>{queueMicrotask(fn);return 1;},cancelAnimationFrame(){},paintTasks:()=>frames.push([...state.tasks]),api:async path=>{
   if(path.startsWith('/api/tasks'))return [{id:41,due_at:'2026-11-06T09:00:00'}];if(path.startsWith('/api/users'))return [{id:1}];googleCalls++;return google;
  }};
  runInNewContext(source.slice(begin,end)+'\nthis.render=renderTasks;',context);

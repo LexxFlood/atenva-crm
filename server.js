@@ -1,3 +1,6 @@
+import {createMediaCache} from './src/media-cache.js';
+const conversationMediaCache=createMediaCache();
+import {metaReadPaths,prepareMetaRead,validateMetaRead} from './src/meta-read.js';
 import {publicForm,submitForm} from './src/forms.js';
 import {pipeMediaResponse,validateMediaRange,mediaError} from './src/media-stream.js';
 import {prepareConversationMediaStream} from './src/api.js';
@@ -418,9 +421,10 @@ async function handleBinaryConversationMedia(request,response,url){
  const abort=new AbortController();const disconnect=()=>abort.abort();response.once?.('close',disconnect);
  let upstream;
  try{
-  upstream=await prepared.media.open({range,signal:abort.signal});
+  const cacheable=['image','sticker'].includes(prepared.media.type);
+  upstream=(cacheable?conversationMediaCache.get(prepared.media.etag):null)||await prepared.media.open({range,signal:abort.signal});
   await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{const auth=authenticate(scopedRequest);if(!auth||auth.user.id!==prepared.auth.user.id||auth.user.companyId!==prepared.auth.user.companyId)throw mediaError('Sessão alterada.',403);prepareConversationMediaStream(auth.user.companyId,ids[1],ids[2]);});
-  await pipeMediaResponse(upstream,response,{...prepared.media,range,head:request.method==='HEAD',headers});
+  await pipeMediaResponse(upstream,response,{...prepared.media,range,head:request.method==='HEAD',headers,...(cacheable?{cacheMaxBytes:conversationMediaCache.maxEntryBytes,onComplete:file=>conversationMediaCache.put(prepared.media.etag,file)}:{})});
  }catch(error){if(!response.headersSent)await upstream?.body?.cancel().catch(()=>{});throw error;}
  finally{abort.abort();response.removeListener?.('close',disconnect);}
 }
@@ -446,6 +450,19 @@ async function handleConversationTranscriptionRequest(request,response,url){
 }
 
 const googleReadPaths=new Set(['/api/notifications/agenda','/api/integrations/google/view','/api/integrations/google/events','/api/integrations/google/editor','/api/integrations/google/calendars','/api/email/inbox']);
+async function handleMetaReadRequest(request,response,url){
+ try{
+  if(!allowRate(`global:${clientIp(request)}`,240,60000))return sendJson(response,429,{error:'Muitas solicitações. Aguarde um minuto.'},{'Retry-After':'60'});
+  const prepared=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot,onTiming:(name,duration)=>recordDatabaseTiming(response,name,duration)},()=>{
+   const auth=authenticate(request);if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});
+   return {auth,read:prepareMetaRead(auth.user.companyId,url)};
+  });
+  const payload=await prepared.read.execute();
+  await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{const auth=authenticate(request);if(!auth||auth.user.id!==prepared.auth.user.id||auth.user.companyId!==prepared.auth.user.companyId)throw Object.assign(new Error('Sessão alterada.'),{statusCode:403});validateMetaRead(prepared.read);});
+  return sendJson(response,200,payload);
+ }catch(error){if(!response.headersSent)return sendJson(response,error.statusCode||502,{error:error.name==='TimeoutError'?'A Meta demorou para responder. Tente novamente.':error.message||'Não foi possível consultar a Meta.'});}
+}
+
 async function handleGoogleReadRequest(request,response,url) {
   try {
     if(!allowRate(`global:${clientIp(request)}`,240,60_000))return sendJson(response,429,{error:'Muitas solicitações. Aguarde um minuto.'},{'Retry-After':'60'});
@@ -476,6 +493,7 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
   if(request.method==='POST'&&/^\/api\/conversations\/\d+\/audio$/.test(url.pathname))return handleConversationAudioRequest(request,response,url);
   if(request.method==='POST'&&/^\/api\/conversations\/\d+\/messages\/\d+\/transcription$/.test(url.pathname))return handleConversationTranscriptionRequest(request,response,url);
   if(['GET','HEAD'].includes(request.method)&&/^\/api\/conversations\/\d+\/messages\/\d+\/media$/.test(url.pathname))return handleConversationMediaRequest(request,response,url);
+  if(request.method==='GET'&&metaReadPaths.has(url.pathname))return handleMetaReadRequest(request,response,url);
   if(request.method==='GET'&&(googleReadPaths.has(url.pathname)||/^\/api\/email\/messages\/[A-Za-z0-9_-]+$/.test(url.pathname)))return handleGoogleReadRequest(request,response,url);
   if (request.method === 'POST' && (url.pathname === '/api/agent/preview' || /^\/api\/agent\/command\/sessions\/\d+\/messages$/.test(url.pathname))) {
     return handleAgentModelRequest(request,response,url);

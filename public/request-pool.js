@@ -33,11 +33,17 @@ export function createRequestPool({ now = Date.now, maxEntries = 32 } = {}) {
       pending.set(key, entry);
       return entry.promise;
     },
-    clearCache() { cacheVersion += 1; cached.clear(); },
+    clearCache(predicate = () => true) {
+      cacheVersion += 1;
+      for(const key of cached.keys())if(predicate(key))cached.delete(key);
+      // A read started before a write must not satisfy a later refresh.
+      // Existing callers may finish, but cannot restore the invalidated cache.
+      for(const key of pending.keys())if(predicate(key))pending.delete(key);
+    },
     invalidate() {
       generation += 1;
-      this.clearCache();
       for (const entry of pending.values()) entry.controller.abort();
+      this.clearCache();
       pending.clear();
     }
   };

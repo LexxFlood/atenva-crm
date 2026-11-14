@@ -1,3 +1,4 @@
+import {workspaceReadMaxAge,mutationAffectedViews,workspaceWarmReads,createViewLoads} from './assets/workspace-performance.js';
 import {decorateInsights,companyAvatar,bindCompanyAvatarFallbacks} from './assets/workspace-visuals.js';
 import {bindTaskCellEditors} from './assets/task-cell-editor.js';
 import {taskTable} from './assets/task-table.js';
@@ -16,9 +17,6 @@ import {bindMessageActions,messageExtras,messageToolsBar,messageSummary} from '.
 import {chatToolsHtml,bindChatTools,attachmentMessageHtml} from './assets/chat-tools.js?v=20261112.7';
 import {voicePlayerHtml,bindVoicePlayers} from './assets/voice-player.js?v=20261112.7';
 import {bindVoiceRecorder} from './assets/voice-recorder.js?v=20261112.7';
-import {insightsReports,bindInsightsReportFilters} from './assets/insights-dashboard.js?v=20261111.2';
-import {bindInsightsLayout} from './assets/insights-layout.js?v=20261111.4';
-import {ownMetaAppCard,bindOwnMetaApp} from './meta-own-app.js?v=20261111.1';
 import {richMessageBody,bindChatMedia} from './assets/chat-media.js?v=20261112.7';
 import { createReadCache } from './assets/read-cache.js?v=20261110.2';
 import { workspaceRoutes, restoredWorkspaceView } from './assets/workspace-navigation.js?v=20261110.1';
@@ -32,13 +30,14 @@ import { readThemePreference, writeThemePreference, preferredTheme } from './ass
 import { bindContactViews } from './assets/contact-views.js?v=20261109.5';
 import { createPollingPolicy } from './polling-policy.js';
 import { singleFlight, recoverSession, transientSessionError } from './session-recovery.js?v=20261107.3';
-import { whatsAppOnboardingView } from './whatsapp-onboarding.js?v=20261107.2';
+let whatsAppOnboardingView;
 import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261110.3';
 import { createRequestPool } from './request-pool.js?v=20261108.1';
 import { dateFromUtc } from './date-utils.js';
 import { bindSidebarHover } from './assets/sidebar.js?v=20261109.3';
 
 const requestPool = createRequestPool();
+const viewLoads=createViewLoads();
 const conversationReads=createReadCache({ttl:20000,maxEntries:8});
 let conversationPrefetches=0;
 function conversationReadKey(id){const row=state.conversations.find(item=>Number(item.id)===Number(id));return `${scopedPreference('conversation-read')}:${id}:${row?.last_message_id||0}:${row?.mode||''}:${row?.status||''}`;}
@@ -435,13 +434,13 @@ function api(path, options = {}) {
   const history=path.match(/^\/api\/conversations\/(\d+)\?message_limit=50$/),row=history?state.conversations.find(item=>Number(item.id)===Number(history[1])):null;
   const version=row?[row.last_message_id,row.unread_count,row.mode]:null;
   const key = JSON.stringify([path, headers, options.timeoutMs || 12000, Boolean(options.suppressSessionExpiry),version]);
-  return requestPool.read(key, signal => apiRequest(path, { ...options, signal }), { maxAge: referenceReads.has(path) ? 15000 : history ? 6000 : 0 });
+  return requestPool.read(key, signal => apiRequest(path, { ...options, signal }), { maxAge: options.fresh ? 0 : Math.max(workspaceReadMaxAge(path),referenceReads.has(path)?15000:history?6000:0) });
 }
 
 async function apiRequest(path, options = {}) {
   const method = options.method || 'GET';
   const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),Number(options.timeoutMs)||12_000);
-  const {timeoutMs,dedupe,_authRetried=false,suppressSessionExpiry=false,...fetchOptions}=options;
+  const {timeoutMs,dedupe,fresh,_authRetried=false,suppressSessionExpiry=false,...fetchOptions}=options;
   const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
   let response;
   let payload;
@@ -477,7 +476,7 @@ async function apiRequest(path, options = {}) {
     error.retryAfterMs=retryAfter?(Number.isFinite(Number(retryAfter))?Number(retryAfter)*1000:Math.max(0,Date.parse(retryAfter)-Date.now())):0;
     throw error;
   }
-  if(!['GET','HEAD'].includes(method)){invalidateViewData();if(state.user&&/^\/api\/tasks(?:\/|$)/.test(path))queueMicrotask(()=>refreshNotifications(false));}
+  if(!['GET','HEAD'].includes(method)){invalidateViewData(path);if(state.user&&/^\/api\/tasks(?:\/|$)/.test(path))queueMicrotask(()=>refreshNotifications(false));}
   return payload;
 }
 
@@ -964,7 +963,7 @@ function acknowledgeInboxRead(conversation){
  inboxReadRequests.set(key,request);
 }
 
-function selectInboxConversation(id){if(state.selectedConversation?.id===id&&document.querySelector('#message-form')&&!document.querySelector('#view-inbox .chat-column[aria-busy="true"]')){acknowledgeInboxRead(state.selectedConversation);document.querySelector('#message-form textarea')?.focus({preventScroll:true});return;}renderInbox(id);}
+function selectInboxConversation(id){if(state.selectedConversation?.id===id&&document.querySelector('#message-form')&&!document.querySelector('#view-inbox .chat-column[aria-busy="true"]')){acknowledgeInboxRead(state.selectedConversation);document.querySelector('#message-form textarea')?.focus({preventScroll:true});return;}if(state.selectedConversation)rememberConversation(state.selectedConversation);renderInbox(id);}
 
 async function renderInbox(preselectedId) {
   const requestId = ++state.inboxRequestId;
@@ -1000,7 +999,7 @@ async function renderInbox(preselectedId) {
   if (!selectedId) return;
 
   try {
-    const conversation=loadedConversation||await api(`/api/conversations/${selectedId}?message_limit=50`,warm?{dedupe:false}:{});
+    const conversation=loadedConversation||await conversationReads.load(conversationReadKey(selectedId),()=>api(`/api/conversations/${selectedId}?message_limit=50`,warm?{dedupe:false}:{}),{force:Boolean(warm)});
     if (requestId !== state.inboxRequestId) return;
     const unchanged=warm&&JSON.stringify(state.selectedConversation)===JSON.stringify(conversation);
     state.selectedConversation = conversation;rememberConversation(conversation);
@@ -1282,7 +1281,7 @@ let pipelineFilter={scope:'',status:'open',preset:'all',mode:'kanban',start:'',e
 async function renderPipeline() {
   pipelineSelected.clear();
   setLoading('#view-pipeline');
-  if (!state.pipelines.length || !state.users.length) [state.pipelines, state.users] = await Promise.all([api('/api/pipelines'), api('/api/users')]);
+  if (!state.pipelines.length) state.pipelines=await api('/api/pipelines');
   state.selectedPipelineId ||= state.pipelines[0]?.id;
   const scope=scopedPreference('pipeline-filters');if(pipelineFilter.scope!==scope)pipelineFilter={scope,status:'open',preset:'all',mode:'kanban',start:'',end:''};
   const params=new URLSearchParams({pipeline_id:state.selectedPipelineId,status:pipelineFilter.status});if(pipelineFilter.start&&pipelineFilter.end){params.set('start',pipelineFilter.start);params.set('end',pipelineFilter.end);}
@@ -1658,7 +1657,17 @@ let taskLoadVersion=0;
 let taskRenderVersion=0;
 let taskPaintFrame=null;
 function scheduleTaskPaint(){if(taskPaintFrame!==null)return;taskPaintFrame=requestAnimationFrame(()=>{taskPaintFrame=null;if(state.view==='tasks')paintTasks();});}
-function invalidateViewData(){requestPool.clearCache();conversationReads.clear();taskWindows.clear();taskLoads.clear();recentViews.clear();taskLoadVersion++;taskRenderVersion++;if(taskPaintFrame!==null)cancelAnimationFrame(taskPaintFrame);taskPaintFrame=null;}
+function invalidateViewData(path=''){
+ const views=mutationAffectedViews(path);
+ if(views){
+  if(!views.length)return;
+  requestPool.clearCache(key=>{try{return /^\/api\/(?:inbox|conversations|dashboard|notifications)(?:\/|\?|$)/.test(JSON.parse(key)[0]);}catch{return true;}});
+  for(const view of views)recentViews.delete(view);
+  if(views.includes('inbox'))conversationReads.clear();
+  return;
+ }
+ requestPool.clearCache();conversationReads.clear();viewLoads.clear();taskWindows.clear();taskLoads.clear();recentViews.clear();taskLoadVersion++;taskRenderVersion++;if(taskPaintFrame!==null)cancelAnimationFrame(taskPaintFrame);taskPaintFrame=null;
+}
 function calendarCompanyKey(){return `${state.user?.companyId||state.user?.company_id||''}:${state.user?.id||''}:${state.taskOwnerFilter||''}:${state.taskView==='list'?'tasks':'calendar'}`;}
 function scopedPreference(key){return `atenva:${key}:${state.user?.companyId||state.user?.company_id||state.activeCompany?.id||''}:${state.user?.id||''}`;}
 function setPageHeading(view,label=titles[view]){
@@ -1958,17 +1967,19 @@ async function renderMetaAds() {
   host.innerHTML='<div class="empty-inline" role="status">Carregando dados da Meta…</div>'; 
   let accounts=[];try{accounts=await api('/api/meta/ads/accounts');}catch(error){host.innerHTML=`<div class="empty-state"><h3>Conecte a Meta para ver anúncios</h3><p>${escapeHtml(error.message)}</p><button class="primary-button" data-view-link="meta">Abrir Integrações</button></div>`;bindViewLinks();return;}
   if(!accounts.length){host.innerHTML=`<div class="section-head"><div><h2>Meta Ads</h2><p>Métricas de mídia paga e funil em uma visão única.</p></div></div><div class="empty-state"><h3>Nenhuma conta de anúncio conectada</h3><p>Conecte uma conta Meta com permissão de leitura de anúncios.</p><button class="primary-button" data-view-link="meta">Conectar Meta</button></div>`;bindViewLinks();return;}
-  const selected=accounts.some(a=>a.id===localStorage.getItem('atenva-meta-ad-account'))?localStorage.getItem('atenva-meta-ad-account'):accounts[0].id;
+  const selected=accounts.some(a=>a.id===localStorage.getItem(scopedPreference('meta-ad-account')))?localStorage.getItem(scopedPreference('meta-ad-account')):accounts[0].id;
   const defaultEnd=new Date().toISOString().slice(0,10);const defaultStartDate=new Date();defaultStartDate.setDate(defaultStartDate.getDate()-29);
-  const start=localStorage.getItem('atenva-meta-start')||defaultStartDate.toISOString().slice(0,10);const end=localStorage.getItem('atenva-meta-end')||defaultEnd;
-  let campaigns=[];try{campaigns=await api(`/api/meta/ads/campaigns?account_id=${encodeURIComponent(selected)}`);}catch{}
-  const selectedCampaign=campaigns.some(item=>String(item.id)===localStorage.getItem('atenva-meta-campaign'))?localStorage.getItem('atenva-meta-campaign'):'';
-  let report;try{report=await api(`/api/meta/ads/insights?account_id=${encodeURIComponent(selected)}&start=${start}&end=${end}${selectedCampaign?`&campaign_id=${encodeURIComponent(selectedCampaign)}`:''}`);}catch(error){host.innerHTML=`<div class="section-head"><div><h2>Meta Ads</h2><p>Métricas de mídia paga e funil em uma visão única.</p></div></div><div class="empty-state"><h3>Permissão de anúncios necessária</h3><p>${escapeHtml(error.message)}</p><button class="ghost-button" data-view-link="meta">Revisar integração</button></div>`;bindViewLinks();return;}
+  const start=localStorage.getItem(scopedPreference('meta-start'))||defaultStartDate.toISOString().slice(0,10);const end=localStorage.getItem(scopedPreference('meta-end'))||defaultEnd;
+  const savedCampaign=localStorage.getItem(scopedPreference('meta-campaign'))||'';
+  const reportFor=campaign=>api(`/api/meta/ads/insights?account_id=${encodeURIComponent(selected)}&start=${start}&end=${end}${campaign?`&campaign_id=${encodeURIComponent(campaign)}`:''}`);
+  const [campaigns,initialReport]=await Promise.all([api(`/api/meta/ads/campaigns?account_id=${encodeURIComponent(selected)}`).catch(()=>[]),reportFor(savedCampaign).then(value=>({value}),error=>({error}))]);
+  const selectedCampaign=campaigns.some(item=>String(item.id)===savedCampaign)?savedCampaign:'';
+  let report;try{if(selectedCampaign!==savedCampaign)report=await reportFor(selectedCampaign);else{if(initialReport.error)throw initialReport.error;report=initialReport.value;}}catch(error){host.innerHTML=`<div class="section-head"><div><h2>Meta Ads</h2><p>Métricas de mídia paga e funil em uma visão única.</p></div></div><div class="empty-state"><h3>Permissão de anúncios necessária</h3><p>${escapeHtml(error.message)}</p><button class="ghost-button" data-view-link="meta">Revisar integração</button></div>`;bindViewLinks();return;}
   if(!host.isConnected)return;
   const integer=value=>Number(value||0).toLocaleString('pt-BR');const currency=value=>Number(value||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
   const summaries={impressions:'Quantidade de vezes que os anúncios apareceram.',reach:'Pessoas únicas alcançadas no período.',clicks:'Cliques registrados nos anúncios.',ctr:'Percentual de impressões que geraram clique.',spend:'Valor investido na conta e período selecionados.',leads:'Leads atribuídos pela Meta e recebidos pela Atenva.',cpl:'Investimento médio necessário para gerar um lead.',purchases:'Compras atribuídas pela Meta.'};
   const definitions=[['impressions','Impressões',integer(report.totals.impressions)],['reach','Alcance',integer(report.totals.reach)],['clicks','Cliques',integer(report.totals.clicks)],['ctr','CTR',`${Number(report.totals.ctr||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}%`],['spend','Investimento',currency(report.totals.spend)],['leads','Leads',integer(report.totals.leads)],['cpl','Custo por lead',currency(report.totals.cpl)],['purchases','Vendas',integer(report.totals.purchases)]];
-  let visible;try{visible=JSON.parse(localStorage.getItem('atenva-meta-metrics')||'null')}catch{}if(!Array.isArray(visible)||!visible.length)visible=definitions.map(item=>item[0]);
+  let visible;try{visible=JSON.parse(localStorage.getItem(scopedPreference('meta-metrics'))||'null')}catch{}if(!Array.isArray(visible)||!visible.length)visible=definitions.map(item=>item[0]);
   const cards=definitions.filter(item=>visible.includes(item[0])).map(([key,label,value])=>`<article class="meta-ad-card" tabindex="0"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong><small>${new Date(`${start}T12:00:00`).toLocaleDateString('pt-BR')} a ${new Date(`${end}T12:00:00`).toLocaleDateString('pt-BR')}</small><div class="meta-card-summary"><b>${escapeHtml(label)}</b><p>${escapeHtml(summaries[key])}</p></div></article>`).join('');
   const funnel=[['Impressões',report.totals.impressions],['Cliques',report.totals.clicks],['Leads',report.totals.leads],['Vendas',report.totals.purchases]];
   const maxClicks=Math.max(...report.daily.map(row=>Number(row.clicks||0)),1);const selectedAccount=accounts.find(item=>item.id===selected)||accounts[0];
@@ -1976,11 +1987,11 @@ async function renderMetaAds() {
   <form class="meta-ads-filters" id="meta-ads-filters"><label class="meta-account-picker"><span>Conta de anúncios</span><select id="meta-ad-account">${accounts.map(a=>`<option value="${a.id}" ${a.id===selected?'selected':''}>${escapeHtml(a.name)} · ${escapeHtml(a.currency||'')}</option>`).join('')}</select><small>${escapeHtml(selectedAccount.timezone_name||'Fuso da conta')} · ${selectedAccount.account_status===1?'Ativa':'Status '+selectedAccount.account_status}</small></label><label><span>Campanha</span><select id="meta-campaign"><option value="">Todas as campanhas</option>${campaigns.map(item=>`<option value="${item.id}" ${String(item.id)===selectedCampaign?'selected':''}>${escapeHtml(item.name)}</option>`).join('')}</select></label><label><span>De</span><input type="date" id="meta-start" value="${start}" max="${end}"></label><label><span>Até</span><input type="date" id="meta-end" value="${end}" min="${start}" max="${defaultEnd}"></label><button class="primary-button" type="submit">Aplicar filtros</button></form>
   <div class="meta-ad-grid">${cards}</div><div class="meta-ads-layout"><section class="panel"><div class="panel-header"><div><h3>Desempenho diário</h3><span>Passe o mouse ou toque em uma coluna para ver o detalhe.</span></div></div><div class="meta-ad-bars">${report.daily.map(day=>`<button type="button" style="--bar-height:${Math.max(4,Math.min(100,Number(day.clicks||0)/maxClicks*100))}%"><i></i><small>${new Date(`${day.date_start}T12:00:00`).toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit'})}</small><span class="meta-data-tooltip"><b>${integer(day.clicks)} cliques</b><em>${currency(day.spend)} investidos</em><em>${integer(day.impressions)} impressões</em></span></button>`).join('')}</div></section><section class="panel"><div class="panel-header"><div><h3>Funil de anúncios</h3><span>Conversão entre cada etapa.</span></div></div><div class="ads-funnel">${funnel.map(([label,value],index)=>{const previous=index?Number(funnel[index-1][1]||0):0;const conversion=index&&previous?Number(value||0)/previous*100:100;return `<button type="button" style="--ads-width:${100-index*18}%"><span>${label}</span><strong>${integer(value)}</strong><span class="meta-data-tooltip"><b>${escapeHtml(label)}</b><em>${index?conversion.toLocaleString('pt-BR',{maximumFractionDigits:2})+'% da etapa anterior':'Topo do funil'}</em></span></button>`}).join('')}</div></section></div>
   <div class="meta-detail-grid"><section class="panel meta-best-ad"><div class="panel-header"><div><h3>Anúncio com melhor retorno</h3><span>Priorizado por vendas, leads e custo por lead.</span></div></div>${report.best_ad?`<article><p class="overline">${escapeHtml(report.best_ad.campaign_name||'Campanha')}</p><h3>${escapeHtml(report.best_ad.ad_name||'Anúncio sem nome')}</h3><div><span><b>${integer(report.best_ad.leads)}</b> leads</span><span><b>${integer(report.best_ad.purchases)}</b> vendas</span><span><b>${currency(report.best_ad.spend)}</b> investidos</span><span><b>${currency(report.best_ad.cpl)}</b> por lead</span></div></article>`:'<p class="empty-inline">Ainda não há anúncios com entrega neste filtro.</p>'}</section><section class="panel"><div class="panel-header"><div><h3>Leads recebidos</h3><span>${report.leads.length} registro(s) encontrados no CRM.</span></div></div><div class="meta-lead-list">${report.leads.slice(0,30).map(lead=>`<button type="button" data-contact-id="${lead.id}"><span><b>${escapeHtml(lead.name||'Lead sem nome')}</b><small>${escapeHtml(lead.campaign_name||'Campanha não identificada')} · ${escapeHtml(lead.ad_name||'Anúncio não identificado')}</small></span><time>${new Date(lead.created_at).toLocaleDateString('pt-BR')}</time></button>`).join('')||`<p class="empty-inline">${report.totals.leads?'A Meta atribuiu leads, mas o acesso lead a lead ainda depende da permissão leads_retrieval.':'Nenhum lead neste período.'}</p>`}</div></section></div>`;
-  document.querySelector('#meta-ad-account').addEventListener('change',e=>{localStorage.setItem('atenva-meta-ad-account',e.target.value);renderMetaAds();});
-  document.querySelector('#meta-campaign').addEventListener('change',e=>{localStorage.setItem('atenva-meta-campaign',e.target.value);renderMetaAds();});
-  document.querySelector('#meta-ads-filters').addEventListener('submit',event=>{event.preventDefault();const from=document.querySelector('#meta-start').value;const to=document.querySelector('#meta-end').value;if(from>to)return toast('Período inválido','A data inicial deve ser anterior à final.','error');localStorage.setItem('atenva-meta-start',from);localStorage.setItem('atenva-meta-end',to);renderMetaAds();});
+  document.querySelector('#meta-ad-account').addEventListener('change',e=>{localStorage.setItem(scopedPreference('meta-ad-account'),e.target.value);renderMetaAds();});
+  document.querySelector('#meta-campaign').addEventListener('change',e=>{localStorage.setItem(scopedPreference('meta-campaign'),e.target.value);renderMetaAds();});
+  document.querySelector('#meta-ads-filters').addEventListener('submit',event=>{event.preventDefault();const from=document.querySelector('#meta-start').value;const to=document.querySelector('#meta-end').value;if(from>to)return toast('Período inválido','A data inicial deve ser anterior à final.','error');localStorage.setItem(scopedPreference('meta-start'),from);localStorage.setItem(scopedPreference('meta-end'),to);renderMetaAds();});
   document.querySelectorAll('[data-contact-id]').forEach(button=>button.addEventListener('click',()=>{state.view='contacts';navigate('contacts');}));
-  document.querySelector('#customize-meta-metrics').addEventListener('click',()=>{const host=document.querySelector('#detail-modal-content');host.innerHTML=`<div class="modal-icon">${icon('settings')}</div><p class="overline">Meta Ads</p><h2>Escolha suas métricas</h2><div class="meta-metric-picker">${definitions.map(([key,label])=>`<label><input type="checkbox" value="${key}" ${visible.includes(key)?'checked':''}> ${escapeHtml(label)}</label>`).join('')}</div><button class="primary-button" id="save-meta-metrics">Salvar visualização</button>`;openModal('detail-modal');host.querySelector('#save-meta-metrics').onclick=()=>{const next=[...host.querySelectorAll('input:checked')].map(input=>input.value);localStorage.setItem('atenva-meta-metrics',JSON.stringify(next));closeModals();renderMetaAds();};});
+  document.querySelector('#customize-meta-metrics').addEventListener('click',()=>{const host=document.querySelector('#detail-modal-content');host.innerHTML=`<div class="modal-icon">${icon('settings')}</div><p class="overline">Meta Ads</p><h2>Escolha suas métricas</h2><div class="meta-metric-picker">${definitions.map(([key,label])=>`<label><input type="checkbox" value="${key}" ${visible.includes(key)?'checked':''}> ${escapeHtml(label)}</label>`).join('')}</div><button class="primary-button" id="save-meta-metrics">Salvar visualização</button>`;openModal('detail-modal');host.querySelector('#save-meta-metrics').onclick=()=>{const next=[...host.querySelectorAll('input:checked')].map(input=>input.value);localStorage.setItem(scopedPreference('meta-metrics'),JSON.stringify(next));closeModals();renderMetaAds();};});
 }
 
 function googleAdsCard(status) {
@@ -2043,7 +2054,8 @@ const integrationDetailReads=createReadCache({ttl:60000,maxEntries:30});let inte
 async function renderMeta(options={}) {
   const {expanded=null,forceDetails=false}=options||{},root=document.querySelector('#view-meta'),paintScope=scopedPreference('integration-details'),paintToken=++integrationPaintToken;
   root.innerHTML=`<div class="section-head"><p>Gerencie suas integrações.</p></div><div class="integration-opening" role="status" aria-label="Carregando conexões">${[['Google Agenda','google-calendar.png'],['Google Ads','google-ads.svg'],['Meta','meta.svg'],['WhatsApp','whatsapp.svg']].map(([name,logo])=>`<div class="panel"><img src="/assets/integrations/${logo}" alt="" width="40" height="40"><strong>${name}</strong><span>Verificando conexão…</span></div>`).join('')}</div>`;
-  let summary;try{summary=await api('/api/integrations/status',{timeoutMs:15000,suppressSessionExpiry:true});}catch(error){summary={errors:[error.message]};}
+  const [{ownMetaAppCard,bindOwnMetaApp},onboarding,summary]=await Promise.all([import('./meta-own-app.js?v=20261111.1'),import('./whatsapp-onboarding.js?v=20261107.2'),api('/api/integrations/status',{timeoutMs:15000,suppressSessionExpiry:true}).catch(error=>({errors:[error.message]}))]);
+  whatsAppOnboardingView=onboarding.whatsAppOnboardingView;
   if(paintToken!==integrationPaintToken||paintScope!==scopedPreference('integration-details')||state.view!=='meta')return;
   const status=summary.meta||{connected:false,oauth_connected:false,oauth:{configured:false,lead_retrieval_enabled:false},ad_accounts_connected:0,pages_connected:0,lead_pages_subscribed:0};
   const google=summary.google||{connected:false,configured:false},adsStatus=summary.google_ads||null;
@@ -2303,7 +2315,7 @@ async function renderQualification() {
   setLoading('#view-qualification');
   let reportFilters={};try{reportFilters=JSON.parse(localStorage.getItem(scopedPreference('insights-report-filters'))||'{}')||{};}catch{}
   const reportQuery=new URLSearchParams(Object.entries(reportFilters).filter(([key,value])=>['start','end','owner'].includes(key)&&value));
-  const [qualification,report]=await Promise.all([api('/api/qualification/config'),api(`/api/insights/dashboard?${reportQuery}`).catch(error=>({error:error.message,range:reportFilters}))]);
+  const [{insightsReports,bindInsightsReportFilters},{bindInsightsLayout},qualification,report]=await Promise.all([import('./assets/insights-dashboard.js?v=20261111.2'),import('./assets/insights-layout.js?v=20261111.4'),api('/api/qualification/config'),api(`/api/insights/dashboard?${reportQuery}`).catch(error=>({error:error.message,range:reportFilters}))]);
   if(requestVersion!==qualificationRequestVersion||filterScope!==scopedPreference('insights-report-filters'))return;
   state.qualification=qualification;
   state.insights=report.overview||{stages:[],loss_reasons:[],recovery:[],win_rate:{won:0,total:0,percentage:0}};
@@ -2505,9 +2517,9 @@ function bindClientOnboarding(form) {
 async function renderAdministration() {
   const canManage = state.user?.isMaster || state.user?.role === 'admin' || ['owner', 'admin'].includes(state.user?.companyRole);
   if (!canManage) throw new Error('Somente administradores podem acessar esta área.');
-  [state.users, state.companies, state.invitations, state.companyProfile] = await Promise.all([api(state.user.isMaster?'/api/platform/users':'/api/users'), api('/api/companies'), api('/api/invitations'),api('/api/company/profile')]);
+  [state.users, state.companies, state.invitations, state.companyProfile, state.deletedCompanyProfiles] = await Promise.all([api(state.user.isMaster?'/api/platform/users':'/api/users'), api('/api/companies'), api('/api/invitations'),api('/api/company/profile'),state.user.isMaster?api('/api/companies/deleted'):Promise.resolve([])]);
   const isMaster = Boolean(state.user?.isMaster);
-  const deletedProfiles=isMaster?await api('/api/companies/deleted'):[];
+  const deletedProfiles=state.deletedCompanyProfiles||[];
   const roleLabels = { master: 'Onboarding Manager', owner: 'Proprietário', admin: 'Administrador', manager: 'Gestor', agent: 'Atendente' };
   const statusLabel = invitation => invitation.revoked_at ? 'Revogado' : invitation.accepted_at ? 'Aceito' : new Date(invitation.expires_at) < new Date() ? 'Expirado' : 'Pendente';
   const companyOptions = state.companies.map(company => `<option value="${company.id}" ${Number(company.id) === Number(state.user?.companyId) ? 'selected' : ''}>${escapeHtml(company.name)}</option>`).join('');
@@ -2706,12 +2718,13 @@ async function navigate(view, payload) {
   const target = document.querySelector(`#view-${view}`);
   document.querySelectorAll('.view').forEach(item => item.classList.toggle('active', item === target));
   document.querySelectorAll('.nav-item').forEach(item => item.classList.toggle('active', item.dataset.view === view));
-  const reusable=['overview','contacts','pipeline','knowledge','qualification','inbox','meta','automations','agent'].includes(view)&&!payload&&Date.now()-(recentViews.get(view)||0)<15000&&target?.children.length;
-  if(reusable){if(view==='inbox')scheduleInboxLive(0);target.classList.remove('view-enter');requestAnimationFrame(()=>{if(token===navigationToken)target.classList.add('view-enter');});return;}
+  const reusable=view!=='inbox'&&view!=='email'&&view!=='tasks'&&view!=='forms'&&Object.hasOwn(renderers,view)&&!payload&&Date.now()-(recentViews.get(view)||0)<15000&&target?.children.length;
+  if(reusable){target.classList.remove('view-enter');requestAnimationFrame(()=>{if(token===navigationToken)target.classList.add('view-enter');});return;}
   if(view!=='tasks')setLoading(`#view-${view}`);
   try {
-    await renderers[view](payload);
-    recentViews.set(view,Date.now());
+    if(payload)await renderers[view](payload);
+    else await viewLoads.run(`${scopedPreference('view-load')}:${view}`,()=>renderers[view]());
+    if(token===navigationToken)recentViews.set(view,Date.now());
     if (token !== navigationToken) return;
     bindViewLinks();
   } catch (error) {
@@ -2732,6 +2745,20 @@ async function navigate(view, payload) {
 
 function bindViewLinks() { document.querySelectorAll('[data-view-link]').forEach(button => { button.onclick = () => navigate(button.dataset.viewLink); }); }
 document.querySelectorAll('.nav-item').forEach(button => button.addEventListener('click', () => navigate(button.dataset.view)));
+let workspaceWarmTimer=null,workspaceWarmCount=0;
+function warmWorkspace(view){
+ if(!state.user||state.view===view||document.hidden||navigator.connection?.saveData||workspaceWarmCount>=2)return;
+ workspaceWarmCount++;
+ const jobs=(workspaceWarmReads[view]||[]).map(path=>api(path).catch(()=>{}));
+ if(view==='email')jobs.push(import('./email.js?v=20261110.2').catch(()=>{}));
+ if(view==='forms')jobs.push(import('./assets/forms.js').catch(()=>{}));
+ Promise.allSettled(jobs).finally(()=>{workspaceWarmCount--;});
+}
+document.querySelectorAll('.nav-item').forEach(button=>{
+ const schedule=()=>{clearTimeout(workspaceWarmTimer);const scope=scopedPreference('workspace-warm');workspaceWarmTimer=setTimeout(()=>{if(scope===scopedPreference('workspace-warm'))warmWorkspace(button.dataset.view);},140);};
+ button.addEventListener('pointerenter',schedule,{passive:true});button.addEventListener('focus',schedule);
+ button.addEventListener('pointerleave',()=>clearTimeout(workspaceWarmTimer),{passive:true});button.addEventListener('blur',()=>clearTimeout(workspaceWarmTimer));
+});
 document.querySelectorAll('.nav-item').forEach(button=>button.title=button.querySelector('span')?.textContent?.trim()||'');
 const sidebar = document.querySelector('#sidebar');
 sidebarOrderController=createSidebarOrderController({nav:sidebar.querySelector('.main-nav'),button:document.querySelector('#organize-sidebar'),api,getUser:()=>state.user,onError:message=>toast('Não foi possível organizar o menu',message,'error')});
@@ -2912,7 +2939,7 @@ function buildGuidedSteps() {
 }
 
 function saveGuidedProgress() {
-  localStorage.setItem('atenva-meta-guided', JSON.stringify({ index: guidedIndex, completed: [...guidedCompleted] }));
+  localStorage.setItem(scopedPreference('meta-guided'), JSON.stringify({ index: guidedIndex, completed: [...guidedCompleted] }));
 }
 
 function renderGuidedStep() {
@@ -2941,7 +2968,7 @@ function renderGuidedStep() {
 
 function openGuidedSetup() {
   guidedSteps = buildGuidedSteps();
-  try { const saved = JSON.parse(localStorage.getItem('atenva-meta-guided') || localStorage.getItem('verde-meta-guided') || '{}'); guidedIndex = Math.min(Number(saved.index) || 0, guidedSteps.length - 1); guidedCompleted = new Set((saved.completed || []).filter(index => Number.isInteger(index) && index >= 0 && index < guidedSteps.length)); } catch { guidedIndex = 0; guidedCompleted = new Set(); }
+  try { const saved = JSON.parse(localStorage.getItem(scopedPreference('meta-guided')) || localStorage.getItem('verde-meta-guided') || '{}'); guidedIndex = Math.min(Number(saved.index) || 0, guidedSteps.length - 1); guidedCompleted = new Set((saved.completed || []).filter(index => Number.isInteger(index) && index >= 0 && index < guidedSteps.length)); } catch { guidedIndex = 0; guidedCompleted = new Set(); }
   renderGuidedStep(); openModal('meta-guided-modal');
   document.querySelector('#guided-prev').onclick = () => { guidedIndex = Math.max(0, guidedIndex - 1); saveGuidedProgress(); renderGuidedStep(); };
   document.querySelector('#guided-complete').onclick = () => { guidedCompleted.add(guidedIndex); if (guidedIndex < guidedSteps.length - 1) guidedIndex += 1; else toast('Guia concluído', 'Agora confirme o recebimento e o envio de uma mensagem real.'); saveGuidedProgress(); renderGuidedStep(); };
