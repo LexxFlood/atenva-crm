@@ -44,6 +44,7 @@
 <link rel="stylesheet" href="/assets/sidebar-order.css?v=20261113.1" />
 <link rel="stylesheet" href="/assets/forms.css" />
 <link rel="stylesheet" href="/assets/form-fonts.css" />
+<link rel="stylesheet" href="/assets/workspace-visuals.css" />
 </head>
   <body>
     <section class="app-boot" id="app-boot" aria-live="polite">
@@ -117,13 +118,13 @@
             <span><small id="profile-context-label">Perfil da empresa</small><strong id="profile-name">Atenva</strong><small id="profile-role">Perfil atual</small></span>
             <i data-icon="chevron"></i>
           </button>
-          <div class="profile-popover" id="profile-popover" hidden><div id="company-switcher" class="company-switcher"></div><button id="new-company-button" class="profile-neutral"><i data-icon="plus"></i>Cadastrar novo cliente</button><button id="text-size-button" class="profile-neutral"><i data-icon="settings"></i>Configurações de leitura</button><button id="logout-button"><i data-icon="arrow"></i>Terminar sessão</button></div>
+          <div class="profile-popover" id="profile-popover" hidden><div id="company-switcher" class="company-switcher"></div><button id="new-company-button" class="profile-neutral"><i data-icon="plus"></i>Cadastrar novo cliente</button><button type="button" class="profile-neutral admin-only" data-profile-admin><i data-icon="settings"></i>Administração</button><button id="text-size-button" class="profile-neutral"><i data-icon="settings"></i>Configurações de leitura</button><button id="logout-button"><i data-icon="arrow"></i>Terminar sessão</button></div>
         </div>
 
         <nav class="main-nav" aria-label="Navegação principal">
           <div data-nav-group="main">
           <button class="nav-item active" data-view="overview"><i data-icon="home"></i><span>Visão geral</span></button>
-          <button class="nav-item" data-view="inbox"><i data-icon="message"></i><span>Conversas</span><b id="nav-unread">0</b></button>
+          <button class="nav-item" data-view="inbox"><i data-icon="whatsapp"></i><span>Conversas</span><b id="nav-unread">0</b></button>
           <button class="nav-item" data-view="meta-ads"><i data-icon="chart"></i><span>Canais</span></button>
           <button class="nav-item" data-view="email"><i data-icon="send"></i><span>E-mail</span></button>
           <button class="nav-item" data-view="pipeline"><i data-icon="pipeline"></i><span>Funis</span></button>
@@ -141,7 +142,7 @@
 
         <div class="sidebar-bottom">
           <button type="button" class="sidebar-order-button" id="organize-sidebar" title="Organizar menu lateral"><i data-icon="sliders"></i><span>Organizar menu</span></button>
-          <div class="sidebar-user"><span class="avatar avatar-dark" id="sidebar-user-avatar">AM</span><span><strong id="sidebar-user-name">Ana Martins</strong><small id="sidebar-user-role">Administradora</small></span></div>
+          <div class="sidebar-user"><span class="avatar avatar-dark" id="sidebar-user-avatar">AM</span><span><strong id="sidebar-user-name">Ana Martins</strong><small id="sidebar-user-role">Administradora</small></span><button type="button" class="profile-admin-gear admin-only" data-profile-admin aria-label="Abrir Administração" title="Administração"><i data-icon="settings"></i></button></div>
           <button class="sidebar-logout-button" id="sidebar-logout-button" type="button" title="Sair da Atenva"><i data-icon="arrow"></i><span>Sair da conta</span></button>
         </div>
       </aside>

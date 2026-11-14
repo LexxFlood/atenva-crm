@@ -1,3 +1,4 @@
+import {decorateInsights,companyAvatar,bindCompanyAvatarFallbacks} from './assets/workspace-visuals.js';
 import {bindTaskCellEditors} from './assets/task-cell-editor.js';
 import {taskTable} from './assets/task-table.js';
 import {defaultTaskTypes,taskDefinition,taskIcon,taskDeadlines,taskDeadlineRange,taskMatchesDeadline} from './assets/task-policy.js';
@@ -583,8 +584,8 @@ async function refreshNotifications(renderPanel=true){
    if(!valid())return;
    const base=[],unread=inboxNotices.conversations,shown=unread.slice(0,4);
    const preview=text=>({'[unsupported]':'Mensagem em formato ainda não disponível','[image]':'Imagem recebida','[sticker]':'Figurinha recebida'})[text]||text||'Nova conversa';
-   shown.forEach(item=>base.push({iconName:'message',title:item.name,text:`${item.unread_count} mensagem${Number(item.unread_count)===1?'':'s'} não lida${Number(item.unread_count)===1?'':'s'} · ${preview(item.last_message)}`,view:'inbox',conversationId:item.id,kind:'conversation'}));
-   const extra=Math.max(0,Number(inboxNotices.total||0)-shown.length);if(extra)base.push({iconName:'message',title:`Mais ${extra} conversa${extra===1?'':'s'} não lida${extra===1?'':'s'}`,text:'Abra a caixa de entrada para revisar.',view:'inbox',kind:'conversation'});
+   shown.forEach(item=>base.push({iconName:'whatsapp',title:item.name,text:`${item.unread_count} mensagem${Number(item.unread_count)===1?'':'s'} não lida${Number(item.unread_count)===1?'':'s'} · ${preview(item.last_message)}`,view:'inbox',conversationId:item.id,kind:'conversation'}));
+   const extra=Math.max(0,Number(inboxNotices.total||0)-shown.length);if(extra)base.push({iconName:'whatsapp',title:`Mais ${extra} conversa${extra===1?'':'s'} não lida${extra===1?'':'s'}`,text:'Abra a caixa de entrada para revisar.',view:'inbox',kind:'conversation'});
    if(!health.whatsappReachable)base.push({iconName:'whatsapp',title:'WhatsApp indisponível',text:'Revise a conexão do WhatsApp.',view:'meta',tone:'urgent',kind:'integration'});
    else if(!health.whatsappConnected)base.push({iconName:'link',title:'WhatsApp ainda não conectado',text:'Confira a integração para receber as mensagens.',view:'meta',kind:'integration'});
    if(google.configured&&!google.connected)base.push({iconName:'calendar',title:'Google Agenda desconectado',text:'Conecte a agenda para acompanhar suas reuniões.',view:'meta',kind:'integration'});
@@ -617,10 +618,11 @@ async function loadCompanySwitcher() {
     const active = state.companies.find(company => Number(company.id) === Number(state.user?.companyId)) || state.companies[0];
     if (active) {
       document.querySelector('#profile-name').textContent = active.name;
-      document.querySelector('#profile-company-avatar').textContent = initials(active.name);
+      const avatar=document.querySelector('#profile-company-avatar');avatar.innerHTML=companyAvatar(active,escapeHtml);bindCompanyAvatarFallbacks(avatar);
     }
     const host = document.querySelector('#company-switcher');
-    host.innerHTML = `<small>Trocar perfil</small>${state.companies.map(company => `<button type="button" class="company-option ${Number(company.id) === Number(state.user?.companyId) ? 'active' : ''}" data-company-switch="${company.id}"><span>${initials(company.name)}</span><strong>${escapeHtml(company.name)}</strong>${Number(company.id) === Number(state.user?.companyId) ? '<em>Atual</em>' : ''}</button>`).join('')}`;
+    host.innerHTML = `<small>Trocar perfil</small>${state.companies.map(company => `<button type="button" class="company-option ${Number(company.id) === Number(state.user?.companyId) ? 'active' : ''}" data-company-switch="${company.id}"><span class="company-switch-avatar">${companyAvatar(company,escapeHtml)}</span><strong>${escapeHtml(company.name)}</strong>${Number(company.id) === Number(state.user?.companyId) ? '<em>Atual</em>' : ''}</button>`).join('')}`;
+    bindCompanyAvatarFallbacks(host);
     host.querySelectorAll('[data-company-switch]').forEach(button => button.addEventListener('click', async event => {
       event.stopPropagation();
       const companyId = Number(button.dataset.companySwitch);
@@ -915,7 +917,7 @@ function paintInbox(selectedId = null, options = {}) {
   const markup = `
     <div data-inbox-scope="${escapeHtml(scope)}" class="inbox-layout ${selectedId ? 'chat-open' : 'list-open'} ${listLoading ? 'inbox-loading' : ''} ${contactDetailsAreOpen() ? '' : 'details-hidden'}">
       <aside class="conversation-column">
-        <div class="conversation-tools"><div class="conversation-tools-heading"><div><strong>Caixa de entrada</strong><span>${listLoading ? 'Carregando contatos…' : `${state.conversations.length} contatos`}</span></div><span class="whatsapp-channel-badge">${icon('message')} ${state.conversations.some(c=>c.channel==='instagram')?'WhatsApp e Instagram':'WhatsApp'}</span></div><div class="inbox-search">${icon('search')}<input id="conversation-search" value="${escapeHtml(state.inboxQuery)}" placeholder="Pesquisar ou iniciar nova conversa" ${listLoading ? 'disabled' : ''} /></div><div class="inbox-filters"><button class="filter-chip ${state.inboxFilter==='all'?'active':''}" data-filter="all" aria-pressed="${state.inboxFilter==='all'}">Todas</button><button class="filter-chip ${state.inboxFilter==='unread'?'active':''}" data-filter="unread" aria-pressed="${state.inboxFilter==='unread'}">Não lidas</button><button type="button" id="inbox-tag-filter" class="filter-chip inbox-tags-trigger" aria-haspopup="dialog" aria-expanded="false">${tagSymbol}<span>Tags</span><span aria-hidden="true">⌄</span></button></div><label class="inbox-folder-label">Lista<select id="inbox-folder">${[['inbox','Caixa de entrada'],['favorites','Favoritas'],['archived','Arquivadas'],['hidden','Ocultas para mim']].map(([value,label])=>`<option value="${value}" ${(state.inboxFolder||'inbox')===value?'selected':''}>${label}</option>`).join('')}</select></label></div>
+        <div class="conversation-tools"><div class="conversation-tools-heading"><div><strong>Caixa de entrada</strong><span>${listLoading ? 'Carregando contatos…' : `${state.conversations.length} contatos`}</span></div><span class="whatsapp-channel-badge">${icon('whatsapp')} ${state.conversations.some(c=>c.channel==='instagram')?'WhatsApp e Instagram':'WhatsApp'}</span></div><div class="inbox-search">${icon('search')}<input id="conversation-search" value="${escapeHtml(state.inboxQuery)}" placeholder="Pesquisar ou iniciar nova conversa" ${listLoading ? 'disabled' : ''} /></div><div class="inbox-filters"><button class="filter-chip ${state.inboxFilter==='all'?'active':''}" data-filter="all" aria-pressed="${state.inboxFilter==='all'}">Todas</button><button class="filter-chip ${state.inboxFilter==='unread'?'active':''}" data-filter="unread" aria-pressed="${state.inboxFilter==='unread'}">Não lidas</button><button type="button" id="inbox-tag-filter" class="filter-chip inbox-tags-trigger" aria-haspopup="dialog" aria-expanded="false">${tagSymbol}<span>Tags</span><span aria-hidden="true">⌄</span></button></div><label class="inbox-folder-label">Lista<select id="inbox-folder">${[['inbox','Caixa de entrada'],['favorites','Favoritas'],['archived','Arquivadas'],['hidden','Ocultas para mim']].map(([value,label])=>`<option value="${value}" ${(state.inboxFolder||'inbox')===value?'selected':''}>${label}</option>`).join('')}</select></label></div>
         <div class="conversation-list" id="conversation-list">${listLoading ? inboxLoadingRows() : conversationRows(filteredInboxRows(), selectedId)}</div>
       </aside>
       <div class="inbox-divider" role="separator" tabindex="0" aria-label="Ajustar largura da caixa de entrada" aria-orientation="vertical" aria-controls="conversation-list" title="Arraste para ajustar a conversa. Clique duas vezes para restaurar."></div>
@@ -1660,7 +1662,7 @@ function invalidateViewData(){requestPool.clearCache();conversationReads.clear()
 function calendarCompanyKey(){return `${state.user?.companyId||state.user?.company_id||''}:${state.user?.id||''}:${state.taskOwnerFilter||''}:${state.taskView==='list'?'tasks':'calendar'}`;}
 function scopedPreference(key){return `atenva:${key}:${state.user?.companyId||state.user?.company_id||state.activeCompany?.id||''}:${state.user?.id||''}`;}
 function setPageHeading(view,label=titles[view]){
-  const symbols={forms:'file',overview:'home',inbox:'message',email:'send',pipeline:'flag',qualification:'trend',contacts:'users',automations:'sparkles',tasks:'calendar',agent:'sparkles',knowledge:'file','meta-ads':'chart',meta:'link',administration:'settings'};
+  const symbols={forms:'file',overview:'home',inbox:'whatsapp',email:'send',pipeline:'flag',qualification:'trend',contacts:'users',automations:'sparkles',tasks:'calendar',agent:'sparkles',knowledge:'file','meta-ads':'chart',meta:'link',administration:'settings'};
   document.querySelector('#page-title').innerHTML=`<span class="page-title-icon" aria-hidden="true">${document.querySelector(`.nav-item[data-view="${view}"] i`)?.innerHTML||icon(symbols[view]||'home')}</span><span>${escapeHtml(label)}</span>`;
 }
 async function loadTaskWindow(range,key,onLocal=()=>{}){
@@ -2316,6 +2318,7 @@ async function renderQualification() {
   insightHost.insertAdjacentHTML('beforeend',insightsReports(report,escapeHtml));
   bindInsightsReportFilters({root:insightHost,onApply:filters=>{try{localStorage.setItem(scopedPreference('insights-report-filters'),JSON.stringify(filters));}catch{}renderQualification();}});
   bindInsightsLayout({root:insightHost,key:scopedPreference('insights-layout')});
+  decorateInsights(insightHost);
   document.querySelectorAll('[data-funnel-orientation]').forEach(button=>button.addEventListener('click',()=>{const orientation=button.dataset.funnelOrientation;localStorage.setItem('atenva-funnel-orientation',orientation);morphFunnel(document.querySelector('#view-qualification .dynamic-funnel'),orientation);document.querySelectorAll('[data-funnel-orientation]').forEach(control=>{control.classList.toggle('active',control===button);control.setAttribute('aria-pressed',String(control===button));});}));
   document.querySelector('#edit-insights-funnel').addEventListener('click',async()=>{state.selectedPipelineId=state.qualification.pipeline?.id||state.selectedPipelineId;await navigate('pipeline');await openPipelineEditor();});
 }
@@ -2569,7 +2572,7 @@ async function renderAdministration() {
   document.querySelector('#admin-text-size')?.addEventListener('click',openTextSizeSettings);
   const customizationForm=document.querySelector('#company-customization-form');
   customizationForm?.elements.logo_file.addEventListener('change',async event=>{const file=event.target.files[0];if(!file)return;try{const image=await createImageBitmap(file);const scale=Math.min(1,320/Math.max(image.width,image.height));const canvas=document.createElement('canvas');canvas.width=Math.round(image.width*scale);canvas.height=Math.round(image.height*scale);canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height);customizationForm.elements.logo_url.value=canvas.toDataURL('image/webp',.82);image.close();}catch{toast('Imagem inválida','Escolha um arquivo PNG, JPG ou WebP.','error');}});
-  customizationForm?.addEventListener('submit',async event=>{event.preventDefault();const button=event.currentTarget.querySelector('button');button.disabled=true;try{const data=Object.fromEntries(new FormData(event.currentTarget));delete data.logo_file;const profile=await api('/api/company/profile',{method:'PATCH',body:data});state.user={...state.user,companyName:profile.name,companyLogoUrl:profile.logo_url,companyPrimaryColor:profile.primary_color,companyAccentColor:profile.accent_color,companyThemeMode:profile.theme_mode};applyCompanyBrand(state.user);document.querySelector('#profile-name').textContent=profile.name;toast('Conta personalizada','Nome, imagem e tema foram atualizados.');await renderAdministration();document.querySelector('#admin-customization').open=true;}catch(error){toast('Não foi possível personalizar',error.message,'error');button.disabled=false;}});
+  customizationForm?.addEventListener('submit',async event=>{event.preventDefault();const button=event.currentTarget.querySelector('button');button.disabled=true;try{const data=Object.fromEntries(new FormData(event.currentTarget));delete data.logo_file;const profile=await api('/api/company/profile',{method:'PATCH',body:data});state.user={...state.user,companyName:profile.name,companyLogoUrl:profile.logo_url,companyPrimaryColor:profile.primary_color,companyAccentColor:profile.accent_color,companyThemeMode:profile.theme_mode};applyCompanyBrand(state.user);document.querySelector('#profile-name').textContent=profile.name;await loadCompanySwitcher();toast('Conta personalizada','Nome, imagem e tema foram atualizados.');await renderAdministration();document.querySelector('#admin-customization').open=true;}catch(error){toast('Não foi possível personalizar',error.message,'error');button.disabled=false;}});
   const directAccessForm = document.querySelector('#admin-direct-form');
   if (directAccessForm) {
     const updatePasswordMinimum = () => {
@@ -3229,6 +3232,7 @@ document.querySelector('#login-form').addEventListener('submit', async event => 
   }
 });
 
+document.querySelectorAll('[data-profile-admin]').forEach(button=>button.addEventListener('click',async event=>{event.stopPropagation();document.querySelector('#profile-popover').hidden=true;await navigate('administration');}));
 document.querySelector('#profile-menu-button').addEventListener('click', event => {
   event.stopPropagation();
   if (window.innerWidth > 820 && !state.sidebarExpanded) {
