@@ -91,7 +91,7 @@ export function createFormsWorkspace({api,toast}) {
 
  host().querySelectorAll('[data-config],[data-prop],[data-field]').forEach(el=>el.addEventListener('input',()=>{
  let value=el.type==='checkbox'?el.checked:el.value;
- if(el.dataset.config){c[el.dataset.config]=value;if(el.type==='color')el.closest('details')?.querySelector('.forms-color-chip')?.style.setProperty('background',value);} else if(el.dataset.prop)current[el.dataset.prop]=value;else {const f=c.fields[Number(el.dataset.field)],key=el.dataset.key;f[key]=key==='options'?value.split('\n').filter(Boolean):value;if(key==='label')el.closest('details').querySelector('summary b').textContent=value;if(key==='type'){if(['select','radio'].includes(value)&&!f.options.length)f.options=['Opção 1','Opção 2'];mark();editor();return;}}
+ if(el.dataset.config){c[el.dataset.config]=value;if(el.type==='color')el.closest('details')?.querySelector('.forms-color-chip')?.style.setProperty('background',value);} else if(el.dataset.prop){current[el.dataset.prop]=value;if(el.dataset.prop==='name')host().querySelector('.forms-editor-head>div>strong').textContent=value.trim()||'Novo formulário';}else {const f=c.fields[Number(el.dataset.field)],key=el.dataset.key;f[key]=key==='options'?value.split('\n').filter(Boolean):value;if(key==='label')el.closest('details').querySelector('summary b').textContent=value;if(key==='type'){if(['select','radio'].includes(value)&&!f.options.length)f.options=['Opção 1','Opção 2'];mark();editor();return;}}
  mark();preview();
  }));
  host().querySelector('[data-back]').onclick=act(async()=>{if(dirty&&!confirm('Descartar as alterações não salvas?'))return;await list();});
