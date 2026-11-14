@@ -1769,14 +1769,27 @@ export async function routeApi(request, response, url, body, context) {
   match = path.match(/^\/api\/tasks\/(\d+)$/);
   if (method === 'PATCH' && match) {
     const id = parseId(match[1]);
-    if (!get('SELECT 1 FROM tasks WHERE id=? AND company_id=?', [id, context.user.companyId])) throw Object.assign(new Error('Tarefa não encontrada.'), { statusCode: 404 });
-    if(body?.type!==undefined&&!validTaskType(context.user.companyId,body.type))throw Object.assign(new Error('Tipo de tarefa inválido.'),{statusCode:400});
-    const allowed = ['title', 'description', 'due_at', 'assigned_to', 'type', 'priority', 'status'];
-    const entries = Object.entries(body || {}).filter(([key]) => allowed.includes(key));
-    if (!entries.length) throw Object.assign(new Error('Nenhum campo permitido foi informado'), { statusCode: 400 });
-    const completedAt = body.status && body.status !== 'pending' ? now() : null;
-    run(`UPDATE tasks SET ${entries.map(([key]) => `${key}=?`).join(', ')}, completed_at=? WHERE id=?`, [...entries.map(([, value]) => value), completedAt, id]);
-    const task=get('SELECT * FROM tasks WHERE id=?', [id]);
+    const existing=get('SELECT * FROM tasks WHERE id=? AND company_id=?',[id,context.user.companyId]);
+    if(!existing)throw Object.assign(new Error('Tarefa não encontrada.'),{statusCode:404});
+    const fail=message=>{throw Object.assign(new Error(message),{statusCode:400});};
+    const allowed=['title','description','due_at','assigned_to','type','priority','status','contact_id','deal_id'];
+    const change=Object.fromEntries(Object.entries(body||{}).filter(([key])=>allowed.includes(key)));
+    if(!Object.keys(change).length)fail('Nenhum campo permitido foi informado');
+    if(change.title!==undefined){change.title=String(change.title||'').trim().slice(0,160);if(!change.title)fail('Informe o título da tarefa.');}
+    if(change.description!==undefined)change.description=String(change.description||'').slice(0,1000);
+    if(change.type!==undefined&&!validTaskType(context.user.companyId,change.type))fail('Tipo de tarefa inválido.');
+    if(change.priority!==undefined&&!['urgent','high','normal','low'].includes(change.priority))fail('Prioridade inválida.');
+    if(change.status!==undefined&&!['pending','completed','cancelled'].includes(change.status))fail('Status inválido.');
+    if(change.due_at!==undefined){if(change.due_at){if(Number.isNaN(new Date(change.due_at).getTime()))fail('Informe uma data válida.');change.due_at=new Date(change.due_at).toISOString();}else change.due_at=null;}
+    if(change.assigned_to!==undefined){change.assigned_to=change.assigned_to?parseId(change.assigned_to):null;if(change.assigned_to&&!get('SELECT 1 FROM user_company_memberships WHERE company_id=? AND user_id=? AND is_active=1',[context.user.companyId,change.assigned_to]))fail('O responsável não pertence a esta empresa.');}
+    if(change.contact_id!==undefined){change.contact_id=change.contact_id?parseId(change.contact_id):null;if(change.contact_id&&!get('SELECT 1 FROM contacts WHERE id=? AND company_id=?',[change.contact_id,context.user.companyId]))fail('Contato não encontrado nesta empresa.');}
+    if(change.deal_id!==undefined){change.deal_id=change.deal_id?parseId(change.deal_id):null;if(change.deal_id){const deal=get('SELECT d.id,d.contact_id FROM deals d JOIN contacts c ON c.id=d.contact_id WHERE d.id=? AND c.company_id=?',[change.deal_id,context.user.companyId]);if(!deal)fail('Negócio não encontrado nesta empresa.');if(change.contact_id!==undefined&&change.contact_id!==deal.contact_id)fail('O contato informado não pertence a este negócio.');change.contact_id=deal.contact_id;}}
+    else if(change.contact_id!==undefined&&change.contact_id!==existing.contact_id&&existing.deal_id){const deal=get('SELECT contact_id FROM deals WHERE id=?',[existing.deal_id]);if(deal?.contact_id!==change.contact_id)change.deal_id=null;}
+    if(change.contact_id!==undefined&&change.contact_id!==existing.contact_id)change.conversation_id=null;
+    if(change.status!==undefined)change.completed_at=change.status==='pending'?null:(existing.status===change.status?existing.completed_at||now():now());
+    const entries=Object.entries(change);
+    run(`UPDATE tasks SET ${entries.map(([key])=>`${key}=?`).join(', ')} WHERE id=? AND company_id=?`,[...entries.map(([,value])=>value),id,context.user.companyId]);
+    const task=get('SELECT * FROM tasks WHERE id=? AND company_id=?',[id,context.user.companyId]);
     try { if(task.status==='cancelled'||task.status==='completed')await deleteGoogleTaskEvent(context.user.companyId,task.google_event_id,task.google_calendar_id); else if(task.google_event_id)await updateGoogleTaskEvent(context.user.companyId,task); else {const event=await createGoogleTaskEvent(context.user.companyId,task);if(event?.id){run("UPDATE tasks SET google_event_id=?,google_calendar_id='primary' WHERE id=?",[event.id,id]);task.google_event_id=event.id;task.google_calendar_id='primary';}} } catch(error){task.calendar_sync_warning=error.message;}
     return task;
   }

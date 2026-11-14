@@ -1,3 +1,4 @@
+import {taskLocalDateTime,taskDateTimeISO} from '../public/assets/task-cell-editor.js';
 import test,{after} from 'node:test';import assert from 'node:assert/strict';import {mkdtempSync,rmSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';import {taskDeadlineRange,taskMatchesDeadline,taskDefinition,taskIcon} from '../public/assets/task-policy.js';
 const folder=mkdtempSync(join(tmpdir(),'task-workspace-'));process.env.DATABASE_PATH=join(folder,'db');process.env.WHATSAPP_SIMULATE='true';const {db,get,run}=await import('../src/db.js');const {seed}=await import('../src/seed.js');seed();const {routeApi}=await import('../src/api.js');after(()=>{db.close();rmSync(folder,{recursive:true,force:true});});const ctx={user:{id:1,companyId:1,role:'admin'}},api=(method,path,body={},context=ctx)=>routeApi({method},null,new URL('http://local'+path),body,context);
 test('deadline filters use Sao Paulo dates, Monday weeks, future/overdue boundaries and undated tasks',()=>{
@@ -14,3 +15,20 @@ test('tenant task type catalog supports names/icons, stable IDs, usage protectio
  await assert.rejects(()=>api('DELETE','/api/task-types',{id:type.id}),e=>e.statusCode===409);await api('PATCH','/api/tasks/bulk',{ids:[task.id],action:'move',type:'whatsapp'});assert.equal(get('SELECT type FROM tasks WHERE id=?',[task.id]).type,'whatsapp');await api('DELETE','/api/task-types',{id:type.id});
  await assert.rejects(()=>api('PATCH',`/api/tasks/${task.id}`,{type:'unknown-foreign-type'}),e=>e.statusCode===400);await assert.rejects(()=>api('POST','/api/task-types',{name:'Evil',icon:'<script>'}),e=>e.statusCode===400);await assert.rejects(()=>api('DELETE','/api/task-types',{id:'meeting'}),e=>e.statusCode===400);assert.ok(!taskIcon('<script>').includes('<script>'));
 });
+test('task cell edits preserve completion history and validate tenant relations and owners',async()=>{
+ const first=get('SELECT id,contact_id FROM deals ORDER BY id LIMIT 1'),other=get('SELECT id FROM contacts WHERE company_id=1 AND id!=? LIMIT 1',[first.contact_id]);
+ const task=await api('POST','/api/tasks',{title:'Editable task',type:'email',deal_id:first.id,assigned_to:1});
+ await api('PATCH',`/api/tasks/${task.id}`,{status:'completed'});const completed=get('SELECT completed_at FROM tasks WHERE id=?',[task.id]).completed_at;
+ await api('PATCH',`/api/tasks/${task.id}`,{title:'Renamed',type:'whatsapp',priority:'high',due_at:'2026-11-20T12:30:00Z'});
+ assert.deepEqual({...get('SELECT title,type,priority,completed_at FROM tasks WHERE id=?',[task.id])},{title:'Renamed',type:'whatsapp',priority:'high',completed_at:completed});
+ await api('PATCH',`/api/tasks/${task.id}`,{contact_id:other.id});assert.equal(get('SELECT deal_id FROM tasks WHERE id=?',[task.id]).deal_id,null);
+ await api('PATCH',`/api/tasks/${task.id}`,{deal_id:first.id});assert.equal(get('SELECT contact_id FROM tasks WHERE id=?',[task.id]).contact_id,first.contact_id);
+ const foreign=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES('Cell foreign','cell-foreign','active')").lastInsertRowid),foreignContact=Number(run("INSERT INTO contacts(company_id,name,phone) VALUES(?,'Foreign','5511888880011')",[foreign]).lastInsertRowid),foreignOwner=Number(run("INSERT INTO users(name,email,password_hash,role) VALUES('Foreign owner','cell-owner@example.test','unused','agent')").lastInsertRowid),foreignDeal=Number(run("INSERT INTO deals(contact_id,stage_id,title) VALUES(?,?,'Foreign deal')",[foreignContact,get('SELECT id FROM pipeline_stages LIMIT 1').id]).lastInsertRowid);
+ run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES(?,?,'agent',1)",[foreign,foreignOwner]);
+ for(const patch of [{contact_id:foreignContact},{deal_id:foreignDeal},{assigned_to:foreignOwner},{due_at:'invalid'},{title:'  '},{priority:'unknown'},{status:'unknown'},{deal_id:first.id,contact_id:other.id}])await assert.rejects(()=>api('PATCH',`/api/tasks/${task.id}`,patch),e=>e.statusCode===400);
+ await assert.rejects(()=>api('PATCH',`/api/tasks/${task.id}`,{title:'Foreign edit'},{user:{...ctx.user,companyId:foreign}}),e=>e.statusCode===404);
+ assert.equal(get('SELECT title FROM tasks WHERE id=?',[task.id]).title,'Renamed');
+ await api('PATCH',`/api/tasks/${task.id}`,{status:'pending',due_at:null,assigned_to:null,deal_id:null,contact_id:null});const result=get('SELECT completed_at,due_at,assigned_to,deal_id,contact_id FROM tasks WHERE id=?',[task.id]);assert.ok(Object.values(result).every(value=>value===null));
+});
+
+test('inline task dates match the table timezone independently of device timezone',()=>{assert.equal(taskLocalDateTime('2026-11-20T17:30:00Z'),'2026-11-20T14:30');assert.equal(taskDateTimeISO('2026-11-20T14:30'),'2026-11-20T17:30:00.000Z');assert.equal(taskLocalDateTime('2026-11-20T02:30:00Z'),'2026-11-19T23:30');});
