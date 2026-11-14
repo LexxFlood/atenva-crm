@@ -36,7 +36,7 @@ test('detached provider reads use captured state, isolate tenants and reject a r
 test('insight requests start daily and ad-level reads together and avoid database writes',async()=>{
  const url=new URL('https://fixture/api/meta/ads/insights?account_id=77&start=2026-11-01&end=2026-11-02'),prepared=prepareMetaRead(session.user.companyId,url);let calls=0,release;
  const gate=new Promise(resolve=>release=resolve);
- globalThis.fetch=async()=>{if(++calls===2)release();await gate;return Response.json({data:[]});};
+ globalThis.fetch=async url=>{if(String(url).includes('/campaigns?'))return Response.json({data:[]});if(++calls===3)release();await gate;return Response.json({data:[]});};
  const originalPrepare=db.prepare;db.prepare=()=>assert.fail('detached insights accessed SQLite');
- try{const report=await prepared.execute();assert.equal(calls,2);assert.equal(report.totals.spend,0);assert.deepEqual(report.leads,[]);}finally{release();db.prepare=originalPrepare;}
+ try{const report=await prepared.execute();assert.equal(calls,3);assert.equal(report.totals.spend,0);assert.deepEqual(report.leads,[]);}finally{release();db.prepare=originalPrepare;}
 });

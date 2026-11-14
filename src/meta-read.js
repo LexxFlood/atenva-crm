@@ -1,3 +1,4 @@
+import {assertBusinessAccount} from './meta-business-scope.js';
 import {createHash} from 'node:crypto';
 import {all} from './db.js';
 import {metaMarketingConfig,metaAdAccounts,metaAdCampaigns,metaAdsInsights,metaBusinesses,metaPages,metaLeadForms} from './integrations.js';
@@ -15,6 +16,6 @@ export function prepareMetaRead(companyId,url){
  const key=JSON.stringify([companyId,fingerprint,path,account,campaign,start,end,url.searchParams.get('page_id')||'']);
  const options={config,detached:true,leads:[]};
  const query=()=>path.endsWith('/accounts')?metaAdAccounts(companyId,options):path.endsWith('/campaigns')?metaAdCampaigns(companyId,account,options):path.endsWith('/insights')?metaAdsInsights(companyId,account,start,end,campaign,options):path.endsWith('/businesses')?metaBusinesses(companyId,options):path.endsWith('/pages')?metaPages(companyId,false,options):metaLeadForms(companyId,url.searchParams.get('page_id'),options);
- return {companyId,fingerprint,execute:async()=>{const result=structuredClone(await providerCache.load(key,query));return path.endsWith('/insights')?{...result,leads}:result;}};
+ return {companyId,fingerprint,execute:async()=>{if(path.endsWith('/campaigns')||path.endsWith('/insights'))await assertBusinessAccount(companyId,config,account);const result=structuredClone(await providerCache.load(key,query));return path.endsWith('/insights')?{...result,leads:leads.filter(lead=>result.authorized_campaign_ids?.includes(String(lead.campaign_id)))}:result;}};
 }
 export function validateMetaRead(prepared){if(identity(metaMarketingConfig(prepared.companyId))!==prepared.fingerprint)throw Object.assign(new Error('A conexão Meta foi alterada. Atualize esta tela.'),{statusCode:409});}

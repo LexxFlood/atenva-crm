@@ -1,3 +1,5 @@
+import {metaRowMetrics,campaignProfile,rankCampaignAds,aggregateMetaRows} from '../public/assets/meta-campaign-metrics.js';
+import {businessAssets,assertBusinessAccount,scopedAsset,scopedCampaigns} from './meta-business-scope.js';
 import {clientMetaApp,clientMetaAppStatus,storeClientMetaApp,removeClientMetaApp,validateClientMetaApp} from './meta-client-app.js';
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { all, get, now, run, transaction } from './db.js';
@@ -68,9 +70,9 @@ export function metaMarketingConfig(companyId = 1) {
     apiVersion: stored.apiVersion || process.env.WHATSAPP_API_VERSION || process.env.META_API_VERSION || 'v26.0',
     connectedAt: stored.connectedAt || null,
     permissions: Array.isArray(stored.permissions) ? stored.permissions : [],
-    pages: Array.isArray(stored.pages) ? stored.pages : [],
-    accounts: Array.isArray(stored.accounts) ? stored.accounts : [],
-    adSnapshots: Array.isArray(stored.adSnapshots) ? stored.adSnapshots : [],
+    pages: Array.isArray(stored.pages) ? stored.pages.filter(item=>scopedAsset(item,stored.selectedBusinessId)) : [],
+    accounts: Array.isArray(stored.accounts) ? stored.accounts.filter(item=>scopedAsset(item,stored.selectedBusinessId)) : [],
+    adSnapshots: Array.isArray(stored.adSnapshots) ? stored.adSnapshots.filter(item=>scopedAsset(item,stored.selectedBusinessId)) : [],
     selectedBusinessId: stored.selectedBusinessId || '',
     lastSyncedAt: stored.lastSyncedAt || null,
     syncError: stored.syncError || null
@@ -161,6 +163,8 @@ export function publicMetaConfig(companyId = 1) {
     marketing_connected_at: marketing.connectedAt,
     marketing_last_synced_at: marketing.lastSyncedAt,
     marketing_sync_error: marketing.syncError,
+    selected_business_id:marketing.selectedBusinessId||null,
+    business_scoped:Boolean(marketing.selectedBusinessId),
     ad_accounts_connected: marketing.accounts.length,
     pages_connected: marketing.pages.length,
     lead_pages_subscribed: marketing.pages.filter(page => page.leadWebhookSubscribed).length,
@@ -288,6 +292,7 @@ export async function syncMetaAnalytics(start, end, companyId = 1) {
 export async function metaAdAccounts(companyId = 1, options = {}) {
   const config = options.config || metaMarketingConfig(companyId);
   if (!config.accessToken) return [];
+  if(config.selectedBusinessId)return businessAssets(companyId,config,'accounts');
   const response = await fetch(`https://graph.facebook.com/${config.apiVersion}/me/adaccounts?fields=id,name,account_status,currency,timezone_name&limit=100`, { headers: { Authorization: `Bearer ${config.accessToken}` },signal:AbortSignal.timeout(10000),redirect:'error' });
   const payload = await response.json();
   if (!response.ok) throw Object.assign(new Error(payload?.error?.message || 'Não foi possível listar as contas de anúncio.'), { statusCode: 400 });
@@ -297,6 +302,7 @@ export async function metaAdAccounts(companyId = 1, options = {}) {
 export async function metaBusinesses(companyId = 1, options = {}) {
   const config = options.config || metaMarketingConfig(companyId);
   if (!config.accessToken) return [];
+  if(config.selectedBusinessId){const selected=await graphJson(`https://graph.facebook.com/${config.apiVersion}/${encodeURIComponent(config.selectedBusinessId)}?fields=id,name,verification_status,created_time`,{headers:{Authorization:`Bearer ${config.accessToken}`}},'Não foi possível confirmar a BM vinculada.');if(String(selected.id)!==String(config.selectedBusinessId))throw Object.assign(new Error('A Meta retornou outra BM.'),{statusCode:403});return [{...selected,active:true}];}
   const response = await fetch(`https://graph.facebook.com/${config.apiVersion}/me/businesses?fields=id,name,verification_status,created_time&limit=100`, { headers: { Authorization: `Bearer ${config.accessToken}` },signal:AbortSignal.timeout(10000),redirect:'error' });
   const payload = await response.json();
   if (!response.ok) throw Object.assign(new Error(payload?.error?.message || 'Não foi possível listar os portfólios empresariais.'), { statusCode: 400 });
@@ -304,30 +310,34 @@ export async function metaBusinesses(companyId = 1, options = {}) {
 }
 
 export async function selectMetaBusiness(companyId = 1, businessId = '') {
+  const current=metaMarketingConfig(companyId);
+  if(current.selectedBusinessId&&String(current.selectedBusinessId)!==String(businessId))throw Object.assign(new Error('Este ambiente está restrito à BM vinculada. Uma nova vinculação exige reconfiguração administrativa.'),{statusCode:403});
   const businesses = await metaBusinesses(companyId);
   const selected = businesses.find(item => String(item.id) === String(businessId));
   if (!selected) throw Object.assign(new Error('Este portfólio empresarial não foi autorizado neste login.'), { statusCode: 404 });
-  persistMetaMarketingConfig(companyId, { ...storedMetaMarketingConfig(companyId), selectedBusinessId: String(selected.id) });
+  persistMetaMarketingConfig(companyId, { ...storedMetaMarketingConfig(companyId), selectedBusinessId: String(selected.id),selectedBusinessName:selected.name,accounts:[],pages:[],adSnapshots:[] });
   return { ...selected, active: true };
 }
 
 export async function metaAdCampaigns(companyId = 1, accountId, options = {}) {
   const config = options.config || metaMarketingConfig(companyId);
   if (!config.accessToken) return [];
-  const normalized = String(accountId || '').replace(/^act_/, '');
-  if (!/^\d+$/.test(normalized)) throw Object.assign(new Error('Conta de anúncio inválida.'), { statusCode: 400 });
-  const fields = 'id,name,status,effective_status,objective,start_time,stop_time';
+  const normalized=await assertBusinessAccount(companyId,config,accountId);
+  return scopedCampaigns(companyId,config,normalized,async()=>{
+  const fields = 'id,name,status,effective_status,objective,start_time,stop_time,adsets.limit(25){optimization_goal,destination_type}';
   const response = await fetch(`https://graph.facebook.com/${config.apiVersion}/act_${normalized}/campaigns?fields=${encodeURIComponent(fields)}&limit=200`, { headers: { Authorization: `Bearer ${config.accessToken}` },signal:AbortSignal.timeout(10000),redirect:'error' });
   const payload = await response.json();
   if (!response.ok) throw Object.assign(new Error(payload?.error?.message || 'Não foi possível listar as campanhas.'), { statusCode: 400 });
   return payload.data || [];
+  });
 }
 
 export async function metaPages(companyId = 1, includeTokens = false, options = {}) {
   const config=options.config || metaMarketingConfig(companyId);if(!config.accessToken)return [];
+  const owned=config.selectedBusinessId?new Set((await businessAssets(companyId,config,'pages')).map(item=>String(item.id))):null;
   const response=await fetch(`https://graph.facebook.com/${config.apiVersion}/me/accounts?fields=id,name,category,access_token,instagram_business_account{id,username,name,profile_picture_url}&limit=100`,{headers:{Authorization:`Bearer ${config.accessToken}`},signal:AbortSignal.timeout(10000),redirect:'error'});const payload=await response.json();
   if(!response.ok)throw Object.assign(new Error(payload?.error?.message||'Não foi possível listar as páginas.'),{statusCode:400});
-  return (payload.data||[]).map(page=>({id:page.id,name:page.name,category:page.category,instagram:page.instagram_business_account||null,...(includeTokens?{access_token:page.access_token}:{})}));
+  return (payload.data||[]).filter(page=>!owned||owned.has(String(page.id))).map(page=>({...config.selectedBusinessId?{scope_business_id:config.selectedBusinessId}:{},id:page.id,name:page.name,category:page.category,instagram:page.instagram_business_account||null,...(includeTokens?{access_token:page.access_token}:{})}));
 }
 
 export async function metaLeadForms(companyId = 1, pageId, options = {}) {
@@ -355,13 +365,17 @@ export async function metaFormLeadIds(companyId, pageId, formId, after = '') {
 export async function metaAdsInsights(companyId, accountId, start, end, campaignId = '', options = {}) {
   const config = options.config || metaMarketingConfig(companyId);
   if (!config.accessToken) throw Object.assign(new Error('Conecte sua conta da Meta primeiro.'), { statusCode: 400 });
-  const normalized = String(accountId || '').replace(/^act_/, '');
-  if (!/^\d+$/.test(normalized)) throw Object.assign(new Error('Conta de anúncio inválida.'), { statusCode: 400 });
-  const fields = 'date_start,date_stop,impressions,reach,clicks,spend,cpc,cpm,ctr,actions,cost_per_action_type';
+  const normalized=await assertBusinessAccount(companyId,config,accountId);
+  const campaignsPromise=metaAdCampaigns(companyId,`act_${normalized}`,options);
+  const campaigns=await campaignsPromise;
+  if(campaignId&&!campaigns.some(c=>String(c.id)===String(campaignId)))throw Object.assign(new Error('Esta campanha não pertence à conta de anúncio vinculada.'),{statusCode:403});
+  const fields = 'date_start,date_stop,impressions,reach,clicks,inline_link_clicks,spend,cpc,cpm,ctr,actions,action_values,cost_per_action_type';
   const params = new URLSearchParams({ fields, time_increment: '1', time_range: JSON.stringify({ since: start, until: end }), limit: '500' });
   if (campaignId) params.set('filtering', JSON.stringify([{ field: 'campaign.id', operator: 'EQUAL', value: String(campaignId) }]));
-  const adParams = new URLSearchParams({ fields: 'ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,impressions,reach,clicks,spend,ctr,actions', level: 'ad', time_range: JSON.stringify({ since: start, until: end }), limit: '500' });
+  const adParams = new URLSearchParams({ fields: 'ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,impressions,reach,clicks,inline_link_clicks,spend,ctr,actions,action_values', level: 'ad', time_range: JSON.stringify({ since: start, until: end }), limit: '500' });
   if (campaignId) adParams.set('filtering', JSON.stringify([{ field: 'campaign.id', operator: 'EQUAL', value: String(campaignId) }]));
+  const summaryParams=new URLSearchParams(params);summaryParams.delete('time_increment');summaryParams.set('limit','1');
+  const pendingSummary=fetch(`https://graph.facebook.com/${config.apiVersion}/act_${normalized}/insights?${summaryParams}`,{headers:{Authorization:`Bearer ${config.accessToken}`},signal:AbortSignal.timeout(10000),redirect:'error'}).then(async response=>response.ok?(await response.json()).data?.[0]||null:null).catch(()=>null);
   const pendingAds=fetch(`https://graph.facebook.com/${config.apiVersion}/act_${normalized}/insights?${adParams}`,{headers:{Authorization:`Bearer ${config.accessToken}`},signal:AbortSignal.timeout(10000),redirect:'error'}).then(async response=>({ok:response.ok,payload:await response.json()})).catch(()=>null);
   const response = await fetch(`https://graph.facebook.com/${config.apiVersion}/act_${normalized}/insights?${params}`, { headers: { Authorization: `Bearer ${config.accessToken}` },signal:AbortSignal.timeout(10000),redirect:'error' });
   const payload = await response.json();
@@ -370,20 +384,15 @@ export async function metaAdsInsights(companyId, accountId, start, end, campaign
     if(cached)return {...cached,cached:true,warning:payload?.error?.message||'Exibindo a última sincronização disponível.'};
     throw Object.assign(new Error(payload?.error?.message || 'Não foi possível carregar as métricas de anúncios.'), { statusCode: 400 });
   }
-  const daily = payload.data || [];
-  const sum = field => daily.reduce((total, row) => total + Number(row[field] || 0), 0);
-  const firstAction = (row, types) => Number(types.map(type => (row.actions || []).find(action => action.action_type === type)?.value).find(value => value != null) || 0);
-  const actionTotal = types => daily.reduce((total, row) => total + firstAction(row, types), 0);
-  const totals = { impressions: sum('impressions'), reach: sum('reach'), clicks: sum('clicks'), spend: sum('spend'), leads: actionTotal(['lead','onsite_conversion.lead_grouped','offsite_conversion.fb_pixel_lead']), purchases: actionTotal(['purchase','omni_purchase','offsite_conversion.fb_pixel_purchase']), messaging_conversations_started: actionTotal(['onsite_conversion.messaging_conversation_started_7d']) };
-  totals.ctr = totals.impressions ? totals.clicks / totals.impressions * 100 : 0;
-  totals.cpl = totals.leads ? totals.spend / totals.leads : 0;
-  let ads=[];
-  try {
-    const adResponse=await pendingAds,adPayload=adResponse?.payload;
-    if(adResponse?.ok)ads=(adPayload.data||[]).map(row=>{const leads=firstAction(row,['lead','onsite_conversion.lead_grouped','offsite_conversion.fb_pixel_lead']);const purchases=firstAction(row,['purchase','omni_purchase','offsite_conversion.fb_pixel_purchase']);const spend=Number(row.spend||0);return {...row,impressions:Number(row.impressions||0),reach:Number(row.reach||0),clicks:Number(row.clicks||0),spend,ctr:Number(row.ctr||0),leads,purchases,cpl:leads?spend/leads:0};}).sort((a,b)=>(b.purchases-a.purchases)||(b.leads-a.leads)||(a.cpl-b.cpl));
-  } catch {}
+  const daily=(payload.data||[]).map(metaRowMetrics);
+  const summary=await pendingSummary;
+  // Reach is not additive across days. Leave it unavailable when Meta omits the aggregate.
+  const totals=summary?metaRowMetrics(summary):aggregateMetaRows(daily);
+  let ads=[];const adResponse=await pendingAds;
+  if(adResponse?.ok)ads=(adResponse.payload.data||[]).map(metaRowMetrics);
+  const profile=campaignProfile(campaigns,ads,campaignId);ads=rankCampaignAds(ads,profile);
   const leads=options.leads ?? all(`SELECT c.id,c.name,c.phone,c.email,c.company,c.created_at,c.custom_fields FROM contacts c WHERE c.company_id=? AND c.source='meta_ads' ORDER BY c.created_at DESC LIMIT 200`,[companyId]).map(item=>{let custom={};try{custom=JSON.parse(item.custom_fields||'{}')}catch{}return {id:item.id,name:item.name,phone:item.phone,email:item.email,company:item.company,created_at:item.created_at,campaign_id:custom.meta_campaign_id||null,campaign_name:custom.meta_campaign_name||null,ad_id:custom.meta_ad_id||null,ad_name:custom.meta_ad_name||null,form_id:custom.meta_form_id||null};}).filter(item=>!campaignId||String(item.campaign_id)===String(campaignId));
-  const result={ account_id: `act_${normalized}`, campaign_id: campaignId || null, range: { start, end }, totals, daily, ads, leads, best_ad:ads[0]||null, synced_at:now() };
+  const result={ scope_business_id:config.selectedBusinessId||null,account_id: `act_${normalized}`, campaign_id: campaignId || null,campaign_profile:profile,authorized_campaign_ids:campaigns.map(c=>String(c.id)), range: { start, end }, totals, daily, ads, leads, best_ad:ads[0]||null, synced_at:now() };
   if(!options.detached){const current=storedMetaMarketingConfig(companyId);const snapshots=(Array.isArray(current.adSnapshots)?current.adSnapshots:[]).filter(item=>item.account_id!==result.account_id);snapshots.push(result);
   persistMetaMarketingConfig(companyId,{...current,adSnapshots:snapshots.slice(-20),lastSyncedAt:now(),syncError:null});}
   return result;
@@ -497,7 +506,7 @@ export function companyForMetaPage(pageId) {
   // not identify the destination tenant, so an ambiguous binding must never
   // route personal lead data to whichever profile happened to be stored first.
   const owners=new Set(storedMarketingConfigs()
-    .filter(item=>item.config.pages?.some(page=>String(page.id)===target))
+    .filter(item=>item.config.pages?.some(page=>String(page.id)===target&&scopedAsset(page,item.config.selectedBusinessId)))
     .map(item=>item.companyId));
   return owners.size===1?[...owners][0]:null;
 }
