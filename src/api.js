@@ -2,6 +2,7 @@ import {taskTypes,validTaskType,editTaskType} from './task-types.js';
 import {canProspectContact,classifyContact} from './contact-classification.js';
 import {overviewLayout,saveOverviewLayout,responseTrend} from './dashboard-customization.js';
 import {persistWhatsAppReaction} from './whatsapp-reactions.js';
+import {companyCreationAttempt} from './company-creation.js';
 import {formsApi} from './forms.js';
 import {inboxNotifications,notificationSummary} from './notification-summary.js';
 import {normalizeSidebarOrder} from '../public/assets/sidebar-order-policy.js';
@@ -1987,6 +1988,8 @@ export async function routeApi(request, response, url, body, context) {
   }
   if (method === 'POST' && path === '/api/companies') {
     if (!context.user.isMaster) throw Object.assign(new Error('Somente o Onboarding Manager da Atenva pode cadastrar novos clientes.'), { statusCode: 403 });
+    const attempt=companyCreationAttempt(context,path,body);
+    if(attempt.replay)return attempt.replay;
     const name=String(body?.name||'').trim().slice(0,120); if(name.length<2)throw Object.assign(new Error('Informe o nome da empresa.'),{statusCode:400});
     const slug=uniqueCompanySlug(name);
     const companyId=transaction(()=>{
@@ -1994,6 +1997,8 @@ export async function routeApi(request, response, url, body, context) {
       const id=Number(created.lastInsertRowid);
       run(`INSERT INTO user_company_memberships (company_id,user_id,role,is_active,invited_by) VALUES (?,?, 'owner',1,?)`,[id,context.user.id,context.user.id]);
       ensureCompanyPipelines(id);ensureCompanyAgentConfig(id);qualificationConfig(id);
+      const company=get('SELECT * FROM company_profiles WHERE id=?',[id]);
+      attempt.save({...company,access_url:companyAccessUrl(request,company)});
       return id;
     });
     const company=get('SELECT * FROM company_profiles WHERE id=?',[companyId]);
@@ -2001,6 +2006,8 @@ export async function routeApi(request, response, url, body, context) {
   }
   if (method === 'POST' && path === '/api/clients') {
     if (!context.user.isMaster) throw Object.assign(new Error('Somente o Onboarding Manager da Atenva pode cadastrar novos clientes.'), { statusCode: 403 });
+    const attempt=companyCreationAttempt(context,path,body);
+    if(attempt.replay)return attempt.replay;
     const name=String(body?.name||'').trim().slice(0,120);
     const adminName=String(body?.admin_name||'').trim().slice(0,120);
     const adminEmail=String(body?.admin_email||'').trim().toLowerCase().slice(0,254);
@@ -2035,10 +2042,12 @@ export async function routeApi(request, response, url, body, context) {
         invitation=prepareInvitation({request,email:adminEmail,role:'admin',companyId,inviterId:context.user.id});
       }
       run(`INSERT INTO security_events(user_id,event_type,details) VALUES (?,'client_provisioned',?)`,[context.user.id,JSON.stringify({company_id:companyId,access_mode:adminPassword?'password':'invitation'})]);
+      const company=get('SELECT * FROM company_profiles WHERE id=?',[companyId]);
+      attempt.save({company:{...company,access_url:companyAccessUrl(request,company)},administrator,access_mode:adminPassword?'password':'invitation',invitation:invitation||null});
     });
     if(invitation)invitation=await deliverInvitation(invitation,context.user.name);
     const company=get('SELECT * FROM company_profiles WHERE id=?',[companyId]);
-    return {company:{...company,access_url:companyAccessUrl(request,company)},administrator,access_mode:adminPassword?'password':'invitation',invitation:invitation||null};
+    return attempt.save({company:{...company,access_url:companyAccessUrl(request,company)},administrator,access_mode:adminPassword?'password':'invitation',invitation:invitation||null});
   }
   let companyUpdate=path.match(/^\/api\/companies\/(\d+)$/);
   if(method==='PATCH'&&companyUpdate){

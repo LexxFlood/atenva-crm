@@ -1507,8 +1507,8 @@ test('novas empresas recebem slug normalizado e único sem configuração manual
   const context={user:{id:1,role:'admin',isMaster:true,companyId:1}};
   const url=new URL('https://atenva.com.br/api/companies');
   const request={method:'POST',headers:{host:'atenva.com.br','x-forwarded-proto':'https'}};
-  const first=await routeApi(request,null,url,{name:'Ação & Café Slug Automático'},context);
-  const second=await routeApi(request,null,url,{name:'Ação & Café Slug Automático'},context);
+  const first=await routeApi(request,null,url,{name:'Ação & Café Slug Automático',creation_request_id:'slug-distinct-attempt-001'},context);
+  const second=await routeApi(request,null,url,{name:'Ação & Café Slug Automático',creation_request_id:'slug-distinct-attempt-002'},context);
   assert.equal(first.slug,'acao-cafe-slug-automatico');
   assert.equal(second.slug,'acao-cafe-slug-automatico-2');
   assert.equal(first.access_url,`https://atenva.com.br/${first.slug}`);

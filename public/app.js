@@ -7,6 +7,7 @@ import {pipelinePeriod} from './assets/pipeline-tools.js';
 import {bindOverviewLayout} from './assets/overview-layout.js';
 import {responseTrendHtml} from './assets/response-trend.js';
 import {linkifyMessageText} from './assets/message-links.js';
+import {creationPayload,submitCompanyOnce} from './assets/company-creation.js';
 import {createSidebarOrderController} from './assets/sidebar-order.js?v=20261113.1';
 import {openInboxTagPopover,closeInboxTagPopover,warmInboxTagCatalog,tagSymbol,tagColor,tagStyle} from './assets/inbox-tags.js?v=20261113.2';
 import {bindInboxActions} from './assets/inbox-actions.js?v=20261113.2';
@@ -2587,16 +2588,17 @@ async function renderAdministration() {
     catch(error){toast('Não foi possível criar o acesso',error.message,'error');}
     finally{button.disabled=false;}
   });
-  document.querySelector('#create-profile-only')?.addEventListener('click',()=>{document.querySelector('#company-form').reset();openModal('company-modal');});
+  document.querySelector('#create-profile-only')?.addEventListener('click',()=>{const form=document.querySelector('#company-form');form.reset();delete form.dataset.creationComplete;delete form.dataset.creationFingerprint;delete form.dataset.creationRequestId;form.querySelectorAll('button').forEach(b=>b.disabled=false);openModal('company-modal');});
   const provisionForm = document.querySelector('#client-provision-form');
   if (provisionForm) bindClientOnboarding(provisionForm);
   provisionForm?.addEventListener('submit', async event => {
     event.preventDefault();
-    const form=event.currentTarget;const button=form.querySelector('[type=submit]');button.disabled=true;
-    try {
+    const form=event.currentTarget;
+    try {await submitCompanyOnce(form,async()=>{
       const data=Object.fromEntries(new FormData(form));
       if(data.access_mode!=='password')delete data.admin_password;
-      const result=await api('/api/clients',{method:'POST',body:data});
+      const result=await api('/api/clients',{method:'POST',body:creationPayload(form,data)});
+      form.dataset.creationComplete='true';
       form.reset();
       await renderAdministration();
       document.querySelector('#admin-clients').open=true;
@@ -2610,8 +2612,7 @@ async function renderAdministration() {
       document.querySelector('#client-provision-result').focus();
       document.querySelectorAll('[data-copy-client]').forEach(copy=>copy.onclick=async()=>{const input=document.querySelector(copy.dataset.copyClient==='access'?'#client-access-link':'#client-invite-link');await navigator.clipboard.writeText(input.value);toast('Link copiado','Pronto para enviar ao cliente.');});
       toast('Cliente criado','O ambiente isolado e o convite do administrador estão prontos.');
-    } catch(error){const feedback=form.querySelector('.client-step-error');feedback.textContent=error.message;feedback.hidden=false;toast('Não foi possível criar o cliente',error.message,'error');}
-    finally{button.disabled=false;}
+    });} catch(error){const feedback=form.querySelector('.client-step-error');feedback.textContent=error.message;feedback.hidden=false;toast('Não foi possível criar o cliente',error.message,'error');}
   });
   document.querySelectorAll('[data-copy-url]').forEach(button=>button.addEventListener('click',async()=>{await navigator.clipboard.writeText(button.dataset.copyUrl);toast('Link copiado','Envie este endereço para o cliente acessar.');}));
   document.querySelectorAll('[data-delete-profile]').forEach(button=>button.onclick=()=>{
@@ -3084,7 +3085,7 @@ document.querySelector('#dashboard-form').addEventListener('submit', async event
 });
 
 document.querySelector('#new-company-button').addEventListener('click',async event=>{event.stopPropagation();document.querySelector('#profile-popover').hidden=true;await openClientOnboarding();});
-document.querySelector('#company-form').addEventListener('submit',async event=>{event.preventDefault();try{const company=await api('/api/companies',{method:'POST',body:Object.fromEntries(new FormData(event.currentTarget))});await api(`/api/companies/${company.id}/activate`,{method:'POST',body:{}});location.assign(company.access_url);}catch(error){toast('Não foi possível criar',error.message,'error');}});
+document.querySelector('#company-form').addEventListener('submit',async event=>{event.preventDefault();const form=event.currentTarget;try{await submitCompanyOnce(form,async()=>{const company=await api('/api/companies',{method:'POST',body:creationPayload(form,Object.fromEntries(new FormData(form)))});await api(`/api/companies/${company.id}/activate`,{method:'POST',body:{}});location.assign(company.access_url);});}catch(error){toast('Não foi possível criar',error.message,'error');}});
 document.querySelector('#template-form').addEventListener('submit',async event=>{event.preventDefault();const button=event.currentTarget.querySelector('[type=submit]');button.disabled=true;try{await api('/api/message-templates',{method:'POST',body:Object.fromEntries(new FormData(event.currentTarget))});closeModals();toast('Modelo salvo','A mensagem já pode ser selecionada em uma campanha.');await renderCampaigns(state.selectedCampaignId);}catch(error){toast('Não foi possível salvar',error.message,'error');}finally{button.disabled=false;}});
 
 const systemTourSteps=[

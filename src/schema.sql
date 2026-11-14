@@ -732,3 +732,13 @@ CREATE TABLE IF NOT EXISTS crm_form_responses (
   UNIQUE(form_id,submission_key)
 );
 CREATE INDEX IF NOT EXISTS idx_crm_form_responses ON crm_form_responses(form_id,created_at);
+
+CREATE TABLE IF NOT EXISTS company_creation_receipts (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  route TEXT NOT NULL,
+  request_key TEXT NOT NULL,
+  payload_hash TEXT NOT NULL,
+  response TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY(user_id,route,request_key)
+);
