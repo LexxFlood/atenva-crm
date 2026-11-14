@@ -3302,6 +3302,7 @@ function resumeStartup() {
 addEventListener('online',resumeStartup);
 document.addEventListener('visibilitychange',resumeStartup);
 async function runBootstrap() {
+  if(location.pathname&&location.pathname!=='/'){const response=await fetch('/api/public/forms/resolve?path='+encodeURIComponent(location.pathname),{signal:AbortSignal.timeout(12000)}).catch(()=>null);if(response?.ok){const link=await response.json();const {showPublicForm}=await import('./assets/forms.js');await showPublicForm(link.id);return;}}
   startupRestricted=false;
   document.querySelector('.app-boot-loader')?.removeAttribute('hidden');
   clearTimeout(startupRetryTimer);startupRetryTimer=null;

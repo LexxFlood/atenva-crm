@@ -41,3 +41,7 @@ Os controles de cor e suas paletas ficam recolhidos até clicar na amostra. O fu
 O interruptor de lógica fica no topo de Perguntas. Somente perguntas do tipo **Múltipla escolha** exibem destinos por alternativa: próxima pergunta, uma pergunta posterior ou agradecimento. O caminho também é validado no servidor; perguntas puladas não geram erro de obrigatoriedade nem respostas armazenadas. Ciclos e destinos inexistentes são recusados. A lógica anterior de formulários já salvos permanece compatível até ser substituída no editor.
 
 Um único campo **Texto do botão** configura o texto de envio e do link opcional após o agradecimento.
+
+## Endereço personalizado
+
+O campo de publicação acrescenta a barra automaticamente e aceita domínio com caminho, por exemplo `atenva.com.br/teste-atenva`. O caminho personalizado é registrado no banco e abre o formulário sem exigir o sufixo `/f/<id>`. O endereço padrão `/f/<id>` continua funcionando. Um caminho já usado por outro formulário, empresa ou serviço do Atenva não pode ser sobrescrito. Os domínios próprios continuam dependendo de conexão à hospedagem; digitar o endereço não registra um domínio nem altera seu DNS.

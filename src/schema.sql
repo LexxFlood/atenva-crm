@@ -742,3 +742,11 @@ CREATE TABLE IF NOT EXISTS company_creation_receipts (
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY(user_id,route,request_key)
 );
+
+CREATE TABLE IF NOT EXISTS crm_form_links (
+  host TEXT NOT NULL,
+  path TEXT NOT NULL,
+  form_id TEXT NOT NULL REFERENCES crm_forms(id) ON DELETE CASCADE,
+  PRIMARY KEY(host,path)
+);
+CREATE INDEX IF NOT EXISTS idx_crm_form_links_form ON crm_form_links(form_id);

@@ -1,3 +1,4 @@
+import {normalizeFormDomain} from '../public/assets/form-publishing.js';
 import {routedFormFields} from '../public/assets/form-policy.js';
 import {randomUUID} from 'node:crypto';
 import {all,get,run,transaction,asJson} from './db.js';
@@ -29,7 +30,11 @@ export function normalizeForm(input) {
   const backgroundType=['color','gradient','image'].includes(input.backgroundType)?input.backgroundType:'color';
   const backgroundImage=String(input.backgroundImage||'');
   if(backgroundImage&&(!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(backgroundImage)||backgroundImage.length>2000000))fail('Envie uma imagem PNG, JPG ou WebP de até 1,5 MB após otimização.');
-  return {logicEnabled:typeof input.logicEnabled==='boolean'?input.logicEnabled:undefined,backgroundType,backgroundImage,gradientColor:color(input.gradientColor,'#b8e3cb'),gradientAngle:Number.isFinite(Number(input.gradientAngle))?Math.max(0,Math.min(360,Number(input.gradientAngle))):135,title:text(input.title)||'Vamos conversar?',description:text(input.description,2000),button:text(input.button,60)||'Enviar',thankYou:text(input.thankYou,2000)||'Obrigado! Recebemos suas respostas.',layout:input.layout==='steps'?'steps':'classic',primaryColor:color(input.primaryColor,'#234c3a'),backgroundColor:color(input.backgroundColor,'#f4f6f2'),textColor:color(input.textColor,'#182a22'),font:typeof input.font==='string'&&/^[\p{L}\p{N} -]{1,80}$/u.test(input.font)?input.font:'sans-serif',imageUrl:safeUrl(input.imageUrl),videoUrl:safeUrl(input.videoUrl),thankYouButton:text(input.button,60)||'Enviar',buttonUrl:safeUrl(input.buttonUrl),publicOrigin:input.publicOrigin?new URL(safeUrl(input.publicOrigin)).origin:'',createContact:input.createContact===true,fields:normalized};
+  let address;try{address=input.publicOrigin?new URL(normalizeFormDomain(input.publicOrigin)):null;}catch(error){fail(error.message);}
+  const publicPath=(address&&address.pathname!=='/'?address.pathname:String(input.publicPath||'')).replace(/\/+$/,'');
+  if(publicPath&&!address)fail('Informe o domínio do formulário.');
+  if(publicPath&&(publicPath.length>240||!/^\/(?:[A-Za-z0-9_%~-]+\/?)*$/.test(publicPath)))fail('Caminho do formulário inválido.');
+  return {logicEnabled:typeof input.logicEnabled==='boolean'?input.logicEnabled:undefined,backgroundType,backgroundImage,gradientColor:color(input.gradientColor,'#b8e3cb'),gradientAngle:Number.isFinite(Number(input.gradientAngle))?Math.max(0,Math.min(360,Number(input.gradientAngle))):135,title:text(input.title)||'Vamos conversar?',description:text(input.description,2000),button:text(input.button,60)||'Enviar',thankYou:text(input.thankYou,2000)||'Obrigado! Recebemos suas respostas.',layout:input.layout==='steps'?'steps':'classic',primaryColor:color(input.primaryColor,'#234c3a'),backgroundColor:color(input.backgroundColor,'#f4f6f2'),textColor:color(input.textColor,'#182a22'),font:typeof input.font==='string'&&/^[\p{L}\p{N} -]{1,80}$/u.test(input.font)?input.font:'sans-serif',imageUrl:safeUrl(input.imageUrl),videoUrl:safeUrl(input.videoUrl),thankYouButton:text(input.button,60)||'Enviar',buttonUrl:safeUrl(input.buttonUrl),publicOrigin:address?.origin||'',publicPath,createContact:input.createContact===true,fields:normalized};
 }
 function owned(id,companyId){const form=get('SELECT * FROM crm_forms WHERE id=? AND company_id=?',[id,companyId]);if(!form)fail('Formulário não encontrado.',404);return form;}
 function serialize(row){return {...row,config:asJson(row.config),published_config:row.published_config?asJson(row.published_config):null,is_template:Boolean(row.is_template)};}
@@ -65,7 +70,18 @@ export function formsApi(method,path,body,context,searchParams=new URLSearchPara
   if(action==='publish'&&method==='POST'){
     if(form.is_template)fail('Crie um formulário a partir do modelo para publicar.');
     const config=normalizeForm(asJson(form.config));
+    transaction(()=>{
+      if(config.publicPath){
+        let first;try{first=decodeURIComponent(config.publicPath).split('/')[1].toLowerCase();}catch{fail('Caminho do formulário inválido.');}
+        if(['api','assets','build','f','login','logout','admin','administracao','integracoes','convites','c','atenva','favicon','privacidade','termos','exclusao-de-dados'].includes(first)||get('SELECT id FROM company_profiles WHERE lower(slug)=?',[first]))fail('Este caminho já é usado pelo Atenva. Escolha outro nome.',409);
+        const host=new URL(config.publicOrigin).hostname;
+        const existing=get('SELECT form_id FROM crm_form_links WHERE host=? AND path=?',[host,config.publicPath]);
+        if(existing&&existing.form_id!==id)fail('Este endereço já pertence a outro formulário. Escolha outro nome.',409);
+        run('DELETE FROM crm_form_links WHERE form_id=?',[id]);
+        run('INSERT INTO crm_form_links(host,path,form_id) VALUES (?,?,?)',[host,config.publicPath,id]);
+      }else run('DELETE FROM crm_form_links WHERE form_id=?',[id]);
     run("UPDATE crm_forms SET published_config=?,status='published',updated_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=?",[JSON.stringify(config),id,companyId]);
+    });
   }else if(action==='pause'&&method==='POST')run("UPDATE crm_forms SET status='paused',updated_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=?",[id,companyId]);
   else if(!action&&method==='GET')return serialize(form);
   else if(!action&&method==='PATCH'){
@@ -116,4 +132,12 @@ export function submitForm(id,body){
     run('INSERT INTO crm_form_responses(id,form_id,answers,field_snapshot,contact_id,submission_key) VALUES (?,?,?,?,?,?)',[randomUUID(),id,JSON.stringify(answers),JSON.stringify(routedFormFields(config,answers)),contactId,key]);
     return {received:true,thankYou:config.thankYou};
   });
+}
+
+export function resolveFormLink(host,path){
+  const normalizedHost=String(host||'').split(',')[0].trim().split(':')[0].toLowerCase();
+  const normalizedPath=String(path||'').replace(/\/+$/,'')||'/';
+  const link=get('SELECT form_id FROM crm_form_links WHERE host=? AND path=?',[normalizedHost,normalizedPath]);
+  if(!link)fail('Formulário não encontrado.',404);
+  published(link.form_id);return {id:link.form_id};
 }

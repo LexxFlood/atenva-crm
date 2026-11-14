@@ -1,7 +1,7 @@
 import {createMediaCache} from './src/media-cache.js';
 const conversationMediaCache=createMediaCache();
 import {metaReadPaths,prepareMetaRead,validateMetaRead} from './src/meta-read.js';
-import {publicForm,submitForm} from './src/forms.js';
+import {publicForm,submitForm,resolveFormLink} from './src/forms.js';
 import {pipeMediaResponse,validateMediaRange,mediaError} from './src/media-stream.js';
 import {prepareConversationMediaStream} from './src/api.js';
 import {inboundBackgroundDelay} from './src/agent-runtime.js';
@@ -205,6 +205,7 @@ async function handleRequest(request, response) {
         return sendJson(response, 200, company);
       }
 
+      if(request.method==='GET'&&url.pathname==='/api/public/forms/resolve'){try{return sendJson(response,200,resolveFormLink(request.headers['x-forwarded-host']||request.headers.host,url.searchParams.get('path')));}catch(error){if(error.statusCode===404)return sendJson(response,404,{error:error.message});throw error;}}
       const publicFormMatch=url.pathname.match(/^\/api\/public\/forms\/([a-f0-9-]{36})$/);
       if(publicFormMatch){
         if(request.method==='GET')return sendJson(response,200,publicForm(publicFormMatch[1]));

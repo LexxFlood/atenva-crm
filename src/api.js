@@ -181,7 +181,7 @@ function uniqueCompanySlug(name) {
   const base = reservedCompanySlugs.has(normalized) ? `${normalized}-cliente` : normalized;
   let slug = base;
   let suffix = 1;
-  while (get('SELECT id FROM company_profiles WHERE slug=?', [slug])) slug = `${base}-${++suffix}`;
+  while (get('SELECT id FROM company_profiles WHERE slug=?', [slug])||get('SELECT 1 FROM crm_form_links WHERE path=? OR path LIKE ?',['/'+slug,'/'+slug+'/%'])) slug = `${base}-${++suffix}`;
   return slug;
 }
 
