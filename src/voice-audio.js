@@ -1,3 +1,4 @@
+import {MAX_CHAT_UPLOAD_BYTES,CHAT_UPLOAD_LIMIT_LABEL} from '../public/assets/chat-upload-policy.js';
 import {assertVoiceNoteFormat} from './voice-note-format.js';
 import ffmpegPath from 'ffmpeg-static';
 import {execFile} from 'node:child_process';
@@ -9,14 +10,14 @@ import {accessSync,constants} from 'node:fs';
 export function voiceAudioReady(){try{accessSync(ffmpegPath,constants.X_OK);return true;}catch{return false;}}
 const execute=promisify(execFile);
 const invalid=message=>Object.assign(new Error(message),{statusCode:400});
-export async function normalizeVoiceAudio(base64,mimeType,{voiceNote=true,forceMp3=false,maxInputBytes=1900000}={}){
- if(forceMp3)voiceNote=false;maxInputBytes=Math.min(3200000,Math.max(1,Number(maxInputBytes)||1900000));
+export async function normalizeVoiceAudio(base64,mimeType,{voiceNote=true,forceMp3=false,maxInputBytes=MAX_CHAT_UPLOAD_BYTES}={}){
+ if(forceMp3)voiceNote=false;maxInputBytes=Math.min(3200000,Math.max(1,Number(maxInputBytes)||MAX_CHAT_UPLOAD_BYTES));
  const type=String(mimeType||'').split(';')[0].trim().toLowerCase();
  const format=({'audio/ogg':'ogg','audio/webm':'matroska','audio/mp4':'mov','audio/aac':'aac','audio/mpeg':'mp3','audio/amr':'amr','audio/wav':'wav'})[type];
  if(!format)throw invalid('Formato de gravação não suportado. Grave novamente pelo microfone.');
  const encoded=String(base64||'').replace(/^data:[^,]+;base64,/,'');
- if(!encoded||encoded.length>Math.ceil(maxInputBytes/3)*4||!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded))throw invalid('Áudio vazio, inválido ou maior que 1,8 MB.');
- const bytes=Buffer.from(encoded,'base64');if(!bytes.length||bytes.length>maxInputBytes)throw invalid('O áudio deve ter até 1,8 MB.');
+ if(!encoded||encoded.length>Math.ceil(maxInputBytes/3)*4||!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded))throw invalid(`Áudio vazio, inválido ou maior que o limite de processamento (${CHAT_UPLOAD_LIMIT_LABEL} para envio).`);
+ const bytes=Buffer.from(encoded,'base64');if(!bytes.length||bytes.length>maxInputBytes)throw invalid(`O áudio excede o limite de processamento (${CHAT_UPLOAD_LIMIT_LABEL} para envio).`);
  const directory=await mkdtemp(join(tmpdir(),'atenva-voice-'));
  try{
   const input=join(directory,'recording'),output=join(directory,voiceNote?'voice.ogg':'voice.mp3');await writeFile(input,bytes,{mode:0o600});

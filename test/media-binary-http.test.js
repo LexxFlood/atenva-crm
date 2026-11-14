@@ -9,7 +9,7 @@ Object.assign(process.env,{DATABASE_PATH:join(folder,'test.db'),NODE_ENV:'test',
 const {default:handler}=await import('../server.js');
 const {db,run,get}=await import('../src/db.js');
 const {login,hashPassword}=await import('../src/auth.js');
-const {saveMetaConfig}=await import('../src/integrations.js');
+const {saveMetaConfig,testMetaConnection}=await import('../src/integrations.js');
 const {messageForClient,routeApi}=await import('../src/api.js');
 function tenant(slug){return Number(run("INSERT INTO company_profiles(name,slug,status) VALUES (?,?,'active')",[slug,slug]).lastInsertRowid);}
 const own=tenant('binary-own'),other=tenant('binary-other');
@@ -21,8 +21,8 @@ const user=Number(run("INSERT INTO users(name,email,password_hash,role,is_active
 run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES (?,?,'agent',1)",[own,user]);
 const session=login({email:'binary-agent@example.test',password:'Agent123!',companySlug:'binary-own',ip:'test',userAgent:'test'}),cookie=session.cookie.split(';')[0];
 const path=`/api/conversations/${conversation}/messages/${video}/media?binary=1&company=binary-own`;
-async function request(url=path,headers={},method='GET'){
- const req=Readable.from([]);Object.assign(req,{method,url,headers:{host:'atenva.test',...headers},socket:{remoteAddress:'test'}});
+async function request(url=path,headers={},method='GET',body=null){
+ const req=Readable.from(body?[Buffer.from(JSON.stringify(body))]:[]);Object.assign(req,{method,url,headers:{host:'atenva.test',...headers},socket:{remoteAddress:'test'}});
  const chunks=[];const response=new Writable({write(chunk,encoding,next){chunks.push(Buffer.from(chunk));next();}});response.headersSent=false;response.writeHead=(status,headers)=>{response.statusCode=status;response.headers=headers;response.headersSent=true;};await handler(req,response);return {status:response.statusCode,headers:response.headers,body:Buffer.concat(chunks)};
 }
 test('binary media is scoped to signed-in company membership, supports >3 MB and HTTP revalidation',async()=>{
@@ -50,3 +50,20 @@ test('history excludes inline bytes and unchanged inbox lists do not repeat thei
  const result=await routeApi({method:'GET',headers:{}},null,new URL(`https://test/api/inbox/updates?list_version=${boot.list_version}&conversation_id=${conversation}&after_id=99999`),{},ctx);assert.equal(result.conversations,null);assert.equal(result.messages.length,0);
 });
 after(()=>{db.close();rmSync(folder,{recursive:true,force:true});});
+
+test('HTTP attachment upload above the old body limit succeeds with tenant and CSRF checks',async()=>{
+ const {MAX_CHAT_UPLOAD_BYTES}=await import('../public/assets/chat-upload-policy.js');
+ const bytes=Buffer.alloc(MAX_CHAT_UPLOAD_BYTES,65);bytes.write('%PDF-1.4');
+ const body={mime_type:'application/pdf',data_base64:bytes.toString('base64'),filename:'fixture.pdf'};
+ const endpoint=`/api/conversations/${conversation}/attachments`,original=globalThis.fetch;let uploaded=0,sent=0;
+ run('UPDATE conversations SET customer_window_until=? WHERE id=?',[new Date(Date.now()+86400000).toISOString(),conversation]);
+ globalThis.fetch=async()=>Response.json({display_phone_number:'+5561888888888',verified_name:'Fixture',success:true});await testMetaConnection(own);
+ globalThis.fetch=async(url,options)=>{assert.ok(String(url).startsWith('https://graph.facebook.com/'));if(String(url).endsWith('/media')){uploaded++;assert.equal(options.body.get('file').size,MAX_CHAT_UPLOAD_BYTES);return Response.json({id:'123456789'});}sent++;return Response.json({messages:[{id:'wamid.fixture-3mb-upload'}]});};
+ try{
+  assert.equal((await request(endpoint,{cookie},'POST',body)).status,403);assert.equal(uploaded,0);
+  const result=await request(endpoint,{cookie,'x-csrf-token':session.csrfToken,origin:'https://atenva.test','content-type':'application/json'},'POST',body);
+  assert.equal(result.status,200,result.body.toString());assert.equal(uploaded,1);assert.equal(sent,1);
+  const record=get('SELECT metadata FROM messages WHERE whatsapp_message_id=?',['wamid.fixture-3mb-upload']);
+  assert.equal(Buffer.from(JSON.parse(record.metadata).attachment.data.split(',')[1],'base64').length,MAX_CHAT_UPLOAD_BYTES);
+ }finally{globalThis.fetch=original;}
+});

@@ -1729,3 +1729,50 @@ html[data-theme="dark"] .message-bubble a.message-link{color:#7dcfff}
 @media(max-width:1200px){#view-tasks .task-workspace-filters{grid-template-columns:minmax(190px,1fr) minmax(200px,1fr)}.task-filter-panel-deadlines{grid-column:1/-1;grid-row:2}.task-filter-panel-owner{grid-column:2;grid-row:1}.task-filter-panel .task-deadline-filters{justify-content:flex-start}}@media(max-width:600px){#view-tasks .task-workspace-filters{grid-template-columns:1fr;gap:10px}.task-filter-panel-owner{grid-column:1;grid-row:2}.task-filter-panel-deadlines{grid-column:1;grid-row:3}.task-types-dialog .task-type-editor-list form{gap:10px}.task-types-dialog .task-icon-field{flex-basis:100%}.task-icon-palette{grid-template-columns:repeat(6,34px)}.task-types-dialog .task-icon-option{width:34px;height:34px}}
 .task-drop-actions{display:none}.task-drag-active .task-drop-actions{display:grid}.task-drop-actions>div{min-width:0}.task-drop-actions strong{overflow-wrap:anywhere}@media(max-width:760px){.task-drop-actions{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .task-table-scroll{position:relative}
+
+/* Campaign analysis uses the same typography and controls as the workspace. */
+.meta-ads-filters{position:relative;z-index:12;align-items:start}
+.meta-ads-filters label{font-family:inherit;font-size:.75rem;font-weight:600;line-height:1.4}
+.meta-ads-filters input,.meta-ads-filters select{font-family:inherit;font-size:.8125rem;font-weight:500;height:44px}
+.meta-ads-filters>.primary-button{align-self:center;margin-top:22px}
+.meta-select{position:relative;margin-top:5px;min-width:0;font-family:inherit}
+.meta-select-trigger{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-height:44px;padding:10px 13px;border:1px solid var(--line-strong);border-radius:10px;background:var(--surface);color:var(--text);font-family:inherit;font-size:.8125rem;font-weight:500;text-align:left;cursor:pointer}
+.meta-select-trigger::after{content:'';width:7px;height:7px;flex:0 0 7px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(45deg);margin-right:3px}
+.meta-select-trigger[aria-expanded=true]{border-color:var(--green-600);box-shadow:0 0 0 3px var(--green-100)}
+.meta-select-panel{position:absolute;z-index:40;top:calc(100% + 6px);left:0;width:100%;min-width:min(280px,80vw);padding:8px;border:1px solid var(--line-strong);border-radius:12px;background:var(--surface);box-shadow:var(--shadow-lg)}
+.meta-select-panel input{margin:0 0 6px!important;font-family:inherit!important;font-size:.8125rem!important}
+.meta-select-panel [role=listbox]{max-height:min(320px,45vh);overflow:auto;overscroll-behavior:contain}
+.meta-select-panel [role=option]{display:block;width:100%;border:0;border-radius:7px;padding:10px 11px;background:transparent;color:var(--text);font-family:inherit;font-size:.8125rem;font-weight:500;text-align:left;line-height:1.45;cursor:pointer;overflow-wrap:anywhere}
+.meta-select-panel [role=option]:hover,.meta-select-panel [role=option]:focus-visible{background:var(--surface-soft)}
+.meta-select-panel [role=option][aria-selected=true]{background:var(--lime-soft);color:var(--green-800);font-weight:650}
+.meta-select-panel p{font-size:.75rem;padding:8px;margin:0;color:var(--muted)}
+.meta-order-help,.meta-report-status{font-family:inherit;font-size:.75rem;color:var(--muted);line-height:1.5;margin:10px 0}
+.meta-report-status:empty{display:none}
+#channels-meta-content[aria-busy=true] .meta-report-status{padding:10px 13px;border:1px solid var(--line);border-radius:9px;background:var(--lime-soft);color:var(--green-800)}
+.meta-ad-grid[data-metric-grid]{grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr))}
+.meta-metric-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+.meta-metric-symbol{display:grid;place-items:center;width:34px;height:34px;border-radius:10px;background:var(--lime-soft);color:var(--green-700);font-style:normal}
+.meta-metric-symbol svg{width:19px;height:19px}
+.meta-metric-drag{display:grid;place-items:center;width:30px;height:32px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--muted);font:inherit;font-size:24px;line-height:1;cursor:grab;touch-action:none;user-select:none}
+.meta-metric-drag:hover,.meta-metric-drag:focus-visible{border-color:var(--line-strong);background:var(--surface-soft)}
+.meta-ad-card.is-dragging{opacity:.65;border-style:dashed;transform:none;z-index:1}
+.meta-ad-card.is-drop-target{border-color:var(--green-700);box-shadow:0 0 0 3px var(--green-100)}
+.meta-ad-card.is-dragging .meta-metric-drag{cursor:grabbing}
+.meta-ad-card.is-dragging .meta-card-summary,.meta-ad-card.is-drop-target .meta-card-summary{display:none}
+.meta-ad-card>span{font-family:inherit;font-size:.75rem;line-height:1.4}
+.meta-ad-card>small{font-family:inherit;font-size:.625rem;line-height:1.4}
+.meta-ad-card>strong{font-family:inherit;font-variant-numeric:tabular-nums;letter-spacing:-.035em;font-size:clamp(1.35rem,2vw,1.8rem);white-space:nowrap}
+.meta-metric-picker{grid-template-columns:repeat(2,minmax(0,1fr));max-height:55dvh;overflow:auto;overscroll-behavior:contain;padding:3px}
+.meta-metric-picker label{display:flex!important;flex-direction:row!important;align-items:center;justify-content:flex-start;gap:10px;min-height:50px;font-family:inherit;font-size:.8125rem;font-weight:500;cursor:pointer}
+.meta-metric-picker label:has(:checked){border-color:var(--green-600);background:var(--lime-soft)}
+.meta-metric-picker input[type=checkbox]{width:17px!important;min-width:17px!important;height:17px!important;min-height:17px!important;flex:0 0 17px;margin:0!important;padding:0!important;box-shadow:none}
+.meta-metric-picker label span{line-height:1.4}
+.meta-report-skeleton{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;min-height:260px;padding:22px 0}
+.meta-report-skeleton p{grid-column:1/-1;font-size:.8125rem;color:var(--muted)}
+.meta-report-skeleton div{height:145px;border:1px solid var(--line);border-radius:14px;background:linear-gradient(100deg,var(--surface),var(--surface-soft),var(--surface));background-size:200% 100%;animation:metaSkeleton 1.4s ease-in-out infinite}
+@keyframes metaSkeleton{to{background-position:-200% 0}}
+@media(max-width:1050px){.meta-ads-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.meta-ads-filters>.primary-button{margin-top:0;align-self:end}}
+@media(max-width:600px){.meta-ads-filters{grid-template-columns:minmax(0,1fr)}.meta-metric-picker{grid-template-columns:1fr}.meta-report-skeleton{grid-template-columns:1fr}.meta-report-skeleton div:not(:first-of-type){display:none}.meta-select-panel{min-width:0}}
+@media(prefers-reduced-motion:reduce){.meta-report-skeleton div{animation:none}.meta-ad-card,.product-tour-card,.product-tour-focus{transition:none}.tour-target{animation:none}}
+/* The explanatory tour stays above large highlighted workspaces as well. */
+.product-tour{z-index:4000}

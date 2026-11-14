@@ -716,13 +716,13 @@ test('tour assistido aponta para ações reais e usa o nome Integrações', () =
   const app = readFileSync(join(root, 'public', 'app.js'), 'utf8');
   const html = readFileSync(join(root, 'public', 'index.html'), 'utf8');
   const css = readFileSync(join(root, 'public', 'styles.css'), 'utf8');
-  assert.match(app, /Clique no card destacado para continuar/);
-  assert.match(app, /Clique em Personalizar para conhecer as opções/);
-  assert.match(app, /Clique em Calendário para abrir a visão mensal/);
-  assert.match(app, /view:'meta',selector:'\.official-meta-details'/);
+  assert.match(app, /systemTourSteps,productTourVersion/);
+  assert.match(app, /tourPreference\('index'\)/);
+  assert.match(app, /next.disabled=false/);
+  assert.match(readFileSync(join(root,'public/assets/product-tour.js'),'utf8'), /view:'meta',selector:'\.official-meta-details'/);
   assert.doesNotMatch(app, /selector:'\.integration-hub'/);
   assert.doesNotMatch(app, /connectEvolutionFlow/);
-  assert.match(app, /target\.addEventListener\('click',activeTourClickHandler/);
+  assert.match(app, /paint!==systemTourPaint/);
   assert.match(app, /addEventListener\('scroll'.*positionTour\(activeTourTarget\)/);
   assert.match(css, /\.product-tour-card\{[^}]*max-height:calc\(100dvh - 32px\)[^}]*overflow:auto/);
   assert.doesNotMatch(app, /WhatsApp & Meta/);
@@ -808,7 +808,7 @@ test('agente possui laboratório e correção viva dentro das conversas',()=>{
   assert.match(app,/Laboratório do agente/);assert.match(app,/Playbook vivo/);assert.match(app,/data-correct-ai/);assert.match(app,/Autoevolução supervisionada/);assert.match(app,/\/api\/agent\/preview/);assert.match(app,/\/api\/agent\/learning/);
   assert.match(app,/Modelo pronto/);assert.match(app,/Regras realmente aplicadas/);assert.match(app,/Nenhuma regra evolutiva foi aplicada nesta resposta/);
   assert.match(html,/id="knowledge-form"[\s\S]*Contexto livre/);assert.match(html,/não há categorias obrigatórias/);assert.doesNotMatch(html,/id="knowledge-form"[\s\S]{0,1200}<label>Categoria<select name="category">/);
-  assert.match(app,/selector:'\[data-add-knowledge\]'/);
+  assert.match(readFileSync(join(root,'public/assets/product-tour.js'),'utf8'),/selector:'\[data-add-knowledge\]'/);
   assert.match(css,/\.agent-learning-lab/);assert.match(css,/\.ai-correction-button/);
 });
 

@@ -1,3 +1,4 @@
+import {MAX_CHAT_UPLOAD_BASE64,CHAT_UPLOAD_LIMIT_LABEL} from '../public/assets/chat-upload-policy.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {get,run,asJson,now,transaction} from './db.js';
 import {normalizeVoiceAudio} from './voice-audio.js';
@@ -19,7 +20,7 @@ export function prepareConversationAudioInput(companyId,userId,conversationId,bo
  ownedConversation(companyId,conversationId);
  if(body?.voice_note!==undefined&&typeof body.voice_note!=='boolean')throw fail('Tipo de áudio inválido.');
  const encoded=String(body?.data_base64||'').replace(/^data:[^,]+;base64,/,''),sourceMime=String(body?.mime_type||'audio/ogg').trim().toLowerCase(),voiceNote=body?.voice_note!==false;
- if(!encoded||encoded.length>2600000)throw fail('O áudio deve ter até 1,8 MB.');
+ if(!encoded||encoded.length>MAX_CHAT_UPLOAD_BASE64)throw fail(`O áudio deve ter até ${CHAT_UPLOAD_LIMIT_LABEL}.`);
  const requestId=body?.client_request_id===undefined?randomUUID():String(body.client_request_id);if(!/^[a-zA-Z0-9_-]{16,100}$/.test(requestId))throw fail('Identificador de envio inválido.');
  const hash=createHash('sha256').update(encoded+'\0'+sourceMime+'\0'+voiceNote).digest('hex'),key=`outbound-audio:${companyId}:${userId}:${requestId}`;
  const input={companyId,userId,conversationId,encoded,sourceMime,voiceNote,requestId,hash,key};return {...input,existing:existing(input)};

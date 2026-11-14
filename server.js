@@ -1,3 +1,4 @@
+import {MAX_CHAT_UPLOAD_REQUEST_BYTES} from './public/assets/chat-upload-policy.js';
 import {createMediaCache} from './src/media-cache.js';
 const conversationMediaCache=createMediaCache();
 import {metaReadPaths,prepareMetaRead,validateMetaRead} from './src/meta-read.js';
@@ -103,13 +104,13 @@ function sendJson(response, status, payload, additionalHeaders = {}) {
   response.end(encoded.body);
 }
 
-function readBody(request) {
+function readBody(request,{maxBytes=3_000_000}={}) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
     request.on('data', chunk => {
       size += chunk.length;
-      if (size > 3_000_000) {
+      if (size > maxBytes) {
         reject(Object.assign(new Error('Corpo da requisição demasiado grande'), { statusCode: 413 }));
         request.destroy();
         return;
@@ -144,7 +145,7 @@ async function handleRequest(request, response) {
     }
 
     if (url.pathname.startsWith('/api/')) {
-      const rawBody = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method) ? await readBody(request) : Buffer.alloc(0);
+      const rawBody = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method) ? await readBody(request,{maxBytes:request.method==='POST'&&/^\/api\/conversations\/\d+\/(?:attachments|audio)$/.test(url.pathname)?MAX_CHAT_UPLOAD_REQUEST_BYTES:3_000_000}) : Buffer.alloc(0);
       if(url.pathname==='/api/webhooks/instagram'&&request.method==='POST'&&!verifyInstagramSignature(rawBody,request.headers['x-hub-signature-256']))return sendJson(response,401,{error:'Assinatura do Instagram inválida.'});
       const ownMetaPath=url.pathname.startsWith('/api/webhooks/meta-client/');
       if(ownMetaPath){const hook=clientMetaWebhook(url.pathname);if(!hook)return sendJson(response,404,{error:'Webhook não encontrado.'});if(request.method!=='POST')return sendJson(response,405,{error:'Método não permitido.'});if(!verifyClientMetaSignature(hook,rawBody,request.headers['x-hub-signature-256']))return sendJson(response,401,{error:'Assinatura do aplicativo inválida.'});request.clientMetaWebhook={companyId:hook.companyId,channel:hook.channel};}
@@ -373,7 +374,7 @@ async function handleConversationAudioRequest(request,response,url){
  try{
   if(!sameOrigin(request))return sendJson(response,403,{error:'Origem da solicitação recusada.'});
   if(!allowRate(`global:${clientIp(request)}`,240,60_000))return sendJson(response,429,{error:'Aguarde um momento antes de enviar outro áudio.'});
-  const raw=await readBody(request);let body;try{body=JSON.parse(raw.toString('utf8'));}catch{return sendJson(response,400,{error:'Arquivo de áudio inválido.'});}
+  const raw=await readBody(request,{maxBytes:MAX_CHAT_UPLOAD_REQUEST_BYTES});let body;try{body=JSON.parse(raw.toString('utf8'));}catch{return sendJson(response,400,{error:'Arquivo de áudio inválido.'});}
   const conversationId=Number(url.pathname.match(/^\/api\/conversations\/(\d+)\/audio$/)[1]);
   const initial=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{
    const auth=authenticate(request);if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});
