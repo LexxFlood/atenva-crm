@@ -45,3 +45,7 @@ Um único campo **Texto do botão** configura o texto de envio e do link opciona
 ## Endereço personalizado
 
 O campo de publicação acrescenta a barra automaticamente e aceita domínio com caminho, por exemplo `atenva.com.br/teste-atenva`. O caminho personalizado é registrado no banco e abre o formulário sem exigir o sufixo `/f/<id>`. O endereço padrão `/f/<id>` continua funcionando. Um caminho já usado por outro formulário, empresa ou serviço do Atenva não pode ser sobrescrito. Os domínios próprios continuam dependendo de conexão à hospedagem; digitar o endereço não registra um domínio nem altera seu DNS.
+
+## Seletor visual de cor
+
+Clicar na amostra abre um seletor interno com área de saturação/luminosidade, barras de matiz e opacidade, códigos Hex/RGB e paleta na faixa inferior. As cores são salvas por empresa. O conta-gotas aparece quando o navegador disponibiliza a API EyeDropper. O fundo usa uma lista Cor/Imagem; no seletor de cor do fundo, os tipos são Sólido, Gradiente linear e Gradiente radial. Gradientes possuem duas cores, opacidade individual e ângulo no modo linear. Destaque e texto usam cores sólidas com opacidade. A configuração é preservada na publicação e nos modelos.
