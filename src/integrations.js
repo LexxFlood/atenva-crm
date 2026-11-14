@@ -362,6 +362,18 @@ export async function metaFormLeadIds(companyId, pageId, formId, after = '') {
   return {ids,nextCursor:payload.paging?.next?String(payload.paging?.cursors?.after||''):null};
 }
 
+async function metaInsightResponse(url,config){
+ const options={headers:{Authorization:`Bearer ${config.accessToken}`},signal:AbortSignal.timeout(10000),redirect:'error'};
+ let response=await fetch(url,options);
+ if(!response.ok&&String(url).includes('instagram_profile_')){
+  const payload=await response.clone().json().catch(()=>({}));
+  if(payload.error?.code===100&&/instagram_profile|valid.*field|nonexisting field/i.test(payload.error?.message||'')){
+   await response.body?.cancel();const target=new URL(url);target.searchParams.set('fields',target.searchParams.get('fields').split(',').filter(field=>!field.startsWith('instagram_profile_')).join(','));response=await fetch(target,{...options,signal:AbortSignal.timeout(10000)});
+  }
+ }
+ return response;
+}
+
 export async function metaAdsInsights(companyId, accountId, start, end, campaignId = '', options = {}) {
   const config = options.config || metaMarketingConfig(companyId);
   if (!config.accessToken) throw Object.assign(new Error('Conecte sua conta da Meta primeiro.'), { statusCode: 400 });
@@ -369,15 +381,16 @@ export async function metaAdsInsights(companyId, accountId, start, end, campaign
   const campaignsPromise=metaAdCampaigns(companyId,`act_${normalized}`,options);
   const campaigns=await campaignsPromise;
   if(campaignId&&!campaigns.some(c=>String(c.id)===String(campaignId)))throw Object.assign(new Error('Esta campanha não pertence à conta de anúncio vinculada.'),{statusCode:403});
-  const fields = 'date_start,date_stop,impressions,reach,clicks,inline_link_clicks,spend,cpc,cpm,ctr,actions,action_values,cost_per_action_type';
+  const optionalProfile=campaignProfile(campaigns,[],campaignId).type==='profile'?',instagram_profile_visits,instagram_profile_follow':'';
+  const fields = 'date_start,date_stop,impressions,reach,clicks,inline_link_clicks,spend,cpc,cpm,ctr,actions,action_values,cost_per_action_type'+optionalProfile;
   const params = new URLSearchParams({ fields, time_increment: '1', time_range: JSON.stringify({ since: start, until: end }), limit: '500' });
   if (campaignId) params.set('filtering', JSON.stringify([{ field: 'campaign.id', operator: 'EQUAL', value: String(campaignId) }]));
-  const adParams = new URLSearchParams({ fields: 'ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,impressions,reach,clicks,inline_link_clicks,spend,ctr,actions,action_values', level: 'ad', time_range: JSON.stringify({ since: start, until: end }), limit: '500' });
+  const adParams = new URLSearchParams({ fields: 'ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,impressions,reach,clicks,inline_link_clicks,spend,ctr,actions,action_values'+optionalProfile, level: 'ad', time_range: JSON.stringify({ since: start, until: end }), limit: '500' });
   if (campaignId) adParams.set('filtering', JSON.stringify([{ field: 'campaign.id', operator: 'EQUAL', value: String(campaignId) }]));
   const summaryParams=new URLSearchParams(params);summaryParams.delete('time_increment');summaryParams.set('limit','1');
-  const pendingSummary=fetch(`https://graph.facebook.com/${config.apiVersion}/act_${normalized}/insights?${summaryParams}`,{headers:{Authorization:`Bearer ${config.accessToken}`},signal:AbortSignal.timeout(10000),redirect:'error'}).then(async response=>response.ok?(await response.json()).data?.[0]||null:null).catch(()=>null);
-  const pendingAds=fetch(`https://graph.facebook.com/${config.apiVersion}/act_${normalized}/insights?${adParams}`,{headers:{Authorization:`Bearer ${config.accessToken}`},signal:AbortSignal.timeout(10000),redirect:'error'}).then(async response=>({ok:response.ok,payload:await response.json()})).catch(()=>null);
-  const response = await fetch(`https://graph.facebook.com/${config.apiVersion}/act_${normalized}/insights?${params}`, { headers: { Authorization: `Bearer ${config.accessToken}` },signal:AbortSignal.timeout(10000),redirect:'error' });
+  const pendingSummary=metaInsightResponse(`https://graph.facebook.com/${config.apiVersion}/act_${normalized}/insights?${summaryParams}`,config).then(async response=>response.ok?(await response.json()).data?.[0]||null:null).catch(()=>null);
+  const pendingAds=metaInsightResponse(`https://graph.facebook.com/${config.apiVersion}/act_${normalized}/insights?${adParams}`,config).then(async response=>({ok:response.ok,payload:await response.json()})).catch(()=>null);
+  const response = await metaInsightResponse(`https://graph.facebook.com/${config.apiVersion}/act_${normalized}/insights?${params}`,config);
   const payload = await response.json();
   if (!response.ok) {
     const cached=config.adSnapshots.find(item=>item.account_id===`act_${normalized}`&&item.range?.start===start&&item.range?.end===end&&String(item.campaign_id||'')===String(campaignId||''));
