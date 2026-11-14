@@ -49,3 +49,5 @@ O campo de publicação acrescenta a barra automaticamente e aceita domínio com
 ## Seletor visual de cor
 
 Clicar na amostra abre um seletor interno com área de saturação/luminosidade, barras de matiz e opacidade, códigos Hex/RGB e paleta na faixa inferior. As cores são salvas por empresa. O conta-gotas aparece quando o navegador disponibiliza a API EyeDropper. O fundo usa uma lista Cor/Imagem; no seletor de cor do fundo, os tipos são Sólido, Gradiente linear e Gradiente radial. Gradientes possuem duas cores, opacidade individual e ângulo no modo linear. Destaque e texto usam cores sólidas com opacidade. A configuração é preservada na publicação e nos modelos.
+
+No fundo do tipo Imagem, o editor oferece uma camada Branca (clarear) ou Preta (escurecer), com opacidade de 0% a 100% e porcentagem em tempo real. Em 0%, a imagem permanece original; em 100%, a camada cobre totalmente a imagem. A escolha é persistida no formulário, nos modelos e na configuração pública. Formulários anteriores mantêm a camada branca padrão.
