@@ -1,3 +1,4 @@
+import {taskTypes,validTaskType,editTaskType} from './task-types.js';
 import {canProspectContact,classifyContact} from './contact-classification.js';
 import {overviewLayout,saveOverviewLayout,responseTrend} from './dashboard-customization.js';
 import {persistWhatsAppReaction} from './whatsapp-reactions.js';
@@ -1618,6 +1619,7 @@ export async function routeApi(request, response, url, body, context) {
       WHERE ct.company_id=? ORDER BY r.id DESC LIMIT 30`, [context.user.companyId]);
   }
 
+  if(path==='/api/task-types'){if(method==='GET')return taskTypes(context.user.companyId);requireRole(context,['admin','manager']);if(['POST','PATCH','DELETE'].includes(method))return editTaskType(context.user.companyId,method,body);}
   if (method === 'GET' && path === '/api/tasks') {
     const where = ['t.company_id=?']; const params = [context.user.companyId];
     const undated=url.searchParams.get('include_undated')==='1';
@@ -1665,6 +1667,7 @@ export async function routeApi(request, response, url, body, context) {
   if (method === 'POST' && path === '/api/integrations/google/sync') return syncGoogleCalendar(context.user.companyId, context.user.id);
   if (method === 'POST' && path === '/api/integrations/google/disconnect') return disconnectGoogle(context.user.companyId);
   if (method === 'POST' && path === '/api/tasks') {
+    if(!validTaskType(context.user.companyId,body?.type||'followup'))throw Object.assign(new Error('Tipo de tarefa inválido.'),{statusCode:400});
     const title = String(body.title || '').trim().slice(0, 160);
     if (!title) throw Object.assign(new Error('Informe o título da tarefa'), { statusCode: 400 });
     const dealId = body.deal_id ? parseId(body.deal_id) : null;
@@ -1716,7 +1719,7 @@ export async function routeApi(request, response, url, body, context) {
     }
     const dueAt = action === 'update' && body.due_at ? String(body.due_at) : null;
     if (dueAt && Number.isNaN(new Date(dueAt).getTime())) throw Object.assign(new Error('Informe uma data válida.'), { statusCode: 400 });
-    const taskType = action === 'move' && ['followup', 'meeting', 'call', 'other'].includes(body.type) ? body.type : null;
+    const taskType = action === 'move' && validTaskType(context.user.companyId,body.type) ? body.type : null;
     if (action === 'move' && !taskType) throw Object.assign(new Error('Escolha um tipo de tarefa válido.'), { statusCode: 400 });
     const reschedule = action === 'reschedule' && ['tomorrow', 'two-days', 'next-monday', 'next-month'].includes(body.reschedule) ? body.reschedule : null;
     if (action === 'reschedule' && !reschedule) throw Object.assign(new Error('Escolha um prazo válido.'), { statusCode: 400 });
@@ -1767,6 +1770,7 @@ export async function routeApi(request, response, url, body, context) {
   if (method === 'PATCH' && match) {
     const id = parseId(match[1]);
     if (!get('SELECT 1 FROM tasks WHERE id=? AND company_id=?', [id, context.user.companyId])) throw Object.assign(new Error('Tarefa não encontrada.'), { statusCode: 404 });
+    if(body?.type!==undefined&&!validTaskType(context.user.companyId,body.type))throw Object.assign(new Error('Tipo de tarefa inválido.'),{statusCode:400});
     const allowed = ['title', 'description', 'due_at', 'assigned_to', 'type', 'priority', 'status'];
     const entries = Object.entries(body || {}).filter(([key]) => allowed.includes(key));
     if (!entries.length) throw Object.assign(new Error('Nenhum campo permitido foi informado'), { statusCode: 400 });

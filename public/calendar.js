@@ -1,3 +1,4 @@
+import {taskIcon} from './assets/task-policy.js';
 import { calendarEntryKind } from './assets/calendar-kind.js?v=20261110.3';
 // Reuse formatters: building Intl objects for every half-hour cell blocks navigation.
 const timeFormat=new Intl.DateTimeFormat('pt-BR',{hour:'2-digit',minute:'2-digit'});
@@ -51,7 +52,7 @@ function eventButton(task, className='month-event', position='') {
   const time=task.all_day?'Dia inteiro':timeFormat.format(new Date(task.due_at));
   const kind=calendarEntryKind(task),kindLabel=kind==='holiday'?'Feriado':kind==='task'?'Tarefa':task.all_day?'Agenda':'Reunião';
   const style=eventStyle(task);const label=`${kindLabel} · ${time} · ${task.title}${task.calendar_name?' · '+task.calendar_name:''}`;
-  return `<button type="button" class="${className} calendar-entry-${kind} ${task.source==='google'?'google':''} ${style?'has-event-color':''}" style="${style}${position}" ${task.source==='google'?'':`draggable="true" data-task-drag="${escape(task.id)}"`} data-calendar-task="${escape(task.id)}" title="${escape(label)}" aria-label="${escape(label)}"><b>${escape(time)}</b><span><em class="calendar-event-kind" aria-hidden="true">${kind==='holiday'?'Feriado':kind==='task'?'✓ Tarefa':task.all_day?'Agenda':'Reunião'}</em> ${escape(task.title)}</span></button>`;
+  return `<button type="button" class="${className} calendar-entry-${kind} ${task.source==='google'?'google':''} ${style?'has-event-color':''}" style="${style}${position}" ${task.source==='google'?'':`draggable="true" data-task-drag="${escape(task.id)}"`} data-calendar-task="${escape(task.id)}" title="${escape(label)}" aria-label="${escape(label)}"><b>${escape(time)}</b><span><em class="calendar-event-kind" aria-hidden="true">${kind==='holiday'?'Feriado':task.task_type_definition?`${taskIcon(task.task_type_definition.icon)} ${escape(task.task_type_definition.name)}`:kind==='task'?'✓ Tarefa':task.all_day?'Agenda':'Reunião'}</em> ${escape(task.title)}</span></button>`;
 }
 // Calculate event bounds once per render; never retain client data across renders.
 export function indexCalendarDays(tasks, dates) {
