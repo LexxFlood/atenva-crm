@@ -23,3 +23,11 @@ As tabelas SQLite `crm_forms` e `crm_form_responses` fazem parte do schema idemp
 A API autenticada em `/api/forms` usa sessão, CSRF e a empresa do contexto autenticado. A API pública em `/api/public/forms/<id>` expõe somente a configuração publicada, valida respostas no servidor e aceita envios com chave de idempotência, limite por IP e campo antispam. A consulta de respostas exige autenticação e propriedade do formulário.
 
 Validação: `node --test test/forms.test.js` e `npm test`. O fluxo de navegador inclui publicação, envio anônimo, consulta de respostas, reutilização de modelo e layout móvel.
+
+## Personalização avançada
+
+O editor permite digitar cores em hexadecimal (#RRGGBB) e reutilizar a paleta salva da empresa. Inclui um catálogo de fontes hospedadas no próprio Atenva e aceita nomes de fontes instaladas no dispositivo do respondente. A exibição de fontes personalizadas depende de elas estarem disponíveis nesse dispositivo.
+
+Imagem e vídeo são adicionados por URL HTTPS; para vídeo, use um link direto de arquivo MP4 ou WebM. As alternativas têm campos individuais. A lógica condicional pode mostrar uma pergunta quando uma alternativa de uma pergunta anterior for selecionada; também é validada no servidor. Perguntas podem ser arrastadas pela alça ou movidas pelas setas, preservando a ordem das dependências.
+
+Após o agradecimento, pode haver um botão com link HTTPS. O botão de envio permanece separado. Salvar pergunta se deseja criar um modelo. Publicar pede um domínio conectado, salva uma cópia como modelo e retorna para **Modelos salvos**, mostrando o link público. Domínios novos precisam primeiro ser conectados à hospedagem do Atenva.

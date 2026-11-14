@@ -1,9 +1,11 @@
+import {formFonts,visibleFormFields} from '../public/assets/form-policy.js';
 import {randomUUID} from 'node:crypto';
 import {all,get,run,transaction,asJson} from './db.js';
 
 const fail=(message,statusCode=400)=>{throw Object.assign(new Error(message),{statusCode});};
 const text=(value,max=200)=>String(value??'').trim().slice(0,max);
 const types=new Set(['text','textarea','email','tel','number','date','select','radio','checkbox']);
+const safeUrl=value=>{if(!value)return '';try{const u=new URL(String(value));if(u.protocol!=='https:')fail('Use um link HTTPS válido.');return u.href;}catch{fail('Use um link HTTPS válido.');}};
 const color=(value,fallback)=>/^#[\da-f]{6}$/i.test(value||'')?value:fallback;
 export function normalizeForm(input) {
   if(!input||typeof input!=='object'||Array.isArray(input))fail('Configuração inválida.');
@@ -20,14 +22,26 @@ export function normalizeForm(input) {
     if(mapping)maps.add(mapping);
     const options=Array.isArray(field.options)?[...new Set(field.options.map(v=>text(v,200)).filter(Boolean))]:[];
     if(['select','radio'].includes(field.type)&&(!options.length||options.length>30))fail('Informe de 1 a 30 opções.');
-    return {id,label,type:field.type,required:field.required===true,placeholder:text(field.placeholder),options:['select','radio'].includes(field.type)?options:[],mapping};
+    let condition={enabled:false};if(field.condition?.enabled){const source=fields.slice(0,fields.indexOf(field)).find(f=>f.id===field.condition.fieldId);if(!source||!['select','radio'].includes(source.type)||!source.options?.includes(field.condition.equals))fail('A lógica deve usar uma alternativa de uma pergunta anterior.');condition={enabled:true,fieldId:source.id,equals:text(field.condition.equals,200)};}
+    return {condition,id,label,type:field.type,required:field.required===true,placeholder:text(field.placeholder),options:['select','radio'].includes(field.type)?options:[],mapping};
   });
-  return {title:text(input.title)||'Vamos conversar?',description:text(input.description,2000),button:text(input.button,60)||'Enviar',thankYou:text(input.thankYou,2000)||'Obrigado! Recebemos suas respostas.',layout:input.layout==='steps'?'steps':'classic',primaryColor:color(input.primaryColor,'#234c3a'),backgroundColor:color(input.backgroundColor,'#f4f6f2'),textColor:color(input.textColor,'#182a22'),font:input.font==='serif'?'serif':'sans-serif',createContact:input.createContact===true,fields:normalized};
+  return {title:text(input.title)||'Vamos conversar?',description:text(input.description,2000),button:text(input.button,60)||'Enviar',thankYou:text(input.thankYou,2000)||'Obrigado! Recebemos suas respostas.',layout:input.layout==='steps'?'steps':'classic',primaryColor:color(input.primaryColor,'#234c3a'),backgroundColor:color(input.backgroundColor,'#f4f6f2'),textColor:color(input.textColor,'#182a22'),font:typeof input.font==='string'&&/^[\p{L}\p{N} -]{1,80}$/u.test(input.font)?input.font:'sans-serif',imageUrl:safeUrl(input.imageUrl),videoUrl:safeUrl(input.videoUrl),thankYouButton:text(input.thankYouButton,60)||'Continuar',buttonUrl:safeUrl(input.buttonUrl),publicOrigin:input.publicOrigin?new URL(safeUrl(input.publicOrigin)).origin:'',createContact:input.createContact===true,fields:normalized};
 }
 function owned(id,companyId){const form=get('SELECT * FROM crm_forms WHERE id=? AND company_id=?',[id,companyId]);if(!form)fail('Formulário não encontrado.',404);return form;}
 function serialize(row){return {...row,config:asJson(row.config),published_config:row.published_config?asJson(row.published_config):null,is_template:Boolean(row.is_template)};}
 export function formsApi(method,path,body,context,searchParams=new URLSearchParams()) {
   const companyId=context?.user?.companyId;if(!companyId)fail('Selecione uma empresa.',403);
+  if(path==='/api/forms/palette'){
+    const key=`forms:palette:${companyId}`;
+    const colors=asJson(get('SELECT value FROM settings WHERE key=?',[key])?.value,[]);
+    if(method==='GET')return colors;
+    if(method==='POST'){
+      if(!/^#[0-9a-f]{6}$/i.test(body.color||''))fail('Informe uma cor no formato #RRGGBB.');
+      const next=[String(body.color).toLowerCase(),...colors.filter(c=>c!==String(body.color).toLowerCase())].slice(0,40);
+      run('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',[key,JSON.stringify(next)]);return next;
+    }
+    fail('Método não permitido.',405);
+  }
   if(path==='/api/forms'){
     if(method==='GET')return all(`SELECT f.*, (SELECT COUNT(*) FROM crm_form_responses r WHERE r.form_id=f.id) AS response_count FROM crm_forms f WHERE company_id=? ORDER BY updated_at DESC`,[companyId]).map(serialize);
     if(method==='POST'){
@@ -68,7 +82,7 @@ export function submitForm(id,body){
   if(get('SELECT id FROM crm_form_responses WHERE form_id=? AND submission_key=?',[id,key]))return {received:true,thankYou:config.thankYou};
   if(!body.answers||typeof body.answers!=='object'||Array.isArray(body.answers))fail('Respostas inválidas.');
   const answers={},mapped={};
-  for(const field of config.fields){
+  for(const field of visibleFormFields(config.fields,body.answers)){
     const raw=body.answers[field.id];let value;
     if(field.type==='checkbox') {if(raw!==undefined&&typeof raw!=='boolean')fail(`Resposta inválida: ${field.label}`);value=raw===true;}
     else {if(raw!==undefined&&typeof raw!=='string'&&typeof raw!=='number')fail(`Resposta inválida: ${field.label}`);if(String(raw??'').length>5000)fail(`Resposta muito longa: ${field.label}`);value=text(raw,5000);}
@@ -95,7 +109,7 @@ export function submitForm(id,body){
       const existing=phone?get('SELECT id FROM contacts WHERE company_id=? AND phone=?',[form.company_id,phone]):get('SELECT id FROM contacts WHERE company_id=? AND lower(email)=?',[form.company_id,email]);
       contactId=existing?.id??Number(run('INSERT INTO contacts(company_id,name,phone,email,company,source) VALUES (?,?,?,?,?,?)',[form.company_id,text(mapped.name,200)||'Lead do formulário',phone||`form:${randomUUID()}`,email,text(mapped.company,200),`form:${id}`]).lastInsertRowid);
     }
-    run('INSERT INTO crm_form_responses(id,form_id,answers,field_snapshot,contact_id,submission_key) VALUES (?,?,?,?,?,?)',[randomUUID(),id,JSON.stringify(answers),JSON.stringify(config.fields),contactId,key]);
+    run('INSERT INTO crm_form_responses(id,form_id,answers,field_snapshot,contact_id,submission_key) VALUES (?,?,?,?,?,?)',[randomUUID(),id,JSON.stringify(answers),JSON.stringify(visibleFormFields(config.fields,answers)),contactId,key]);
     return {received:true,thankYou:config.thankYou};
   });
 }
