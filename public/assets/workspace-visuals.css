@@ -8,3 +8,8 @@
 @media(prefers-reduced-motion:reduce){.nav-item i,.profile-admin-gear i,.page-title-icon{transition:none!important;transform:none!important}}
 .sidebar-user{grid-template-columns:34px minmax(0,1fr) 30px}
 @media(min-width:821px){.sidebar-collapsed:not(.sidebar-expanded) .profile-admin-gear{display:none}}
+.channel-card-symbol,.insight-symbol{color:var(--muted);background:var(--surface-soft);transition:color .18s ease,background .18s ease,transform .18s ease}.meta-ad-card:hover .channel-card-symbol,.meta-ad-card:focus-within .channel-card-symbol,.panel:hover>.panel-header .channel-card-symbol,.insights-size-block:hover .insight-symbol,.insights-size-block:focus-within .insight-symbol{color:var(--green-600);background:var(--lime-soft);transform:translateY(-1px)}
+@media(prefers-reduced-motion:reduce){.channel-card-symbol,.insight-symbol{transition:none;transform:none!important}}
+.relationship-pagination{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:14px;border-top:1px solid var(--line);font-size:12px}
+.meta-metric-symbol{color:var(--muted);background:var(--surface-soft);transition:color .18s ease,background .18s ease,transform .18s ease}.meta-ad-card:hover .meta-metric-symbol,.meta-ad-card:focus-within .meta-metric-symbol{color:var(--green-600);background:var(--lime-soft);transform:translateY(-1px)}
+@media(prefers-reduced-motion:reduce){.meta-metric-symbol{transition:none;transform:none!important}}

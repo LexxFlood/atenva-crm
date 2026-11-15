@@ -750,3 +750,5 @@ CREATE TABLE IF NOT EXISTS crm_form_links (
   PRIMARY KEY(host,path)
 );
 CREATE INDEX IF NOT EXISTS idx_crm_form_links_form ON crm_form_links(form_id);
+
+CREATE INDEX IF NOT EXISTS idx_cadence_company_status_contact ON relationship_cadence_enrollments(company_id,status,contact_id);

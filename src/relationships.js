@@ -30,21 +30,26 @@ function relationshipSegment(item){
   return 'novo';
 }
 
-export function relationshipOverview(companyId){
-  ensureAttributionHistory(companyId);
-  const contacts=all(`SELECT ct.id,ct.name,ct.phone,ct.email,ct.company,ct.source,ct.lifecycle,ct.consent_status,ct.created_at,ct.updated_at,
-    COALESCE((SELECT MAX(m.created_at) FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.contact_id=ct.id),ct.last_seen_at,ct.updated_at) AS last_interaction_at,
-    (SELECT COUNT(*) FROM deals dw WHERE dw.contact_id=ct.id AND dw.status='won') AS won_count,
-    (SELECT COALESCE(SUM(dw.value_cents),0) FROM deals dw WHERE dw.contact_id=ct.id AND dw.status='won') AS ltv_cents,
+export function relationshipOverview(companyId,options={}){
+  const contacts=all(`WITH scoped AS (SELECT * FROM contacts WHERE company_id=?),
+    won AS (SELECT d.contact_id,COUNT(*) AS won_count,COALESCE(SUM(d.value_cents),0) AS ltv_cents FROM deals d JOIN scoped ct ON ct.id=d.contact_id WHERE d.status='won' GROUP BY d.contact_id),
+    latest AS (SELECT d.contact_id,MAX(d.id) AS id FROM deals d JOIN scoped ct ON ct.id=d.contact_id GROUP BY d.contact_id),
+    interactions AS (SELECT c.contact_id,MAX(m.created_at) AS last_interaction_at FROM conversations c JOIN scoped ct ON ct.id=c.contact_id JOIN messages m ON m.conversation_id=c.id GROUP BY c.contact_id),
+    enrolled AS (SELECT contact_id,COUNT(*) AS count FROM relationship_cadence_enrollments WHERE company_id=? AND status='active' GROUP BY contact_id)
+    SELECT ct.id,ct.name,ct.phone,ct.email,ct.company,ct.source,ct.lifecycle,ct.consent_status,ct.created_at,ct.updated_at,
+    COALESCE(i.last_interaction_at,ct.last_seen_at,ct.updated_at) AS last_interaction_at,COALESCE(w.won_count,0) AS won_count,COALESCE(w.ltv_cents,0) AS ltv_cents,
     d.id AS deal_id,d.status AS deal_status,d.value_cents,COALESCE(s.display_name,s.name) AS stage_name,p.name AS pipeline_name,
-    (SELECT e.campaign FROM contact_attribution_events e WHERE e.contact_id=ct.id AND e.campaign IS NOT NULL ORDER BY e.occurred_at LIMIT 1) AS first_campaign,
-    (SELECT COUNT(*) FROM relationship_cadence_enrollments ce WHERE ce.contact_id=ct.id AND ce.status='active') AS active_cadences
-    FROM contacts ct LEFT JOIN deals d ON d.id=(SELECT id FROM deals WHERE contact_id=ct.id ORDER BY id DESC LIMIT 1)
+    (SELECT e.campaign FROM contact_attribution_events e WHERE e.company_id=ct.company_id AND e.contact_id=ct.id AND e.campaign IS NOT NULL ORDER BY e.occurred_at LIMIT 1) AS first_campaign,
+    COALESCE(en.count,0) AS active_cadences FROM scoped ct LEFT JOIN won w ON w.contact_id=ct.id LEFT JOIN latest l ON l.contact_id=ct.id LEFT JOIN deals d ON d.id=l.id
+    LEFT JOIN interactions i ON i.contact_id=ct.id LEFT JOIN enrolled en ON en.contact_id=ct.id
     LEFT JOIN pipeline_stages s ON s.id=d.stage_id LEFT JOIN pipelines p ON p.id=s.pipeline_id
-    WHERE ct.company_id=? ORDER BY last_interaction_at DESC,ct.id DESC`,[companyId]).map(item=>({...item,source_label:sourceLabels[item.source]||item.source||'Não informado',relationship_segment:relationshipSegment(item),destination:item.pipeline_name?(item.stage_name?`${item.pipeline_name} · ${item.stage_name}`:item.pipeline_name):(item.lifecycle==='customer'?'Base de clientes':'Base de contatos')}));
-  const counts={novo:0,em_negociacao:0,cliente_ativo:0,em_risco:0,inativo:0};
-  contacts.forEach(item=>{counts[item.relationship_segment]=(counts[item.relationship_segment]||0)+1;});
-  return {contacts,summary:{total:contacts.length,...counts,customers:contacts.filter(item=>Number(item.won_count)>0).length,ltv_cents:contacts.reduce((sum,item)=>sum+Number(item.ltv_cents||0),0),active_cadences:contacts.reduce((sum,item)=>sum+Number(item.active_cadences||0),0)}};
+    ORDER BY last_interaction_at DESC,ct.id DESC`,[companyId,companyId]).map(item=>({...item,source_label:sourceLabels[item.source]||item.source||'Não informado',relationship_segment:relationshipSegment(item),destination:item.pipeline_name?(item.stage_name?`${item.pipeline_name} · ${item.stage_name}`:item.pipeline_name):(item.lifecycle==='customer'?'Base de clientes':'Base de contatos')}));
+  const counts={novo:0,em_negociacao:0,cliente_ativo:0,em_risco:0,inativo:0};contacts.forEach(item=>{counts[item.relationship_segment]=(counts[item.relationship_segment]||0)+1;});
+  const summary={total:contacts.length,...counts,customers:contacts.filter(item=>Number(item.won_count)>0).length,ltv_cents:contacts.reduce((sum,item)=>sum+Number(item.ltv_cents||0),0),active_cadences:contacts.reduce((sum,item)=>sum+Number(item.active_cadences||0),0)};
+  if(options.limit===undefined)return {contacts,summary};
+  const matched=options.segment&&options.segment!=='all'?contacts.filter(item=>item.relationship_segment===options.segment):contacts;
+  const limit=Math.max(1,Math.min(100,Number(options.limit)||100)),offset=Math.max(0,Math.floor(Number(options.offset)||0));
+  return {contacts:matched.slice(offset,offset+limit),summary,total:matched.length,offset,limit};
 }
 
 export function contactJourney(companyId,contactId){
@@ -64,10 +69,12 @@ function hydrateCadence(item){
 }
 
 export function listCadences(companyId){
-  return all(`SELECT c.*,
-    (SELECT COUNT(*) FROM relationship_cadence_enrollments e WHERE e.cadence_id=c.id AND e.status='active') AS active_count,
-    (SELECT COUNT(*) FROM relationship_cadence_enrollments e WHERE e.cadence_id=c.id AND e.status='completed') AS completed_count
-    FROM relationship_cadences c WHERE c.company_id=? AND c.status<>'archived' ORDER BY c.updated_at DESC,c.id DESC`,[companyId]).map(hydrateCadence);
+ const cadences=all(`SELECT c.*,COALESCE(e.active_count,0) AS active_count,COALESCE(e.completed_count,0) AS completed_count
+ FROM relationship_cadences c LEFT JOIN (SELECT cadence_id,SUM(status='active') AS active_count,SUM(status='completed') AS completed_count FROM relationship_cadence_enrollments WHERE company_id=? GROUP BY cadence_id) e ON e.cadence_id=c.id
+ WHERE c.company_id=? AND c.status<>'archived' ORDER BY c.updated_at DESC,c.id DESC`,[companyId,companyId]);
+ const steps=all(`SELECT s.* FROM relationship_cadence_steps s JOIN relationship_cadences c ON c.id=s.cadence_id WHERE c.company_id=? AND c.status<>'archived' ORDER BY s.cadence_id,s.position`,[companyId]),byCadence=new Map();
+ for(const step of steps){if(!byCadence.has(step.cadence_id))byCadence.set(step.cadence_id,[]);byCadence.get(step.cadence_id).push(step);}
+ return cadences.map(c=>({...c,audience_filter:asJson(c.audience_filter,{}),steps:byCadence.get(c.id)||[]}));
 }
 
 function cleanSteps(steps){

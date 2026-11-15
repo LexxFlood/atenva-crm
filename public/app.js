@@ -1,3 +1,4 @@
+import {bindMobileViewport} from './assets/mobile-viewport.js';
 import {channelMetricHeading} from './assets/channel-card-icons.js';
 import {systemTourSteps,productTourVersion} from './assets/product-tour.js';
 import {createReportReads,animateMetrics as animateChannelMetrics} from './assets/meta-report-controls.js';
@@ -40,6 +41,7 @@ import { createRequestPool } from './request-pool.js?v=20261108.1';
 import { dateFromUtc } from './date-utils.js';
 import { bindSidebarHover } from './assets/sidebar.js?v=20261109.3';
 
+bindMobileViewport();
 const requestPool = createRequestPool();
 const viewLoads=createViewLoads();
 const conversationReads=createReadCache({ttl:20000,maxEntries:8});
@@ -2765,6 +2767,7 @@ function warmWorkspace(view){
  if(!state.user||state.view===view||document.hidden||navigator.connection?.saveData||workspaceWarmCount>=2)return;
  workspaceWarmCount++;
  const jobs=(workspaceWarmReads[view]||[]).map(path=>api(path).catch(()=>{}));
+ if(view==='automations')jobs.push(import('./relationships.js?v=20261107.2').catch(()=>{}));
  if(view==='email')jobs.push(import('./email.js?v=20261110.2').catch(()=>{}));
  if(view==='forms')jobs.push(import('./assets/forms.js').catch(()=>{}));
  Promise.allSettled(jobs).finally(()=>{workspaceWarmCount--;});

@@ -1377,6 +1377,7 @@ export async function routeApi(request, response, url, body, context) {
       LEFT JOIN deals d ON d.id=(SELECT id FROM deals WHERE contact_id=ct.id ORDER BY id DESC LIMIT 1)
       LEFT JOIN pipeline_stages s ON s.id=d.stage_id LEFT JOIN pipelines p ON p.id=s.pipeline_id WHERE ct.company_id=? GROUP BY ct.id ORDER BY ct.updated_at DESC`, [context.user.companyId]);
   }
+  if(method==='GET'&&path==='/api/automations/overview')return {overview:relationshipOverview(context.user.companyId,{limit:100,offset:url.searchParams.get('offset'),segment:url.searchParams.get('segment')}),cadences:listCadences(context.user.companyId)};
   if (method === 'GET' && path === '/api/relationships') return relationshipOverview(context.user.companyId);
   if (method === 'GET' && path === '/api/cadences') return listCadences(context.user.companyId);
   if (method === 'POST' && path === '/api/cadences') {

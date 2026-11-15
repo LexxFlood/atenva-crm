@@ -42,3 +42,13 @@ A lista diferencia mensagens lidas, não lidas e selecionadas por fundo, borda, 
 O leitor preserva o HTML original de mensagens MIME, incluindo tabelas e estilos, dentro de um iframe isolado sem execução de scripts. Mensagens sem HTML usam texto simples com suas quebras originais. Imagens externas dependem de permissão na própria mensagem. Ações de resposta continuam usando a conta Google conectada.
 
 Os testes de navegador do Gmail usam respostas de API de demonstração e mensagens HTML/texto controladas: abertura sem recarregar a lista, reutilização de cache, corrida entre cliques, pastas, datas e paginação; layouts entre 320 e 1440 px e leitura até 200%. Nenhum e-mail real foi enviado ou modificado durante a validação. A aparência específica de cada remetente pode variar conforme o HTML recebido e o uso de imagens anexadas por CID.
+
+## Revisão de 15 de novembro de 2026
+
+A camada compartilhada `mobile-workspaces.css` ajusta alvos de toque, tipografia dos campos, cabeçalhos, filtros, formulários, menus, modais, tabelas e funis. Tabelas e colunas do funil mantêm rolagem própria. O cabeçalho usa duas linhas nas telas menores. Conversas e modais acompanham a altura visível do navegador quando o teclado ocupa parte da tela, com limpeza do ajuste ao voltar para desktop.
+
+Validação em Chromium local com SQLite de demonstração: 14 abas em 320, 390 e 430 px (42 combinações), sem erros de página ou transbordamento horizontal do documento. Fluxos por toque incluem menu, conversa e rascunho com altura reduzida, contato, novo negócio, tarefa, seletor de funil, formulário com cores/imagem/opacidade/domínio e notificações; também foram verificados tablet de 768 px e paisagem de 844 × 390 px. Teclado foi simulado por viewport e teste do evento `visualViewport`, sem aparelho físico. Meta, Google e WhatsApp reais não foram acionados.
+
+Os indicadores de Canais e Insights usam SVG do catálogo de ícones da navegação. No hover ficam verdes; o movimento respeita a preferência de movimento reduzido.
+
+Automações usa uma requisição inicial para resumo e cadências, com lista de até 100 contatos por página e totais globais preservados. Modelos de mensagem são buscados somente ao abrir o editor de cadência. Consultas agregadas substituem consultas repetidas por contato/cadência; a leitura do resumo não grava atribuições históricas. O cache é curto, em memória, identificado por empresa/usuário e invalidado nas mutações. Testes cobrem paginação, filtros, contagens, compatibilidade do endpoint anterior e isolamento entre duas empresas. O navegador confirma uma requisição inicial e nenhuma busca de modelos antes de abrir o editor.
