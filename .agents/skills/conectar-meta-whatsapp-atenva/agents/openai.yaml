@@ -1,0 +1,15 @@
+interface:
+  display_name: Conectar Meta e WhatsApp ao Atenva
+  short_description: Conecte só a BM escolhida e seu WhatsApp ao Atenva
+  default_prompt: Use $conectar-meta-whatsapp-atenva para conectar ao Atenva somente
+    a BM escolhida, suas contas de anúncios e o WhatsApp correto, verificando o isolamento
+    no servidor, as credenciais e o webhook.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true
