@@ -12,7 +12,7 @@ import {openTaskTypes} from './assets/task-types-ui.js';
 import {contactTypes,contactType} from './assets/contact-type-policy.js';
 import {pipelinePeriod} from './assets/pipeline-tools.js';
 import {bindOverviewLayout} from './assets/overview-layout.js';
-import {responseTrendHtml} from './assets/response-trend.js';
+import {responseDuration,responseTrendHtml} from './assets/response-trend.js';
 import {linkifyMessageText} from './assets/message-links.js';
 import {creationPayload,submitCompanyOnce} from './assets/company-creation.js';
 import {createSidebarOrderController} from './assets/sidebar-order.js?v=20261113.1';
@@ -751,22 +751,28 @@ async function loadHealth() {
   } catch { const label = document.querySelector('#connection-label'); if (label) label.textContent = 'Servidor indisponível'; }
 }
 
-let overviewLayoutController=null;
-async function renderOverview() {
-  setLoading('#view-overview');
+let overviewLayoutController=null,overviewRenderVersion=0;
+function overviewQuery(){
   if (!state.dashboardRange) {
     const end = new Date(); const start = new Date(); start.setDate(start.getDate() - 29);
     state.dashboardRange = { start: dateKey(start), end: dateKey(end) };
   }
-  const query = new URLSearchParams(state.dashboardRange);
-  [state.dashboard, state.dashboardPreferences] = await Promise.all([api(`/api/dashboard?${query}`), api('/api/dashboard/preferences')]);
+  return new URLSearchParams({...state.dashboardRange,include:'preferences'});
+}
+async function renderOverview() {
+  setLoading('#view-overview');
+  const version=++overviewRenderVersion,scope=scopedPreference('overview-layout');
+  const query = overviewQuery();
+  const dashboard=await api(`/api/dashboard?${query}`);
+  if(version!==overviewRenderVersion||scope!==scopedPreference('overview-layout')||state.view!=='overview')return;
+  state.dashboard=dashboard;state.dashboardPreferences=dashboard.preferences;
   const { metrics, stages, recentActivities, tasks, conversations } = state.dashboard;
   document.querySelector('#nav-unread').textContent = metrics.unread_conversations;
   const cardDefinitions = {
     new_contacts: ['users', 'Novos leads', metrics.new_contacts, 'no período selecionado'],
     open_conversations: ['message', 'Conversas em andamento', metrics.open_conversations, `${metrics.handoffs} com atendimento humano`],
     unanswered_conversations: ['clock', 'Não respondidas', metrics.unanswered_conversations, 'aguardando sua equipe'],
-    response_minutes: ['trend', 'Tempo de resposta', `${metrics.response_minutes == null ? 'Sem dados' : Math.round(metrics.response_minutes)+' min'}`, 'média do período'],
+    response_minutes: ['trend', 'Tempo de resposta', responseDuration(metrics.response_minutes), 'média por mensagem respondida'],
     pipeline_value: ['money', 'Funis', money(metrics.pipeline_value, true), `${metrics.won_deals} negócios ganhos`],
     won_deals: ['check', 'Negócios ganhos', metrics.won_deals, 'conversões acumuladas'],
     active_leads: ['users', 'Leads ativos', metrics.active_leads, 'em acompanhamento'],
@@ -2767,6 +2773,7 @@ function warmWorkspace(view){
  if(!state.user||state.view===view||document.hidden||navigator.connection?.saveData||workspaceWarmCount>=2)return;
  workspaceWarmCount++;
  const jobs=(workspaceWarmReads[view]||[]).map(path=>api(path).catch(()=>{}));
+ if(view==='overview')jobs.push(api(`/api/dashboard?${overviewQuery()}`).catch(()=>{}));
  if(view==='automations')jobs.push(import('./relationships.js?v=20261107.2').catch(()=>{}));
  if(view==='email')jobs.push(import('./email.js?v=20261110.2').catch(()=>{}));
  if(view==='forms')jobs.push(import('./assets/forms.js').catch(()=>{}));

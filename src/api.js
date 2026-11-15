@@ -321,6 +321,10 @@ function conversationList(companyId, { id = null, limit = null } = {}) {
     ORDER BY julianday(c.last_message_at) DESC,c.id DESC ${limit !== null ? 'LIMIT ?' : ''}`, params));
 }
 
+function dashboardPreferences(user){
+ return {...asJson(get('SELECT value FROM settings WHERE key=?',[`dashboard:${user.id}`])?.value,{cards:['new_contacts','open_conversations','unanswered_conversations','response_minutes','pipeline_value']}),layout:overviewLayout(user.companyId,user.id)};
+}
+
 function dashboard(url, companyId) {
   const range = dateRange(url);
   const metrics = get(`SELECT
@@ -336,10 +340,12 @@ function dashboard(url, companyId) {
     (SELECT COUNT(*) FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=:companyId AND c.mode = 'human' AND c.status != 'closed') AS handoffs,
     (SELECT COALESCE(SUM(d.value_cents),0) FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ct.company_id=:companyId AND d.status='open') AS pipeline_value,
     (SELECT COUNT(*) FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ct.company_id=:companyId AND d.status='won') AS won_deals,
-    (SELECT AVG(((SELECT MIN(julianday(o.created_at)) FROM messages o WHERE o.conversation_id=i.conversation_id AND o.direction='outbound' AND COALESCE(o.type,'text')<>'reaction' AND o.status NOT IN ('failed','pending','queued') AND julianday(o.created_at)>julianday(i.created_at))-julianday(i.created_at))*1440)
-      FROM messages i JOIN conversations c ON c.id=i.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=:companyId AND i.direction='inbound' AND COALESCE(i.type,'text')<>'reaction' AND date(i.created_at) BETWEEN :start AND :end AND EXISTS (SELECT 1 FROM messages o WHERE o.conversation_id=i.conversation_id AND o.direction='outbound' AND COALESCE(o.type,'text')<>'reaction' AND o.status NOT IN ('failed','pending','queued') AND julianday(o.created_at)>julianday(i.created_at))) AS response_minutes,
     (SELECT COUNT(*) FROM agent_runs r JOIN conversations c ON c.id=r.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=:companyId AND r.status='completed') AS ai_resolutions,
     (SELECT COUNT(*) FROM agent_runs r JOIN conversations c ON c.id=r.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=:companyId) AS total_runs`, { companyId, start: range.start, end: range.end });
+
+  const response=responseTrend(companyId,range);
+  metrics.response_minutes=response.minutes;
+  metrics.response_samples=response.responses;
 
   const stages = all(`SELECT s.id, COALESCE(s.display_name,s.name) AS name, s.local_position AS position, s.color, s.probability,
       COUNT(d.id) AS deal_count, COALESCE(SUM(d.value_cents),0) AS value_cents
@@ -1061,10 +1067,12 @@ export async function routeApi(request, response, url, body, context) {
   }
   if(method==='GET'&&path==='/api/notifications/agenda')return agendaNotices(context.user.companyId);
   if(method==='GET'&&path==='/api/dashboard/response-trend')return responseTrend(context.user.companyId,{start:url.searchParams.get('start'),end:url.searchParams.get('end')});
-  if (method === 'GET' && path === '/api/dashboard') return dashboard(url, context.user.companyId);
-  if (method === 'GET' && path === '/api/dashboard/preferences') {
-    return {...asJson(get('SELECT value FROM settings WHERE key=?', [`dashboard:${context.user.id}`])?.value, { cards: ['new_contacts', 'open_conversations', 'unanswered_conversations', 'response_minutes', 'pipeline_value'] }),layout:overviewLayout(context.user.companyId,context.user.id)};
+  if (method === 'GET' && path === '/api/dashboard') {
+    const data=dashboard(url,context.user.companyId);
+    if(url.searchParams.get('include')==='preferences')data.preferences=dashboardPreferences(context.user);
+    return data;
   }
+  if (method === 'GET' && path === '/api/dashboard/preferences') return dashboardPreferences(context.user);
   if (method === 'PUT' && path === '/api/dashboard/preferences') {
     if(body.layout!==undefined){const layout=saveOverviewLayout(context.user.companyId,context.user.id,body.layout);return {layout};}
     const allowed = ['new_contacts', 'open_conversations', 'unanswered_conversations', 'response_minutes', 'pipeline_value', 'won_deals', 'active_leads', 'mqls', 'sqls', 'handoffs'];
