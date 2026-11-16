@@ -1641,7 +1641,7 @@ export async function routeApi(request, response, url, body, context) {
     }
     if (url.searchParams.get('assigned_to')) { where.push('t.assigned_to=?'); params.push(parseId(url.searchParams.get('assigned_to'))); }
     return all(`SELECT t.*, ${taskSourceSql('t')} AS source, ct.name AS contact_name, ct.company, d.title AS deal_title,u.name AS assigned_name
-      FROM tasks t LEFT JOIN contacts ct ON ct.id=t.contact_id LEFT JOIN users u ON u.id=t.assigned_to LEFT JOIN deals d ON d.id=t.deal_id AND d.contact_id IN (SELECT id FROM contacts WHERE company_id=t.company_id)
+      FROM tasks t${relation.where==='1=1'?'':' NOT INDEXED'} LEFT JOIN contacts ct ON ct.id=t.contact_id LEFT JOIN users u ON u.id=t.assigned_to LEFT JOIN deals d ON d.id=t.deal_id AND d.contact_id IN (SELECT id FROM contacts WHERE company_id=t.company_id)
       ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY t.status, t.due_at`, params);
   }
   if (path.startsWith('/api/integrations/google-ads/')) {

@@ -25,3 +25,5 @@ test('a refresh after a write never attaches to the pre-write request; targeted 
  assert.equal(await pool.read('contacts',()=> 'new',{maxAge:5000}),'new');finish('old');await first;
  assert.equal(await pool.read('contacts',()=>assert.fail('old request restored cache'),{maxAge:5000}),'new');
 });
+
+test('only internal task lists can reuse brief pointer warm-ups; live task and inbox reads stay fresh',()=>{assert.equal(workspaceReadMaxAge('/api/tasks?internal_only=1&all_dates=1'),2000);for(const path of ['/api/tasks','/api/tasks/12','/api/tasks?internal_only=0','/api/conversations/12?message_limit=50','/api/inbox/bootstrap'])assert.equal(workspaceReadMaxAge(path),0);assert.equal(mutationAffectedViews('/api/tasks/12'),null);});
