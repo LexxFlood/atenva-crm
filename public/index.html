@@ -215,6 +215,7 @@
         <form id="task-form">
           <input type="hidden" name="task_id" /><input type="hidden" name="contact_id" /><input type="hidden" name="conversation_id" /><input type="hidden" name="deal_id" />
           <label>Título<input name="title" placeholder="Ex.: Retornar proposta" required /></label>
+          <div id="task-link-fields" class="task-link-fields"></div>
           <div class="form-grid-two task-schedule-fields"><label>Data<input name="due_date" type="date" required /></label><label>Horário<input name="due_time" type="time" required /></label></div>
           <label>Responsável<select name="assigned_to" id="task-assignee" required></select></label>
           <label>Prioridade<select name="priority"><option value="urgent">Urgente</option><option value="high">Alta</option><option value="normal" selected>Média</option><option value="low">Baixa</option></select></label>

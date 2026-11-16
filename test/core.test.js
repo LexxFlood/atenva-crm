@@ -829,7 +829,7 @@ test('pipeline oferece ação principal para criar negócio sem card na coluna',
   assert.match(app, /api\('\/api\/deals', \{ method: 'POST'/);
   assert.match(app, /Criar um novo lead agora/);
   assert.match(app, /data-create-deal-task/);
-  assert.match(app, /class="deal-task-button"/);
+  assert.match(app, /class="deal-task-button(?: |")/);
   assert.match(app, /openTaskModal\(null,null,deal\)/);
   assert.doesNotMatch(app, /data-win-deal/);
   assert.doesNotMatch(app, /data-lose-deal/);

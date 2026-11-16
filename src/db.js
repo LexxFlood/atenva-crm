@@ -324,6 +324,8 @@ function ensurePerformanceIndexes() {
     CREATE INDEX IF NOT EXISTS idx_deals_stage_status ON deals(stage_id,status,contact_id);
     CREATE INDEX IF NOT EXISTS idx_tasks_company_status_due ON tasks(company_id,status,due_at);
     CREATE INDEX IF NOT EXISTS idx_tasks_conversation ON tasks(conversation_id,status,due_at);
+    CREATE INDEX IF NOT EXISTS idx_tasks_company_deal_contact ON tasks(company_id,deal_id,contact_id,status,due_at);
+    CREATE INDEX IF NOT EXISTS idx_tasks_company_contact ON tasks(company_id,contact_id,status,due_at);
     CREATE INDEX IF NOT EXISTS idx_activities_conversation_date ON activities(conversation_id,created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_activities_contact_date ON activities(contact_id,created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_agent_runs_conversation_status ON agent_runs(conversation_id,status);

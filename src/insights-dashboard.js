@@ -1,3 +1,4 @@
+import {internalTaskSql} from './task-origin.js';
 import {all,get} from './db.js';
 import {companyTeam} from './platform-administration.js';
 const fail=message=>Object.assign(new Error(message),{statusCode:400});
@@ -41,7 +42,7 @@ export function insightsDashboard(companyId,url){
  SUM(status='pending' AND date(due_at) BETWEEN ? AND ?) AS pending_in_period,
  SUM(status='pending' AND datetime(due_at)<datetime('now')) AS overdue,
  SUM(status='pending' AND due_at IS NULL) AS undated FROM tasks WHERE company_id=? AND (? IS NULL OR assigned_to=?)
- AND (google_event_id IS NULL OR created_by!='system')
+ AND ${internalTaskSql()}
  AND date(CASE WHEN status='completed' THEN completed_at ELSE COALESCE(due_at,created_at) END) BETWEEN ? AND ?`,[start,end,start,end,...base,start,end]);
  const service=get(`SELECT COUNT(*) AS active,
  SUM((SELECT direction FROM messages WHERE conversation_id=c.id AND direction!='internal' ORDER BY id DESC LIMIT 1)='inbound') AS awaiting,

@@ -1,3 +1,5 @@
+import {internalTaskSql,taskSourceSql} from './task-origin.js';
+import {taskRelationFilter,relatedTasks,attachDealTaskActivity} from './task-relations.js';
 import {taskTypes,validTaskType,editTaskType} from './task-types.js';
 import {canProspectContact,classifyContact} from './contact-classification.js';
 import {overviewLayout,saveOverviewLayout,responseTrend} from './dashboard-customization.js';
@@ -357,7 +359,7 @@ function dashboard(url, companyId) {
     WHERE ct.company_id=? ORDER BY a.created_at DESC LIMIT 8`, [companyId]);
   const tasks = all(`SELECT t.*, ct.name AS contact_name, ct.company, u.name AS assigned_name
     FROM tasks t LEFT JOIN contacts ct ON ct.id=t.contact_id LEFT JOIN users u ON u.id=t.assigned_to
-    WHERE t.company_id=? AND t.status='pending' AND (t.google_event_id IS NULL OR t.created_by!='system') ORDER BY t.due_at LIMIT 8`, [companyId]);
+    WHERE t.company_id=? AND t.status='pending' AND ${internalTaskSql('t')} ORDER BY t.due_at LIMIT 8`, [companyId]);
   const trend = all(`WITH RECURSIVE dates(day) AS (
       SELECT date(:start) UNION ALL SELECT date(day,'+1 day') FROM dates WHERE day < date(:end)
     ), contact_totals AS (
@@ -416,8 +418,7 @@ function getConversation(id, companyId, window = null) {
   const messagePage=window?{oldest_id:oldest,has_older:Boolean(oldest&&get("SELECT 1 FROM messages WHERE conversation_id=? AND id<? AND COALESCE(type,'text')<>'reaction' LIMIT 1",[id,oldest]))}:null;
   const tags = all('SELECT tag FROM contact_tags WHERE contact_id=? ORDER BY tag', [conversation.contact_id]).map(row => row.tag);
   const activities = all('SELECT * FROM activities WHERE conversation_id=? ORDER BY created_at DESC LIMIT 20', [id]);
-  const tasks = all(`SELECT t.*, u.name AS assigned_name FROM tasks t LEFT JOIN users u ON u.id=t.assigned_to
-    WHERE t.conversation_id=? ORDER BY t.status, t.due_at`, [id]);
+  const tasks=relatedTasks(companyId,{conversationId:id});
   const schedules = all(`SELECT sm.* FROM scheduled_messages sm JOIN conversations c ON c.id=sm.conversation_id
     JOIN contacts ct ON ct.id=c.contact_id WHERE sm.conversation_id=? AND ct.company_id=? ORDER BY sm.send_at,sm.id`, [id,companyId])
     .map(item=>({...item,payload:asJson(item.payload,{})}));
@@ -1238,7 +1239,7 @@ export async function routeApi(request, response, url, body, context) {
     if(periodStart)deals=deals.filter(deal=>{const day=String(deal.deleted_at||(deal.status==='open'?(deal.admitted_at||deal.created_at):deal.closed_at)||'').slice(0,10);return day>=periodStart&&day<=periodEnd;});
     const closed = get(`SELECT SUM(CASE WHEN d.status='won' THEN 1 ELSE 0 END) AS won, SUM(CASE WHEN d.status='lost' THEN 1 ELSE 0 END) AS lost
       FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE s.pipeline_id=? AND ct.company_id=?`, [pipeline.id, context.user.companyId]);
-    return { pipeline, stages, deals, closed: { won: Number(closed?.won || 0), lost: Number(closed?.lost || 0) } };
+    return { pipeline, stages, deals:attachDealTaskActivity(context.user.companyId,deals), closed: { won: Number(closed?.won || 0), lost: Number(closed?.lost || 0) } };
   }
 
   const intake=path.match(/^\/api\/pipelines\/(\d+)\/intake$/),admission=path.match(/^\/api\/deals\/(\d+)\/admission$/);
@@ -1631,14 +1632,15 @@ export async function routeApi(request, response, url, body, context) {
   if(path==='/api/task-types'){if(method==='GET')return taskTypes(context.user.companyId);requireRole(context,['admin','manager']);if(['POST','PATCH','DELETE'].includes(method))return editTaskType(context.user.companyId,method,body);}
   if (method === 'GET' && path === '/api/tasks') {
     const where = ['t.company_id=?']; const params = [context.user.companyId];
+    const relation=taskRelationFilter(context.user.companyId,{dealId:url.searchParams.get('deal_id')?parseId(url.searchParams.get('deal_id')):null,conversationId:url.searchParams.get('conversation_id')?parseId(url.searchParams.get('conversation_id')):null,contactId:url.searchParams.get('contact_id')?parseId(url.searchParams.get('contact_id')):null});where.push(relation.where);params.push(...relation.params);
     const undated=url.searchParams.get('include_undated')==='1';
-    if(url.searchParams.get('internal_only')==='1')where.push("(t.google_event_id IS NULL OR t.created_by!='system')");
+    if(url.searchParams.get('internal_only')==='1')where.push(internalTaskSql('t'));
     if(url.searchParams.get('all_dates')!=='1'){
       if(url.searchParams.get('start')){where.push(undated?'(t.due_at IS NULL OR date(t.due_at)>=?)':'date(t.due_at)>=?');params.push(url.searchParams.get('start'));}
       if(url.searchParams.get('end')){where.push(undated?'(t.due_at IS NULL OR date(t.due_at)<=?)':'date(t.due_at)<=?');params.push(url.searchParams.get('end'));}
     }
     if (url.searchParams.get('assigned_to')) { where.push('t.assigned_to=?'); params.push(parseId(url.searchParams.get('assigned_to'))); }
-    return all(`SELECT t.*, CASE WHEN t.google_event_id IS NOT NULL AND t.created_by='system' THEN 'google' ELSE 'internal' END AS source, ct.name AS contact_name, ct.company, d.title AS deal_title,u.name AS assigned_name
+    return all(`SELECT t.*, ${taskSourceSql('t')} AS source, ct.name AS contact_name, ct.company, d.title AS deal_title,u.name AS assigned_name
       FROM tasks t LEFT JOIN contacts ct ON ct.id=t.contact_id LEFT JOIN users u ON u.id=t.assigned_to LEFT JOIN deals d ON d.id=t.deal_id AND d.contact_id IN (SELECT id FROM contacts WHERE company_id=t.company_id)
       ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY t.status, t.due_at`, params);
   }
@@ -1689,7 +1691,10 @@ export async function routeApi(request, response, url, body, context) {
       contactId = deal.contact_id;
     }
     const conversationId = body.conversation_id ? parseId(body.conversation_id) : null;
+    if(conversationId){const conversation=get('SELECT c.contact_id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.company_id=?',[conversationId,context.user.companyId]);if(!conversation)throw Object.assign(new Error('Conversa não encontrada nesta empresa.'),{statusCode:404});if(contactId&&contactId!==conversation.contact_id)throw Object.assign(new Error('A conversa não pertence a este contato.'),{statusCode:400});contactId=conversation.contact_id;}
     const assignedTo = body.assigned_to ? parseId(body.assigned_to) : context.user.id;
+    if(assignedTo!==context.user.id&&!get('SELECT 1 FROM user_company_memberships WHERE company_id=? AND user_id=? AND is_active=1',[context.user.companyId,assignedTo]))throw Object.assign(new Error('O responsável não pertence a esta empresa.'),{statusCode:400});
+    if(body.due_at&&Number.isNaN(new Date(body.due_at).getTime()))throw Object.assign(new Error('Informe uma data válida.'),{statusCode:400});
     const priority=['urgent','high','normal','low'].includes(body.priority)?body.priority:'normal';
     if (contactId && !get('SELECT 1 FROM contacts WHERE id=? AND company_id=?', [contactId, context.user.companyId])) throw Object.assign(new Error('Contato não encontrado.'), { statusCode: 404 });
     const result = run(`INSERT INTO tasks (company_id,contact_id,deal_id,conversation_id,assigned_to,title,description,due_at,type,priority,created_by)
@@ -1792,7 +1797,7 @@ export async function routeApi(request, response, url, body, context) {
     if(change.due_at!==undefined){if(change.due_at){if(Number.isNaN(new Date(change.due_at).getTime()))fail('Informe uma data válida.');change.due_at=new Date(change.due_at).toISOString();}else change.due_at=null;}
     if(change.assigned_to!==undefined){change.assigned_to=change.assigned_to?parseId(change.assigned_to):null;if(change.assigned_to&&!get('SELECT 1 FROM user_company_memberships WHERE company_id=? AND user_id=? AND is_active=1',[context.user.companyId,change.assigned_to]))fail('O responsável não pertence a esta empresa.');}
     if(change.contact_id!==undefined){change.contact_id=change.contact_id?parseId(change.contact_id):null;if(change.contact_id&&!get('SELECT 1 FROM contacts WHERE id=? AND company_id=?',[change.contact_id,context.user.companyId]))fail('Contato não encontrado nesta empresa.');}
-    if(change.deal_id!==undefined){change.deal_id=change.deal_id?parseId(change.deal_id):null;if(change.deal_id){const deal=get('SELECT d.id,d.contact_id FROM deals d JOIN contacts c ON c.id=d.contact_id WHERE d.id=? AND c.company_id=?',[change.deal_id,context.user.companyId]);if(!deal)fail('Negócio não encontrado nesta empresa.');if(change.contact_id!==undefined&&change.contact_id!==deal.contact_id)fail('O contato informado não pertence a este negócio.');change.contact_id=deal.contact_id;}}
+    if(change.deal_id!==undefined){change.deal_id=change.deal_id?parseId(change.deal_id):null;if(change.deal_id){const deal=get('SELECT d.id,d.contact_id FROM deals d JOIN contacts c ON c.id=d.contact_id WHERE d.id=? AND c.company_id=?',[change.deal_id,context.user.companyId]);if(!deal)fail('Negócio não encontrado nesta empresa.');if(change.contact_id!=null&&change.contact_id!==deal.contact_id)fail('O contato informado não pertence a este negócio.');change.contact_id=deal.contact_id;}}
     else if(change.contact_id!==undefined&&change.contact_id!==existing.contact_id&&existing.deal_id){const deal=get('SELECT contact_id FROM deals WHERE id=?',[existing.deal_id]);if(deal?.contact_id!==change.contact_id)change.deal_id=null;}
     if(change.contact_id!==undefined&&change.contact_id!==existing.contact_id)change.conversation_id=null;
     if(change.status!==undefined)change.completed_at=change.status==='pending'?null:(existing.status===change.status?existing.completed_at||now():now());

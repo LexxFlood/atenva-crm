@@ -1,3 +1,4 @@
+import {taskSourceSql} from './task-origin.js';
 import { all, get } from './db.js';
 
 const acquisitionChannel="CASE ct.source WHEN 'whatsapp' THEN 'WhatsApp' WHEN 'instagram' THEN 'Instagram' WHEN 'facebook' THEN 'Facebook' WHEN 'meta_ads' THEN 'Meta Ads' WHEN 'google_ads' THEN 'Google Ads' WHEN 'indicacao' THEN 'Indicação' WHEN 'organico' THEN 'Orgânico' WHEN 'outro' THEN 'Outro' ELSE 'Cadastro manual' END";
@@ -75,7 +76,7 @@ export function dealRecord(companyId,id) {
  return record;
 }
 export function taskRecord(companyId,id) {
- const record=get(`SELECT t.*,CASE WHEN google_event_id IS NOT NULL AND created_by='system' THEN 'google' ELSE 'internal' END AS source
+ const record=get(`SELECT t.*,${taskSourceSql()} AS source
    FROM tasks t WHERE company_id=? AND id=?`,[companyId,id]);
  if(!record)throw Object.assign(Error('Tarefa não encontrada.'),{statusCode:404});
  return record;
