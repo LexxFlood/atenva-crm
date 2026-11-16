@@ -213,7 +213,7 @@ function resetCompanyScopedState() {
   state.inboxStages=[];state.inboxFilterScope='';
   state.conversationsLoadedAt = 0;state.inboxListVersion='';
   state.inboxRequestId += 1;
-  state.selectedConversation = null;
+  state.selectedConversation = null;inboxSelectionDismissed=false;
   state.pipeline = null;
   state.pipelines = [];
   state.selectedPipelineId = null;
@@ -919,7 +919,7 @@ function inboxLoadingRows() {
   return Array.from({ length: 7 }, () => '<div class="conversation-row-skeleton"><i></i><span><b></b><small></small></span></div>').join('');
 }
 
-let inboxResize=null;
+let inboxResize=null,inboxSelectionDismissed=false;
 function paintInbox(selectedId = null, options = {}) {
   const { listLoading = false, detailLoading = false } = options;
   const scope=scopedPreference('inbox-filters');if(state.inboxFilterScope!==scope){state.inboxFilterScope=scope;state.inboxFilter='all';state.inboxTag='';state.inboxQuery='';state.inboxStages=[];state.inboxFolder='inbox';state.inboxSelectedTags=[];}
@@ -978,13 +978,29 @@ function acknowledgeInboxRead(conversation){
  inboxReadRequests.set(key,request);
 }
 
+function dismissInboxConversation(){
+  if(state.view!=='inbox')return;
+  if(state.selectedConversation)rememberConversation(state.selectedConversation);
+  state.inboxRequestId++;inboxSelectionDismissed=true;state.selectedConversation=null;
+  paintInbox(null);
+  document.querySelector('#conversation-search')?.focus({preventScroll:true});
+}
+document.addEventListener('keydown',event=>{
+  if(event.key!=='Escape'||event.defaultPrevented||event.isComposing||event.repeat||state.view!=='inbox'||!document.querySelector('#view-inbox .chat-column'))return;
+  // Let dialogs, menus and native selectors handle Escape before leaving the chat.
+  const layers='dialog[open],.modal-backdrop:not([hidden]),[role="dialog"],[role="menu"],.chat-popover:not([hidden]),.notification-panel:not([hidden]),.tour-overlay,.voice-recording-panel:not([hidden])';
+  if(event.target.closest?.('select,[role="combobox"]')||[...document.querySelectorAll(layers)].some(el=>el.getClientRects().length&&getComputedStyle(el).visibility!=='hidden'))return;
+  event.preventDefault();event.stopImmediatePropagation();dismissInboxConversation();
+},true);
+
 function selectInboxConversation(id){if(state.selectedConversation?.id===id&&document.querySelector('#message-form')&&!document.querySelector('#view-inbox .chat-column[aria-busy="true"]')){acknowledgeInboxRead(state.selectedConversation);document.querySelector('#message-form textarea')?.focus({preventScroll:true});return;}if(state.selectedConversation)rememberConversation(state.selectedConversation);renderInbox(id);}
 
 async function renderInbox(preselectedId) {
+  if(preselectedId)inboxSelectionDismissed=false;
   const requestId = ++state.inboxRequestId;
   const mobile = window.matchMedia('(max-width: 820px)').matches;
   const listIsFresh = state.conversations.length && Date.now() - state.conversationsLoadedAt < 30000;
-  let selectedId = preselectedId || (!mobile ? state.selectedConversation?.id || state.conversations[0]?.id : null);
+  let selectedId = preselectedId || (!mobile&&!inboxSelectionDismissed ? state.selectedConversation?.id || state.conversations[0]?.id : null);
 
   const warm=selectedId?conversationReads.get(conversationReadKey(selectedId)):null;
   if(warm){state.selectedConversation=structuredClone(warm);paintInbox(selectedId);}
@@ -996,7 +1012,7 @@ async function renderInbox(preselectedId) {
   let loadedConversation=null;
   if (!listIsFresh) {
     try {
-      const query=new URLSearchParams(selectedId?{conversation_id:String(selectedId)}:{open_first:mobile?'0':'1'});
+      const query=new URLSearchParams(selectedId?{conversation_id:String(selectedId)}:{open_first:mobile||inboxSelectionDismissed?'0':'1'});
       const bootstrap=await api(`/api/inbox/bootstrap?${query}`);
       state.conversations=bootstrap.conversations;state.inboxListVersion=bootstrap.list_version||'';loadedConversation=bootstrap.conversation;
       state.conversationsLoadedAt = Date.now();
@@ -1005,7 +1021,7 @@ async function renderInbox(preselectedId) {
       return;
     }
     if (requestId !== state.inboxRequestId) return;
-    selectedId = preselectedId || (!mobile ? state.selectedConversation?.id || state.conversations[0]?.id : null);
+    selectedId = preselectedId || (!mobile&&!inboxSelectionDismissed ? state.selectedConversation?.id || state.conversations[0]?.id : null);
   }
 
   const cached = Number(state.selectedConversation?.id) === Number(selectedId) ? state.selectedConversation : null;
@@ -1084,7 +1100,7 @@ async function loadOlderMessages() {
 
 function renderChat(c) {
   return `<section class="chat-column">
-    <header class="chat-header"><button class="back-to-list" id="back-to-list" aria-label="Voltar para conversas">${icon('chevron')}</button>${contactAvatar(c)}<div class="chat-header-copy"><strong>${escapeHtml(contactDisplayName(c))}</strong><span>${c.channel==='instagram'?'Instagram · Atendimento humano':c.mode === 'human' ? 'Atendimento humano' : c.mode === 'copilot' ? 'IA em modo copiloto' : `${escapeHtml(agentLabel())} está atendendo`}</span></div><div class="chat-header-actions"><button title="Agendar follow-up ou lembrete" id="schedule-conversation">${icon('calendar')}<span>Agendar</span></button><button title="Ligar para o contato" aria-label="Ligar para o contato">${icon('phone')}</button><button title="Dados, negócio e lembretes" aria-label="${contactDetailsAreOpen() ? 'Fechar informações do contato' : 'Abrir informações do contato'}" id="toggle-details" type="button" aria-controls="contact-detail" aria-expanded="${contactDetailsAreOpen()}" >${icon('info')}</button></div></header>
+    <header class="chat-header"><button class="back-to-list" id="back-to-list" aria-label="Voltar para conversas">${icon('chevron')}</button>${contactAvatar(c)}<div class="chat-header-copy"><strong>${escapeHtml(contactDisplayName(c))}</strong><span>${c.channel==='instagram'?'Instagram · Atendimento humano':c.mode === 'human' ? 'Atendimento humano' : c.mode === 'copilot' ? 'IA em modo copiloto' : `${escapeHtml(agentLabel())} está atendendo`}</span></div><div class="chat-header-actions"><button title="Agendar follow-up ou lembrete" id="schedule-conversation">${icon('calendar')}<span>Agendar</span></button><button title="Ligar para o contato" aria-label="Ligar para o contato">${icon('phone')}</button><button title="Dados, negócio e lembretes" aria-label="${contactDetailsAreOpen() ? 'Fechar informações do contato' : 'Abrir informações do contato'}" id="toggle-details" type="button" aria-controls="contact-detail" aria-expanded="${contactDetailsAreOpen()}" >${icon('info')}</button><button id="close-conversation-view" type="button" title="Sair da conversa (Esc)" aria-label="Sair da conversa" aria-keyshortcuts="Escape">${icon('x')}</button></div></header>
     ${messageToolsBar(c)}<div class="messages" id="message-scroll">${conversationHistory(c)}</div>
     <form class="chat-composer" id="message-form"><div class="composer-toolbar"><div class="composer-settings"><button type="button" class="message-signature-button" id="edit-message-signature" title="Definir o nome do atendente na assinatura">Assinatura do atendente</button><button type="button" id="conversation-ai-switch" role="switch" aria-checked="${c.mode==='autopilot'}" title="Permitir ou pausar as respostas automáticas da IA somente nesta conversa"><span class="ai-switch-track"></span><span>IA ${c.mode==='autopilot'?(c.agent_available===false?'permitida':'ligada'):'desligada'}</span></button></div><div class="mode-banner">${icon(c.mode === 'human' ? 'users' : 'spark')} ${c.mode === 'human' ? 'Você assumiu esta conversa' : 'Ao responder, a conversa passa para atendimento humano'}</div></div><div id="reply-preview" hidden></div><div class="composer-box"><div class="composer-leading"><button type="button" id="toggle-emoji" title="Emoji" aria-label="Escolher emoji" aria-expanded="false">${icon('smile')}</button>${chatToolsHtml()}<button type="button" id="toggle-attachments" title="Anexar" aria-label="Anexar arquivo" aria-expanded="false" aria-controls="attachment-menu">${icon('paperclip')}</button></div><textarea name="content" rows="1" placeholder="Digite uma mensagem" required></textarea><div class="composer-actions"><button type="button" id="record-audio" title="Gravar áudio" aria-label="Gravar áudio">${icon('mic')}</button><span class="recording-status" id="recording-status"></span><button type="submit" class="send-button" title="Enviar mensagem" aria-label="Enviar mensagem"><span>Enviar</span>${icon('send')}</button></div></div></form>
   </section>`;
@@ -1182,7 +1198,8 @@ function bindInbox({bindList=true}={}) {
   document.querySelector('.chat-header-actions button[title="Ligar para o contato"]')?.addEventListener('click',()=>{const phone=String(state.selectedConversation?.phone||'').replace(/[^+\d]/g,'');if(phone)window.location.href=`tel:${phone}`;});
   document.querySelector('#schedule-conversation')?.addEventListener('click', openConversationScheduler);
   document.querySelector('#schedule-conversation-side')?.addEventListener('click', openConversationScheduler);
-  document.querySelector('#back-to-list')?.addEventListener('click', () => { state.selectedConversation = null; renderInbox(); });
+  document.querySelector('#back-to-list')?.addEventListener('click',dismissInboxConversation);
+  document.querySelector('#close-conversation-view')?.addEventListener('click',dismissInboxConversation);
   document.querySelector('#toggle-details')?.addEventListener('click', () => setContactDetailsOpen(!contactDetailsAreOpen()));
   document.querySelector('#detail-close')?.addEventListener('click', () => setContactDetailsOpen(false));
   document.querySelector('#contact-commercial-type')?.addEventListener('change',async event=>{const select=event.target,contactId=state.selectedConversation.contact_id;select.disabled=true;try{await api(`/api/contacts/${contactId}/commercial-type`,{method:'PATCH',body:{commercial_type:select.value}});await refreshInboxTagData();toast('Tipo de contato atualizado','A classificação será usada nas próximas mensagens.');}catch(error){toast('Não foi possível classificar',error.message,'error');}finally{select.disabled=false;}});
