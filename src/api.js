@@ -310,13 +310,13 @@ function conversationList(companyId, { id = null, limit = null } = {}) {
       u.name AS assigned_name, u.avatar AS assigned_avatar,
       (SELECT json_group_array(tag) FROM contact_tags WHERE contact_id=ct.id) AS tag_names,
       (SELECT MAX(id) FROM messages WHERE conversation_id=c.id) AS last_message_id,
-      (SELECT substr(content,1,300) FROM messages m WHERE m.conversation_id = c.id AND COALESCE(m.type,'text')<>'reaction' ORDER BY julianday(m.created_at) DESC,m.id DESC LIMIT 1) AS last_message,
-      (SELECT sender_type FROM messages m WHERE m.conversation_id = c.id AND COALESCE(m.type,'text')<>'reaction' ORDER BY julianday(m.created_at) DESC,m.id DESC LIMIT 1) AS last_sender
+      substr(last_visible.content,1,300) AS last_message,last_visible.sender_type AS last_sender
     FROM conversations c
     JOIN contacts ct ON ct.id = c.contact_id
     LEFT JOIN instagram_bindings ib ON ib.conversation_id=c.id AND ib.company_id=ct.company_id
     LEFT JOIN organizations o ON o.id = ct.organization_id
     LEFT JOIN users u ON u.id = c.assigned_to
+    LEFT JOIN messages last_visible ON last_visible.id=(SELECT m.id FROM messages m WHERE m.conversation_id=c.id AND COALESCE(m.type,'text')<>'reaction' ORDER BY julianday(m.created_at) DESC,m.id DESC LIMIT 1)
     WHERE ct.company_id = ? ${id !== null ? 'AND c.id = ?' : ''}
     ORDER BY julianday(c.last_message_at) DESC,c.id DESC ${limit !== null ? 'LIMIT ?' : ''}`, params));
 }

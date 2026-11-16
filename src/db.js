@@ -330,6 +330,7 @@ function ensurePerformanceIndexes() {
     CREATE INDEX IF NOT EXISTS idx_agent_jobs_conversation_status ON inbound_agent_jobs(conversation_id,status,message_id);
     CREATE INDEX IF NOT EXISTS idx_scheduled_messages_due ON scheduled_messages(status,send_at);
     CREATE INDEX IF NOT EXISTS idx_scheduled_messages_conversation ON scheduled_messages(conversation_id,status,send_at);
+    CREATE INDEX IF NOT EXISTS idx_contacts_company_updated ON contacts(company_id,updated_at DESC,id DESC);
     CREATE INDEX IF NOT EXISTS idx_contacts_company_created_day ON contacts(company_id,date(created_at));`);
 }
 applyCommercialContactSchema(db);

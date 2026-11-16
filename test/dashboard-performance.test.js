@@ -46,3 +46,14 @@ test('aggregated daily chart matches reference counts across empty days, boundar
       (SELECT count(*) FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=1 AND date(m.created_at)=day AND m.direction='outbound') AS outbound FROM days ORDER BY day`);
   assert.deepEqual(JSON.parse(JSON.stringify(result.trend)),JSON.parse(JSON.stringify(expected)));
 });
+
+test('shared last-message lookup preserves chronological previews, reaction exclusions and the full read cursor',async()=>{
+ const contact=Number(run("INSERT INTO contacts(company_id,name,phone) VALUES(1,'Chronological preview','+550000000454')").lastInsertRowid),id=Number(run('INSERT INTO conversations(contact_id) VALUES(?)',[contact]).lastInsertRowid);
+ run("INSERT INTO messages(conversation_id,direction,sender_type,content,created_at) VALUES(?,'inbound','contact','First','2026-11-01 10:00:00')",[id]);
+ run("INSERT INTO messages(conversation_id,direction,sender_type,content,created_at) VALUES(?,'outbound','human','Latest visible','2026-11-01T10:03:00Z')",[id]);
+ run("INSERT INTO messages(conversation_id,direction,sender_type,content,created_at) VALUES(?,'inbound','contact','Delayed earlier message','2026-11-01T10:01:00Z')",[id]);
+ const reaction=Number(run("INSERT INTO messages(conversation_id,direction,sender_type,type,content,created_at) VALUES(?,'inbound','contact','reaction','Like','2026-11-01T10:04:00Z')",[id]).lastInsertRowid);
+ const row=(await request('/api/conversations')).find(c=>c.id===id);assert.equal(row.last_message,'Latest visible');assert.equal(row.last_sender,'human');assert.equal(row.last_message_id,reaction);
+ const emptyContact=Number(run("INSERT INTO contacts(company_id,name,phone) VALUES(1,'Empty preview','+550000000455')").lastInsertRowid),empty=Number(run('INSERT INTO conversations(contact_id) VALUES(?)',[emptyContact]).lastInsertRowid);
+ const blank=(await request('/api/conversations')).find(c=>c.id===empty);assert.equal(blank.last_message,null);assert.equal(blank.last_sender,null);
+});

@@ -1,7 +1,8 @@
 import { all, get } from './db.js';
 
+const acquisitionChannel="CASE ct.source WHEN 'whatsapp' THEN 'WhatsApp' WHEN 'instagram' THEN 'Instagram' WHEN 'facebook' THEN 'Facebook' WHEN 'meta_ads' THEN 'Meta Ads' WHEN 'google_ads' THEN 'Google Ads' WHEN 'indicacao' THEN 'Indicação' WHEN 'organico' THEN 'Orgânico' WHEN 'outro' THEN 'Outro' ELSE 'Cadastro manual' END";
 const projection = `SELECT ct.id,ct.company_id,ct.whatsapp_id,ct.phone,ct.name,ct.email,ct.segment,ct.location,ct.profile_picture_url,ct.source,ct.lifecycle,ct.qualification,ct.consent_status,ct.notes,ct.custom_fields,ct.created_at,ct.updated_at,ct.last_seen_at, COALESCE(o.name,ct.company) AS company, o.id AS organization_id, o.phone AS company_phone,o.email AS company_email,o.socials AS company_socials,o.website AS company_website,o.segment AS company_segment,GROUP_CONCAT(t.tag) AS tags,
-      CASE ct.source WHEN 'whatsapp' THEN 'WhatsApp' WHEN 'instagram' THEN 'Instagram' WHEN 'facebook' THEN 'Facebook' WHEN 'meta_ads' THEN 'Meta Ads' WHEN 'google_ads' THEN 'Google Ads' WHEN 'indicacao' THEN 'Indicação' WHEN 'organico' THEN 'Orgânico' WHEN 'outro' THEN 'Outro' ELSE 'Cadastro manual' END AS acquisition_channel,
+      ${acquisitionChannel} AS acquisition_channel,
       d.value_cents, d.score, d.status AS deal_status, d.lost_reason, COALESCE(s.display_name,s.name) AS stage_name,p.id AS pipeline_id,p.name AS pipeline_name
       FROM contacts ct LEFT JOIN contact_tags t ON t.contact_id=ct.id
       LEFT JOIN organizations o ON o.id=ct.organization_id
@@ -23,14 +24,22 @@ export function contactBrowser(companyId, url) {
     if(value) { filters.push(`${column}=?`);params.push(value.slice(0,160)); }
   }
   const where=filters.length?' WHERE '+filters.join(' AND '):'';
-  const cte=`WITH records AS (${projection}) `;
+  // Filter and select ids before loading tags, notes and the complete contact projection.
+  const dealFilter=Boolean(query.get('pipeline')||query.get('stage'));
+  const filterRows=`SELECT ct.id,ct.updated_at,ct.name,COALESCE(o.name,ct.company) AS company,o.id AS organization_id,ct.lifecycle,ct.qualification,${acquisitionChannel} AS acquisition_channel${dealFilter?',p.id AS pipeline_id,COALESCE(s.display_name,s.name) AS stage_name':''}
+   FROM contacts ct LEFT JOIN organizations o ON o.id=ct.organization_id
+   ${dealFilter?'LEFT JOIN deals d ON d.id=(SELECT id FROM deals WHERE contact_id=ct.id ORDER BY id DESC LIMIT 1) LEFT JOIN pipeline_stages s ON s.id=d.stage_id LEFT JOIN pipelines p ON p.id=s.pipeline_id':''}
+   WHERE ct.company_id=?`;
+  const cte=`WITH records AS (${filterRows}) `;
   const total=Number(get('SELECT COUNT(*) AS n FROM contacts WHERE company_id=?',[companyId]).n);
-  const matched=Number(get(cte+'SELECT COUNT(*) AS n FROM records'+where,params).n);
+  const matched=filters.length?Number(get(cte+'SELECT COUNT(*) AS n FROM records'+where,params).n):total;
   const pageSize=50,pages=Math.max(1,Math.ceil(matched/pageSize));
   const requested=Number(query.get('page')||1);
   if(!Number.isSafeInteger(requested)||requested<1)throw Object.assign(Error('Página inválida.'),{statusCode:400});
   const page=Math.min(requested,pages);
-  const items=all(cte+'SELECT * FROM records'+where+' ORDER BY updated_at DESC,id DESC LIMIT ? OFFSET ?',[...params,pageSize,(page-1)*pageSize]);
+  const ids=all((filters.length?cte+'SELECT id FROM records'+where:'SELECT id FROM contacts WHERE company_id=?')+' ORDER BY updated_at DESC,id DESC LIMIT ? OFFSET ?',[...(filters.length?params:[companyId]),pageSize,(page-1)*pageSize]).map(row=>row.id);
+  const records=ids.length?all(projection.replace('GROUP BY ct.id',`AND ct.id IN (${ids.map(()=>'?').join(',')}) GROUP BY ct.id`),[companyId,...ids]):[];
+  const byId=new Map(records.map(row=>[row.id,row])),items=ids.map(id=>byId.get(id));
   const options={
     pipelines:all('SELECT id,name FROM pipelines WHERE company_id=? ORDER BY name',[companyId]),
     stages:all(`SELECT DISTINCT COALESCE(display_name,name) AS name FROM pipeline_stages WHERE company_id=? ORDER BY name`,[companyId]).map(x=>x.name),
