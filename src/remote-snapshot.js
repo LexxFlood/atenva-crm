@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 
 function configuration() {
   const oracleEndpoint = String(process.env.ORACLE_SNAPSHOT_URL || '').trim().replace(/\/$/, '');
@@ -45,7 +45,7 @@ function wait(milliseconds) {
 }
 
 function isTransientStatus(status) {
-  return status === 408 || status === 425 || status === 429 || status >= 500;
+  return [408,425,429,500,502,503,504].includes(status);
 }
 
 async function fetchWithRetry(url, options = {}, {attemptTimeoutMs=0} = {}) {
@@ -102,8 +102,18 @@ export async function persistDatabaseSnapshot(databasePath, database) {
   const operation = async () => {
     const checkpoint = database.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
     if (checkpoint?.busy) throw new Error('Banco ocupado durante a persistência. Tente novamente.');
+    const maximumBytes=15_000_000;
+    const allocatedBytes=statSync(databasePath).size;
+    // SQLite retains free pages after updates. Repack them under the existing
+    // write lease instead of treating allocated space as customer data size.
+    if(allocatedBytes>maximumBytes){
+      database.exec('VACUUM');
+      const compacted=database.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
+      if(compacted?.busy)throw new Error('Banco ocupado durante a compactação. Tente novamente.');
+      console.info('[snapshot] compacted',JSON.stringify({before_bytes:allocatedBytes,after_bytes:statSync(databasePath).size}));
+    }
     const bytes = readFileSync(databasePath);
-    if (bytes.length > 15_000_000) throw Object.assign(new Error('O banco atingiu o limite de armazenamento. Contate o administrador para ampliar a infraestrutura.'), { code: 'SNAPSHOT_TOO_LARGE', statusCode: 507 });
+    if (bytes.length > maximumBytes) throw Object.assign(new Error('Não foi possível salvar porque o armazenamento do banco atingiu o limite. A administração da Atenva precisa ampliar a capacidade.'), { code: 'SNAPSHOT_TOO_LARGE', statusCode: 507, snapshotBytes:bytes.length });
     const identity=JSON.stringify([databasePath,config.endpoint,config.company]);
     const digest=fingerprint(bytes);
     const previous=downloadedDigests.get(identity);
