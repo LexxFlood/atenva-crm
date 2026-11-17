@@ -1,3 +1,4 @@
+import {isPrivateCompany,isPrivateOwner,privateCompanyAllowed} from './private-company.js';
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { get, now, run } from './db.js';
 
@@ -134,10 +135,11 @@ function companyAccessIsActive(user) {
 
 function publicUser(user) {
   const companyRole = user.company_role;
-  const effectiveRole = user.is_master ? 'admin' : companyRole === 'owner' ? 'admin' : companyRole || user.role;
+  const globalMaster = user.is_master && !isPrivateCompany(user.company_slug);
+  const effectiveRole = globalMaster ? 'admin' : companyRole === 'owner' ? 'admin' : companyRole || user.role;
   return {
     id: user.user_id ?? user.id, name: user.name, email: user.email, role: effectiveRole, avatar: user.avatar, status: user.status,
-    isMaster: Boolean(user.is_master), isOnboardingManager: Boolean(user.is_master), companyId: user.context_company_id || user.active_company_id || null,
+    isMaster: Boolean(globalMaster), isOnboardingManager: Boolean(globalMaster), companyId: user.context_company_id || user.active_company_id || null,
     companyName: user.company_name || null, companyRole: user.company_role || null,
     companySlug: user.company_slug || null, companyLogoUrl: user.company_logo_url || null,
     companyPrimaryColor: user.company_primary_color || '#103923', companyAccentColor: user.company_accent_color || '#a8ee32',
@@ -172,7 +174,7 @@ export function login({ email, password, ip, userAgent, companySlug = '' }) {
       WHERE cp.slug=? AND cp.deleted_at IS NULL AND (cp.status='active' OR (cp.status='trial' AND (cp.trial_ends_at IS NULL OR cp.trial_ends_at>?)))`, [requestedSlug, now()]);
     const membership = requestedCompany && (user.is_master || get(`SELECT 1 FROM user_company_memberships
       WHERE company_id=? AND user_id=? AND is_active=1`, [requestedCompany.id, user.id]));
-    if (!requestedCompany || !membership) return { tenantDenied: true };
+    if (!requestedCompany || !membership || !privateCompanyAllowed(requestedCompany.id,user)) return { tenantDenied: true };
     if (Number(requestedCompany.id) !== Number(user.active_company_id)) run('UPDATE users SET active_company_id=? WHERE id=?', [requestedCompany.id, user.id]);
   } else if (!user.is_master) {
     const activeCompany = get(`SELECT cp.id FROM company_profiles cp JOIN user_company_memberships m ON m.company_id=cp.id
@@ -181,6 +183,8 @@ export function login({ email, password, ip, userAgent, companySlug = '' }) {
     if (!activeCompany) return null;
     if (Number(activeCompany.id) !== Number(user.active_company_id)) run('UPDATE users SET active_company_id=? WHERE id=?', [activeCompany.id, user.id]);
   }
+
+  if(!privateCompanyAllowed(get('SELECT active_company_id FROM users WHERE id=?',[user.id])?.active_company_id,user))return {tenantDenied:true};
 
   // Um novo login não deve expulsar as outras abas ou dispositivos do mesmo
   // usuário. Removemos apenas sessões vencidas; cada sessão continua podendo
@@ -220,6 +224,7 @@ export function authenticate(request) {
       throw Object.assign(new Error('Você não possui acesso a esta empresa.'), { statusCode: 403 });
     }
   }
+  if(!privateCompanyAllowed(user.context_company_id,user))throw Object.assign(new Error('Este ambiente é exclusivo do seu proprietário.'),{statusCode:403});
   if (!user.is_master && (!user.company_role || !companyAccessIsActive(user))) return null;
   return { sessionId: claims.s || null, csrfToken: claims.c, user: publicUser(user) };
 }
@@ -244,4 +249,5 @@ export function requireRole(auth, allowed) {
     throw Object.assign(new Error('Você não tem permissão para esta ação'), { statusCode: 403 });
   }
 }
+
 

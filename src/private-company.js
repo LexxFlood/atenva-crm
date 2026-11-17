@@ -1,0 +1,31 @@
+import {get} from './db.js';
+
+// Explicit exception requested by the owner: global platform roles do not
+// grant access to this workspace. No credentials are stored in this policy.
+export const privateOwnerEmail='daniel10fernandess@gmail.com';
+export const privateCompanySlug='padock-camiseteria';
+export const isPrivateCompany=slug=>slug===privateCompanySlug;
+export const isPrivateOwner=user=>String(user?.email||'').toLowerCase()===privateOwnerEmail;
+export function privateCompanyAllowed(companyId,user){
+ return !isPrivateCompany(get('SELECT slug FROM company_profiles WHERE id=?',[companyId])?.slug)||isPrivateOwner(user);
+}
+const deny=()=>{throw Object.assign(new Error('Este ambiente é exclusivo do seu proprietário.'),{statusCode:403});};
+export function guardPrivateRoute(method,path,body,context){
+ const actor=context?.user;
+ const privateContext=isPrivateCompany(actor?.companySlug);
+ if(privateContext&&!isPrivateOwner(actor))deny();
+ // Even the owner cannot accidentally create additional logins or invitations.
+ if(privateContext&&method==='POST'&&['/api/users','/api/invitations'].includes(path))deny();
+ const companyPath=path.match(/^\/api\/companies\/(\d+)(?:\/(?:activate|restore))?$/);
+ if(companyPath&&!privateCompanyAllowed(Number(companyPath[1]),actor))deny();
+ for(const item of [body,...(Array.isArray(body?.users)?body.users:[])]){
+  const id=item?.company_id||item?.team_company_id;
+  if(id&&!privateCompanyAllowed(Number(id),actor))deny();
+  if(method!=='GET'&&String(item?.email||item?.admin_email||'').toLowerCase()===privateOwnerEmail&&!isPrivateOwner(actor))deny();
+ }
+ const userPath=path.match(/^\/api\/(?:platform\/)?users\/(\d+)$/);
+ if(userPath&&method!=='GET'){
+  const target=get('SELECT email FROM users WHERE id=?',[Number(userPath[1])]);
+  if(isPrivateOwner(target)&&!isPrivateOwner(actor))deny();
+ }
+}
