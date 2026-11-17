@@ -574,9 +574,10 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
     || url.pathname === '/api/cron/scheduled-messages'
     || url.pathname === '/api/integrations/google/callback'
     || url.pathname === '/api/integrations/meta/callback';
+  const managesAccess=unsafeMethods.has(request.method)&&/^\/api\/(?:users(?:\/\d+)?|platform\/users\/\d+|invitations(?:\/\d+\/(?:resend|revoke))?)$/.test(url.pathname);
   try {
     return await withSynchronizedDatabase(
-      { write: writesDatabase, reload: reloadDatabaseFromSnapshot,onTiming:(name,duration)=>recordDatabaseTiming(response,name,duration) },
+      { write: writesDatabase, reload: reloadDatabaseFromSnapshot,leaseWaitMs:managesAccess?45_000:20_000,onTiming:(name,duration)=>recordDatabaseTiming(response,name,duration) },
       () => {
         if (writesDatabase) promoteConfiguredMasters();
         return handleRequest(request, response);

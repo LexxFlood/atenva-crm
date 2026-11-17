@@ -113,3 +113,23 @@ test('a slow distributed reservation does not block a read of committed data',as
   assert.equal(value,42);assert.equal(written,false);gate.resolve();await writing;assert.equal(written,true);
  }finally{gate.resolve();globalThis.fetch=original;keys.forEach((key,index)=>{if(env[index]===undefined)delete process.env[key];else process.env[key]=env[index];});}
 });
+
+test('access writes can wait through longer contention while ordinary writers remain bounded and callbacks run once',async()=>{
+ const originalFetch=globalThis.fetch,originalTimer=globalThis.setTimeout;
+ const keys=['SUPABASE_SNAPSHOT_URL','SUPABASE_ANON_KEY','SNAPSHOT_SYNC_KEY'];const original=keys.map(key=>process.env[key]);
+ Object.assign(process.env,{SUPABASE_SNAPSHOT_URL:'https://snapshot.invalid/test',SUPABASE_ANON_KEY:'test',SNAPSHOT_SYNC_KEY:'test'});
+ let acquires=0,callbacks=0,reloads=0;
+ globalThis.setTimeout=(callback,delay,...args)=>originalTimer(callback,0,...args);
+ globalThis.fetch=async(url,options)=>{
+  if(options.method==='DELETE')return Response.json({released:true});
+  acquires++;
+  return acquires<=8?Response.json({error:'Snapshot ocupado.'},{status:423}):Response.json({lease:'access-lease'});
+ };
+ try{
+  await assert.rejects(()=>withSynchronizedDatabase({write:true,reload:()=>reloads++},()=>callbacks++),error=>error.code==='SNAPSHOT_BUSY'&&error.statusCode===503);
+  assert.equal(acquires,8);assert.equal(reloads,0);assert.equal(callbacks,0);
+  acquires=0;
+  await withSynchronizedDatabase({write:true,leaseWaitMs:45_000,reload:token=>{assert.equal(token,'access-lease');reloads++;}},()=>callbacks++);
+  assert.equal(acquires,9);assert.equal(reloads,1);assert.equal(callbacks,1);
+ }finally{globalThis.fetch=originalFetch;globalThis.setTimeout=originalTimer;keys.forEach((key,index)=>{if(original[index]===undefined)delete process.env[key];else process.env[key]=original[index];});}
+});

@@ -139,13 +139,16 @@ export async function persistDatabaseSnapshot(databasePath, database) {
   return pendingPersistence;
 }
 
-async function acquireDatabaseLease() {
+async function acquireDatabaseLease(leaseWaitMs=20_000) {
   const config = configuration();
   if (!config) return null;
   const owner = randomUUID();
   const delays = [0, 100, 250, 500, 1_000, 2_000, 4_000, 6_000];
-  const signal = AbortSignal.timeout(20_000);
+  const budget=Math.min(45_000,Math.max(20_000,Number(leaseWaitMs)||20_000));
+  if(budget>20_000)for(let planned=delays.reduce((total,value)=>total+value,0);planned+6_000<budget;planned+=6_000)delays.push(6_000);
+  const signal = AbortSignal.timeout(budget);
   let lastError;
+  try{
   for (const delay of delays) {
     if (delay) await wait(delay);
     signal.throwIfAborted();
@@ -163,6 +166,9 @@ async function acquireDatabaseLease() {
     const payload = await response.json();
     if (!payload?.lease) throw new Error('Serviço de persistência não retornou a reserva do banco.');
     return { config, token: payload.lease };
+  }
+  }catch(error){
+    if(!signal.aborted)throw error;
   }
   throw Object.assign(lastError || new Error('Banco persistente ocupado. Tente novamente em instantes.'),{statusCode:503});
 }
@@ -182,7 +188,7 @@ async function releaseDatabaseLease(lease) {
 
 // Serializa o acesso SQLite dentro da instância e usa uma reserva distribuída
 // para mutações. Assim, duas Functions nunca sobrescrevem snapshots uma da outra.
-export function withSynchronizedDatabase({ write = false, reload, onTiming=()=>{} }, callback) {
+export function withSynchronizedDatabase({ write = false, reload, onTiming=()=>{},leaseWaitMs=20_000 }, callback) {
   const queuedAt=performance.now();
   const reportTiming=(name,duration)=>{try{onTiming(name,duration);}catch{}};
   const batch=write?null:(readBatch||={loadedEpoch:-1,pending:0});
@@ -215,7 +221,7 @@ export function withSynchronizedDatabase({ write = false, reload, onTiming=()=>{
   // Waiting for a distributed write reservation must not occupy SQLite's
   // local queue: reads can still revalidate and serve committed data.
   const result=pendingWriters.catch(()=>{}).then(async()=>{
-    const start=performance.now();reportTiming('db_write_queue',start-queuedAt);const lease=await acquireDatabaseLease();reportTiming('db_lease',performance.now()-start);
+    const start=performance.now();reportTiming('db_write_queue',start-queuedAt);const lease=await acquireDatabaseLease(leaseWaitMs);reportTiming('db_lease',performance.now()-start);
     return enqueueLocal(lease);
   });
   pendingWriters=result.then(()=>undefined,()=>undefined);
