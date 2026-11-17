@@ -1,3 +1,4 @@
+import {padockIcons,companyProductTour} from './assets/padock-tour.js';
 import {taskActivityPresentation} from './assets/task-activity.js';
 import {openRelatedTaskPanel} from './assets/related-tasks.js';
 import {bindTaskLinks} from './assets/task-links.js';
@@ -340,7 +341,7 @@ const icons = {
 function icon(name) {
   if(name==='file')return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>';
   if(name==='whatsapp')return `<svg viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true">${icons.whatsapp}</svg>`;
-  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name] || icons.info}</svg>`;
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${padockIcons[name] || icons[name] || icons.info}</svg>`;
 }
 
 document.querySelectorAll('[data-icon]').forEach(element => { element.innerHTML = icon(element.dataset.icon); });
@@ -517,6 +518,7 @@ function configurePadockNavigation(user){
  const enabled=user?.companySlug==='padock-camiseteria';
  document.body.classList.toggle('is-padock',enabled);
  document.querySelectorAll('.padock-nav').forEach(el=>el.hidden=!enabled);
+ const tourLabel=document.querySelector('#system-tour-button span');if(tourLabel){tourLabel.dataset.originalLabel ||= tourLabel.textContent;tourLabel.textContent=enabled?'Tour da Padock':tourLabel.dataset.originalLabel;}
  for(const [view,label] of [['inbox','WhatsApp'],['pipeline','CRM']]){
   const span=document.querySelector(`.nav-item[data-view="${view}"] span`);
   if(span){span.dataset.originalLabel ||= span.textContent;span.textContent=enabled?label:span.dataset.originalLabel;}
@@ -3227,9 +3229,10 @@ document.querySelector('#company-form').addEventListener('submit',async event=>{
 document.querySelector('#template-form').addEventListener('submit',async event=>{event.preventDefault();const button=event.currentTarget.querySelector('[type=submit]');button.disabled=true;try{await api('/api/message-templates',{method:'POST',body:Object.fromEntries(new FormData(event.currentTarget))});closeModals();toast('Modelo salvo','A mensagem já pode ser selecionada em uma campanha.');await renderCampaigns(state.selectedCampaignId);}catch(error){toast('Não foi possível salvar',error.message,'error');}finally{button.disabled=false;}});
 
 let systemTourIndex=0,systemTourPaint=0;let activeTourTarget=null;let activeTourClickHandler=null;
-const tourPreference=key=>scopedPreference(`product-tour:${productTourVersion}:${key}`);
+const currentProductTour=()=>companyProductTour(state.user?.companySlug,{version:productTourVersion,steps:systemTourSteps});
+const tourPreference=key=>scopedPreference(`product-tour:${currentProductTour().version}:${key}`);
 function clearTourTarget(){if(activeTourTarget&&activeTourClickHandler)activeTourTarget.removeEventListener('click',activeTourClickHandler,true);activeTourTarget?.classList.remove('tour-target');activeTourTarget=null;activeTourClickHandler=null;}
-function stopSystemTour(completed=false){systemTourPaint++;const host=document.querySelector('#product-tour');host.hidden=true;clearTourTarget();if(completed){localStorage.setItem(tourPreference('complete'),'1');localStorage.setItem(tourPreference('index'),String(systemTourSteps.length));toast('Tour concluído','Você pode reabrir o tutorial quando quiser.');}}
+function stopSystemTour(completed=false){systemTourPaint++;const host=document.querySelector('#product-tour');host.hidden=true;clearTourTarget();if(completed){localStorage.setItem(tourPreference('complete'),'1');localStorage.setItem(tourPreference('index'),String(currentProductTour().steps.length));toast('Tour concluído','Você pode reabrir o tutorial quando quiser.');}}
 function positionTour(target){
   const focus=document.querySelector('#product-tour-focus');const card=document.querySelector('#product-tour-card');const rect=target.getBoundingClientRect();
   const edge=16;const focusGap=10;const cardGap=18;const viewportWidth=document.documentElement.clientWidth;const viewportHeight=document.documentElement.clientHeight;
@@ -3249,7 +3252,7 @@ function positionTour(target){
   card.style.left=`${clamp(position.left,edge,viewportWidth-cardWidth-edge)}px`;card.style.top=`${clamp(position.top,edge,viewportHeight-cardHeight-edge)}px`;
 }
 async function renderSystemTour(){
- const paint=++systemTourPaint,scope=tourPreference('index'),step=systemTourSteps[systemTourIndex];
+ const paint=++systemTourPaint,scope=tourPreference('index'),step=currentProductTour().steps[systemTourIndex];
  clearTourTarget();document.querySelector('#product-tour').hidden=true;
  if(state.view!==step.view)await navigate(step.view);
  if(state.view!==step.view){stopSystemTour();return;}
@@ -3262,17 +3265,17 @@ async function renderSystemTour(){
  document.querySelector('#product-tour-title').textContent=step.title;
  document.querySelector('#product-tour-text').textContent=step.text;
  document.querySelector('#product-tour-instruction').textContent=selected?step.instruction:'Este recurso aparecerá quando houver dados, permissão ou uma integração conectada. Você pode continuar o tour.';
- document.querySelector('#product-tour-count').textContent=`PASSO ${systemTourIndex+1} DE ${systemTourSteps.length}`;
- document.querySelector('#system-tour-progress').style.width=`${(systemTourIndex+1)/systemTourSteps.length*100}%`;
+ document.querySelector('#product-tour-count').textContent=`PASSO ${systemTourIndex+1} DE ${currentProductTour().steps.length}`;
+ document.querySelector('#system-tour-progress').style.width=`${(systemTourIndex+1)/currentProductTour().steps.length*100}%`;
  document.querySelector('#system-tour-prev').disabled=systemTourIndex===0;
- const next=document.querySelector('#system-tour-next');next.disabled=false;next.textContent=systemTourIndex===systemTourSteps.length-1?'Concluir ✓':'Próximo →';
+ const next=document.querySelector('#system-tour-next');next.disabled=false;next.textContent=systemTourIndex===currentProductTour().steps.length-1?'Concluir ✓':'Próximo →';
  document.querySelector('#product-tour').hidden=false;positionTour(target);localStorage.setItem(scope,String(systemTourIndex));
 }
-function startSystemTour(){const saved=Number(localStorage.getItem(tourPreference('index'))||0);systemTourIndex=Number.isInteger(saved)&&saved>=0&&saved<systemTourSteps.length?saved:0;renderSystemTour();}
+function startSystemTour(){const saved=Number(localStorage.getItem(tourPreference('index'))||0);systemTourIndex=Number.isInteger(saved)&&saved>=0&&saved<currentProductTour().steps.length?saved:0;renderSystemTour();}
 document.querySelector('#system-tour-button').addEventListener('click',startSystemTour);
 document.querySelectorAll('[data-tour-exit]').forEach(button=>button.addEventListener('click',()=>stopSystemTour(false)));
 document.querySelector('#system-tour-prev').addEventListener('click',()=>{systemTourIndex=Math.max(0,systemTourIndex-1);renderSystemTour();});
-document.querySelector('#system-tour-next').addEventListener('click',()=>{if(systemTourIndex===systemTourSteps.length-1)return stopSystemTour(true);systemTourIndex++;renderSystemTour();});
+document.querySelector('#system-tour-next').addEventListener('click',()=>{if(systemTourIndex===currentProductTour().steps.length-1)return stopSystemTour(true);systemTourIndex++;renderSystemTour();});
 addEventListener('resize',()=>{if(!document.querySelector('#product-tour').hidden&&activeTourTarget)positionTour(activeTourTarget);});
 addEventListener('scroll',()=>{if(!document.querySelector('#product-tour').hidden&&activeTourTarget)positionTour(activeTourTarget);},{passive:true});
 
