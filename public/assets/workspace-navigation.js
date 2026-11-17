@@ -1,7 +1,8 @@
-export const workspaceRoutes={overview:'inicio',inbox:'conversas',email:'email',pipeline:'funis',qualification:'insights',contacts:'contatos',forms:'formularios',automations:'automacoes',tasks:'agenda',agent:'agente',knowledge:'conhecimento','meta-ads':'canais',meta:'integracoes',administration:'administracao'};
+export const workspaceRoutes={'padock-orders':'pedidos','padock-quotes':'orcamentos','padock-clients':'clientes','padock-finance':'financeiro','padock-fiscal':'notas-fiscais','padock-print':'ordens-producao',overview:'inicio',inbox:'conversas',email:'email',pipeline:'funis',qualification:'insights',contacts:'contatos',forms:'formularios',automations:'automacoes',tasks:'agenda',agent:'agente',knowledge:'conhecimento','meta-ads':'canais',meta:'integracoes',administration:'administracao'};
 export function restoredWorkspaceView(hash,saved,canAdmin=false){
  let name;try{name=decodeURIComponent(String(hash||'').replace(/^#/,''));}catch{name='';}
  const fromHash=Object.keys(workspaceRoutes).find(key=>workspaceRoutes[key]===name||key===name);
  const allowed=view=>Object.hasOwn(workspaceRoutes,view)&&(view!=='administration'||canAdmin);
  return allowed(fromHash)?fromHash:allowed(saved)?saved:'overview';
 }
+

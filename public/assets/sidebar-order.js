@@ -2,7 +2,7 @@ import {normalizeSidebarOrder,sidebarGroups} from './sidebar-order-policy.js?v=2
 const escape=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 export function createSidebarOrderController({nav,button,api,getUser,onError=()=>{}}){
  let order=normalizeSidebarOrder(),version=0,dialog=null;const cache=new Map();
- const apply=value=>{order=normalizeSidebarOrder(value);for(const [group,ids] of Object.entries(order)){const host=nav.querySelector(`[data-nav-group="${group}"]`);if(!host)continue;for(const id of ids){const item=host.querySelector(`[data-view="${id}"]`);if(item)host.append(item);}}};
+ const apply=value=>{order=normalizeSidebarOrder(value);for(const [group,ids] of Object.entries(order)){const host=nav.querySelector(`[data-nav-group="${group}"]`);if(!host)continue;for(const id of ids){const item=host.querySelector(`[data-view="${id}"]`);if(item)host.append(item);}}if(getUser()?.companySlug==='padock-camiseteria'){const host=nav.querySelector('[data-nav-group=main]'),home=host?.querySelector('[data-view=overview]');if(home)host.prepend(home,...host.querySelectorAll('.padock-nav'));}};
  const close=()=>{dialog?.close();dialog=null;};
  async function load(user){close();const request=++version,id=user?.id;apply(cache.get(id));if(!id)return;try{const saved=await api('/api/user/preferences/sidebar-order',{dedupe:false});if(version!==request||getUser()?.id!==id)return;cache.set(id,saved.order);apply(saved.order);}catch{/* The default or the last confirmed order remains usable offline. */}}
  function edit(){
@@ -21,3 +21,4 @@ export function createSidebarOrderController({nav,button,api,getUser,onError=()=
  }
  button?.addEventListener('click',edit);return {load,close};
 }
+

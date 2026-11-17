@@ -1,3 +1,4 @@
+import {padockApi} from './padock-operations.js';
 import {guardPrivateRoute,privateCompanyAllowed,isPrivateCompany,isPrivateOwner} from './private-company.js';
 import {internalTaskSql,taskSourceSql} from './task-origin.js';
 import {taskRelationFilter,relatedTasks,attachDealTaskActivity} from './task-relations.js';
@@ -937,6 +938,7 @@ export async function routeApi(request, response, url, body, context) {
   const method = request.method;
   const path = url.pathname;
   guardPrivateRoute(method,path,body,context);
+  if(path.startsWith('/api/padock/'))return padockApi(method,path,body,context,url);
   if(path==='/api/forms'||path.startsWith('/api/forms/'))return formsApi(method,path,body,context,url.searchParams);
   if(method==='POST'&&request.clientMetaWebhook){
     const {companyId,channel}=request.clientMetaWebhook;assertActiveWhatsAppCompany(companyId);let outcomes=[];
