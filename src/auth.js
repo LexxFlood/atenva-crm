@@ -1,6 +1,7 @@
 import {isPrivateCompany,isPrivateOwner,privateCompanyAllowed} from './private-company.js';
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { get, now, run } from './db.js';
+import {isGeneralAdminUser} from './access-levels.js';
 
 const isProduction = process.env.NODE_ENV === 'production';
 const sessionCookie = isProduction ? '__Host-verde_session' : 'verde_session';
@@ -136,10 +137,13 @@ function companyAccessIsActive(user) {
 function publicUser(user) {
   const companyRole = user.company_role;
   const globalMaster = user.is_master && !isPrivateCompany(user.company_slug);
+  const generalAdmin = Boolean(globalMaster && isGeneralAdminUser(user));
   const effectiveRole = globalMaster ? 'admin' : companyRole === 'owner' ? 'admin' : companyRole || user.role;
   return {
     id: user.user_id ?? user.id, name: user.name, email: user.email, role: effectiveRole, avatar: user.avatar, status: user.status,
-    isMaster: Boolean(globalMaster), isOnboardingManager: Boolean(globalMaster), companyId: user.context_company_id || user.active_company_id || null,
+    isMaster: Boolean(globalMaster), isGeneralAdmin: generalAdmin, isOnboardingManager: Boolean(globalMaster && !generalAdmin),
+    platformRole: globalMaster ? (generalAdmin ? 'general_admin' : 'onboarding_manager') : null,
+    companyId: user.context_company_id || user.active_company_id || null,
     companyName: user.company_name || null, companyRole: user.company_role || null,
     companySlug: user.company_slug || null, companyLogoUrl: user.company_logo_url || null,
     companyPrimaryColor: user.company_primary_color || '#103923', companyAccentColor: user.company_accent_color || '#a8ee32',

@@ -25,7 +25,8 @@ import {normalizeVoiceAudio} from './voice-audio.js';
 import {insightsDashboard} from './insights-dashboard.js';
 import { persistWhatsAppEcho } from './whatsapp-echo.js';
 import {clientMetaAppStatus,clientMetaAppSetup} from './meta-client-app.js';
-import {companyTeam,platformUsers,updatePlatformUser} from './platform-administration.js';
+import {companyTeam,platformUsers,updatePlatformUser,updateCompanyUserIdentity} from './platform-administration.js';
+import {assertCanManageAccess,isGeneralAdmin,requireGeneralAdmin,primaryAdminEmail} from './access-levels.js';
 import { integrationSummary } from './integration-summary.js';
 import { deleteCompanyProfile, restoreCompanyProfile } from './company-lifecycle.js';
 import { agendaNotices } from './agenda-notices.js';
@@ -165,7 +166,8 @@ function invitationByToken(token) {
 
 function invitationIsUsable(invitation) {
   if(!invitation||invitation.revoked_at||invitation.accepted_at||new Date(invitation.expires_at)<=new Date())return false;
-  if(invitation.role==='master'||!invitation.company_id)return true;
+  if(invitation.role==='master')return isGeneralAdmin({user:{id:invitation.invited_by,isMaster:true}});
+  if(!invitation.company_id)return true;
   if(invitation.company_status==='active')return true;
   return invitation.company_status==='trial'&&(!invitation.company_trial_ends_at||new Date(invitation.company_trial_ends_at)>new Date());
 }
@@ -2108,8 +2110,9 @@ export async function routeApi(request, response, url, body, context) {
     const email = String(body?.email || '').trim().toLowerCase().slice(0, 254);
     const requestedRole = String(body?.role || 'agent');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw Object.assign(new Error('Informe um e-mail válido.'), { statusCode: 400 });
-    const allowedRoles = context.user.isMaster ? ['master', 'admin', 'manager', 'agent'] : ['admin', 'manager', 'agent'];
+    const allowedRoles = isGeneralAdmin(context) ? ['master', 'admin', 'manager', 'agent'] : ['admin', 'manager', 'agent'];
     if (!allowedRoles.includes(requestedRole)) throw Object.assign(new Error('Você não pode conceder esta permissão.'), { statusCode: 403 });
+    if(email===primaryAdminEmail())throw Object.assign(new Error('O acesso do Administrador Geral é protegido.'),{statusCode:403});
     let companyId = context.user.companyId;
     if (context.user.isMaster && body?.company_id) companyId = parseId(body.company_id);
     if (requestedRole !== 'master' && !get(`SELECT id FROM company_profiles WHERE id=? AND
@@ -2124,6 +2127,7 @@ export async function routeApi(request, response, url, body, context) {
     if (!canAdminCompany(context)) throw Object.assign(new Error('Você não tem permissão para cancelar convites.'), { statusCode: 403 });
     const invitation = get('SELECT * FROM user_invitations WHERE id=?', [parseId(revokeMatch[1])]);
     if (!invitation || (!context.user.isMaster && Number(invitation.company_id) !== Number(context.user.companyId))) throw Object.assign(new Error('Convite não encontrado.'), { statusCode: 404 });
+    if(invitation.role==='master')requireGeneralAdmin(context);
     run('UPDATE user_invitations SET revoked_at=? WHERE id=? AND accepted_at IS NULL', [now(), invitation.id]);
     return { revoked: true };
   }
@@ -2146,6 +2150,8 @@ export async function routeApi(request, response, url, body, context) {
       role: ['master', 'admin', 'manager', 'agent'].includes(item.role) ? item.role : 'agent',
       companyId: parseId(item.company_id || context.user.companyId)
     }));
+    if(normalized.some(item=>item.role==='master'))requireGeneralAdmin(context);
+    if(normalized.some(item=>item.email===primaryAdminEmail()))throw Object.assign(new Error('O acesso do Administrador Geral é protegido.'),{statusCode:403});
     if (normalized.some(item => item.name.length < 2)) throw Object.assign(new Error('Informe o nome de cada usuário'), { statusCode: 400 });
     const isTestAccess = item => item.email === 'teste' && item.role !== 'master' &&
       get('SELECT slug FROM company_profiles WHERE id=?', [item.companyId])?.slug === 'atenva-testes';
@@ -2196,13 +2202,17 @@ export async function routeApi(request, response, url, body, context) {
     if (id === context.user.id) throw Object.assign(new Error('Você não pode alterar o próprio acesso por esta tela.'), { statusCode: 400 });
     const target = get('SELECT * FROM users WHERE id=?', [id]);
     if (!target) throw Object.assign(new Error('Usuário não encontrado.'), { statusCode: 404 });
-    if (target.is_master && !context.user.isMaster) throw Object.assign(new Error('Somente um Onboarding Manager pode alterar outro Onboarding Manager.'), { statusCode: 403 });
+    assertCanManageAccess(context,target);
     const targetCompanyId=context.user.isMaster?(body?.company_id?parseId(body.company_id):target.active_company_id):context.user.companyId;
     const membership=get('SELECT * FROM user_company_memberships WHERE user_id=? AND company_id=?',[id,targetCompanyId]);
     if(!context.user.isMaster&&!membership)throw Object.assign(new Error('Usuário não encontrado nesta empresa.'),{statusCode:404});
     const role = ['admin', 'manager', 'agent'].includes(body?.role) ? body.role : null;
     const active = body?.is_active === undefined ? null : (body.is_active ? 1 : 0);
     transaction(()=>{
+      if(Object.hasOwn(body||{},'name')||Object.hasOwn(body||{},'email')){
+        if(context.user.isMaster)updatePlatformUser(context,id,body);
+        else updateCompanyUserIdentity(context,id,body);
+      }
       if (role) {
         if(context.user.isMaster)run('UPDATE users SET role=? WHERE id=?', [role, id]);
         if (membership) run('UPDATE user_company_memberships SET role=? WHERE user_id=? AND company_id=?', [role, id, targetCompanyId]);
@@ -2225,7 +2235,7 @@ export async function routeApi(request, response, url, body, context) {
     if (id === context.user.id) throw Object.assign(new Error('Você não pode excluir o próprio acesso.'), { statusCode: 400 });
     const target = get('SELECT * FROM users WHERE id=?', [id]);
     if (!target) throw Object.assign(new Error('Usuário não encontrado.'), { statusCode: 404 });
-    if (target.is_master && !context.user.isMaster) throw Object.assign(new Error('Somente um Onboarding Manager pode remover outro Onboarding Manager.'), { statusCode: 403 });
+    assertCanManageAccess(context,target);
     if(!context.user.isMaster&&!get('SELECT 1 FROM user_company_memberships WHERE user_id=? AND company_id=?',[id,context.user.companyId]))throw Object.assign(new Error('Usuário não encontrado nesta empresa.'),{statusCode:404});
     if(context.user.isMaster)run('DELETE FROM sessions WHERE user_id=?', [id]);
     if (context.user.isMaster) run('DELETE FROM users WHERE id=?', [id]);

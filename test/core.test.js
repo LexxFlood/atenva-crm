@@ -540,7 +540,10 @@ test('importa campanha de planilha, remove duplicados e exige consentimento', as
   await assert.rejects(() => routeApi({ method: 'POST' }, null, new URL(`http://local/api/campaigns/${result.campaign.id}/start`), { confirm_compliance: false, simulate: true }, context), /Confirme o consentimento/);
 });
 
-test('Master Atenva convida outro Master por link único e sem armazenar o token aberto', async () => {
+test('Administrador Geral convida Onboarding Manager por link único e sem armazenar o token aberto', async t => {
+  const previous=process.env.PLATFORM_PRIMARY_ADMIN_EMAIL;
+  process.env.PLATFORM_PRIMARY_ADMIN_EMAIL='master@atenva.test';
+  t.after(()=>{if(previous===undefined)delete process.env.PLATFORM_PRIMARY_ADMIN_EMAIL;else process.env.PLATFORM_PRIMARY_ADMIN_EMAIL=previous;});
   const created = run(`INSERT INTO users (name,email,password_hash,role,avatar,status,is_active,is_master,active_company_id)
     VALUES ('Master Teste','master@atenva.test',?,'admin','MT','online',1,1,1)`, [hashPassword('MasterTeste123')]);
   const master = { user: { id: Number(created.lastInsertRowid), role: 'admin', isMaster: true, companyId: 1, companyRole: 'owner' } };
@@ -1560,7 +1563,7 @@ test('usuário simples de teste fica restrito ao ambiente de testes com permiss�
   const otherSlug=get('SELECT slug FROM company_profiles WHERE id=1').slug;
   assert.equal(login({email:'teste',password:input.password,companySlug:otherSlug,ip:'local',userAgent:'test'}).tenantDenied,true);
   await assert.rejects(()=>routeApi({method:'POST'},null,new URL('http://local/api/users'),{...input,company_id:1},master),/e-mail válido/);
-  await assert.rejects(()=>routeApi({method:'POST'},null,new URL('http://local/api/users'),{...input,role:'master'},master),/e-mail válido/);
+  await assert.rejects(()=>routeApi({method:'POST'},null,new URL('http://local/api/users'),{...input,role:'master'},master),/Administrador Geral/);
   await assert.rejects(()=>routeApi({method:'POST'},null,new URL('http://local/api/users'),{...input,email:'regular@empresa.test',company_id:1},master),/10 caracteres/);
 });
 
