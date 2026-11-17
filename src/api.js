@@ -325,6 +325,10 @@ function conversationList(companyId, { id = null, limit = null } = {}) {
     ORDER BY julianday(c.last_message_at) DESC,c.id DESC ${limit !== null ? 'LIMIT ?' : ''}`, params));
 }
 
+function companyPipelines(companyId){return all(`SELECT p.*,
+    (SELECT COUNT(*) FROM pipeline_stages s JOIN approved_deals d ON d.stage_id=s.id JOIN contacts ct ON ct.id=d.contact_id WHERE s.pipeline_id=p.id AND ct.company_id=?) AS deal_count
+    FROM pipelines p WHERE p.company_id=? ORDER BY p.is_default DESC, p.id`, [companyId,companyId]);}
+
 function dashboardPreferences(user){
  return {...asJson(get('SELECT value FROM settings WHERE key=?',[`dashboard:${user.id}`])?.value,{cards:['new_contacts','open_conversations','unanswered_conversations','response_minutes','pipeline_value']}),layout:overviewLayout(user.companyId,user.id)};
 }
@@ -1206,9 +1210,7 @@ export async function routeApi(request, response, url, body, context) {
     return { conversationId: incoming.conversation.id, messageId: incoming.messageId, agent };
   }
 
-  if (method === 'GET' && path === '/api/pipelines') return all(`SELECT p.*,
-    (SELECT COUNT(*) FROM pipeline_stages s JOIN approved_deals d ON d.stage_id=s.id JOIN contacts ct ON ct.id=d.contact_id WHERE s.pipeline_id=p.id AND ct.company_id=?) AS deal_count
-    FROM pipelines p WHERE p.company_id=? ORDER BY p.is_default DESC, p.id`, [context.user.companyId,context.user.companyId]);
+  if (method === 'GET' && path === '/api/pipelines') return companyPipelines(context.user.companyId);
   if(method==='GET'&&path==='/api/pipeline-stages')return inboxFunnelStages(context.user.companyId);
   if (method === 'POST' && path === '/api/pipelines') {
     requireRole(context, ['admin', 'manager']);
@@ -1245,7 +1247,9 @@ export async function routeApi(request, response, url, body, context) {
     if(periodStart)deals=deals.filter(deal=>{const day=String(deal.deleted_at||(deal.status==='open'?(deal.admitted_at||deal.created_at):deal.closed_at)||'').slice(0,10);return day>=periodStart&&day<=periodEnd;});
     const closed = get(`SELECT SUM(CASE WHEN d.status='won' THEN 1 ELSE 0 END) AS won, SUM(CASE WHEN d.status='lost' THEN 1 ELSE 0 END) AS lost
       FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE s.pipeline_id=? AND ct.company_id=?`, [pipeline.id, context.user.companyId]);
-    return { pipeline, stages, deals:attachDealTaskActivity(context.user.companyId,deals), closed: { won: Number(closed?.won || 0), lost: Number(closed?.lost || 0) } };
+    const result={ pipeline, stages, deals:attachDealTaskActivity(context.user.companyId,deals), closed: { won: Number(closed?.won || 0), lost: Number(closed?.lost || 0) } };
+    if(url.searchParams.get('include')==='workspace'){result.pipelines=companyPipelines(context.user.companyId);result.users=companyTeam(context.user.companyId,canAdminCompany(context));}
+    return result;
   }
 
   const intake=path.match(/^\/api\/pipelines\/(\d+)\/intake$/),admission=path.match(/^\/api\/deals\/(\d+)\/admission$/);

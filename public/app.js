@@ -1,4 +1,5 @@
 import {padockIcons,companyProductTour} from './assets/padock-tour.js';
+import {workspaceReadTimeouts,recoverWorkspaceRead} from './assets/workspace-read-recovery.js';
 import {taskActivityPresentation} from './assets/task-activity.js';
 import {openRelatedTaskPanel} from './assets/related-tasks.js';
 import {bindTaskLinks} from './assets/task-links.js';
@@ -448,8 +449,9 @@ function api(path, options = {}) {
   const headers = { ...companyRequestHeaders(), ...(options.headers || {}) };
   const history=path.match(/^\/api\/conversations\/(\d+)\?message_limit=50$/),row=history?state.conversations.find(item=>Number(item.id)===Number(history[1])):null;
   const version=row?[row.last_message_id,row.unread_count,row.mode]:null;
-  const key = JSON.stringify([path, headers, options.timeoutMs || 12000, Boolean(options.suppressSessionExpiry),version]);
-  return requestPool.read(key, signal => apiRequest(path, { ...options, signal }), { maxAge: options.fresh ? 0 : Math.max(workspaceReadMaxAge(path),referenceReads.has(path)?15000:history?6000:0) });
+  const timeouts=workspaceReadTimeouts(path,options);
+  const key = JSON.stringify([path, headers, timeouts, Boolean(options.suppressSessionExpiry),version]);
+  return requestPool.read(key, signal => recoverWorkspaceRead(timeoutMs=>apiRequest(path,{...options,signal,timeoutMs}),{timeouts,signal}), { maxAge: options.fresh ? 0 : Math.max(workspaceReadMaxAge(path),referenceReads.has(path)?15000:history?6000:0) });
 }
 
 async function apiRequest(path, options = {}) {
@@ -1345,18 +1347,19 @@ async function toggleConversationMode() {
  catch(error){if(scope===scopedPreference('conversation-mode'))toast('Não foi possível alterar a IA',error.message,'error');}finally{buttons.forEach(b=>b.disabled=false);}
 }
 
-let pipelineSelected=new Set();
+let pipelineSelected=new Set(),pipelineRenderVersion=0;
 let funnelDropdown;
 let pipelineFilter={scope:'',status:'open',preset:'all',mode:'kanban',start:'',end:''};
-function pipelineReadPath(){const filter=pipelineFilter.scope===scopedPreference('pipeline-filters')?pipelineFilter:{status:'open'};const params=new URLSearchParams();if(state.selectedPipelineId)params.set('pipeline_id',state.selectedPipelineId);params.set('status',filter.status);if(filter.start&&filter.end){params.set('start',filter.start);params.set('end',filter.end);}return `/api/pipeline?${params}`;}
+function pipelineReadPath(){const filter=pipelineFilter.scope===scopedPreference('pipeline-filters')?pipelineFilter:{status:'open'};const params=new URLSearchParams();if(state.selectedPipelineId)params.set('pipeline_id',state.selectedPipelineId);params.set('status',filter.status);params.set('include','workspace');if(filter.start&&filter.end){params.set('start',filter.start);params.set('end',filter.end);}return `/api/pipeline?${params}`;}
 async function renderPipeline() {
+  const requestVersion=++pipelineRenderVersion;
   funnelDropdown?.destroy();
   pipelineSelected.clear();
   setLoading('#view-pipeline');
   const scope=scopedPreference('pipeline-filters');if(pipelineFilter.scope!==scope)pipelineFilter={scope,status:'open',preset:'all',mode:'kanban',start:'',end:''};
-  const [pipelines,pipeline,users]=await Promise.all([state.pipelines.length?Promise.resolve(state.pipelines):api('/api/pipelines'),api(pipelineReadPath()),api('/api/users?scope=team')]);
-  if(scope!==scopedPreference('pipeline-filters'))return;
-  state.pipelines=pipelines;state.pipeline=pipeline;state.selectedPipelineId=pipeline.pipeline.id;state.users=users.filter(user=>user.is_active!==0);
+  const pipeline=await api(pipelineReadPath());
+  if(requestVersion!==pipelineRenderVersion||state.view!=='pipeline'||scope!==scopedPreference('pipeline-filters'))return;
+  state.pipelines=pipeline.pipelines;state.pipeline=pipeline;state.selectedPipelineId=pipeline.pipeline.id;state.users=pipeline.users.filter(user=>user.is_active!==0);
   document.querySelector('#view-pipeline').innerHTML = `<div class="section-head"><div class="funnel-title-area"><h2>Funis</h2><p>Arraste oportunidades entre etapas ou até a bandeja inferior para excluir, perder ou ganhar.</p><div class="funnel-switcher"><button type="button" id="funnel-switcher" aria-expanded="false" aria-haspopup="listbox" aria-controls="funnel-switcher-menu"><span><small>Funil atual</small><strong>${escapeHtml(state.pipeline.pipeline.name)}</strong></span>${icon('arrow')}</button><div class="funnel-switcher-menu" id="funnel-switcher-menu" role="listbox" hidden>${state.pipelines.map(item => `<button type="button" role="option" data-funnel-id="${item.id}" aria-selected="${item.id === state.selectedPipelineId}"><span>${icon('pipeline')}</span><span><strong>${escapeHtml(item.name)}</strong><small>${item.id === state.selectedPipelineId ? 'Em exibição' : 'Abrir este funil'}</small></span>${item.id === state.selectedPipelineId ? icon('check') : ''}</button>`).join('')}<button type="button" role="option" aria-selected="false" id="new-pipeline"><span>${icon('plus')}</span><span><strong>Criar novo funil</strong><small>Adicionar outro fluxo</small></span></button></div></div></div><div class="pipeline-actions"><button class="ghost-button" id="edit-pipeline">${icon('sliders')} Editar funil</button><button class="primary-button" id="new-deal">${icon('plus')} Novo negócio</button></div></div>${pipelineToolsHtml()}<div class="pipeline-stats"><span><b>${state.pipeline.deals.filter(d=>d.status==='open').length}</b> em aberto</span><span class="won"><b>${state.pipeline.deals.filter(d=>d.status==='won').length}</b> ganhos</span><span class="lost"><b>${state.pipeline.deals.filter(d=>d.status==='lost').length}</b> perdidos</span><span><b>${state.pipeline.deals.filter(d=>d.status==='deleted').length}</b> excluídos</span></div>${pipelineContentHtml()}<div class="pipeline-drop-actions" id="pipeline-drop-actions"><div class="delete" data-deal-drop="delete">${icon('trash')}<strong>Excluir</strong><small>Mover para excluídos</small></div><div class="lost" data-deal-drop="lost">${icon('x')}<strong>Perda</strong><small>Registrar motivo</small></div><div class="won" data-deal-drop="won">${icon('check')}<strong>Ganho</strong><small>Enviar para clientes</small></div></div>`;
   const switcher=document.querySelector('#funnel-switcher'),menu=document.querySelector('#funnel-switcher-menu');
   funnelDropdown=bindFunnelDropdown(switcher,menu);
@@ -2801,7 +2804,7 @@ function rememberedWorkspaceView(){
 }
 let navigationToken = 0;
 
-async function navigate(view, payload) {
+async function navigate(view, payload, {force=false}={}) {
   if(view==='relationships'||view==='campaigns'){state.automationTab=view;view='automations';}
   if (!renderers[view]) return;
   if(view.startsWith('padock-')&&state.user?.companySlug!=='padock-camiseteria')view='overview';
@@ -2817,7 +2820,7 @@ async function navigate(view, payload) {
   const target = document.querySelector(`#view-${view}`);
   document.querySelectorAll('.view').forEach(item => item.classList.toggle('active', item === target));
   document.querySelectorAll('.nav-item').forEach(item => item.classList.toggle('active', item.dataset.view === view));
-  const reusable=!view.startsWith('padock-')&&!(view==='overview'&&state.user?.companySlug==='padock-camiseteria')&&view!=='inbox'&&view!=='email'&&view!=='tasks'&&view!=='forms'&&Object.hasOwn(renderers,view)&&!payload&&Date.now()-(recentViews.get(view)||0)<15000&&target?.children.length;
+  const reusable=!force&&!target?.querySelector('.view-load-error')&&!view.startsWith('padock-')&&!(view==='overview'&&state.user?.companySlug==='padock-camiseteria')&&view!=='inbox'&&view!=='email'&&view!=='tasks'&&view!=='forms'&&Object.hasOwn(renderers,view)&&!payload&&Date.now()-(recentViews.get(view)||0)<15000&&target?.children.length;
   if(reusable){if(view==='meta-ads')animateChannelMetrics(target);target.classList.remove('view-enter');requestAnimationFrame(()=>{if(token===navigationToken)target.classList.add('view-enter');});return;}
   if(view!=='tasks')setLoading(`#view-${view}`);
   try {
@@ -2829,7 +2832,8 @@ async function navigate(view, payload) {
   } catch (error) {
     if (token !== navigationToken) return;
     if (!error.sessionExpired && !error.staleRequest) {
-      if(target){target.innerHTML=`<div class="view-load-error">${icon('info')}<div><h3>Esta área não pôde ser aberta</h3><p>${escapeHtml(error.message)}</p><button class="primary-button" data-retry-view="${escapeHtml(view)}">Tentar novamente</button></div></div>`;document.querySelectorAll('.view').forEach(item=>item.classList.toggle('active',item===target));document.querySelectorAll('.nav-item').forEach(item=>item.classList.toggle('active',item.dataset.view===view));target.querySelector('[data-retry-view]')?.addEventListener('click',()=>navigate(view,payload));}
+      recentViews.delete(view);
+      if(target){target.innerHTML=`<div class="view-load-error">${icon('info')}<div><h3>Esta área não pôde ser aberta</h3><p>${escapeHtml(error.message)}</p><button class="primary-button" data-retry-view="${escapeHtml(view)}">Tentar novamente</button></div></div>`;document.querySelectorAll('.view').forEach(item=>item.classList.toggle('active',item===target));document.querySelectorAll('.nav-item').forEach(item=>item.classList.toggle('active',item.dataset.view===view));target.querySelector('[data-retry-view]')?.addEventListener('click',()=>navigate(view,payload,{force:true}));}
       toast('Não foi possível carregar', error.message, 'error');
     }
   } finally {
