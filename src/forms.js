@@ -53,7 +53,15 @@ export function formsApi(method,path,body,context,searchParams=new URLSearchPara
     fail('Método não permitido.',405);
   }
   if(path==='/api/forms'){
-    if(method==='GET')return all(`SELECT f.*, (SELECT COUNT(*) FROM crm_form_responses r WHERE r.form_id=f.id) AS response_count FROM crm_forms f WHERE company_id=? ORDER BY updated_at DESC`,[companyId]).map(serialize);
+    if(method==='GET'){
+      if(searchParams.get('summary')==='1')return all(`SELECT f.id,f.company_id,f.name,f.status,f.is_template,f.created_at,f.updated_at,
+        json_extract(f.config,'$.layout') AS layout,COALESCE(json_array_length(f.config,'$.fields'),0) AS question_count,
+        json_object('publicOrigin',json_extract(f.config,'$.publicOrigin'),'publicPath',json_extract(f.config,'$.publicPath')) AS config,
+        CASE WHEN f.published_config IS NULL THEN NULL ELSE json_object('publicOrigin',json_extract(f.published_config,'$.publicOrigin'),'publicPath',json_extract(f.published_config,'$.publicPath')) END AS published_config,
+        (SELECT COUNT(*) FROM crm_form_responses r WHERE r.form_id=f.id) AS response_count
+        FROM crm_forms f WHERE company_id=? ORDER BY updated_at DESC`,[companyId]).map(serialize);
+      return all(`SELECT f.*, (SELECT COUNT(*) FROM crm_form_responses r WHERE r.form_id=f.id) AS response_count FROM crm_forms f WHERE company_id=? ORDER BY updated_at DESC`,[companyId]).map(serialize);
+    }
     if(method==='POST'){
       const config=normalizeForm(body.config),id=randomUUID();
       run('INSERT INTO crm_forms(id,company_id,name,config,is_template) VALUES (?,?,?,?,?)',[id,companyId,text(body.name,120)||config.title,JSON.stringify(config),body.is_template===true?1:0]);

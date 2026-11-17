@@ -2765,7 +2765,7 @@ async function renderAutomations(){
   await selectTab(state.automationTab);
 }
 let formsWorkspace;
-async function renderForms(){const {createFormsWorkspace}=await import('./assets/forms.js');formsWorkspace ||= createFormsWorkspace({api,toast});return formsWorkspace.render();}
+async function renderForms(){const {createFormsWorkspace}=await import('./assets/forms.js');formsWorkspace ||= createFormsWorkspace({api,toast,isCurrent:()=>state.view==='forms'});return formsWorkspace.render();}
 const renderers = { forms:renderForms, overview: renderOverview, inbox: renderInbox, email:renderEmail, pipeline: renderPipeline, qualification: renderQualification, contacts: renderContacts, automations:renderAutomations, tasks: renderTasks, agent: renderAgent, knowledge: renderKnowledge, 'meta-ads': renderChannels, meta: renderMeta, administration: renderAdministration };
 const titles = { forms:'Formulários', overview: 'Visão geral', inbox: 'Conversas', email:'E-mail', pipeline: 'Funis', qualification: 'Insights', contacts: 'Contatos', automations:'Automações', tasks: 'Tarefas', agent: 'Agente Atenva', knowledge: 'Conhecimento', 'meta-ads': 'Canais', meta: 'Integrações', administration: 'Administração' };
 

@@ -31,10 +31,10 @@ function relationshipSegment(item){
 }
 
 export function relationshipOverview(companyId,options={}){
-  const contacts=all(`WITH scoped AS (SELECT * FROM contacts WHERE company_id=?),
+  const contacts=all(`WITH scoped AS (SELECT id,company_id,name,phone,email,company,source,lifecycle,consent_status,created_at,updated_at,last_seen_at FROM contacts WHERE company_id=?),
     won AS (SELECT d.contact_id,COUNT(*) AS won_count,COALESCE(SUM(d.value_cents),0) AS ltv_cents FROM deals d JOIN scoped ct ON ct.id=d.contact_id WHERE d.status='won' GROUP BY d.contact_id),
     latest AS (SELECT d.contact_id,MAX(d.id) AS id FROM deals d JOIN scoped ct ON ct.id=d.contact_id GROUP BY d.contact_id),
-    interactions AS (SELECT c.contact_id,MAX(m.created_at) AS last_interaction_at FROM conversations c JOIN scoped ct ON ct.id=c.contact_id JOIN messages m ON m.conversation_id=c.id GROUP BY c.contact_id),
+    interactions AS (SELECT c.contact_id,MAX((SELECT MAX(m.created_at) FROM messages m WHERE m.conversation_id=c.id)) AS last_interaction_at FROM conversations c JOIN scoped ct ON ct.id=c.contact_id GROUP BY c.contact_id),
     enrolled AS (SELECT contact_id,COUNT(*) AS count FROM relationship_cadence_enrollments WHERE company_id=? AND status='active' GROUP BY contact_id)
     SELECT ct.id,ct.name,ct.phone,ct.email,ct.company,ct.source,ct.lifecycle,ct.consent_status,ct.created_at,ct.updated_at,
     COALESCE(i.last_interaction_at,ct.last_seen_at,ct.updated_at) AS last_interaction_at,COALESCE(w.won_count,0) AS won_count,COALESCE(w.ltv_cents,0) AS ltv_cents,
