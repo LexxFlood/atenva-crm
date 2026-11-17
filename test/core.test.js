@@ -959,10 +959,10 @@ test('tarefas deixam a seleção em lote explícita e acessível', () => {
   assert.match(css,/\.task-selection-guide\{/);
 });
 
-test('administração usa blocos expansíveis e oferece ajuste de texto', () => {
+test('administração usa um único menu expansível e oferece ajuste de texto', () => {
   const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
   const css=readFileSync(new URL('../public/styles.css',import.meta.url),'utf8');
-  assert.match(app,/class="admin-quick-grid"/);
+  assert.match(app,/class="admin-menu"/);
   assert.match(app,/class="admin-section/);
   assert.match(app,/id="admin-text-size"/);
   assert.match(app,/addEventListener\('click',openTextSizeSettings\)/);
