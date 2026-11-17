@@ -1,5 +1,5 @@
 // Short, in-memory reuse only. Tenant/user headers remain part of every API key.
-const references=new Set(['/api/users','/api/users?scope=team','/api/pipelines','/api/pipeline-stages','/api/dashboard/preferences','/api/company/profile','/api/organizations','/api/task-types','/api/qualification/config','/api/forms/palette']);
+const references=new Set(['/api/users','/api/users?scope=team','/api/pipelines','/api/pipeline-stages','/api/dashboard/preferences','/api/company/profile','/api/organizations','/api/task-types','/api/qualification/config','/api/forms/palette','/api/invitation-email/status']);
 const localReads=new Set(['/api/dashboard','/api/insights/dashboard','/api/pipeline','/api/contacts/page','/api/knowledge','/api/agent/workspace','/api/companies','/api/companies/deleted','/api/invitations','/api/platform/users','/api/forms','/api/integrations/status','/api/automations/overview','/api/cadences','/api/pipeline-automations']);
 export function workspaceReadMaxAge(path){const pathname=path.split('?')[0];return references.has(path)?15000:localReads.has(pathname)?5000:pathname==='/api/tasks'&&new URLSearchParams(path.split('?')[1]||'').get('internal_only')==='1'?2000:0;}
 export function mutationAffectedViews(path=''){

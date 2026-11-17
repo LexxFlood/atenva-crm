@@ -1,3 +1,4 @@
+import {rememberInvitationUrl,invitationUrl,beginInvitationEmail,finishInvitationEmail} from './invitation-delivery.js';
 import {padockApi} from './padock-operations.js';
 import {guardPrivateRoute,privateCompanyAllowed,isPrivateCompany,isPrivateOwner} from './private-company.js';
 import {internalTaskSql,taskSourceSql} from './task-origin.js';
@@ -232,15 +233,21 @@ function prepareInvitation({ request, email, role, companyId, inviterId }) {
   const invitationId = Number(created.lastInsertRowid);
   const accessUrl = company ? companyAccessUrl(request, company) : requestBaseUrl(request);
   const inviteUrl = `${accessUrl}?invite=${encodeURIComponent(token)}`;
+  rememberInvitationUrl(invitationId,inviteUrl);
   return { id: invitationId, email, role, company_id: companyId || null, expires_at: expiresAt, invite_url: inviteUrl };
 }
 
 async function deliverInvitation(invitation, inviterName) {
   const company = invitation.company_id ? get('SELECT name FROM company_profiles WHERE id=?', [invitation.company_id]) : null;
+  const attempt=beginInvitationEmail(invitation.id);
+  // Commit the invitation before handing its link to the mail provider.
+  await persistDatabaseSnapshot(databasePath,db);
   let emailDelivery;
-  try { emailDelivery = await sendInvitationEmail({ to: invitation.email, inviteUrl: invitation.invite_url, inviterName, companyName: company?.name || 'Atenva', role: invitation.role, invitationId: invitation.id }); }
+  try { emailDelivery = await sendInvitationEmail({ to: invitation.email, inviteUrl: invitation.invite_url, inviterName, companyName: company?.name || 'Atenva', role: invitation.role, invitationId: invitation.id,attempt }); }
   catch (error) { emailDelivery = { sent: false, reason: error.message }; }
-  return { ...invitation, email_sent: emailDelivery.sent, email_error: emailDelivery.sent ? null : emailDelivery.reason };
+  finishInvitationEmail(invitation.id,emailDelivery);
+  const {id,email,role,company_id,expires_at,invite_url}=invitation;
+  return {id,email,role,company_id,expires_at,invite_url,email_sent:emailDelivery.sent,email_error:emailDelivery.sent?null:emailDelivery.reason};
 }
 
 async function createInvitation(options) {
@@ -1006,7 +1013,8 @@ export async function routeApi(request, response, url, body, context) {
     if (!invitationIsUsable(invitation)) {
       throw Object.assign(new Error('Este convite é inválido ou expirou.'), { statusCode: 404 });
     }
-    return { email: invitation.email, role: invitation.role, company_name: invitation.company_name || 'Atenva', inviter_name: invitation.inviter_name, expires_at: invitation.expires_at };
+    const existing=get('SELECT name,password_hash FROM users WHERE lower(email)=?',[invitation.email]);
+    return { email: invitation.email, role: invitation.role, company_name: invitation.company_name || 'Atenva', inviter_name: invitation.inviter_name, expires_at: invitation.expires_at,existing_account:Boolean(existing?.password_hash),name:existing?.name||'' };
   }
   invitationMatch = path.match(/^\/api\/invitations\/([A-Za-z0-9_-]+)\/accept$/);
   if (method === 'POST' && invitationMatch) {
@@ -1018,9 +1026,9 @@ export async function routeApi(request, response, url, body, context) {
     const name = String(body?.name || '').trim().slice(0, 120);
     const password = String(body?.password || '');
     if (name.length < 2) throw Object.assign(new Error('Informe seu nome completo.'), { statusCode: 400 });
-    validateNewPassword(password);
     const existingUser=get('SELECT * FROM users WHERE lower(email)=?', [invitation.email]);
-    if(existingUser&&!verifyPassword(password,existingUser.password_hash))throw Object.assign(new Error('A senha informada não corresponde a este acesso.'),{statusCode:401});
+    if(!existingUser?.password_hash)validateNewPassword(password);
+    if(existingUser?.password_hash&&!verifyPassword(password,existingUser.password_hash))throw Object.assign(new Error('A senha informada não corresponde a este acesso.'),{statusCode:401});
     transaction(() => {
       const userRole = invitation.role === 'master' ? 'admin' : invitation.role;
       const companyId = invitation.company_id || get('SELECT id FROM company_profiles ORDER BY id LIMIT 1')?.id;
@@ -1034,6 +1042,7 @@ export async function routeApi(request, response, url, body, context) {
           VALUES (?,?,?,?,?,'online',1,?,?)`, [name, invitation.email, hashPassword(password), userRole, name.split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase(), invitation.role === 'master' ? 1 : 0, companyId || null]);
         userId=Number(created.lastInsertRowid);
       } else {
+        if(!existingUser.password_hash)run('UPDATE users SET password_hash=?,name=? WHERE id=?',[hashPassword(password),name,userId]);
         run('UPDATE users SET active_company_id=COALESCE(?,active_company_id),is_active=1,is_master=CASE WHEN ? THEN 1 ELSE is_master END WHERE id=?', [companyId || null, invitation.role === 'master' ? 1 : 0, userId]);
       }
       if (companyId) run(`INSERT INTO user_company_memberships (company_id,user_id,role,is_active,invited_by)
@@ -2100,9 +2109,9 @@ export async function routeApi(request, response, url, body, context) {
     if (!canAdminCompany(context)) throw Object.assign(new Error('Você não tem permissão para visualizar convites.'), { statusCode: 403 });
     const where = context.user.isMaster ? '' : 'WHERE i.company_id=?';
     const params = context.user.isMaster ? [] : [context.user.companyId];
-    return all(`SELECT i.id,i.email,i.role,i.company_id,i.expires_at,i.accepted_at,i.revoked_at,i.created_at,
+    return all(`SELECT i.id,i.email,i.role,i.company_id,i.expires_at,i.accepted_at,i.revoked_at,i.created_at,delivery.status AS email_status,delivery.sent_at AS email_sent_at,delivery.last_error AS email_error,
       c.name AS company_name,u.name AS inviter_name
-      FROM user_invitations i LEFT JOIN company_profiles c ON c.id=i.company_id JOIN users u ON u.id=i.invited_by
+      FROM user_invitations i LEFT JOIN company_profiles c ON c.id=i.company_id JOIN users u ON u.id=i.invited_by LEFT JOIN invitation_email_delivery delivery ON delivery.invitation_id=i.id
       ${where} ORDER BY i.created_at DESC LIMIT 100`, params);
   }
   if (method === 'POST' && path === '/api/invitations') {
@@ -2121,6 +2130,24 @@ export async function routeApi(request, response, url, body, context) {
     }
     if (!context.user.isMaster && Number(companyId) !== Number(context.user.companyId)) throw Object.assign(new Error('Você só pode convidar pessoas para sua empresa.'), { statusCode: 403 });
     return createInvitation({request,email,role:requestedRole,companyId,inviterId:context.user.id,inviterName:context.user.name});
+  }
+  const resendMatch=path.match(/^\/api\/invitations\/(\d+)\/resend$/);
+  if(method==='POST'&&resendMatch){
+    if(!canAdminCompany(context))throw Object.assign(new Error('Você não tem permissão para reenviar convites.'),{statusCode:403});
+    const invitation=get('SELECT * FROM user_invitations WHERE id=?',[parseId(resendMatch[1])]);
+    if(!invitation||!context.user.isMaster&&Number(invitation.company_id)!==Number(context.user.companyId))throw Object.assign(new Error('Convite não encontrado.'),{statusCode:404});
+    if(invitation.role==='master')requireGeneralAdmin(context);
+    if(invitation.accepted_at||invitation.revoked_at)throw Object.assign(new Error('Este convite já foi aceito ou revogado.'),{statusCode:409});
+    if(!privateCompanyAllowed(invitation.company_id,{email:invitation.email}))throw Object.assign(new Error('Este ambiente não aceita outros acessos.'),{statusCode:403});
+    const inviter=get('SELECT name FROM users WHERE id=?',[invitation.invited_by]);
+    let link=invitationUrl(invitation.id);
+    if(!link||new Date(invitation.expires_at)<=new Date())return createInvitation({request,email:invitation.email,role:invitation.role,companyId:invitation.company_id,inviterId:context.user.id,inviterName:context.user.name});
+    const allowed=invitationByToken(new URL(link).searchParams.get('invite'));if(!invitationIsUsable(allowed))throw Object.assign(new Error('Este convite não está mais disponível.'),{statusCode:409});
+    return deliverInvitation({...invitation,invite_url:link},inviter?.name||context.user.name);
+  }
+  if(method==='GET'&&path==='/api/invitation-email/status'){
+    if(!canAdminCompany(context))throw Object.assign(new Error('Acesso restrito à administração.'),{statusCode:403});
+    return {configured:Boolean(process.env.RESEND_API_KEY),provider:'resend',from:process.env.EMAIL_FROM||'Atenva <convites@atenva.com.br>'};
   }
   let revokeMatch = path.match(/^\/api\/invitations\/(\d+)\/revoke$/);
   if (method === 'POST' && revokeMatch) {

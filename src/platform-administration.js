@@ -18,6 +18,8 @@ export function companyTeam(companyId,includeInactive=false){
 export function platformUsers(context){
  requireMaster(context);
  const generalAdmin=isGeneralAdmin(context);
+ const memberships=new Map();
+ for(const {user_id,slug,...membership} of all(`SELECT m.user_id,c.id,c.name,c.slug,c.status,m.role,m.is_active FROM user_company_memberships m JOIN company_profiles c ON c.id=m.company_id WHERE c.deleted_at IS NULL ORDER BY c.name`)){if(isPrivateCompany(slug)&&!isPrivateOwner(context.user))continue;if(!memberships.has(user_id))memberships.set(user_id,[]);memberships.get(user_id).push(membership);}
  return all(`SELECT u.id,u.name,u.email,u.role,u.avatar,u.status,u.is_active,u.is_master,u.active_company_id AS company_id,
  CASE WHEN u.is_master=1 THEN home.name ELSE current.name END AS company_name,
  CASE WHEN u.is_master=1 THEN CAST(visibility.value AS INTEGER) ELSE u.active_company_id END AS team_company_id,
@@ -28,7 +30,7 @@ export function platformUsers(context){
  LEFT JOIN user_company_memberships m ON m.user_id=u.id AND m.company_id=CASE WHEN u.is_master=1 THEN home.id ELSE current.id END
  ORDER BY u.is_master DESC,CASE WHEN lower(u.email)=? THEN 0 ELSE 1 END,u.name`,[primaryAdminEmail()]).map(user=>{
   const principal=isGeneralAdminUser(user),own=Number(user.id)===Number(context.user.id);
-  return {...user,is_general_admin:principal,platform_role:user.is_master?(principal?'general_admin':'onboarding_manager'):null,
+  return {...user,memberships:memberships.get(user.id)||[],is_general_admin:principal,platform_role:user.is_master?(principal?'general_admin':'onboarding_manager'):null,
    can_edit_identity:!user.is_master||own||generalAdmin&&!principal,
    can_manage_access:!own&&!principal&&(!user.is_master||generalAdmin),
    can_edit_team:own||generalAdmin&&!principal};

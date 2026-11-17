@@ -95,7 +95,7 @@
           <div class="login-error" id="invite-error" hidden></div>
           <label>Nome completo<input name="name" autocomplete="name" required /></label>
           <label>E-mail<input name="email" type="email" readonly /></label>
-          <label>Crie uma senha<input name="password" type="password" minlength="10" autocomplete="new-password" required /></label>
+          <label><span id="invite-password-label">Crie uma senha</span><input name="password" type="password" minlength="10" autocomplete="new-password" required /></label><p id="invite-password-help" class="forms-setting-hint">Você define sua senha ao aceitar. O administrador não tem acesso a ela.</p>
           <button type="submit" class="login-button">Aceitar convite <i data-icon="arrow"></i></button>
           <button type="button" class="link-button" id="back-to-login">Voltar para o login</button>
         </form>

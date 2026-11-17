@@ -792,3 +792,14 @@ CREATE TABLE IF NOT EXISTS padock_invoices (
  response TEXT NOT NULL DEFAULT '{}',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
  UNIQUE(company_id,order_id,environment)
 );
+
+CREATE TABLE IF NOT EXISTS invitation_email_delivery (
+ invitation_id INTEGER PRIMARY KEY REFERENCES user_invitations(id) ON DELETE CASCADE,
+ invite_url_encrypted TEXT,
+ status TEXT NOT NULL DEFAULT 'pending',
+ attempts INTEGER NOT NULL DEFAULT 0,
+ provider_message_id TEXT,
+ last_error TEXT,
+ attempted_at TEXT,
+ sent_at TEXT
+);
