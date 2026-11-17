@@ -517,11 +517,13 @@ function configurePadockNavigation(user){
  const enabled=user?.companySlug==='padock-camiseteria';
  document.body.classList.toggle('is-padock',enabled);
  document.querySelectorAll('.padock-nav').forEach(el=>el.hidden=!enabled);
- for(const [view,label] of [['inbox','WhatsApp + IA'],['pipeline','CRM']]){
+ for(const [view,label] of [['inbox','WhatsApp'],['pipeline','CRM']]){
   const span=document.querySelector(`.nav-item[data-view="${view}"] span`);
   if(span){span.dataset.originalLabel ||= span.textContent;span.textContent=enabled?label:span.dataset.originalLabel;}
  }
- const contactsButton=document.querySelector('.nav-item[data-view=contacts]');if(contactsButton)contactsButton.hidden=enabled;
+ for(const view of ['contacts','meta-ads','email','pipeline','qualification','forms','automations','tasks']){
+  const button=document.querySelector(`.nav-item[data-view="${view}"]`);if(button)button.hidden=enabled;
+ }
  if(!enabled){padockWorkspace?.close();document.querySelectorAll('.padock-workspace').forEach(el=>el.classList.remove('padock-workspace'));}
 }
 async function renderPadock(view){
@@ -1757,7 +1759,7 @@ function calendarCompanyKey(){return `${state.user?.companyId||state.user?.compa
 function scopedPreference(key){return `atenva:${key}:${state.user?.companyId||state.user?.company_id||state.activeCompany?.id||''}:${state.user?.id||''}`;}
 function setPageHeading(view,label=titles[view]){
  if(state.user?.companySlug==='padock-camiseteria'&&view==='pipeline')label='CRM';
- if(state.user?.companySlug==='padock-camiseteria'&&view==='inbox')label='WhatsApp + IA';
+ if(state.user?.companySlug==='padock-camiseteria'&&view==='inbox')label='WhatsApp';
   const symbols={forms:'file',overview:'home',inbox:'whatsapp',email:'send',pipeline:'flag',qualification:'trend',contacts:'users',automations:'sparkles',tasks:'calendar',agent:'sparkles',knowledge:'file','meta-ads':'chart',meta:'link',administration:'settings'};
   document.querySelector('#page-title').innerHTML=`<span class="page-title-icon" aria-hidden="true">${document.querySelector(`.nav-item[data-view="${view}"] i`)?.innerHTML||icon(symbols[view]||'home')}</span><span>${escapeHtml(label)}</span>`;
 }
