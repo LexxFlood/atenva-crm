@@ -1,8 +1,10 @@
+import {isPrivateCompany,isPrivateOwner,privateOwnerEmail} from './private-company.js';
 import {all,get,run,transaction,now} from './db.js';
 const fail=(message,statusCode)=>Object.assign(new Error(message),{statusCode});
 const requireMaster=context=>{if(!context?.user?.isMaster)throw fail('Somente a administração global pode configurar este acesso.',403);};
 // Team visibility is independent of active_company_id (the company being visited).
 export function companyTeam(companyId,includeInactive=false){
+ if(isPrivateCompany(get('SELECT slug FROM company_profiles WHERE id=?',[companyId])?.slug))return all(`SELECT u.id,u.name,u.email,'owner' AS role,u.avatar,u.status,u.is_active,0 AS is_master,c.name AS company_name,'owner' AS company_role FROM users u JOIN user_company_memberships m ON m.user_id=u.id JOIN company_profiles c ON c.id=m.company_id WHERE c.id=? AND lower(u.email)=? AND m.is_active=1 AND u.is_active=1`,[companyId,privateOwnerEmail]);
  return all(`SELECT u.id,u.name,u.email,m.role AS role,u.avatar,u.status,
  CASE WHEN u.is_active=1 AND m.is_active=1 THEN 1 ELSE 0 END AS is_active,u.is_master,c.name AS company_name,m.role AS company_role
  FROM users u JOIN user_company_memberships m ON m.user_id=u.id AND m.company_id=?
@@ -48,3 +50,4 @@ export function updatePlatformUser(context,id,input={}){
  });
  return platformUsers(context).find(item=>item.id===Number(id));
 }
+

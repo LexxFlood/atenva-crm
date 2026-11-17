@@ -1,3 +1,4 @@
+import {guardPrivateRoute,privateCompanyAllowed,isPrivateCompany,isPrivateOwner} from './private-company.js';
 import {internalTaskSql,taskSourceSql} from './task-origin.js';
 import {taskRelationFilter,relatedTasks,attachDealTaskActivity} from './task-relations.js';
 import {taskTypes,validTaskType,editTaskType} from './task-types.js';
@@ -935,6 +936,7 @@ function mutateDeal(method,id,body,context){
 export async function routeApi(request, response, url, body, context) {
   const method = request.method;
   const path = url.pathname;
+  guardPrivateRoute(method,path,body,context);
   if(path==='/api/forms'||path.startsWith('/api/forms/'))return formsApi(method,path,body,context,url.searchParams);
   if(method==='POST'&&request.clientMetaWebhook){
     const {companyId,channel}=request.clientMetaWebhook;assertActiveWhatsAppCompany(companyId);let outcomes=[];
@@ -992,6 +994,7 @@ export async function routeApi(request, response, url, body, context) {
   let invitationMatch = path.match(/^\/api\/invitations\/([A-Za-z0-9_-]+)$/);
   if (method === 'GET' && invitationMatch) {
     const invitation = invitationByToken(invitationMatch[1]);
+    if (invitation && !privateCompanyAllowed(invitation.company_id,{email:invitation.email})) throw Object.assign(new Error('Este ambiente não aceita outros acessos.'),{statusCode:403});
     if (!invitationIsUsable(invitation)) {
       throw Object.assign(new Error('Este convite é inválido ou expirou.'), { statusCode: 404 });
     }
@@ -1000,6 +1003,7 @@ export async function routeApi(request, response, url, body, context) {
   invitationMatch = path.match(/^\/api\/invitations\/([A-Za-z0-9_-]+)\/accept$/);
   if (method === 'POST' && invitationMatch) {
     const invitation = invitationByToken(invitationMatch[1]);
+    if (invitation && !privateCompanyAllowed(invitation.company_id,{email:invitation.email})) throw Object.assign(new Error('Este ambiente não aceita outros acessos.'),{statusCode:403});
     if (!invitationIsUsable(invitation)) {
       throw Object.assign(new Error('Este convite é inválido ou expirou.'), { statusCode: 404 });
     }
@@ -1970,16 +1974,18 @@ export async function routeApi(request, response, url, body, context) {
     const range=dateRange(url); return metaAdsInsights(context.user.companyId,url.searchParams.get('account_id'),range.start,range.end,url.searchParams.get('campaign_id')||'');
   }
 
-  if(method==='GET'&&path==='/api/companies/deleted'){if(!context.user.isMaster)throw Object.assign(new Error('Acesso restrito ao Onboarding Manager.'),{statusCode:403});return all('SELECT id,name,slug,deleted_at FROM company_profiles WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC');}
+  if(method==='GET'&&path==='/api/companies/deleted'){if(!context.user.isMaster)throw Object.assign(new Error('Acesso restrito ao Onboarding Manager.'),{statusCode:403});return all('SELECT id,name,slug,deleted_at FROM company_profiles WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC').filter(company=>privateCompanyAllowed(company.id,context.user));}
   const profileDelete=path.match(/^\/api\/companies\/(\d+)$/);if(method==='DELETE'&&profileDelete)return deleteCompanyProfile(context,parseId(profileDelete[1]),body);
   const profileRestore=path.match(/^\/api\/companies\/(\d+)\/restore$/);if(method==='POST'&&profileRestore)return restoreCompanyProfile(context,parseId(profileRestore[1]));
   if (method === 'GET' && path === '/api/companies') {
     if (context.user.isMaster) return all(`SELECT c.*,COALESCE(SUM(CASE WHEN u.is_master=0 THEN 1 ELSE 0 END),0) AS member_count FROM company_profiles c
       LEFT JOIN user_company_memberships m ON m.company_id=c.id AND m.is_active=1
       LEFT JOIN users u ON u.id=m.user_id WHERE c.deleted_at IS NULL GROUP BY c.id ORDER BY c.name`)
+      .filter(company=>privateCompanyAllowed(company.id,context.user))
       .map(company => ({ ...company, access_url: companyAccessUrl(request, company) }));
     return all(`SELECT c.*, m.role AS membership_role FROM company_profiles c
       JOIN user_company_memberships m ON m.company_id=c.id WHERE m.user_id=? AND m.is_active=1 AND c.deleted_at IS NULL ORDER BY c.name`, [context.user.id])
+      .filter(company=>privateCompanyAllowed(company.id,context.user))
       .map(company => ({ ...company, access_url: companyAccessUrl(request, company) }));
   }
   if(method==='GET'&&path==='/api/company/profile'){
@@ -2234,6 +2240,7 @@ export async function routeApi(request, response, url, body, context) {
 }
 
 export { processMetaLeadWebhook, processWebhook };
+
 
 
 
