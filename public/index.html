@@ -48,6 +48,7 @@
 <link rel="stylesheet" href="/assets/form-color.css" />
 <link rel="stylesheet" href="/assets/mobile-workspaces.css" />
 <link rel="stylesheet" href="/assets/conversation-preview.css" />
+<link rel="stylesheet" href="/assets/padock.css" />
 </head>
   <body>
     <section class="app-boot" id="app-boot" aria-live="polite">
@@ -126,7 +127,7 @@
 
         <nav class="main-nav" aria-label="Navegação principal">
           <div data-nav-group="main">
-          <button class="nav-item active" data-view="overview"><i data-icon="home"></i><span>Visão geral</span></button>
+          <button class="nav-item padock-nav" hidden data-view="padock-orders"><i data-icon="pipeline"></i><span>Pedidos</span></button><button class="nav-item padock-nav" hidden data-view="padock-quotes"><i data-icon="spark"></i><span>Orçamentos</span></button><button class="nav-item padock-nav" hidden data-view="padock-clients"><i data-icon="users"></i><span>Clientes</span></button><button class="nav-item padock-nav" hidden data-view="padock-fiscal"><i data-icon="file"></i><span>Notas fiscais</span></button><button class="nav-item padock-nav" hidden data-view="padock-finance"><i data-icon="chart"></i><span>Financeiro</span></button><button class="nav-item padock-nav" hidden data-view="padock-print"><i data-icon="file"></i><span>Ordens de produção</span></button><button class="nav-item active" data-view="overview"><i data-icon="home"></i><span>Visão geral</span></button>
           <button class="nav-item" data-view="inbox"><i data-icon="whatsapp"></i><span>Conversas</span><b id="nav-unread">0</b></button>
           <button class="nav-item" data-view="meta-ads"><i data-icon="chart"></i><span>Canais</span></button>
           <button class="nav-item" data-view="email"><i data-icon="send"></i><span>E-mail</span></button>
@@ -182,6 +183,12 @@
         <section class="view" id="view-meta-ads"></section>
         <section class="view" id="view-meta"></section>
         <section class="view" id="view-administration"></section>
+<section class="view" id="view-padock-orders"></section>
+<section class="view" id="view-padock-quotes"></section>
+<section class="view" id="view-padock-clients"></section>
+<section class="view" id="view-padock-finance"></section>
+<section class="view" id="view-padock-fiscal"></section>
+<section class="view" id="view-padock-print"></section>
       </main>
     </div>
 
@@ -342,6 +349,7 @@
     <script type="module" src="/app.js?v=20261113.4"></script>
   </body>
 </html>
+
 
 
 

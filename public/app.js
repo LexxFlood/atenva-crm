@@ -338,6 +338,7 @@ const icons = {
 };
 
 function icon(name) {
+  if(name==='file')return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>';
   if(name==='whatsapp')return `<svg viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true">${icons.whatsapp}</svg>`;
   return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name] || icons.info}</svg>`;
 }
@@ -511,6 +512,23 @@ function showLogin(message = '') {
   document.querySelector('#login-form input[name=email]').focus();
 }
 
+let padockWorkspace;
+function configurePadockNavigation(user){
+ const enabled=user?.companySlug==='padock-camiseteria';
+ document.body.classList.toggle('is-padock',enabled);
+ document.querySelectorAll('.padock-nav').forEach(el=>el.hidden=!enabled);
+ for(const [view,label] of [['inbox','WhatsApp + IA'],['pipeline','CRM']]){
+  const span=document.querySelector(`.nav-item[data-view="${view}"] span`);
+  if(span){span.dataset.originalLabel ||= span.textContent;span.textContent=enabled?label:span.dataset.originalLabel;}
+ }
+ const contactsButton=document.querySelector('.nav-item[data-view=contacts]');if(contactsButton)contactsButton.hidden=enabled;
+ if(!enabled){padockWorkspace?.close();document.querySelectorAll('.padock-workspace').forEach(el=>el.classList.remove('padock-workspace'));}
+}
+async function renderPadock(view){
+ if(!padockWorkspace){const {createPadockWorkspace}=await import('./assets/padock-workspace.js');padockWorkspace=createPadockWorkspace({api,toast,icon,navigate,getUser:()=>state.user,isCurrent:view=>state.view===view});}
+ return padockWorkspace.render(view);
+}
+
 function syncCompanyAddress(user = state.user) {
   const slug = String(user?.companySlug || '');
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) return;
@@ -523,6 +541,7 @@ function syncCompanyAddress(user = state.user) {
 function showApp(user) {
   inboxPolling.activity();
   state.user = user;
+  configurePadockNavigation(user);
   syncCompanyAddress(user);
   applyCompanyBrand(user);
   document.querySelector('#app-boot').hidden = true;
@@ -1737,6 +1756,8 @@ function invalidateViewData(path=''){
 function calendarCompanyKey(){return `${state.user?.companyId||state.user?.company_id||''}:${state.user?.id||''}:${state.taskOwnerFilter||''}:${state.taskView==='list'?'tasks':'calendar'}`;}
 function scopedPreference(key){return `atenva:${key}:${state.user?.companyId||state.user?.company_id||state.activeCompany?.id||''}:${state.user?.id||''}`;}
 function setPageHeading(view,label=titles[view]){
+ if(state.user?.companySlug==='padock-camiseteria'&&view==='pipeline')label='CRM';
+ if(state.user?.companySlug==='padock-camiseteria'&&view==='inbox')label='WhatsApp + IA';
   const symbols={forms:'file',overview:'home',inbox:'whatsapp',email:'send',pipeline:'flag',qualification:'trend',contacts:'users',automations:'sparkles',tasks:'calendar',agent:'sparkles',knowledge:'file','meta-ads':'chart',meta:'link',administration:'settings'};
   document.querySelector('#page-title').innerHTML=`<span class="page-title-icon" aria-hidden="true">${document.querySelector(`.nav-item[data-view="${view}"] i`)?.innerHTML||icon(symbols[view]||'home')}</span><span>${escapeHtml(label)}</span>`;
 }
@@ -2766,8 +2787,8 @@ async function renderAutomations(){
 }
 let formsWorkspace;
 async function renderForms(){const {createFormsWorkspace}=await import('./assets/forms.js');formsWorkspace ||= createFormsWorkspace({api,toast,isCurrent:()=>state.view==='forms'});return formsWorkspace.render();}
-const renderers = { forms:renderForms, overview: renderOverview, inbox: renderInbox, email:renderEmail, pipeline: renderPipeline, qualification: renderQualification, contacts: renderContacts, automations:renderAutomations, tasks: renderTasks, agent: renderAgent, knowledge: renderKnowledge, 'meta-ads': renderChannels, meta: renderMeta, administration: renderAdministration };
-const titles = { forms:'Formulários', overview: 'Visão geral', inbox: 'Conversas', email:'E-mail', pipeline: 'Funis', qualification: 'Insights', contacts: 'Contatos', automations:'Automações', tasks: 'Tarefas', agent: 'Agente Atenva', knowledge: 'Conhecimento', 'meta-ads': 'Canais', meta: 'Integrações', administration: 'Administração' };
+const renderers = { 'padock-orders':()=>renderPadock('padock-orders'),'padock-quotes':()=>renderPadock('padock-quotes'),'padock-clients':()=>renderPadock('padock-clients'),'padock-finance':()=>renderPadock('padock-finance'),'padock-fiscal':()=>renderPadock('padock-fiscal'),'padock-print':()=>renderPadock('padock-print'), forms:renderForms, overview: ()=>state.user?.companySlug==='padock-camiseteria'?renderPadock('overview'):renderOverview(), inbox: renderInbox, email:renderEmail, pipeline: renderPipeline, qualification: renderQualification, contacts: renderContacts, automations:renderAutomations, tasks: renderTasks, agent: renderAgent, knowledge: renderKnowledge, 'meta-ads': renderChannels, meta: renderMeta, administration: renderAdministration };
+const titles = { 'padock-orders':'Pedidos','padock-quotes':'Orçamentos','padock-clients':'Clientes','padock-finance':'Financeiro','padock-fiscal':'Notas fiscais','padock-print':'Ordens de produção', forms:'Formulários', overview: 'Visão geral', inbox: 'Conversas', email:'E-mail', pipeline: 'Funis', qualification: 'Insights', contacts: 'Contatos', automations:'Automações', tasks: 'Tarefas', agent: 'Agente Atenva', knowledge: 'Conhecimento', 'meta-ads': 'Canais', meta: 'Integrações', administration: 'Administração' };
 
 function rememberedWorkspaceView(){
  let saved='';try{saved=localStorage.getItem(scopedPreference('last-view'))||'';}catch{}
@@ -2779,6 +2800,8 @@ let navigationToken = 0;
 async function navigate(view, payload) {
   if(view==='relationships'||view==='campaigns'){state.automationTab=view;view='automations';}
   if (!renderers[view]) return;
+  if(view.startsWith('padock-')&&state.user?.companySlug!=='padock-camiseteria')view='overview';
+  if(!view.startsWith('padock-'))padockWorkspace?.close();
   if(state.view==='forms'&&view!=='forms'&&formsWorkspace&&!formsWorkspace.canLeave())return;
   const token = ++navigationToken;
   if(view!=='inbox'){conversationPreviewCleanup?.();conversationPreviewCleanup=null;closeInboxTagPopover();messageActionsCleanup?.();messageActionsCleanup=null;chatToolsCleanup?.();chatToolsCleanup=null;chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;}
@@ -2790,7 +2813,7 @@ async function navigate(view, payload) {
   const target = document.querySelector(`#view-${view}`);
   document.querySelectorAll('.view').forEach(item => item.classList.toggle('active', item === target));
   document.querySelectorAll('.nav-item').forEach(item => item.classList.toggle('active', item.dataset.view === view));
-  const reusable=view!=='inbox'&&view!=='email'&&view!=='tasks'&&view!=='forms'&&Object.hasOwn(renderers,view)&&!payload&&Date.now()-(recentViews.get(view)||0)<15000&&target?.children.length;
+  const reusable=!view.startsWith('padock-')&&!(view==='overview'&&state.user?.companySlug==='padock-camiseteria')&&view!=='inbox'&&view!=='email'&&view!=='tasks'&&view!=='forms'&&Object.hasOwn(renderers,view)&&!payload&&Date.now()-(recentViews.get(view)||0)<15000&&target?.children.length;
   if(reusable){if(view==='meta-ads')animateChannelMetrics(target);target.classList.remove('view-enter');requestAnimationFrame(()=>{if(token===navigationToken)target.classList.add('view-enter');});return;}
   if(view!=='tasks')setLoading(`#view-${view}`);
   try {
@@ -3447,6 +3470,7 @@ new ResizeObserver(() => {
 
 const publicFormRoute=location.pathname.match(/^\/f\/([a-f0-9-]{36})\/?$/);
 if(publicFormRoute){const {showPublicForm}=await import('./assets/forms.js');await showPublicForm(publicFormRoute[1]);}else bootstrap();
+
 
 
 

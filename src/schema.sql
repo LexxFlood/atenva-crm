@@ -752,3 +752,43 @@ CREATE TABLE IF NOT EXISTS crm_form_links (
 CREATE INDEX IF NOT EXISTS idx_crm_form_links_form ON crm_form_links(form_id);
 
 CREATE INDEX IF NOT EXISTS idx_cadence_company_status_contact ON relationship_cadence_enrollments(company_id,status,contact_id);
+
+
+-- Padock operations: isolated company records, monetary amounts in cents.
+CREATE TABLE IF NOT EXISTS padock_catalog (
+ id INTEGER PRIMARY KEY,company_id INTEGER NOT NULL REFERENCES company_profiles(id),name TEXT NOT NULL,
+ category TEXT NOT NULL DEFAULT '',material_cents INTEGER NOT NULL DEFAULT 0,customization_cents INTEGER NOT NULL DEFAULT 0,labor_cents INTEGER NOT NULL DEFAULT 0,
+ active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_padock_catalog_company ON padock_catalog(company_id,active);
+CREATE TABLE IF NOT EXISTS padock_quotes (
+ id INTEGER PRIMARY KEY,company_id INTEGER NOT NULL REFERENCES company_profiles(id),client_id INTEGER NOT NULL REFERENCES contacts(id),
+ title TEXT NOT NULL,items TEXT NOT NULL,total_cents INTEGER NOT NULL,cost_cents INTEGER NOT NULL,discount_cents INTEGER NOT NULL DEFAULT 0,
+ margin_percent REAL NOT NULL,overhead_cents INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'draft',notes TEXT NOT NULL DEFAULT '',
+ valid_until TEXT,created_by INTEGER REFERENCES users(id),created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_padock_quotes_company ON padock_quotes(company_id,id DESC);
+CREATE TABLE IF NOT EXISTS padock_orders (
+ id INTEGER PRIMARY KEY,company_id INTEGER NOT NULL REFERENCES company_profiles(id),client_id INTEGER NOT NULL REFERENCES contacts(id),
+ quote_id INTEGER UNIQUE REFERENCES padock_quotes(id),title TEXT NOT NULL,items TEXT NOT NULL,total_cents INTEGER NOT NULL,
+ stage TEXT NOT NULL DEFAULT 'received',due_date TEXT,priority TEXT NOT NULL DEFAULT 'normal',notes TEXT NOT NULL DEFAULT '',
+ created_by INTEGER REFERENCES users(id),created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_padock_orders_company ON padock_orders(company_id,stage,due_date);
+CREATE TABLE IF NOT EXISTS padock_order_events (
+ id INTEGER PRIMARY KEY,company_id INTEGER NOT NULL REFERENCES company_profiles(id),order_id INTEGER NOT NULL REFERENCES padock_orders(id),
+ stage TEXT NOT NULL,actor_id INTEGER REFERENCES users(id),created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS padock_ledger (
+ id INTEGER PRIMARY KEY,company_id INTEGER NOT NULL REFERENCES company_profiles(id),order_id INTEGER REFERENCES padock_orders(id),
+ description TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('income','expense')),category TEXT NOT NULL DEFAULT '',amount_cents INTEGER NOT NULL CHECK(amount_cents>0),
+ due_date TEXT NOT NULL,paid_date TEXT,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','paid','cancelled')),
+ reference TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(company_id,reference)
+);
+CREATE INDEX IF NOT EXISTS idx_padock_ledger_company ON padock_ledger(company_id,status,due_date);
+CREATE TABLE IF NOT EXISTS padock_invoices (
+ id INTEGER PRIMARY KEY,company_id INTEGER NOT NULL REFERENCES company_profiles(id),order_id INTEGER NOT NULL REFERENCES padock_orders(id),
+ environment TEXT NOT NULL,reference TEXT NOT NULL UNIQUE,status TEXT NOT NULL DEFAULT 'draft',payload TEXT NOT NULL,
+ response TEXT NOT NULL DEFAULT '{}',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE(company_id,order_id,environment)
+);
