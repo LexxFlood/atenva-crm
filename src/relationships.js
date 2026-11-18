@@ -11,11 +11,11 @@ export function recordAttribution({companyId,contactId,dealId=null,eventType='to
   return Number(result.lastInsertRowid);
 }
 
-export function ensureAttributionHistory(companyId){
+export function ensureAttributionHistory(companyId,contactId=null){
   const missing=all(`SELECT ct.id,ct.source,ct.created_at,d.id AS deal_id,p.name AS pipeline_name,COALESCE(s.display_name,s.name) AS stage_name
     FROM contacts ct LEFT JOIN deals d ON d.id=(SELECT id FROM deals WHERE contact_id=ct.id ORDER BY id LIMIT 1)
     LEFT JOIN pipeline_stages s ON s.id=d.stage_id LEFT JOIN pipelines p ON p.id=s.pipeline_id
-    WHERE ct.company_id=? AND NOT EXISTS(SELECT 1 FROM contact_attribution_events e WHERE e.contact_id=ct.id AND e.company_id=ct.company_id)`,[companyId]);
+    WHERE ct.company_id=? ${contactId===null?'':'AND ct.id=?'} AND NOT EXISTS(SELECT 1 FROM contact_attribution_events e WHERE e.contact_id=ct.id AND e.company_id=ct.company_id)`,[companyId,...(contactId===null?[]:[contactId])]);
   for(const item of missing)run(`INSERT INTO contact_attribution_events(company_id,contact_id,deal_id,event_type,source,medium,destination,metadata,occurred_at)
     VALUES (?,?,?,'first_touch',?,'crm',?,?,?)`,[companyId,item.id,item.deal_id,item.source||'manual',item.pipeline_name&&item.stage_name?`${item.pipeline_name} · ${item.stage_name}`:item.pipeline_name||'Base de contatos',JSON.stringify({backfilled:true}),item.created_at||now()]);
   return missing.length;
@@ -55,7 +55,8 @@ export function relationshipOverview(companyId,options={}){
 export function contactJourney(companyId,contactId){
   const contact=get('SELECT * FROM contacts WHERE id=? AND company_id=?',[contactId,companyId]);
   if(!contact)throw Object.assign(new Error('Contato não encontrado.'),{statusCode:404});
-  ensureAttributionHistory(companyId);
+  // Opening one journey must not migrate every other contact in the company.
+  ensureAttributionHistory(companyId,contactId);
   const attribution=all('SELECT * FROM contact_attribution_events WHERE company_id=? AND contact_id=? ORDER BY occurred_at,id',[companyId,contactId]).map(item=>({...item,metadata:asJson(item.metadata,{})}));
   const activities=all(`SELECT a.*,d.title AS deal_title FROM activities a LEFT JOIN deals d ON d.id=a.deal_id WHERE a.contact_id=? ORDER BY a.created_at,a.id`,[contactId]).map(item=>({...item,metadata:asJson(item.metadata,{})}));
   const cadenceRuns=all(`SELECT r.*,c.name AS cadence_name,s.position,s.action_type FROM relationship_cadence_runs r
