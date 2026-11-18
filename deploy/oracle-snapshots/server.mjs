@@ -4,7 +4,8 @@ import { realpathSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { SnapshotStore, MAX_SNAPSHOT_BYTES } from './store.mjs';
+import { SNAPSHOT_CAPACITY_HEADER } from '../../src/snapshot-capacity.js';
+import { SnapshotStore } from './store.mjs';
 
 async function readBody(request, maximum) {
   if (Number(request.headers['content-length'] || 0) > maximum) throw Object.assign(new Error('Corpo muito grande.'), { statusCode: 413 });
@@ -50,7 +51,7 @@ export function createSnapshotServer({ store, key, company }) {
       if (request.method === 'GET' && !action) {
         const head = store.head(lease); // Recheck lease before cache/304, including after restart.
         const headers = { 'content-type': 'application/octet-stream', 'cache-control': 'no-store',
-          'x-content-type-options': 'nosniff', vary: 'Accept-Encoding', etag: head.etag };
+          'x-content-type-options': 'nosniff', vary: 'Accept-Encoding', etag: head.etag, [SNAPSHOT_CAPACITY_HEADER]: String(store.maximumBytes) };
         if (request.headers['if-none-match'] === head.etag) { response.writeHead(304, headers); return response.end(); }
         if (!cached || cached.etag !== head.etag) {
           const snapshot = store.read(lease);
@@ -64,10 +65,11 @@ export function createSnapshotServer({ store, key, company }) {
       if (request.method === 'PUT' && !action) {
         if (!lease) return json(response, 409, { error: 'Gravação sem reserva distribuída.' });
         store.head(lease);
-        if (activeUploads >= 4) return json(response, 503, { error: 'Aguarde para gravar.' });
+        // Two 30 MB uploads retain the previous four-by-15 MB buffer budget.
+        if (activeUploads >= 2) return json(response, 503, { error: 'Aguarde para gravar.' });
         activeUploads++;
         try {
-          const bytes = await readBody(request, MAX_SNAPSHOT_BYTES);
+          const bytes = await readBody(request, store.maximumBytes);
           return json(response, 200, store.save(bytes, lease));
         } finally { activeUploads--; }
       }

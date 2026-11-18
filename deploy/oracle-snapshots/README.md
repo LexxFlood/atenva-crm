@@ -89,3 +89,44 @@ do worker e reinicia tanto o serviço de dados como o aplicativo, comprovando
 que sessão e edição vêm da persistência remota. Também exige zero chamadas ao
 endpoint Supabase de teste. Não mede as integrações reais ou disponibilidade
 ilimitada da VM gratuita.
+
+## Ampliação de 15 para 30 MB
+
+O limite era de **15.000.000 bytes**, no cliente, no serviço e no Caddy;
+atingi-lo produz `SNAPSHOT_TOO_LARGE` (507) mesmo com disco livre. A versão
+ampliada admite **30.000.000 bytes**, sem apagar registros. O servidor anuncia
+`x-atenva-snapshot-max-bytes` em GET/304 autenticados. O cliente mantém 15 MB
+até receber esse anúncio, permitindo publicar a aplicação antes do servidor.
+Supabase e servidores antigos conservam o limite anterior.
+
+A ampliação requer administração da VM; publicar apenas na Vercel não a ativa.
+Não alterar credenciais, banco autoritativo, sessões, timers ou integrações.
+
+1. Conferir espaço livre e memória (`df -h /var/lib/atenva`, `free -m`), estado
+   dos serviços e backup externo recente. Fazer backup nativo consistente com
+   `manage.mjs backup`, usando a empresa e o caminho já configurados no servidor.
+   Não executar `init` nem importar uma cópia antiga.
+2. Preparar uma nova release com `deploy/oracle-snapshots/store.mjs`,
+   `deploy/oracle-snapshots/server.mjs`, `src/snapshot-capacity.js` e as demais
+   dependências existentes. Validar sintaxe e testes em ambiente isolado. Manter
+   `/var/lib/atenva/snapshot-store.sqlite` e os arquivos de ambiente existentes.
+3. Instalar o Caddyfile desta versão (`max_size 30MB`) no caminho informado por
+   `systemctl cat caddy`, validar com `caddy validate` usando o ambiente existente
+   e recarregar Caddy. Conferir HTTPS e `/healthz`.
+4. Ativar a release e reiniciar `atenva-snapshots.service` de forma controlada.
+   As reservas permanecem no SQLite. Conferir estado do serviço, saúde, recusa
+   sem credencial e anúncio de 30000000 no GET autenticado pela URL pública.
+5. Sob uma reserva adquirida pelo protocolo normal, baixar o snapshot atual e
+   reenviar **exatamente os mesmos bytes**, conferir resposta e hash e liberar
+   a reserva em `finally`. Não reutilizar um arquivo baixado antes da reserva.
+   Isso verifica gravação sem modificar clientes; GET/health isoladamente não
+   comprovam que a gravação funciona.
+6. Conferir a persistência de uma alteração reversível autorizada no CRM e os
+   próximos webhooks, sem enviar mensagens de teste a contatos. Conferir backup
+   e restauração em diretório isolado. Só então marcar o incidente resolvido.
+
+O teto do backup externo continua em 64 MB para o wrapper SQLite; acompanhar
+seu tamanho e o resultado do timer. Esta ampliação é limitada, não elimina a
+necessidade de acompanhar crescimento, disco, memória e latência. Não voltar ao
+serviço antigo de 15 MB após confirmar snapshots maiores; um rollback deve
+preservar o protocolo ampliado e os dados autoritativos atuais.

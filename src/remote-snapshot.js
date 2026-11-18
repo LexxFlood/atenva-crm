@@ -1,3 +1,4 @@
+import { LEGACY_SNAPSHOT_BYTES, ORACLE_SNAPSHOT_BYTES, SNAPSHOT_CAPACITY_HEADER } from './snapshot-capacity.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 
@@ -38,6 +39,7 @@ let activeLeaseToken = '';
 let readBatch = null;
 const downloadedVersions = new Map();
 const downloadedDigests = new Map();
+const snapshotCapacities = new Map();
 const fingerprint=bytes=>createHash('sha256').update(bytes).digest('hex');
 
 function wait(milliseconds) {
@@ -79,6 +81,13 @@ export async function hydrateDatabaseFile(databasePath, leaseToken = '', {before
   const response = await fetchWithRetry(`${config.endpoint}?company=${encodeURIComponent(config.company)}`, {
     headers: headers(config, {...(leaseToken?{'x-atenva-snapshot-lease':leaseToken}:{}),...(known?{'If-None-Match':known}:{})})
   });
+  if (config.provider === 'oracle' && (response.ok || response.status === 304)) {
+    const advertised = Number(response.headers.get(SNAPSHOT_CAPACITY_HEADER));
+    // A worker only exceeds the legacy limit after the authenticated server
+    // confirms support. Old deployments and other providers keep their limit.
+    snapshotCapacities.set(identity, Number.isSafeInteger(advertised) && advertised >= LEGACY_SNAPSHOT_BYTES
+      ? Math.min(advertised, ORACLE_SNAPSHOT_BYTES) : LEGACY_SNAPSHOT_BYTES);
+  }
   if(response.status===304){
     if(!known||!existsSync(databasePath)||response.headers.get('etag')!==known)throw new Error('Versão persistente não confirmada.');
     return false;
@@ -102,7 +111,8 @@ export async function persistDatabaseSnapshot(databasePath, database) {
   const operation = async () => {
     const checkpoint = database.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
     if (checkpoint?.busy) throw new Error('Banco ocupado durante a persistência. Tente novamente.');
-    const maximumBytes=15_000_000;
+    const identity=JSON.stringify([databasePath,config.endpoint,config.company]);
+    const maximumBytes=config.provider==='oracle'?(snapshotCapacities.get(identity)||LEGACY_SNAPSHOT_BYTES):LEGACY_SNAPSHOT_BYTES;
     const allocatedBytes=statSync(databasePath).size;
     // SQLite retains free pages after updates. Repack them under the existing
     // write lease instead of treating allocated space as customer data size.
@@ -126,7 +136,6 @@ export async function persistDatabaseSnapshot(databasePath, database) {
     }
     const bytes = readFileSync(databasePath);
     if (bytes.length > maximumBytes) throw Object.assign(new Error('Não foi possível salvar porque o armazenamento do banco atingiu o limite. A administração da Atenva precisa ampliar a capacidade.'), { code: 'SNAPSHOT_TOO_LARGE', statusCode: 507, snapshotBytes:bytes.length });
-    const identity=JSON.stringify([databasePath,config.endpoint,config.company]);
     const digest=fingerprint(bytes);
     const previous=downloadedDigests.get(identity);
     if(previous?.digest===digest){if(previous.etag)downloadedVersions.set(identity,previous.etag);return false;}

@@ -11,7 +11,7 @@ https://{$ATENVA_SNAPSHOT_PUBLIC_IP} {
     }
     encode zstd gzip
     request_body {
-        max_size 15MB
+        max_size 30MB
     }
     @service path /snapshot /healthz
     handle @service {

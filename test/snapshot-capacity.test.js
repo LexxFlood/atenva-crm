@@ -16,7 +16,7 @@ const company=Number(data.run("INSERT INTO company_profiles(name,slug,status) VA
 data.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
 const path=join(directory,'store.sqlite'),companyKey='capacity-test',key='capacity-service-key-which-is-only-a-test';
 initializeSnapshotStore({path,sourcePath:data.databasePath,company:companyKey,version:1,expectedSha256:digest(readFileSync(data.databasePath))});
-const store=new SnapshotStore({path,company:companyKey});const server=createSnapshotServer({store,key,company:companyKey});
+const store=new SnapshotStore({path,company:companyKey,maximumBytes:15_000_000});const server=createSnapshotServer({store,key,company:companyKey});
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 Object.assign(process.env,{ORACLE_SNAPSHOT_URL:`http://127.0.0.1:${server.address().port}/snapshot`,ORACLE_SNAPSHOT_KEY:key,SNAPSHOT_COMPANY:companyKey});
 const context={user:{id:principal,companyId:1,isMaster:true,role:'admin'}};

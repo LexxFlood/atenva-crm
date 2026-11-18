@@ -4,12 +4,13 @@ import { closeSync, chmodSync, existsSync, mkdirSync, openSync, readFileSync, st
 import { dirname, isAbsolute, join } from 'node:path';
 import { inspectMigratedDatabase } from '../vps/preflight.mjs';
 
-export const MAX_SNAPSHOT_BYTES = 15_000_000;
+import { ORACLE_SNAPSHOT_BYTES } from '../../src/snapshot-capacity.js';
+export const MAX_SNAPSHOT_BYTES = ORACLE_SNAPSHOT_BYTES;
 export const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const failure = (statusCode, message) => Object.assign(new Error(message), { statusCode });
 
-function inspectBytes(bytes, directory) {
-  if (bytes.length < 100 || bytes.length > MAX_SNAPSHOT_BYTES) throw failure(413, 'Tamanho de banco inválido.');
+function inspectBytes(bytes, directory, maximumBytes = MAX_SNAPSHOT_BYTES) {
+  if (bytes.length < 100 || bytes.length > maximumBytes) throw failure(413, 'Tamanho de banco inválido.');
   if (bytes.subarray(0, 15).toString() !== 'SQLite format 3') throw failure(400, 'Arquivo SQLite inválido.');
   const path = join(directory, `snapshot-validation-${randomUUID()}.sqlite`);
   try {
@@ -54,7 +55,9 @@ export function initializeSnapshotStore({ path, sourcePath, company, version, ex
 }
 
 export class SnapshotStore {
-  constructor({ path, company, now = Date.now, leaseMilliseconds = 300_000, readOnly = false }) {
+  constructor({ path, company, now = Date.now, leaseMilliseconds = 300_000, readOnly = false, maximumBytes = MAX_SNAPSHOT_BYTES }) {
+    if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 100 || maximumBytes > MAX_SNAPSHOT_BYTES) throw new Error('Capacidade de snapshot inválida.');
+    this.maximumBytes = maximumBytes;
     if (!isAbsolute(path) || !statSync(path, { throwIfNoEntry: false })?.isFile()) throw new Error('Importe o armazenamento antes de iniciar.');
     this.path = path;
     this.company = company;
@@ -106,7 +109,7 @@ export class SnapshotStore {
   save(bytes, lease) {
     if (!lease) throw failure(409, 'Gravação sem reserva distribuída.');
     this.head(lease);
-    inspectBytes(bytes, dirname(this.path));
+    inspectBytes(bytes, dirname(this.path), this.maximumBytes);
     const hash = digest(bytes);
     return this.transaction(() => {
       const head = this.head(lease);

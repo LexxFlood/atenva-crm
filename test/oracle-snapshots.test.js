@@ -179,3 +179,43 @@ test('snapshot service starts and restarts through the deployment current symlin
     await stop();
   }
 });
+
+test('expanded Oracle capacity persists data above 15 MB through the app, restart and backup', async t => {
+  const f = await fixture(t);
+  const names = ['ORACLE_SNAPSHOT_URL', 'ORACLE_SNAPSHOT_KEY', 'SNAPSHOT_COMPANY'];
+  const original = Object.fromEntries(names.map(name => [name, process.env[name]]));
+  t.after(() => { for (const name of names) original[name] === undefined ? delete process.env[name] : process.env[name] = original[name]; });
+  Object.assign(process.env, { ORACLE_SNAPSHOT_URL: f.base + '/snapshot', ORACLE_SNAPSHOT_KEY: f.key, SNAPSHOT_COMPANY: f.company });
+  const adapter = await import('../src/remote-snapshot.js?expanded-capacity');
+  const worker = join(f.root, 'expanded-worker.sqlite');
+  await adapter.withSynchronizedDatabase({ write: true, reload: token => adapter.hydrateDatabaseFile(worker, token) }, async () => {
+    const db = new DatabaseSync(worker);
+    try {
+      db.exec('CREATE TABLE capacity_fixture(payload BLOB); INSERT INTO capacity_fixture VALUES (zeroblob(16000000));');
+      assert.equal(await adapter.persistDatabaseSnapshot(worker, db), true);
+    } finally { db.close(); }
+  });
+  assert.ok(f.store.head().size > 15_000_000);
+  const saved = f.store.head();
+  const lease = (await f.acquire()).lease;
+  const oversized = await f.request('', { method: 'PUT', headers: { 'x-atenva-snapshot-lease': lease }, body: Buffer.alloc(30_000_001) });
+  assert.equal(oversized.status, 413); await oversized.arrayBuffer();
+  assert.equal(f.store.head().digest, saved.digest);
+  await f.restart();
+  const response = await f.request();
+  assert.equal(response.headers.get('x-atenva-snapshot-max-bytes'), '30000000');
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), readFileSync(worker));
+  const conditional = await f.request('', { headers: { 'if-none-match': saved.etag } });
+  assert.equal(conditional.status, 304);
+  assert.equal(conditional.headers.get('x-atenva-snapshot-max-bytes'), '30000000');
+  const report = await backupSnapshotStore({ path: f.path, company: f.company, directory: join(f.root, 'expanded-backups') });
+  assert.ok(report.bytes < 64_000_000);
+  const restored = join(f.root, 'expanded-restored.sqlite');
+  exportSnapshot({ path: report.file, company: f.company, destination: restored });
+  const db = new DatabaseSync(restored, { readOnly: true });
+  try {
+    assert.equal(db.prepare('PRAGMA quick_check').get().quick_check, 'ok');
+    assert.equal(db.prepare('SELECT length(payload) AS bytes FROM capacity_fixture').get().bytes, 16_000_000);
+    assert.equal(db.prepare('SELECT value FROM contacts WHERE id=1').get().value, 'original');
+  } finally { db.close(); }
+});
