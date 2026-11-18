@@ -1,3 +1,5 @@
+import {createManualConversation} from './manual-conversations.js';
+import {companyRolePermissions,saveCompanyRolePermissions,effectivePermissions,enforceActionPermissions,requirePermission} from './role-permissions.js';
 import {lossReasons,resolveLossReason,editLossReasons,lossReasonMetrics} from './loss-reasons.js';
 import {ensureCompanyLossReasons} from './loss-reason-schema.js';
 import {rememberInvitationUrl,invitationUrl,beginInvitationEmail,finishInvitationEmail} from './invitation-delivery.js';
@@ -864,8 +866,8 @@ export function saveConversationTranscription(companyId,conversationId,messageId
 }
 
 function mutateDeal(method,id,body,context){
+  requirePermission(context,method==='DELETE'?'deals.delete':'deals.edit');
   if (method === 'DELETE') {
-    requireRole(context, ['admin', 'manager']);
     const deal = get('SELECT d.*,s.pipeline_id,ct.name AS contact_name,ct.company,(SELECT name FROM users WHERE id=d.owner_id) AS owner_name FROM deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.id=? AND ct.company_id=?', [id,context.user.companyId]);
     if (!deal) throw Object.assign(new Error('Oportunidade não encontrada.'), { statusCode: 404 });
     transaction(()=>{run('INSERT INTO deleted_deals(company_id,pipeline_id,deleted_at,payload) VALUES(?,?,?,?)',[context.user.companyId,deal.pipeline_id,now(),JSON.stringify(deal)]);run('DELETE FROM deals WHERE id=?', [id]);});
@@ -954,6 +956,7 @@ export async function routeApi(request, response, url, body, context) {
   const method = request.method;
   const path = url.pathname;
   guardPrivateRoute(method,path,body,context);
+  enforceActionPermissions(method,path,body,context);
   if(path.startsWith('/api/padock/'))return padockApi(method,path,body,context,url);
   if(path==='/api/forms'||path.startsWith('/api/forms/'))return formsApi(method,path,body,context,url.searchParams);
   if(method==='POST'&&request.clientMetaWebhook){
@@ -1056,6 +1059,8 @@ export async function routeApi(request, response, url, body, context) {
     return { accepted: true, email: invitation.email };
   }
 
+  if(path==='/api/company/role-permissions'){requireGeneralAdmin(context);if(method==='GET')return companyRolePermissions(context.user.companyId);if(method==='PUT')return saveCompanyRolePermissions(context.user.companyId,context.user.id,body);}
+  if(path==='/api/user/permissions'&&method==='GET')return {permissions:effectivePermissions(context.user)};
   if (method === 'GET' && path === '/api/health') return { status: 'ok', database: 'connected', whatsapp: whatsappDeliveryStatus(context?.user?.companyId||1), ai: agentModelStatus().configured, aiModel: agentModelStatus().model, time: now() };
   if (method === 'GET' && path === '/api/automations/status') return automationStatus(context.user.companyId);
   const retryAutomation=path.match(/^\/api\/automations\/(inbound|scheduled)\/(\d+)\/retry$/);
@@ -1129,6 +1134,7 @@ export async function routeApi(request, response, url, body, context) {
     const conversation=selected?{...getConversation(selected,context.user.companyId,{limit:50,before:null}),inbox_preferences:inboxPreference(context.user.companyId,context.user.id,selected),message_preferences:messagePreferences(context.user.companyId,context.user.id,selected)}:null;
     return {conversations,conversation,list_version:createHash('sha256').update(JSON.stringify(conversations)).digest('hex')};
   }
+  if(method==='POST'&&path==='/api/conversations')return createManualConversation(context.user.companyId,context.user.id,body);
   if (method === 'GET' && path === '/api/conversations') return decorateInbox(context.user.companyId,context.user.id,conversationList(context.user.companyId));
   if(method==='GET'&&path==='/api/inbox/notifications')return inboxNotifications(context.user.companyId,context.user.id);
   if(method==='GET'&&path==='/api/notifications/summary')return notificationSummary(context.user.companyId,context.user.id);
@@ -1227,7 +1233,7 @@ export async function routeApi(request, response, url, body, context) {
   if (method === 'GET' && path === '/api/pipelines') return companyPipelines(context.user.companyId);
   if(method==='GET'&&path==='/api/pipeline-stages')return inboxFunnelStages(context.user.companyId);
   if (method === 'POST' && path === '/api/pipelines') {
-    requireRole(context, ['admin', 'manager']);
+    requirePermission(context,'pipelines.create');
     const name = String(body.name || '').trim().slice(0, 80);
     if (!name) throw Object.assign(new Error('Informe o nome do funil'), { statusCode: 400 });
     const input=body.stages===undefined?['Entrada','Em andamento','Concluído']:body.stages;
@@ -1271,7 +1277,7 @@ export async function routeApi(request, response, url, body, context) {
 
   match = path.match(/^\/api\/pipelines\/(\d+)\/stages$/);
   if (method === 'PUT' && match) {
-    requireRole(context, ['admin', 'manager']);
+    requirePermission(context,'pipelines.edit');
     const pipelineId = parseId(match[1]);
     const pipeline=get('SELECT * FROM pipelines WHERE id=? AND company_id=?',[pipelineId,context.user.companyId]);
     if (!pipeline) throw Object.assign(new Error('Funil não encontrado.'), { statusCode: 404 });
@@ -1489,7 +1495,7 @@ export async function routeApi(request, response, url, body, context) {
       WHERE r.company_id=? AND s.pipeline_id=? ORDER BY COALESCE(ps.local_position,s.local_position,s.position)`,[context.user.companyId,pipelineId]).map(item=>({...item,trigger_phrases:asJson(item.trigger_phrases,[])}));
   }
   if(method==='PUT'&&path==='/api/pipeline-conversation-rules'){
-    requireRole(context,['admin','manager']);const pipelineId=parseId(body?.pipeline_id);const input=Array.isArray(body?.rules)?body.rules.slice(0,12):[];
+    requirePermission(context,'pipelines.edit');const pipelineId=parseId(body?.pipeline_id);const input=Array.isArray(body?.rules)?body.rules.slice(0,12):[];
     if(!get('SELECT 1 FROM pipelines WHERE id=? AND company_id=?',[pipelineId,context.user.companyId]))throw Object.assign(new Error('Funil não encontrado.'),{statusCode:404});
     const prepared=input.map(item=>{const stageId=parseId(item.stage_id);const stage=get(`SELECT s.id FROM pipeline_stages s LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=?
       WHERE s.id=? AND s.pipeline_id=? AND s.company_id=? AND COALESCE(ps.is_visible,1)=1`,[context.user.companyId,stageId,pipelineId,context.user.companyId]);if(!stage)throw Object.assign(new Error('Etapa inválida para a automação por conversa.'),{statusCode:400});
@@ -1503,7 +1509,7 @@ export async function routeApi(request, response, url, body, context) {
     return all('SELECT outcome,target_stage_id,is_active FROM pipeline_outcome_rules WHERE company_id=? AND source_pipeline_id=?',[context.user.companyId,pipelineId]);
   }
   if (method === 'PUT' && path === '/api/pipeline-outcome-rules') {
-    requireRole(context,['admin','manager']);const pipelineId=parseId(body?.pipeline_id);
+    requirePermission(context,'pipelines.edit');const pipelineId=parseId(body?.pipeline_id);
     if(!get('SELECT 1 FROM pipelines WHERE id=? AND company_id=?',[pipelineId,context.user.companyId]))throw Object.assign(new Error('Funil não encontrado.'),{statusCode:404});
     transaction(()=>savePipelineOutcomes(context.user.companyId,pipelineId,body));
     return {updated:true};
@@ -1522,10 +1528,10 @@ export async function routeApi(request, response, url, body, context) {
   }
 
   if(method==='GET'&&path==='/api/loss-reasons')return lossReasons(context.user.companyId);
-  if(method==='POST'&&path==='/api/loss-reasons'){requireRole(context,['admin','manager']);return editLossReasons(context.user.companyId,method,null,body);}
-  if(method==='PUT'&&path==='/api/loss-reasons/order'){requireRole(context,['admin','manager']);return editLossReasons(context.user.companyId,method,'order',body);}
+  if(method==='POST'&&path==='/api/loss-reasons'){return editLossReasons(context.user.companyId,method,null,body);}
+  if(method==='PUT'&&path==='/api/loss-reasons/order'){return editLossReasons(context.user.companyId,method,'order',body);}
   const lossReasonMatch=path.match(/^\/api\/loss-reasons\/(\d+)$/);
-  if(lossReasonMatch&&['PATCH','DELETE'].includes(method)){requireRole(context,['admin','manager']);return editLossReasons(context.user.companyId,method,parseId(lossReasonMatch[1]),body);}
+  if(lossReasonMatch&&['PATCH','DELETE'].includes(method)){return editLossReasons(context.user.companyId,method,parseId(lossReasonMatch[1]),body);}
 
   if (method === 'GET' && path === '/api/tags') return all('SELECT * FROM tag_definitions ORDER BY category,name');
   if (method === 'GET' && path === '/api/qualification/config') {
@@ -1591,7 +1597,7 @@ export async function routeApi(request, response, url, body, context) {
     if(action.action_type==='update_agent_config'){const allowed=['name','tone','objective','autonomy_level'];const entries=Object.entries(args).filter(([key])=>allowed.includes(key));if(!entries.length)throw Object.assign(new Error('Nenhuma configuração válida foi proposta.'),{statusCode:400});if(entries.some(([key,value])=>key==='autonomy_level'&&(!Number.isInteger(Number(value))||Number(value)<0||Number(value)>3)))throw Object.assign(new Error('Nível de autonomia inválido.'),{statusCode:400});ensureCompanyAgentConfig(context.user.companyId);run(`UPDATE company_agent_config SET ${entries.map(([key])=>`${key}=?`).join(',')},updated_at=? WHERE company_id=?`,[...entries.map(([key,value])=>key==='autonomy_level'?Number(value):String(value).slice(0,key==='objective'?1000:240)),now(),context.user.companyId]);}
     if(action.action_type==='add_learning_rule'){const instruction=String(args.instruction||'').trim().slice(0,2000);if(!instruction)throw Object.assign(new Error('A instrução proposta está vazia.'),{statusCode:400});run(`INSERT INTO agent_learning_rules(company_id,instruction,applies_to,source_type,status,created_by,approved_by,updated_at) VALUES (?,?,?,'manual','approved',?,?,?)`,[context.user.companyId,instruction,String(args.applies_to||'Toda a jornada comercial').slice(0,160),context.user.id,context.user.id,now()]);}
     if(action.action_type==='add_knowledge'){const title=String(args.title||'Conhecimento adicionado pelo agente').trim().slice(0,160);const content=String(args.content||'').trim().slice(0,100000);if(!content)throw Object.assign(new Error('O conteúdo proposto está vazio.'),{statusCode:400});const category=String(args.category||'Geral').slice(0,60);run(`INSERT INTO knowledge_documents(company_id,title,category,content,priority,is_authoritative,updated_by) VALUES (?,?,?,?,60,0,?)`,[context.user.companyId,title,category,content,context.user.id]);if(category.toLowerCase()==='playbook')syncPlaybook(content,context.user.companyId);}
-    if(action.action_type==='create_task'){const title=String(args.title||'').trim().slice(0,160);if(!title)throw Object.assign(new Error('O título da tarefa está vazio.'),{statusCode:400});const dueAt=args.due_at&&!Number.isNaN(new Date(args.due_at).getTime())?new Date(args.due_at).toISOString():null;const assignedTo=args.assigned_to?parseId(args.assigned_to):context.user.id;const contactId=args.contact_id?parseId(args.contact_id):null;const dealId=args.deal_id?parseId(args.deal_id):null;if(!get('SELECT 1 FROM user_company_memberships WHERE company_id=? AND user_id=? AND is_active=1',[context.user.companyId,assignedTo]))throw Object.assign(new Error('O responsável proposto não pertence a esta empresa.'),{statusCode:400});if(contactId&&!get('SELECT 1 FROM contacts WHERE id=? AND company_id=?',[contactId,context.user.companyId]))throw Object.assign(new Error('O contato proposto não pertence a esta empresa.'),{statusCode:400});if(dealId&&!get('SELECT 1 FROM deals d JOIN contacts c ON c.id=d.contact_id WHERE d.id=? AND c.company_id=?',[dealId,context.user.companyId]))throw Object.assign(new Error('O negócio proposto não pertence a esta empresa.'),{statusCode:400});const type=['followup','call','meeting','email','internal'].includes(args.type)?args.type:'followup';const priority=['low','normal','high','urgent'].includes(args.priority)?args.priority:'normal';run(`INSERT INTO tasks(company_id,contact_id,deal_id,assigned_to,title,description,due_at,type,priority,created_by) VALUES (?,?,?,?,?,?,?,?,?,'ai')`,[context.user.companyId,contactId,dealId,assignedTo,title,String(args.description||'Criada pela central de comando do agente.').slice(0,1000),dueAt,type,priority]);}
+    if(action.action_type==='create_task'){requirePermission(context,'tasks.create');const title=String(args.title||'').trim().slice(0,160);if(!title)throw Object.assign(new Error('O título da tarefa está vazio.'),{statusCode:400});const dueAt=args.due_at&&!Number.isNaN(new Date(args.due_at).getTime())?new Date(args.due_at).toISOString():null;const assignedTo=args.assigned_to?parseId(args.assigned_to):context.user.id;const contactId=args.contact_id?parseId(args.contact_id):null;const dealId=args.deal_id?parseId(args.deal_id):null;if(!get('SELECT 1 FROM user_company_memberships WHERE company_id=? AND user_id=? AND is_active=1',[context.user.companyId,assignedTo]))throw Object.assign(new Error('O responsável proposto não pertence a esta empresa.'),{statusCode:400});if(contactId&&!get('SELECT 1 FROM contacts WHERE id=? AND company_id=?',[contactId,context.user.companyId]))throw Object.assign(new Error('O contato proposto não pertence a esta empresa.'),{statusCode:400});if(dealId&&!get('SELECT 1 FROM deals d JOIN contacts c ON c.id=d.contact_id WHERE d.id=? AND c.company_id=?',[dealId,context.user.companyId]))throw Object.assign(new Error('O negócio proposto não pertence a esta empresa.'),{statusCode:400});const type=['followup','call','meeting','email','internal'].includes(args.type)?args.type:'followup';const priority=['low','normal','high','urgent'].includes(args.priority)?args.priority:'normal';run(`INSERT INTO tasks(company_id,contact_id,deal_id,assigned_to,title,description,due_at,type,priority,created_by) VALUES (?,?,?,?,?,?,?,?,?,'ai')`,[context.user.companyId,contactId,dealId,assignedTo,title,String(args.description||'Criada pela central de comando do agente.').slice(0,1000),dueAt,type,priority]);}
     run("UPDATE agent_action_proposals SET status='applied',applied_by=?,applied_at=? WHERE id=?",[context.user.id,now(),action.id]);return {status:'applied',action_type:action.action_type};
   }
 
@@ -1650,7 +1656,7 @@ export async function routeApi(request, response, url, body, context) {
       WHERE ct.company_id=? ORDER BY r.id DESC LIMIT 30`, [context.user.companyId]);
   }
 
-  if(path==='/api/task-types'){if(method==='GET')return taskTypes(context.user.companyId,{includeInactive:url.searchParams.get('include_inactive')==='1'});requireRole(context,['admin','manager']);if(['POST','PATCH','DELETE','PUT'].includes(method))return editTaskType(context.user.companyId,method,body);}
+  if(path==='/api/task-types'){if(method==='GET')return taskTypes(context.user.companyId,{includeInactive:url.searchParams.get('include_inactive')==='1'});if(['POST','PATCH','DELETE','PUT'].includes(method))return editTaskType(context.user.companyId,method,body);}
   if (method === 'GET' && path === '/api/tasks') {
     const where = ['t.company_id=?']; const params = [context.user.companyId];
     const relation=taskRelationFilter(context.user.companyId,{dealId:url.searchParams.get('deal_id')?parseId(url.searchParams.get('deal_id')):null,conversationId:url.searchParams.get('conversation_id')?parseId(url.searchParams.get('conversation_id')):null,contactId:url.searchParams.get('contact_id')?parseId(url.searchParams.get('contact_id')):null});where.push(relation.where);params.push(...relation.params);

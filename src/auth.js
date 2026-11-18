@@ -1,3 +1,4 @@
+import {effectivePermissions} from './role-permissions.js';
 import {isPrivateCompany,isPrivateOwner,privateCompanyAllowed} from './private-company.js';
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { get, now, run } from './db.js';
@@ -149,6 +150,7 @@ function publicUser(user) {
     companyPrimaryColor: user.company_primary_color || '#103923', companyAccentColor: user.company_accent_color || '#a8ee32',
     companyThemeMode: user.company_theme_mode || 'light',
     themePreference: (()=>{const value=get('SELECT value FROM settings WHERE key=?',[`user-theme:${user.user_id ?? user.id}`])?.value;return ['light','dark'].includes(value)?value:null;})(),
+    permissions:effectivePermissions({role:effectiveRole,isMaster:Boolean(globalMaster),companyRole,companyId:user.context_company_id||user.active_company_id}),
     companyStatus: user.company_status || null, companyPlan: user.company_plan || null,
     companyTrialEndsAt: user.company_trial_ends_at || null
   };
