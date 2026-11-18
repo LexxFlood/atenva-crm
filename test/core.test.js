@@ -1196,7 +1196,7 @@ test('Insights usa etapas editáveis do funil e mostra conversão acumulada entr
   assert.deepEqual(wonInsights.win_rate,{won:1,total:2,percentage:50});
   assert.equal(insights.stages[0].value,2);assert.equal(insights.stages[1].value,1);assert.equal(insights.stages[0].label,stages[0].name);
   const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');const css=readFileSync(new URL('../public/styles.css',import.meta.url),'utf8');
-  assert.doesNotMatch(app,/\[\['Impressões',totals\.lead/);assert.match(app,/id="edit-insights-funnel"/);assert.match(app,/funnel-conversion/);assert.match(app,/de \$\{previous\.toLocaleString\('pt-BR'\)\}/);assert.match(css,/\.funnel-conversion/);
+  assert.doesNotMatch(app,/\[\['Impressões',totals\.lead/);assert.doesNotMatch(app,/id="edit-insights-funnel"/);assert.match(app,/funnel-conversion/);assert.match(app,/de \$\{previous\.toLocaleString\('pt-BR'\)\}/);assert.match(css,/\.funnel-conversion/);
 });
 
 test('troca de empresa limpa dados de funis e OAuth mantém sessão no retorno',()=>{

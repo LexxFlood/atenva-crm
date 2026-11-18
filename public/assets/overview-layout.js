@@ -1,4 +1,5 @@
-import {normalizeOverviewLayout,resizeOverviewBlock} from './overview-layout-model.js';
+import {bindBlockResize} from './block-resize.js';
+import {normalizeOverviewLayout} from './overview-layout-model.js';
 export function bindOverviewLayout({root,layout={},onSave,onError}){
  const grid=document.createElement('div');grid.className='overview-block-grid';
  const metrics=[...root.querySelectorAll('[data-metric]')],charts=[...root.querySelectorAll('.chart-grid>.panel')],panels=[...root.querySelectorAll('.overview-grid .panel')];
@@ -13,14 +14,7 @@ export function bindOverviewLayout({root,layout={},onSave,onError}){
  entries.forEach(entry=>{
   const {node,key}=entry;node.classList.add('overview-size-block');node.dataset.overviewBlock=key;node.style.marginBottom='0';const label=node.querySelector('.metric-label,h3')?.textContent||key;node.setAttribute('aria-label',label);
   const size=document.createElement('span');size.className='overview-block-size';size.dataset.blockSize='';size.hidden=true;node.append(size);
-  for(const direction of ['n','ne','e','se','s','sw','w','nw']){
-   const handle=document.createElement('button');handle.type='button';handle.className=`overview-resize-handle resize-${direction}`;handle.dataset.resizeDirection=direction;handle.setAttribute('aria-label',`Redimensionar ${label}: ${{n:'topo',ne:'canto superior direito',e:'direita',se:'canto inferior direito',s:'base',sw:'canto inferior esquerdo',w:'esquerda',nw:'canto superior esquerdo'}[direction]}`);handle.title='Arraste ou use as setas';handle.hidden=true;node.append(handle);let drag=null;
-   const update=(dx,dy)=>{if(!drag)return;const mobile=grid.clientWidth<600;const config=resizeOverviewBlock(drag.size,direction,mobile?0:dx,dy,drag.unit,Math.min(60,Math.ceil((node.matches('[data-metric]')?150:260)/drag.unit)),node.matches('[data-metric]')?122:220);saved[key]=config;apply(entry);};
-   handle.addEventListener('pointerdown',event=>{if(event.button!==0)return;event.preventDefault();event.stopPropagation();const bounds=node.getBoundingClientRect();drag={x:event.clientX,y:event.clientY,size:{span:Number(node.style.getPropertyValue('--overview-span')),height:bounds.height},unit:grid.clientWidth/60};handle.setPointerCapture(event.pointerId);node.classList.add('is-dragging-size');});
-   handle.addEventListener('pointermove',event=>{if(drag){event.preventDefault();update(event.clientX-drag.x,event.clientY-drag.y);}});
-   const finish=()=>{if(!drag)return;drag=null;node.classList.remove('is-dragging-size');schedule();};handle.addEventListener('pointerup',finish);handle.addEventListener('pointercancel',finish);handle.addEventListener('lostpointercapture',finish);handle.addEventListener('click',event=>event.stopPropagation());
-   handle.addEventListener('keydown',event=>{if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key))return;event.preventDefault();event.stopPropagation();const unit=grid.clientWidth/60;drag={size:{span:Number(node.style.getPropertyValue('--overview-span')),height:node.getBoundingClientRect().height},unit};update(event.key==='ArrowLeft'?-unit*3:event.key==='ArrowRight'?unit*3:0,event.key==='ArrowUp'?-20:event.key==='ArrowDown'?20:0);drag=null;schedule();});
-  }apply(entry);
+  bindBlockResize({grid,node,label,getSize:()=>({span:Number(node.style.getPropertyValue('--overview-span'))}),onResize:config=>{saved[key]=config;apply(entry);},onCommit:schedule,minWidth:node.matches('[data-metric]')?150:260,minHeight:node.matches('[data-metric]')?122:220});apply(entry);
  });
  toolbar.querySelector('[data-reset-layout]').addEventListener('click',()=>{saved={};entries.forEach(apply);schedule();});
  toolbar.querySelector('[data-finish-layout]').addEventListener('click',async event=>{const button=event.currentTarget;button.disabled=true;await flush();button.disabled=false;if(!dirty)setEditing(false);});

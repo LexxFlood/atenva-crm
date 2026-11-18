@@ -8,15 +8,21 @@ test('deadline filters use Sao Paulo dates, Monday weeks, future/overdue boundar
  assert.ok(!taskMatchesDeadline({status:'pending'},'completed',{},now));assert.ok(!taskMatchesDeadline({status:'cancelled'},'completed',{},now));
  const task={status:'pending',due_at:'2026-11-14T02:00:00Z'};assert.ok(taskMatchesDeadline(task,'today',{},now));assert.ok(taskMatchesDeadline(task,'overdue',{},now));assert.ok(!taskMatchesDeadline({...task,due_at:'2026-11-14T03:30:00Z'},'today',{},now));assert.ok(taskMatchesDeadline({...task,due_at:'2026-11-14T03:30:00Z'},'tomorrow',{},now));assert.ok(taskMatchesDeadline({status:'pending'},'todo',{},now));assert.ok(!taskMatchesDeadline({status:'pending'},'today',{},now));assert.ok(!taskMatchesDeadline({...task,status:'completed'},'overdue',{},now));assert.ok(!taskMatchesDeadline({...task,status:'cancelled'},'today',{},now));assert.ok(taskMatchesDeadline(task,'custom',{start:'2026-11-13',end:'2026-11-14'},now));
 });
-test('tenant task type catalog supports names/icons, stable IDs, usage protection and role isolation',async()=>{
+test('tenant task type catalog supports names/icons, stable IDs, archived history and role isolation',async()=>{
  const types=await api('GET','/api/task-types');for(const id of ['call','whatsapp','email','meeting','other'])assert.ok(types.some(type=>type.id===id));
  const foreign=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES('Task foreign','task-foreign','active')").lastInsertRowid);
  await assert.rejects(()=>api('POST','/api/task-types',{name:'Custom',icon:'file'},{user:{...ctx.user,role:'agent'}}),e=>e.statusCode===403);
  let catalog=await api('POST','/api/task-types',{name:'Enviar proposta',icon:'file'});const type=catalog.find(type=>type.name==='Enviar proposta');assert.ok(type.id.startsWith('custom_'));assert.ok(!(await api('GET','/api/task-types',{}, {user:{...ctx.user,companyId:foreign}})).some(item=>item.id===type.id));
  const task=await api('POST','/api/tasks',{title:'Proposta task',type:type.id,assigned_to:1,due_at:'2026-11-16T12:00:00Z'});assert.equal(task.type,type.id);
  catalog=await api('PATCH','/api/task-types',{id:type.id,name:'Orçamento',icon:'star'});assert.equal(taskDefinition(task,catalog).name,'Orçamento');assert.equal(taskDefinition(task,catalog).icon,'star');assert.equal(get('SELECT type FROM tasks WHERE id=?',[task.id]).type,type.id);
- await assert.rejects(()=>api('DELETE','/api/task-types',{id:type.id}),e=>e.statusCode===409);await api('PATCH','/api/tasks/bulk',{ids:[task.id],action:'move',type:'whatsapp'});assert.equal(get('SELECT type FROM tasks WHERE id=?',[task.id]).type,'whatsapp');await api('DELETE','/api/task-types',{id:type.id});
- await assert.rejects(()=>api('PATCH',`/api/tasks/${task.id}`,{type:'unknown-foreign-type'}),e=>e.statusCode===400);await assert.rejects(()=>api('POST','/api/task-types',{name:'Evil',icon:'<script>'}),e=>e.statusCode===400);await assert.rejects(()=>api('DELETE','/api/task-types',{id:'meeting'}),e=>e.statusCode===400);assert.ok(!taskIcon('<script>').includes('<script>'));
+ await api('DELETE','/api/task-types',{id:type.id});
+ assert.ok(!(await api('GET','/api/task-types')).some(item=>item.id===type.id));
+ const history=await api('GET','/api/task-types?include_inactive=1');assert.equal(taskDefinition(task,history).name,'Orçamento');assert.equal(taskDefinition(task,history).is_active,false);
+ await api('PATCH',`/api/tasks/${task.id}`,{title:'Historical type still editable',type:type.id});
+ await assert.rejects(()=>api('POST','/api/tasks',{title:'New archived type',type:type.id}),e=>e.statusCode===400);
+ await api('PATCH','/api/tasks/bulk',{ids:[task.id],action:'move',type:'whatsapp'});assert.equal(get('SELECT type FROM tasks WHERE id=?',[task.id]).type,'whatsapp');
+ await assert.rejects(()=>api('PATCH',`/api/tasks/${task.id}`,{type:type.id}),e=>e.statusCode===400);
+ await assert.rejects(()=>api('PATCH',`/api/tasks/${task.id}`,{type:'unknown-foreign-type'}),e=>e.statusCode===400);await assert.rejects(()=>api('POST','/api/task-types',{name:'Evil',icon:'<script>'}),e=>e.statusCode===400);await api('DELETE','/api/task-types',{id:'meeting'});assert.ok(!(await api('GET','/api/task-types')).some(item=>item.id==='meeting'));assert.ok((await api('GET','/api/task-types',{}, {user:{...ctx.user,companyId:foreign}})).some(item=>item.id==='meeting'));assert.ok(!taskIcon('<script>').includes('<script>'));
 });
 test('task cell edits preserve completion history and validate tenant relations and owners',async()=>{
  const first=get('SELECT id,contact_id FROM deals ORDER BY id LIMIT 1'),other=get('SELECT id FROM contacts WHERE company_id=1 AND id!=? LIMIT 1',[first.contact_id]);
@@ -35,3 +41,16 @@ test('task cell edits preserve completion history and validate tenant relations 
 });
 
 test('inline task dates match the table timezone independently of device timezone',()=>{assert.equal(taskLocalDateTime('2026-11-20T17:30:00Z'),'2026-11-20T14:30');assert.equal(taskDateTimeISO('2026-11-20T14:30'),'2026-11-20T17:30:00.000Z');assert.equal(taskLocalDateTime('2026-11-20T02:30:00Z'),'2026-11-19T23:30');});
+
+test('task preference colors and complete ordering persist with tenant validation',async()=>{
+ const items=await api('POST','/api/task-types',{name:'Contrato final',icon:'flag',color:'#844CB8'}),item=items.find(type=>type.name==='Contrato final');
+ assert.equal(item.color,'#844CB8');const ids=items.map(type=>type.id).reverse();
+ assert.deepEqual((await api('PUT','/api/task-types',{ids})).map(type=>type.id),ids);
+ assert.deepEqual((await api('GET','/api/task-types')).map(type=>type.id),ids);
+ await api('PATCH','/api/task-types',{id:item.id,color:'#177DA3',icon:'star'});
+ const changed=(await api('GET','/api/task-types')).find(type=>type.id===item.id);assert.equal(changed.color,'#177DA3');assert.equal(changed.icon,'star');
+ for(const body of [{ids:ids.slice(1)},{ids:ids.map(()=>ids[0])},{ids:[...ids.slice(1),'foreign']}])await assert.rejects(()=>api('PUT','/api/task-types',body),e=>e.statusCode===400);
+ await assert.rejects(()=>api('PATCH','/api/task-types',{id:item.id,color:'red; display:none'}),e=>e.statusCode===400);
+ await assert.rejects(()=>api('PUT','/api/task-types',{ids},{user:{...ctx.user,role:'agent'}}),e=>e.statusCode===403);
+ const snapshot=JSON.parse(get('SELECT value FROM settings WHERE key=?',['task-types:1']).value);assert.equal(snapshot.find(type=>type.id===item.id).icon,'star');assert.ok(snapshot.some(type=>type.is_active===false));
+});

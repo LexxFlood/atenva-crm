@@ -20,10 +20,11 @@ export function ensureCompanyLossReasons(database,companyId,{legacy=false}={}){
 export function applyLossReasonSchema(database){
  database.exec(`CREATE TABLE IF NOT EXISTS company_loss_reasons (
   id INTEGER PRIMARY KEY,company_id INTEGER NOT NULL REFERENCES company_profiles(id) ON DELETE CASCADE,
-  name TEXT NOT NULL,name_key TEXT NOT NULL,color TEXT NOT NULL DEFAULT '#B65353',position INTEGER NOT NULL,
+  name TEXT NOT NULL,name_key TEXT NOT NULL,icon TEXT NOT NULL DEFAULT 'flag',color TEXT NOT NULL DEFAULT '#B65353',position INTEGER NOT NULL,
   is_active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE(company_id,name_key));
   CREATE INDEX IF NOT EXISTS idx_company_loss_reasons_order ON company_loss_reasons(company_id,is_active,position,id);`);
+ if(!database.prepare('PRAGMA table_info(company_loss_reasons)').all().some(column=>column.name==='icon'))database.exec("ALTER TABLE company_loss_reasons ADD COLUMN icon TEXT NOT NULL DEFAULT 'flag'");
  if(!database.prepare('PRAGMA table_info(deals)').all().some(column=>column.name==='loss_reason_id'))database.exec('ALTER TABLE deals ADD COLUMN loss_reason_id INTEGER REFERENCES company_loss_reasons(id) ON DELETE SET NULL');
  database.exec('CREATE INDEX IF NOT EXISTS idx_deals_loss_reason ON deals(loss_reason_id,status)');
  const migrated=Boolean(database.prepare("SELECT 1 FROM settings WHERE key='loss-reasons-company-schema:v1'").get());

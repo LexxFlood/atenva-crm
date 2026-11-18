@@ -19,7 +19,7 @@ after(()=>{db.close();rmSync(directory,{recursive:true,force:true});});
 test('catalogs, names, mutations and complete ordering are isolated per company',async()=>{
  const first=await call('GET','/api/loss-reasons'),other=await call('GET','/api/loss-reasons',{},context(companyB));
  assert.ok(first.length>=6);assert.ok(first.every(reason=>!other.some(row=>row.id===reason.id)));
- const custom=await call('POST','/api/loss-reasons',{name:'Prazo de entrega',color:'#366eb2'});
+ const custom=await call('POST','/api/loss-reasons',{name:'Prazo de entrega',color:'#366eb2',icon:'clock'});assert.equal(custom.icon,'clock');await assert.rejects(()=>call('PATCH',`/api/loss-reasons/${custom.id}`,{icon:'<script>'}),error=>error.statusCode===400);
  const separate=await call('POST','/api/loss-reasons',{name:'Prazo de entrega'},context(companyB));assert.notEqual(custom.id,separate.id);
  await assert.rejects(()=>call('POST','/api/loss-reasons',{name:'  PRAZO de entrega  '}),error=>error.statusCode===409);
  await assert.rejects(()=>call('PATCH',`/api/loss-reasons/${custom.id}`,{name:'Invasão'},context(companyB)),error=>error.statusCode===404);
@@ -34,15 +34,15 @@ test('catalogs, names, mutations and complete ordering are isolated per company'
 });
 
 test('stable references preserve historical attribution after rename, deletion and reload',async()=>{
- const reason=await call('POST','/api/loss-reasons',{name:'Orçamento indisponível',color:'#a24f66'}),id=deal();
+ const reason=await call('POST','/api/loss-reasons',{name:'Orçamento indisponível',color:'#a24f66',icon:'clock'}),id=deal();
  await call('PATCH',`/api/deals/${id}`,{status:'lost',lost_reason_id:reason.id,recovery_strategy:'arquivar'});
  assert.equal(get('SELECT loss_reason_id FROM deals WHERE id=?',[id]).loss_reason_id,reason.id);
- await call('PATCH',`/api/loss-reasons/${reason.id}`,{name:'Investimento indisponível',color:'#5470b1'});
+ await call('PATCH',`/api/loss-reasons/${reason.id}`,{name:'Investimento indisponível',color:'#5470b1',icon:'star'});
  assert.equal(get('SELECT lost_reason FROM deals WHERE id=?',[id]).lost_reason,'Investimento indisponível');
  await call('DELETE',`/api/loss-reasons/${reason.id}`);applyLossReasonSchema(db);
  assert.ok(!(await call('GET','/api/loss-reasons')).some(row=>row.id===reason.id));
  const overview=await call('GET','/api/dashboard?start=2026-01-01&end=2026-12-31');const metric=overview.loss_reasons.find(row=>row.id===reason.id);
- assert.equal(metric.value,1);assert.equal(metric.label,'Investimento indisponível');assert.equal(metric.is_active,0);assert.equal(metric.amount_cents,10000);
+ assert.equal(metric.icon,'star');assert.equal(metric.color,'#5470b1');assert.equal(metric.value,1);assert.equal(metric.label,'Investimento indisponível');assert.equal(metric.is_active,0);assert.equal(metric.amount_cents,10000);
  const untouched=deal();await assert.rejects(()=>call('PATCH',`/api/deals/${untouched}`,{title:'Não deve salvar',status:'lost',lost_reason_id:reason.id,recovery_strategy:'arquivar'}),error=>error.statusCode===400);assert.equal(get('SELECT title FROM deals WHERE id=?',[untouched]).title,'Negócio');
  const restored=await call('POST','/api/loss-reasons',{name:'Investimento indisponível'});assert.equal(restored.id,reason.id);assert.equal(restored.usage_count,1);
 });

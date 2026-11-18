@@ -1650,7 +1650,7 @@ export async function routeApi(request, response, url, body, context) {
       WHERE ct.company_id=? ORDER BY r.id DESC LIMIT 30`, [context.user.companyId]);
   }
 
-  if(path==='/api/task-types'){if(method==='GET')return taskTypes(context.user.companyId);requireRole(context,['admin','manager']);if(['POST','PATCH','DELETE'].includes(method))return editTaskType(context.user.companyId,method,body);}
+  if(path==='/api/task-types'){if(method==='GET')return taskTypes(context.user.companyId,{includeInactive:url.searchParams.get('include_inactive')==='1'});requireRole(context,['admin','manager']);if(['POST','PATCH','DELETE','PUT'].includes(method))return editTaskType(context.user.companyId,method,body);}
   if (method === 'GET' && path === '/api/tasks') {
     const where = ['t.company_id=?']; const params = [context.user.companyId];
     const relation=taskRelationFilter(context.user.companyId,{dealId:url.searchParams.get('deal_id')?parseId(url.searchParams.get('deal_id')):null,conversationId:url.searchParams.get('conversation_id')?parseId(url.searchParams.get('conversation_id')):null,contactId:url.searchParams.get('contact_id')?parseId(url.searchParams.get('contact_id')):null});where.push(relation.where);params.push(...relation.params);
@@ -1812,7 +1812,7 @@ export async function routeApi(request, response, url, body, context) {
     if(!Object.keys(change).length)fail('Nenhum campo permitido foi informado');
     if(change.title!==undefined){change.title=String(change.title||'').trim().slice(0,160);if(!change.title)fail('Informe o título da tarefa.');}
     if(change.description!==undefined)change.description=String(change.description||'').slice(0,1000);
-    if(change.type!==undefined&&!validTaskType(context.user.companyId,change.type))fail('Tipo de tarefa inválido.');
+    if(change.type!==undefined&&change.type!==existing.type&&!validTaskType(context.user.companyId,change.type))fail('Tipo de tarefa inválido.');
     if(change.priority!==undefined&&!['urgent','high','normal','low'].includes(change.priority))fail('Prioridade inválida.');
     if(change.status!==undefined&&!['pending','completed','cancelled'].includes(change.status))fail('Status inválido.');
     if(change.due_at!==undefined){if(change.due_at){if(Number.isNaN(new Date(change.due_at).getTime()))fail('Informe uma data válida.');change.due_at=new Date(change.due_at).toISOString();}else change.due_at=null;}
