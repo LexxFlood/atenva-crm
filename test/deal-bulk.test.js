@@ -5,7 +5,7 @@ const bulk=(ids,action,extra={},context=ctx)=>api('POST','/api/deals/bulk',{ids,
 test('bulk stage, owner, loss and deletion reuse single-deal behavior',async()=>{
  const ids=[create(),create()];assert.equal((await bulk(ids,'owner',{owner_id:1})).updated,2);for(const id of ids)assert.equal(get('SELECT owner_id FROM deals WHERE id=?',[id]).owner_id,1);
  await bulk(ids,'stage',{stage_id:stages[1].id});for(const id of ids)assert.equal(get('SELECT stage_id FROM deals WHERE id=?',[id]).stage_id,stages[1].id);
- await bulk(ids,'lost',{lost_reason:'Sem interesse',recovery_strategy:'arquivar'});for(const id of ids)assert.equal(get('SELECT status FROM deals WHERE id=?',[id]).status,'lost');
+ const reason=await api('POST','/api/loss-reasons',{name:'Sem interesse'});await bulk(ids,'lost',{lost_reason_id:reason.id,recovery_strategy:'arquivar'});for(const id of ids)assert.equal(get('SELECT status FROM deals WHERE id=?',[id]).status,'lost');
  await bulk(ids,'delete');for(const id of ids)assert.equal(get('SELECT id FROM deals WHERE id=?',[id]),undefined);assert.equal((await api('GET',`/api/pipeline?pipeline_id=${pipeline.id}&status=deleted`)).deals.length,2);
  const won=[create(),create()];await bulk(won,'won');for(const id of won)assert.equal(get('SELECT status FROM deals WHERE id=?',[id]).status,'won');
 });

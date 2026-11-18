@@ -1,3 +1,4 @@
+import {lossReasonMetrics} from './loss-reasons.js';
 import {internalTaskSql} from './task-origin.js';
 import {all,get} from './db.js';
 import {companyTeam} from './platform-administration.js';
@@ -72,7 +73,7 @@ function filteredOverview(companyId,{start,end,owner}){
  const won=new Set(journey.filter(deal=>deal.status==='won').map(deal=>deal.contact_id)).size;
  const lossScope=`ct.company_id=? AND (? IS NULL OR d.owner_id=?) AND d.status='lost' AND date(d.closed_at) BETWEEN ? AND ?`;
  const lossParams=[companyId,owner,owner,start,end];
- const loss_reasons=all(`SELECT COALESCE(NULLIF(d.lost_reason,''),'Não informado') AS label,COUNT(*) AS value FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ${lossScope} GROUP BY label ORDER BY value DESC`,lossParams);
+ const loss_reasons=lossReasonMetrics(companyId,{start,end,owner});
  const recovery=all(`SELECT COALESCE(d.recovery_strategy,'arquivar') AS label,COUNT(*) AS value FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ${lossScope} GROUP BY label ORDER BY value DESC`,lossParams);
  return {pipeline,stages,totals,loss_reasons,recovery,win_rate:{won,total:contacts,percentage:contacts?won/contacts*100:0}};
 }

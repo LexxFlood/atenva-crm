@@ -1,3 +1,5 @@
+import {lossReasons,resolveLossReason,editLossReasons,lossReasonMetrics} from './loss-reasons.js';
+import {ensureCompanyLossReasons} from './loss-reason-schema.js';
 import {rememberInvitationUrl,invitationUrl,beginInvitationEmail,finishInvitationEmail} from './invitation-delivery.js';
 import {padockApi} from './padock-operations.js';
 import {guardPrivateRoute,privateCompanyAllowed,isPrivateCompany,isPrivateOwner} from './private-company.js';
@@ -410,7 +412,7 @@ function dashboard(url, companyId) {
       FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id
       WHERE ct.company_id=? AND d.status='open' ORDER BY d.created_at DESC LIMIT 6`, [companyId])
   };
-  return { metrics, stages, recentActivities, tasks, conversations: conversationList(companyId, { limit: 5 }), trend, range, metricDetails };
+  return { metrics, stages, recentActivities, tasks, conversations: conversationList(companyId, { limit: 5 }), trend, range, metricDetails,loss_reasons:lossReasonMetrics(companyId,range) };
 }
 
 function conversationAgentAvailable(companyId){const config=get('SELECT enabled,autonomy_level FROM company_agent_config WHERE company_id=?',[companyId]);return Boolean(config&&config.enabled!==0&&config.autonomy_level>0);}
@@ -873,6 +875,7 @@ function mutateDeal(method,id,body,context){
     const ownedDeal=get('SELECT d.*,ct.id AS contact_id FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE d.id=? AND ct.company_id=?', [id, context.user.companyId]);
     if(ownedDeal?.admission_status==='pending'&&(body.stage_id!==undefined||body.status!==undefined))throw Object.assign(new Error('Aprove a entrada do negócio antes de avançar ou encerrar.'),{statusCode:409});
     if (!ownedDeal) throw Object.assign(new Error('Oportunidade não encontrada.'), { statusCode: 404 });
+    const selectedLossReason=body.status==='lost'?resolveLossReason(context.user.companyId,body):null;
     if (body.title !== undefined) {
       const title=String(body.title||'').trim().slice(0,160);if(!title)throw Object.assign(new Error('Informe o nome do negócio.'),{statusCode:400});
       run('UPDATE deals SET title=?,updated_at=? WHERE id=?',[title,now(),id]);
@@ -918,7 +921,7 @@ function mutateDeal(method,id,body,context){
       const customerStage = get(`SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id
         WHERE p.company_id=? AND p.kind='customers' ORDER BY s.local_position LIMIT 1`,[context.user.companyId]);
       const wonStage=configuredTarget?.kind==='customers'?configuredTarget.stage_id:customerStage?.id;
-      run("UPDATE deals SET status='won', stage_id=COALESCE(?,stage_id), lost_reason=NULL, closed_at=?, updated_at=? WHERE id=?", [wonStage, now(), now(), id]);
+      run("UPDATE deals SET status='won', stage_id=COALESCE(?,stage_id), lost_reason=NULL,loss_reason_id=NULL, closed_at=?, updated_at=? WHERE id=?", [wonStage, now(), now(), id]);
       const followupDealId=configuredTarget?.kind!=='customers'?createOutcomeFollowup(deal,configuredTarget,'won',context.user.id):null;
       run("UPDATE contacts SET lifecycle='customer', updated_at=? WHERE id=?", [now(), deal.contact_id]);
       run(`INSERT INTO activities (contact_id,deal_id,actor_type,actor_id,action,description) VALUES (?,?,'human',?,'deal_won','Oportunidade marcada como ganha e enviada ao pipeline de clientes.')`, [deal.contact_id, id, context.user.id]);
@@ -926,12 +929,12 @@ function mutateDeal(method,id,body,context){
       stopCadencesForContact(context.user.companyId,deal.contact_id,'deal_won',false);
     }
     if (body.status === 'lost') {
-      const reason = String(body.lost_reason || '').trim();
-      if (!reason) throw Object.assign(new Error('Selecione o motivo da perda'), { statusCode: 400 });
+      const lossReason=selectedLossReason;
+      const reason=lossReason.name;
       const strategy = ['retomada','remarketing','arquivar'].includes(body.recovery_strategy) ? body.recovery_strategy : null;
       if (!strategy) throw Object.assign(new Error('Escolha se o contato vai para retomada, remarketing ou arquivo'), { statusCode: 400 });
       const deal = get('SELECT d.*,s.pipeline_id FROM deals d JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.id=?', [id]);
-      run("UPDATE deals SET status='lost', lost_reason=?, recovery_strategy=?, closed_at=?, updated_at=? WHERE id=?", [reason, strategy, now(), now(), id]);
+      run("UPDATE deals SET status='lost', lost_reason=?,loss_reason_id=?, recovery_strategy=?, closed_at=?, updated_at=? WHERE id=?", [reason,lossReason.id, strategy, now(), now(), id]);
       run("UPDATE contacts SET lifecycle='inactive',updated_at=? WHERE id=?", [now(),deal.contact_id]);
       run('INSERT OR IGNORE INTO contact_tags(contact_id,tag) VALUES (?,?)', [deal.contact_id,strategy === 'retomada' ? 'Retomada' : strategy === 'remarketing' ? 'Remarketing' : 'Arquivado']);
       const configuredTarget=configuredOutcomeTarget(context.user.companyId,deal.pipeline_id,'lost');
@@ -1000,7 +1003,7 @@ export async function routeApi(request, response, url, body, context) {
       run('UPDATE company_profiles SET created_by=? WHERE id=?',[userId,companyId]);
       run(`INSERT INTO user_company_memberships(company_id,user_id,role,is_active,invited_by) VALUES (?,?,'owner',1,?)`,[companyId,userId,userId]);
       run(`INSERT INTO security_events(user_id,event_type,details) VALUES (?,'public_company_registered',?)`,[userId,JSON.stringify({company_id:companyId})]);
-      ensureCompanyPipelines(companyId);ensureCompanyAgentConfig(companyId);qualificationConfig(companyId);
+      ensureCompanyPipelines(companyId);ensureCompanyAgentConfig(companyId);qualificationConfig(companyId);ensureCompanyLossReasons(db,companyId);
     });
     const company=get('SELECT * FROM company_profiles WHERE id=?',[companyId]);
     return {created:true,email,company:{...company,access_url:companyAccessUrl(request,company)}};
@@ -1383,7 +1386,7 @@ export async function routeApi(request, response, url, body, context) {
     const rows=all(`SELECT d.id,d.contact_id,d.status,d.admission_status FROM deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.id IN (${ids.map(()=>'?').join(',')}) AND ct.company_id=? AND s.pipeline_id=?`,[...ids,context.user.companyId,pipelineId]);
     if(rows.length!==ids.length)throw Object.assign(new Error('Há negócios indisponíveis neste funil. Atualize a lista.'),{statusCode:409});
     if(rows.some(row=>row.admission_status!=='approved'||(['stage','won','lost'].includes(action)&&row.status!=='open')))throw Object.assign(new Error('Esta ação exige negócios aprovados e em aberto.'),{statusCode:409});
-    const change=action==='stage'?{stage_id:parseId(body.stage_id)}:action==='owner'?{owner_id:parseId(body.owner_id)}:action==='lost'?{status:'lost',lost_reason:body.lost_reason,recovery_strategy:body.recovery_strategy}:action==='won'?{status:'won'}:{};
+    const change=action==='stage'?{stage_id:parseId(body.stage_id)}:action==='owner'?{owner_id:parseId(body.owner_id)}:action==='lost'?{status:'lost',lost_reason:body.lost_reason,lost_reason_id:body.lost_reason_id,recovery_strategy:body.recovery_strategy}:action==='won'?{status:'won'}:{};
     return transaction(()=>{if(action==='classify'){for(const id of new Set(rows.map(row=>row.contact_id)))classifyContact(context.user.companyId,context.user.id,id,body.commercial_type);}else for(const id of ids)mutateDeal(action==='delete'?'DELETE':'PATCH',id,{...change},context);return {updated:ids.length,ids};});
   }
   match = path.match(/^\/api\/deals\/(\d+)$/);
@@ -1458,7 +1461,7 @@ export async function routeApi(request, response, url, body, context) {
   if (method === 'GET' && path === '/api/insights/dashboard') return insightsDashboard(context.user.companyId,url);
 
   if (method === 'GET' && path === '/api/insights') {
-    const reasons=all(`SELECT COALESCE(NULLIF(d.lost_reason,''),'Não informado') AS label,COUNT(*) AS value FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ct.company_id=? AND d.status='lost' GROUP BY label ORDER BY value DESC`,[context.user.companyId]);
+    const reasons=lossReasonMetrics(context.user.companyId);
     const recovery=all(`SELECT COALESCE(d.recovery_strategy,'arquivar') AS label,COUNT(*) AS value FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ct.company_id=? AND d.status='lost' GROUP BY label ORDER BY value DESC`,[context.user.companyId]);
     const pipeline=get("SELECT id,name FROM pipelines WHERE company_id=? AND kind='sales' ORDER BY is_default DESC,id LIMIT 1",[context.user.companyId]);
     const rawStages=pipeline?all(`SELECT s.id,COALESCE(ps.display_name,s.display_name,s.name) AS label,COALESCE(ps.local_position,s.local_position,s.position) AS position,s.color,
@@ -1518,14 +1521,11 @@ export async function routeApi(request, response, url, body, context) {
     requireRole(context,['admin','manager']); const ids=[...new Set((body?.ids||[]).map(Number).filter(Number.isInteger))].slice(0,500); if(!ids.length)throw Object.assign(new Error('Selecione ao menos um contato.'),{statusCode:400}); const placeholders=ids.map(()=>'?').join(','); const result=run(`DELETE FROM contacts WHERE company_id=? AND id IN (${placeholders})`,[context.user.companyId,...ids]); return {deleted:Number(result.changes)};
   }
 
-  if (method === 'GET' && path === '/api/loss-reasons') return all('SELECT * FROM loss_reasons WHERE is_active=1 ORDER BY name');
-  if (method === 'POST' && path === '/api/loss-reasons') {
-    requireRole(context, ['admin', 'manager']);
-    const name = String(body.name || '').trim();
-    if (!name) throw Object.assign(new Error('Informe o motivo'), { statusCode: 400 });
-    const result = run('INSERT INTO loss_reasons (name,color) VALUES (?,?)', [name, body.color || '#B65353']);
-    return get('SELECT * FROM loss_reasons WHERE id=?', [Number(result.lastInsertRowid)]);
-  }
+  if(method==='GET'&&path==='/api/loss-reasons')return lossReasons(context.user.companyId);
+  if(method==='POST'&&path==='/api/loss-reasons'){requireRole(context,['admin','manager']);return editLossReasons(context.user.companyId,method,null,body);}
+  if(method==='PUT'&&path==='/api/loss-reasons/order'){requireRole(context,['admin','manager']);return editLossReasons(context.user.companyId,method,'order',body);}
+  const lossReasonMatch=path.match(/^\/api\/loss-reasons\/(\d+)$/);
+  if(lossReasonMatch&&['PATCH','DELETE'].includes(method)){requireRole(context,['admin','manager']);return editLossReasons(context.user.companyId,method,parseId(lossReasonMatch[1]),body);}
 
   if (method === 'GET' && path === '/api/tags') return all('SELECT * FROM tag_definitions ORDER BY category,name');
   if (method === 'GET' && path === '/api/qualification/config') {
@@ -2032,7 +2032,7 @@ export async function routeApi(request, response, url, body, context) {
       const created=run(`INSERT INTO company_profiles (name,slug,status,created_by) VALUES (?,?,'active',?)`,[name,slug,context.user.id]);
       const id=Number(created.lastInsertRowid);
       run(`INSERT INTO user_company_memberships (company_id,user_id,role,is_active,invited_by) VALUES (?,?, 'owner',1,?)`,[id,context.user.id,context.user.id]);
-      ensureCompanyPipelines(id);ensureCompanyAgentConfig(id);qualificationConfig(id);
+      ensureCompanyPipelines(id);ensureCompanyAgentConfig(id);qualificationConfig(id);ensureCompanyLossReasons(db,id);
       const company=get('SELECT * FROM company_profiles WHERE id=?',[id]);
       attempt.save({...company,access_url:companyAccessUrl(request,company)});
       return id;
@@ -2067,7 +2067,7 @@ export async function routeApi(request, response, url, body, context) {
       const created=run(`INSERT INTO company_profiles (name,slug,status,plan,max_users,trial_ends_at,created_by) VALUES (?,?,?,?,?,?,?)`,[name,slug,status,plan,maxUsers,trialEndsAt,context.user.id]);
       companyId=Number(created.lastInsertRowid);
       run(`INSERT INTO user_company_memberships (company_id,user_id,role,is_active,invited_by) VALUES (?,?,'owner',1,?)`,[companyId,context.user.id,context.user.id]);
-      ensureCompanyPipelines(companyId);ensureCompanyAgentConfig(companyId);qualificationConfig(companyId);
+      ensureCompanyPipelines(companyId);ensureCompanyAgentConfig(companyId);qualificationConfig(companyId);ensureCompanyLossReasons(db,companyId);
       if(adminPassword){
         const result=run(`INSERT INTO users(name,email,password_hash,role,avatar,status,is_active,is_master,active_company_id)
           VALUES (?,?,?,'admin',?,'online',1,0,?)`,[adminName,adminEmail,hashPassword(adminPassword),adminName.split(/\s+/).slice(0,2).map(part=>part[0]).join('').toUpperCase(),companyId]);

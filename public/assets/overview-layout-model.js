@@ -1,4 +1,4 @@
-export const overviewBlocks=['traffic','funnel','conversations','automation','tasks','activity','new_contacts','open_conversations','unanswered_conversations','response_minutes','pipeline_value','won_deals','active_leads','mqls','sqls','handoffs'];
+export const overviewBlocks=['traffic','funnel','loss_reasons','conversations','automation','tasks','activity','new_contacts','open_conversations','unanswered_conversations','response_minutes','pipeline_value','won_deals','active_leads','mqls','sqls','handoffs'];
 export function normalizeOverviewLayout(value){
  if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Configuração de tamanho inválida.');
  const result={};for(const [key,size] of Object.entries(value)){

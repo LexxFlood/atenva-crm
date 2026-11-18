@@ -1,4 +1,5 @@
 import {applyCommercialContactSchema} from './commercial-contact-schema.js';
+import {applyLossReasonSchema} from './loss-reason-schema.js';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -287,6 +288,7 @@ for (const company of db.prepare('SELECT id FROM company_profiles WHERE id<>1 OR
 for (const reason of ['Preço', 'Sem retorno', 'Concorrente', 'Sem prioridade', 'Produto não atende', 'Outro']) {
   db.prepare('INSERT OR IGNORE INTO loss_reasons (name) VALUES (?)').run(reason);
 }
+applyLossReasonSchema(db);
 db.exec(`INSERT OR IGNORE INTO tag_definitions (name, category, campaign_name)
   SELECT DISTINCT tag, CASE WHEN lower(tag) IN ('inbound','google ads','meta ads') THEN 'campaign' ELSE 'manual' END,
     CASE WHEN lower(tag) IN ('inbound','google ads','meta ads') THEN tag ELSE NULL END
@@ -409,6 +411,7 @@ export async function reloadDatabaseFromSnapshot(leaseToken = '') {
     applyAutomationMigrations();
     normalizeCanonicalCompanySlugs(db);
     applyCommercialContactSchema(db);
+    applyLossReasonSchema(db);
     ensurePerformanceIndexes();
     return true;
   } catch (error) {
