@@ -43,6 +43,23 @@ test('creating and editing access survives compaction, confirmed Oracle persiste
  assert.equal(login({email:'editada@capacity.test',password:'AcessoSeguro123',ip:'fixture'}).user.name,'Equipe Editada');
  await withCommittedSnapshot(verified=>assert.equal(verified.prepare('SELECT name FROM users WHERE id=?').get(created.id).name,'Equipe Editada'));
 });
+test('page repacking preserves records and WAL when fragmentation compaction alone does not fit',async()=>{
+ const principalBefore=data.get('SELECT name,email,password_hash FROM users WHERE id=?',[principal]);
+ await write(()=>{
+  data.db.exec('INSERT INTO transient_capacity_fixture VALUES (zeroblob(14400000))');
+  data.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
+  assert.ok(statSync(data.databasePath).size>15_000_000);
+ });
+ assert.equal(data.db.prepare('PRAGMA journal_mode').get().journal_mode,'wal');
+ await withCommittedSnapshot(verified=>{
+  assert.equal(verified.prepare('PRAGMA page_size').get().page_size,2048);
+  assert.equal(verified.prepare('PRAGMA quick_check').get().quick_check,'ok');
+  assert.equal(verified.prepare('SELECT length(value) AS bytes FROM transient_capacity_fixture').get().bytes,14400000);
+  assert.deepEqual({...verified.prepare('SELECT name,email,password_hash FROM users WHERE id=?').get(principal)},{...principalBefore});
+ });
+ assert.ok(store.read().body.length<15_000_000);
+ await write(()=>data.db.exec('DELETE FROM transient_capacity_fixture'));
+});
 test('a genuinely full database never uploads or overwrites the confirmed snapshot',async()=>{
  const before=store.read();
  await assert.rejects(()=>write(()=>{data.db.exec('INSERT INTO transient_capacity_fixture VALUES (zeroblob(16000000))');}),error=>error.code==='SNAPSHOT_TOO_LARGE'&&error.statusCode===507);

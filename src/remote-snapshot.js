@@ -111,6 +111,18 @@ export async function persistDatabaseSnapshot(databasePath, database) {
       const compacted=database.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
       if(compacted?.busy)throw new Error('Banco ocupado durante a compactação. Tente novamente.');
       console.info('[snapshot] compacted',JSON.stringify({before_bytes:allocatedBytes,after_bytes:statSync(databasePath).size}));
+      // Smaller SQLite pages reduce slack across the CRM's many small tables.
+      // VACUUM changes layout only; the authoritative copy stays untouched until
+      // the validated snapshot is accepted. WAL must be restored before serving.
+      if(statSync(databasePath).size>maximumBytes&&database.prepare('PRAGMA page_size').get().page_size>2048){
+        const journal=database.prepare('PRAGMA journal_mode').get().journal_mode;
+        try{
+          if(journal==='wal')database.exec('PRAGMA journal_mode=DELETE');
+          database.exec('PRAGMA page_size=2048; VACUUM');
+        }finally{if(journal==='wal')database.exec('PRAGMA journal_mode=WAL');}
+        if(database.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()?.busy)throw new Error('Banco ocupado durante a compactação. Tente novamente.');
+        console.info('[snapshot] repacked',JSON.stringify({before_bytes:allocatedBytes,after_bytes:statSync(databasePath).size,page_size:database.prepare('PRAGMA page_size').get().page_size}));
+      }
     }
     const bytes = readFileSync(databasePath);
     if (bytes.length > maximumBytes) throw Object.assign(new Error('Não foi possível salvar porque o armazenamento do banco atingiu o limite. A administração da Atenva precisa ampliar a capacidade.'), { code: 'SNAPSHOT_TOO_LARGE', statusCode: 507, snapshotBytes:bytes.length });
