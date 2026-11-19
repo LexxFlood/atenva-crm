@@ -1,3 +1,4 @@
+import {isUnknownWebhookPath} from './src/webhook-paths.js';
 import {MAX_CHAT_UPLOAD_REQUEST_BYTES} from './public/assets/chat-upload-policy.js';
 import {createMediaCache} from './src/media-cache.js';
 const conversationMediaCache=createMediaCache();
@@ -483,7 +484,7 @@ async function handleGoogleReadRequest(request,response,url) {
 const requestHandler = (request, response) => runWithRequestContext(request, async () => {
   const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
   if (!url.pathname.startsWith('/api/')) return handleRequest(request, response);
-  if (url.pathname.startsWith('/api/webhooks/') && !/^\/api\/webhooks\/(?:whatsapp|instagram|meta-leads|google-ads\/\d+|meta-client\/[A-Za-z0-9_-]{32}\/(?:leads|instagram|whatsapp))$/.test(url.pathname)) {
+  if (isUnknownWebhookPath(url.pathname)) {
     return sendJson(response,404,{error:'Webhook não encontrado.'});
   }
   if(request.method==='POST'&&/^\/api\/conversations\/\d+\/messages$/.test(url.pathname))return handleConversationTextRequest(request,response,url);
