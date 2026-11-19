@@ -8,6 +8,7 @@ import { ORACLE_SNAPSHOT_BYTES } from '../../src/snapshot-capacity.js';
 export const MAX_SNAPSHOT_BYTES = ORACLE_SNAPSHOT_BYTES;
 export const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const failure = (statusCode, message) => Object.assign(new Error(message), { statusCode });
+const snapshotTag = (version, hash) => `"snapshot-${version}-${hash.slice(0,16)}"`;
 
 function inspectBytes(bytes, directory, maximumBytes = MAX_SNAPSHOT_BYTES) {
   if (bytes.length < 100 || bytes.length > maximumBytes) throw failure(413, 'Tamanho de banco inválido.');
@@ -85,7 +86,7 @@ export class SnapshotStore {
     const row = this.db.prepare('SELECT version,size,digest,lease_token,lease_expires FROM snapshots WHERE company=?').get(this.company);
     if (!row) throw failure(503, 'Snapshot indisponível.');
     if (lease && (row.lease_token !== lease || row.lease_expires <= this.now())) throw failure(409, 'Reserva expirada ou inválida.');
-    return { version: row.version, size: row.size, digest: row.digest, etag: `"snapshot-${row.version}-${row.digest.slice(0,16)}"` };
+    return { version: row.version, size: row.size, digest: row.digest, etag: snapshotTag(row.version, row.digest) };
   }
 
   read(lease = '') {
@@ -113,10 +114,11 @@ export class SnapshotStore {
     const hash = digest(bytes);
     return this.transaction(() => {
       const head = this.head(lease);
-      if (head.digest === hash) return { saved: true, bytes: bytes.length, version: head.version };
+      if (head.digest === hash) return { saved: true, bytes: bytes.length, version: head.version, etag: head.etag };
       this.db.prepare('UPDATE snapshots SET body=?,size=?,version=version+1,digest=?,updated_at=? WHERE company=?')
         .run(bytes, bytes.length, hash, new Date(this.now()).toISOString(), this.company);
-      return { saved: true, bytes: bytes.length, version: head.version + 1 };
+      const version = head.version + 1;
+      return { saved: true, bytes: bytes.length, version, etag: snapshotTag(version, hash) };
     });
   }
 

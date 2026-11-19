@@ -350,10 +350,13 @@ async function handleConversationTextRequest(request,response,url){
    return {auth,input:prepareConversationTextDelivery(auth.user.companyId,auth.user,id,body)};
   });
   const result=await orderedTextSend(`${initial.auth.user.companyId}:${id}`,async()=>{
-   const sent=await initial.input.send();
+   const providerStart=performance.now();
+   const sent=await initial.input.send().finally(()=>recordDatabaseTiming(response,'message_provider',performance.now()-providerStart));
    return withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot,onTiming:(name,duration)=>recordDatabaseTiming(response,name,duration)},async()=>{
     const payload=finishConversationTextDelivery(initial.input,sent);
-    await persistDatabaseSnapshot(databasePath,db);return payload;
+    const persistStart=performance.now();
+    await persistDatabaseSnapshot(databasePath,db).finally(()=>recordDatabaseTiming(response,'message_commit',performance.now()-persistStart));
+    return payload;
    });
   });
   return sendJson(response,200,result);

@@ -1,11 +1,25 @@
 import { createServer } from 'node:http';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { gzipSync } from 'node:zlib';
+import { gzip, gunzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { SNAPSHOT_CAPACITY_HEADER } from '../../src/snapshot-capacity.js';
+import { SNAPSHOT_CAPACITY_HEADER, SNAPSHOT_UPLOAD_ENCODING_HEADER } from '../../src/snapshot-capacity.js';
 import { SnapshotStore } from './store.mjs';
+
+const encodeSnapshot = promisify(gzip);
+const decodeSnapshot = promisify(gunzip);
+
+async function snapshotFromUpload(wire, encoding, maximum) {
+  if (encoding === 'identity') return wire;
+  try {
+    return await decodeSnapshot(wire, { maxOutputLength: maximum });
+  } catch (error) {
+    if (error.code === 'ERR_BUFFER_TOO_LARGE') throw Object.assign(new Error('Corpo muito grande.'), { statusCode: 413 });
+    throw Object.assign(new Error('Snapshot gzip inválido.'), { statusCode: 400 });
+  }
+}
 
 async function readBody(request, maximum) {
   if (Number(request.headers['content-length'] || 0) > maximum) throw Object.assign(new Error('Corpo muito grande.'), { statusCode: 413 });
@@ -51,26 +65,37 @@ export function createSnapshotServer({ store, key, company }) {
       if (request.method === 'GET' && !action) {
         const head = store.head(lease); // Recheck lease before cache/304, including after restart.
         const headers = { 'content-type': 'application/octet-stream', 'cache-control': 'no-store',
-          'x-content-type-options': 'nosniff', vary: 'Accept-Encoding', etag: head.etag, [SNAPSHOT_CAPACITY_HEADER]: String(store.maximumBytes) };
+          'x-content-type-options': 'nosniff', vary: 'Accept-Encoding', etag: head.etag,
+          [SNAPSHOT_CAPACITY_HEADER]: String(store.maximumBytes), [SNAPSHOT_UPLOAD_ENCODING_HEADER]: 'gzip' };
         if (request.headers['if-none-match'] === head.etag) { response.writeHead(304, headers); return response.end(); }
         if (!cached || cached.etag !== head.etag) {
           const snapshot = store.read(lease);
-          cached = { etag: snapshot.etag, bytes: snapshot.body, gzip: gzipSync(snapshot.body) };
+          cached = { etag: snapshot.etag, bytes: snapshot.body };
         }
-        const gzip = /\bgzip\b/i.test(request.headers['accept-encoding'] || '');
-        if (gzip) headers['content-encoding'] = 'gzip';
+        const entry = cached;
+        const wantsGzip = /\bgzip\b/i.test(request.headers['accept-encoding'] || '');
+        if (wantsGzip) headers['content-encoding'] = 'gzip';
+        const body = wantsGzip ? await (entry.gzip ??= encodeSnapshot(entry.bytes, { level: 1 }).catch(error => {
+          entry.gzip = null;
+          throw error;
+        })) : entry.bytes;
         response.writeHead(200, headers);
-        return response.end(gzip ? cached.gzip : cached.bytes);
+        return response.end(body);
       }
       if (request.method === 'PUT' && !action) {
         if (!lease) return json(response, 409, { error: 'Gravação sem reserva distribuída.' });
         store.head(lease);
-        // Two 30 MB uploads retain the previous four-by-15 MB buffer budget.
+        const encoding = String(request.headers['content-encoding'] || 'identity').trim().toLowerCase();
+        if (encoding !== 'identity' && encoding !== 'gzip') return json(response, 415, { error: 'Codificação de snapshot não suportada.' });
         if (activeUploads >= 2) return json(response, 503, { error: 'Aguarde para gravar.' });
         activeUploads++;
         try {
-          const bytes = await readBody(request, store.maximumBytes);
-          return json(response, 200, store.save(bytes, lease));
+          const wire = await readBody(request, store.maximumBytes);
+          const bytes = await snapshotFromUpload(wire, encoding, store.maximumBytes);
+          const saved = store.save(bytes, lease);
+          const { etag } = saved;
+          if (cached?.etag !== etag) cached = { etag, bytes, ...(encoding === 'gzip' ? { gzip: wire } : {}) };
+          return json(response, 200, saved);
         } finally { activeUploads--; }
       }
       return json(response, 405, { error: 'Método não permitido.' });

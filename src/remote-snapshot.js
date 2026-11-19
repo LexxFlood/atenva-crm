@@ -1,6 +1,10 @@
-import { LEGACY_SNAPSHOT_BYTES, ORACLE_SNAPSHOT_BYTES, SNAPSHOT_CAPACITY_HEADER } from './snapshot-capacity.js';
+import { LEGACY_SNAPSHOT_BYTES, ORACLE_SNAPSHOT_BYTES, SNAPSHOT_CAPACITY_HEADER, SNAPSHOT_UPLOAD_ENCODING_HEADER } from './snapshot-capacity.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
+
+const compressSnapshot = promisify(gzip);
 
 function configuration() {
   const oracleEndpoint = String(process.env.ORACLE_SNAPSHOT_URL || '').trim().replace(/\/$/, '');
@@ -40,6 +44,7 @@ let readBatch = null;
 const downloadedVersions = new Map();
 const downloadedDigests = new Map();
 const snapshotCapacities = new Map();
+const gzipUploads = new Set();
 const fingerprint=bytes=>createHash('sha256').update(bytes).digest('hex');
 
 function wait(milliseconds) {
@@ -87,6 +92,8 @@ export async function hydrateDatabaseFile(databasePath, leaseToken = '', {before
     // confirms support. Old deployments and other providers keep their limit.
     snapshotCapacities.set(identity, Number.isSafeInteger(advertised) && advertised >= LEGACY_SNAPSHOT_BYTES
       ? Math.min(advertised, ORACLE_SNAPSHOT_BYTES) : LEGACY_SNAPSHOT_BYTES);
+    if (response.headers.get(SNAPSHOT_UPLOAD_ENCODING_HEADER) === 'gzip') gzipUploads.add(identity);
+    else gzipUploads.delete(identity);
   }
   if(response.status===304){
     if(!known||!existsSync(databasePath)||response.headers.get('etag')!==known)throw new Error('Versão persistente não confirmada.');
@@ -139,13 +146,18 @@ export async function persistDatabaseSnapshot(databasePath, database) {
     const digest=fingerprint(bytes);
     const previous=downloadedDigests.get(identity);
     if(previous?.digest===digest){if(previous.etag)downloadedVersions.set(identity,previous.etag);return false;}
+    // Keep the digest and capacity checks on the original SQLite bytes.
+    const compressed = config.provider === 'oracle' && gzipUploads.has(identity) && bytes.length >= 64 * 1024
+      ? await compressSnapshot(bytes, { level: 1 }) : null;
+    const useGzip = compressed && compressed.length < bytes.length;
     const response = await fetchWithRetry(`${config.endpoint}?company=${encodeURIComponent(config.company)}`, {
       method: 'PUT',
       headers: headers(config, {
         'content-type': 'application/octet-stream',
+        ...(useGzip ? { 'content-encoding': 'gzip' } : {}),
         ...(activeLeaseToken ? { 'x-atenva-snapshot-lease': activeLeaseToken } : {})
       }),
-      body: bytes
+      body: useGzip ? compressed : bytes
     });
     if (!response.ok) throw new Error(`Falha ao salvar banco persistente (${response.status})`);
     const payload=await response.json().catch(()=>null),version=Number(payload?.version);

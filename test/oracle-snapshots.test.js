@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { randomBytes } from 'node:crypto';
+import { gzipSync, gunzipSync } from 'node:zlib';
 import { initializeSnapshotStore, SnapshotStore, backupSnapshotStore, exportSnapshot, digest } from '../deploy/oracle-snapshots/store.mjs';
 import { createSnapshotServer } from '../deploy/oracle-snapshots/server.mjs';
 
@@ -188,18 +189,38 @@ test('expanded Oracle capacity persists data above 15 MB through the app, restar
   Object.assign(process.env, { ORACLE_SNAPSHOT_URL: f.base + '/snapshot', ORACLE_SNAPSHOT_KEY: f.key, SNAPSHOT_COMPANY: f.company });
   const adapter = await import('../src/remote-snapshot.js?expanded-capacity');
   const worker = join(f.root, 'expanded-worker.sqlite');
-  await adapter.withSynchronizedDatabase({ write: true, reload: token => adapter.hydrateDatabaseFile(worker, token) }, async () => {
-    const db = new DatabaseSync(worker);
-    try {
-      db.exec('CREATE TABLE capacity_fixture(payload BLOB); INSERT INTO capacity_fixture VALUES (zeroblob(16000000));');
-      assert.equal(await adapter.persistDatabaseSnapshot(worker, db), true);
-    } finally { db.close(); }
-  });
+  const originalFetch = globalThis.fetch;
+  let wireBytes = 0;
+  globalThis.fetch = (url, options) => {
+    if (options?.method === 'PUT') {
+      assert.equal(options.headers['content-encoding'], 'gzip');
+      wireBytes = options.body.length;
+      assert.deepEqual(gunzipSync(options.body), readFileSync(worker));
+    }
+    return originalFetch(url, options);
+  };
+  try {
+    await adapter.withSynchronizedDatabase({ write: true, reload: token => adapter.hydrateDatabaseFile(worker, token) }, async () => {
+      const db = new DatabaseSync(worker);
+      try {
+        db.exec('CREATE TABLE capacity_fixture(payload BLOB); INSERT INTO capacity_fixture VALUES (zeroblob(16000000));');
+        assert.equal(await adapter.persistDatabaseSnapshot(worker, db), true);
+      } finally { db.close(); }
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.ok(wireBytes > 0 && wireBytes < 500_000);
   assert.ok(f.store.head().size > 15_000_000);
   const saved = f.store.head();
   const lease = (await f.acquire()).lease;
   const oversized = await f.request('', { method: 'PUT', headers: { 'x-atenva-snapshot-lease': lease }, body: Buffer.alloc(30_000_001) });
   assert.equal(oversized.status, 413); await oversized.arrayBuffer();
+  const compressedHeaders = { 'x-atenva-snapshot-lease': lease, 'content-encoding': 'gzip' };
+  const inflated = await f.request('', { method: 'PUT', headers: compressedHeaders, body: gzipSync(Buffer.alloc(30_000_001)) });
+  assert.equal(inflated.status, 413);
+  const invalid = await f.request('', { method: 'PUT', headers: compressedHeaders, body: Buffer.from('invalid gzip') });
+  assert.equal(invalid.status, 400);
   assert.equal(f.store.head().digest, saved.digest);
   await f.restart();
   const response = await f.request();
@@ -208,6 +229,7 @@ test('expanded Oracle capacity persists data above 15 MB through the app, restar
   const conditional = await f.request('', { headers: { 'if-none-match': saved.etag } });
   assert.equal(conditional.status, 304);
   assert.equal(conditional.headers.get('x-atenva-snapshot-max-bytes'), '30000000');
+  assert.equal(conditional.headers.get('x-atenva-snapshot-upload-encoding'), 'gzip');
   const report = await backupSnapshotStore({ path: f.path, company: f.company, directory: join(f.root, 'expanded-backups') });
   assert.ok(report.bytes < 64_000_000);
   const restored = join(f.root, 'expanded-restored.sqlite');

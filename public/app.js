@@ -113,6 +113,7 @@ let chatToolsCleanup=null;
 let messageActionsCleanup=null;
 let sidebarOrderController=null;
 const messageDrafts=new Map(),replyTargets=new Map();
+const pendingTextByConversation=new Map();
 const draftKey=id=>`${scopedPreference('message-draft')}:${id}`;
 let inboxLiveTimer = null;
 let inboxLivePending = false;
@@ -210,6 +211,7 @@ function resetCompanyScopedState() {
   closeInboxTagPopover();sidebarOrderController?.close();
   messageActionsCleanup?.();messageActionsCleanup=null;chatToolsCleanup?.();chatToolsCleanup=null;chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;
   stopInboxLive();
+  pendingTextByConversation.clear();
   requestPool.invalidate();conversationReads.clear();
   navigationToken += 1;
   invalidateViewData();
@@ -1116,7 +1118,9 @@ function conversationHistory(conversation,readOnly=false) {
   let previousDay=null;
   const today=dateKey(new Date());
   const visible=conversation.message_filter?conversation.filtered_messages||[]:conversation.messages;
-  const content=visible.filter(m=>m.type!=='reaction').filter(m=>m.id>(conversation.inbox_preferences?.clear_before||0)).filter(m=>conversation.message_filter==='hidden'||!(conversation.message_preferences?.hidden||[]).includes(m.id)).map(message=>{
+  const pendingText=readOnly||conversation.message_filter?[]:pendingTextByConversation.get(draftKey(conversation.id))||[];
+  const savedMessages=visible.filter(m=>m.type!=='reaction'&&m.id>(conversation.inbox_preferences?.clear_before||0)).filter(m=>conversation.message_filter==='hidden'||!(conversation.message_preferences?.hidden||[]).includes(m.id));
+  const content=[...savedMessages,...pendingText].map(message=>{
     const date=dateFromUtc(message.created_at),day=dateKey(date);
     const divider=day!==previousDay?`<div class="date-divider">${Number.isFinite(date.getTime())?escapeHtml(day===today?'Hoje':date.toLocaleDateString('pt-BR')):'Data indisponível'}</div>`:'';
     previousDay=day;return divider+renderMessage(message,conversation,readOnly);
@@ -1330,24 +1334,45 @@ function syncConversationMode(){
  const side=document.querySelector('#toggle-mode');if(side)side.innerHTML=active?`${icon('users')} Assumir conversa`:`${icon('spark')} Devolver para o ${escapeHtml(agentLabel())}`;
 }
 async function sendMessage(event) {
- event.preventDefault();const textarea=event.currentTarget.elements.content,content=textarea.value.trim();if(!content)return;
- const c=state.selectedConversation,id=c.id,scope=scopedPreference('send-message'),reply=replyTargets.get(draftKey(id));
+ event.preventDefault();
+ const textarea=event.currentTarget.elements.content,content=textarea.value.trim(),conversation=state.selectedConversation;
+ if(!content||!conversation)return;
+ const id=conversation.id,key=draftKey(id),scope=scopedPreference('send-message'),reply=replyTargets.get(key);
+ const sameScope=()=>scope===scopedPreference('send-message');
+ const activeChat=()=>sameScope()&&state.view==='inbox'&&state.selectedConversation?.id===id?state.selectedConversation:null;
  const temporary={id:`pending-${crypto.randomUUID()}`,conversation_id:id,direction:'outbound',sender_type:'human',type:'text',content,status:'pending',created_at:new Date().toISOString(),metadata:reply?{reply:{local_id:reply.id,content:messageSummary(reply).slice(0,500),sender:reply.direction==='outbound'?'Você':'Contato'}}:{}};
- textarea.value='';messageDrafts.set(draftKey(id),{value:'',start:0,end:0});replyTargets.delete(draftKey(id));updateReplyPreview();textarea.focus({preventScroll:true});
- c.messages.push(temporary);const scroll=document.querySelector('#message-scroll');if(!c.message_filter&&scroll){scroll.insertAdjacentHTML('beforeend',renderMessage(temporary,c));scroll.scrollTop=scroll.scrollHeight;}
+ const pending=(pendingTextByConversation.get(key)||[]).filter(item=>item.status!=='unconfirmed'||Date.now()-Date.parse(item.created_at)<120_000);
+ pending.push(temporary);
+ pendingTextByConversation.set(key,pending);
+ textarea.value='';messageDrafts.set(key,{value:'',start:0,end:0});replyTargets.delete(key);updateReplyPreview();textarea.focus({preventScroll:true});
+ const scroll=document.querySelector('#message-scroll');
+ if(!conversation.message_filter&&scroll){scroll.insertAdjacentHTML('beforeend',renderMessage(temporary,conversation));scroll.scrollTop=scroll.scrollHeight;}
  try{
-  const result=await api(`/api/conversations/${id}/messages`,{method:'POST',body:{content,...(reply?{reply_to_id:reply.id}:{})},timeoutMs:35000});
-  const index=c.messages.findIndex(m=>m.id===temporary.id);if(index!==-1)c.messages.splice(index,1);
-  const existing=c.messages.findIndex(m=>m.id===result.message.id);if(existing!==-1)c.messages[existing]=result.message;else c.messages.push(result.message);
-  c.mode='human';const row=state.conversations.find(item=>item.id===id);if(row){row.last_message=result.message.content;row.last_message_at=result.message.created_at;row.mode='human';}
-  if(scope===scopedPreference('send-message')&&state.selectedConversation?.id===id){
-   const pending=document.querySelector(`[data-message-id="${temporary.id}"]`),confirmed=document.querySelector(`[data-message-id="${result.message.id}"]`);
-   if(pending&&confirmed)pending.remove();else if(pending)pending.outerHTML=renderMessage(result.message,c);else if(!c.message_filter)redrawMessageHistory();
-   syncConversationMode();const list=document.querySelector('#conversation-list');if(list)updateInboxList(list,filteredInboxRows(),id);scheduleInboxLive(0);
+  const {message}=await api(`/api/conversations/${id}/messages`,{method:'POST',headers:companyRequestHeaders(),body:{content,...(reply?{reply_to_id:reply.id}:{})},timeoutMs:35000});
+  if(!sameScope())return;
+  const outstanding=(pendingTextByConversation.get(key)||[]).filter(item=>item.id!==temporary.id);
+  if(outstanding.length)pendingTextByConversation.set(key,outstanding);else pendingTextByConversation.delete(key);
+  const current=activeChat(),chat=current||conversation;
+  const existing=chat.messages.findIndex(item=>item.id===message.id);
+  if(existing===-1)chat.messages.push(message);
+  chat.mode='human';
+  const row=state.conversations.find(item=>item.id===id);
+  if(row&&Number(row.last_message_id||0)<message.id){
+   Object.assign(row,{last_message_id:message.id,last_message:message.content,last_message_at:message.created_at,last_sender:'human',mode:'human'});
+   const list=document.querySelector('#conversation-list');
+   const preview=list?.querySelector(`[data-inbox-row="${id}"] .inbox-row-preview p`);
+   if(preview){preview.textContent=message.content.replace(/^\*([^*\r\n]{1,101}:)\*\n\n/,'$1 ');inboxListMarkup.delete(list);}
   }
+  if(!current)return;
+  const placeholder=document.querySelector(`[data-message-id="${temporary.id}"]`),confirmed=document.querySelector(`[data-message-id="${message.id}"]`);
+  if(placeholder&&confirmed)placeholder.remove();
+  else if(placeholder)placeholder.outerHTML=renderMessage(chat.messages[existing]||message,chat);
+  else if(!chat.message_filter&&!confirmed)redrawMessageHistory();
+  syncConversationMode();
  }catch(error){
   temporary.status='unconfirmed';temporary.metadata.delivery_error={message:error.message};
-  if(scope===scopedPreference('send-message')&&state.selectedConversation?.id===id){const node=document.querySelector(`[data-message-id="${temporary.id}"]`);if(node)node.outerHTML=renderMessage(temporary,c);toast('Envio não confirmado',`${error.message} Confira o histórico antes de reenviar.`,'error');}
+  const current=activeChat();
+  if(current){const node=document.querySelector(`[data-message-id="${temporary.id}"]`);if(node)node.outerHTML=renderMessage(temporary,current);toast('Envio não confirmado',`${error.message} Confira o histórico antes de reenviar.`,'error');}
  }
 }
 
