@@ -1,3 +1,4 @@
+import { CONTENT_APPROVAL_COMPANY_SLUG } from './assets/content-approval-scope.js';
 import {canUse} from './assets/role-permission-policy.js';
 import {applyPermissionControls} from './assets/permission-controls.js';
 import {lossReasonReport} from './assets/loss-reason-report.js';
@@ -209,6 +210,9 @@ for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=
 function resetCompanyScopedState() {
   conversationPreviewCleanup?.();conversationPreviewCleanup=null;
   closeInboxTagPopover();sidebarOrderController?.close();
+  const approvalPanel = document.querySelector('#view-content-approval');
+  approvalPanel.querySelector('dialog')?.close();
+  approvalPanel.replaceChildren();
   messageActionsCleanup?.();messageActionsCleanup=null;chatToolsCleanup?.();chatToolsCleanup=null;chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;
   stopInboxLive();
   pendingTextByConversation.clear();
@@ -553,6 +557,7 @@ function showApp(user) {
   inboxPolling.activity();
   state.user = user;
   configurePadockNavigation(user);
+  document.querySelector('[data-view="content-approval"]').hidden = user.companySlug !== CONTENT_APPROVAL_COMPANY_SLUG;
   syncCompanyAddress(user);
   applyCompanyBrand(user);
   document.querySelector('#app-boot').hidden = true;
@@ -2810,7 +2815,17 @@ async function renderApprovalWorkspace(){
   const company = state.user?.companyId, userId = state.user?.id, token = navigationToken;
   const isCurrent = () => state.view === 'content-approval' && state.user?.companyId === company && state.user?.id === userId && navigationToken === token;
   const {renderContentApproval} = await import('./assets/content-approval.js');
-  if (isCurrent()) return renderContentApproval(document.querySelector('#view-content-approval'), {api,isCurrent,user:state.user});
+  if (isCurrent()) return renderContentApproval(document.querySelector('#view-content-approval'), {api,isCurrent,user:state.user,openInstagram:async()=>{
+    await navigate('meta');
+    if (state.view !== 'meta' || state.user?.companySlug !== CONTENT_APPROVAL_COMPANY_SLUG) return;
+    const card = document.querySelector('.instagram-integration-card');
+    if (!card) return;
+    const provider = card.closest('.integration-provider-disclosure');
+    if (provider) provider.open = true;
+    card.open = true;
+    card.querySelector('summary')?.focus();
+    card.scrollIntoView({block:'center'});
+  }});
 }
 
 const renderers = { 'content-approval':renderApprovalWorkspace, 'padock-orders':()=>renderPadock('padock-orders'),'padock-quotes':()=>renderPadock('padock-quotes'),'padock-clients':()=>renderPadock('padock-clients'),'padock-finance':()=>renderPadock('padock-finance'),'padock-fiscal':()=>renderPadock('padock-fiscal'),'padock-print':()=>renderPadock('padock-print'), forms:renderForms, overview: ()=>state.user?.companySlug==='padock-camiseteria'?renderPadock('overview'):renderOverview(), inbox: renderInbox, email:renderEmail, pipeline: renderPipeline, qualification: renderQualification, contacts: renderContacts, automations:renderAutomations, tasks: renderTasks, agent: renderAgent, knowledge: renderKnowledge, 'meta-ads': renderChannels, meta: renderMeta, administration: renderAdministration };
@@ -2827,6 +2842,7 @@ async function navigate(view, payload, {force=false}={}) {
   if(view==='relationships'||view==='campaigns'){state.automationTab=view;view='automations';}
   if (!renderers[view]) return;
   if(view.startsWith('padock-')&&state.user?.companySlug!=='padock-camiseteria')view='overview';
+  if (view === 'content-approval' && state.user?.companySlug !== CONTENT_APPROVAL_COMPANY_SLUG) view = 'overview';
   if(!view.startsWith('padock-'))padockWorkspace?.close();
   document.querySelector('#view-content-approval dialog')?.close();
   if(state.view==='forms'&&view!=='forms'&&formsWorkspace&&!formsWorkspace.canLeave())return;

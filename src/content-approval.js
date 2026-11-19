@@ -1,3 +1,4 @@
+import { CONTENT_APPROVAL_COMPANY_SLUG } from '../public/assets/content-approval-scope.js';
 import { assertInstagramPublishingAccess } from './instagram.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { all, get, run, now, transaction } from './db.js';
@@ -22,8 +23,8 @@ function internal(row) {
 function publicCampaign(token) {
   const row = get(`SELECT c.id,c.name,c.profile,c.description,c.whatsapp,c.revision
     FROM content_campaigns c JOIN company_profiles p ON p.id=c.company_id
-    WHERE c.share_token=? AND p.deleted_at IS NULL
-      AND (p.status='active' OR (p.status='trial' AND (p.trial_ends_at IS NULL OR p.trial_ends_at>?)))`, [token, now()]);
+    WHERE c.share_token=? AND p.slug=? AND p.deleted_at IS NULL
+      AND (p.status='active' OR (p.status='trial' AND (p.trial_ends_at IS NULL OR p.trial_ends_at>?)))`, [token, CONTENT_APPROVAL_COMPANY_SLUG, now()]);
   if (!row) throw fail('Link de aprovação indisponível.', 404);
   return row;
 }
@@ -88,6 +89,9 @@ function saveCampaign(row, body) {
 export async function contentApprovalApi(method, path, body, user) {
   if (!user?.companyId) throw fail('Perfil indisponível.', 403);
   const company = user.companyId;
+  if (!get('SELECT 1 FROM company_profiles WHERE id=? AND slug=? AND deleted_at IS NULL', [company, CONTENT_APPROVAL_COMPANY_SLUG])) {
+    throw fail('Aprovação de conteúdo indisponível neste perfil.', 404);
+  }
   if (path === '/api/content-approval' && method === 'GET') {
     const account = get('SELECT username FROM instagram_connections WHERE company_id=?', [company]);
     const campaigns = all('SELECT id,name,profile,updated_at FROM content_campaigns WHERE company_id=? ORDER BY updated_at DESC,id', [company]);

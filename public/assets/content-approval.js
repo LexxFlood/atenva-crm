@@ -133,14 +133,16 @@ export async function showPublicContentApproval(token) {
   }
 }
 
-export async function renderContentApproval(host, { api, isCurrent, user }) {
+export async function renderContentApproval(host, { api, isCurrent, user, openInstagram }) {
   const { campaigns, instagram } = await api(endpoint, { dedupe: false });
   if (!isCurrent()) return;
   const canEdit = user.isMaster || ['owner','admin','manager'].includes(user.companyRole || user.role);
-  const refresh = () => renderContentApproval(host, { api, isCurrent, user });
+  const refresh = () => renderContentApproval(host, { api, isCurrent, user, openInstagram });
+  const canConnect = user.isMaster || ['owner','admin'].includes(user.companyRole || user.role);
   host.innerHTML = `<section class="approval-campaign">
     <header class="approval-toolbar"><h2>Aprovação de conteúdo</h2>${canEdit ? button('Nova campanha','data-create',true) : ''}</header>
-    ${instagram ? `<p>Instagram conectado · @${escape(instagram)}</p>` : ''}
+    ${instagram ? `<p>Instagram conectado · @${escape(instagram)}</p>` : '<p>Instagram profissional não conectado.</p>'}
+    ${canConnect ? button(instagram ? 'Gerenciar Instagram' : 'Conectar Instagram','data-instagram') : ''}
     <div class="approval-list">${campaigns.map(row=>button(escape(row.name),`data-campaign="${row.id}"`)).join('') || '<p>Nenhuma campanha cadastrada.</p>'}</div><p class="approval-notice" role="status"></p></section>`;
   const handle = async action => {
     try { await action(); } catch (error) {
@@ -154,6 +156,7 @@ export async function renderContentApproval(host, { api, isCurrent, user }) {
     const campaign = await api(endpoint+'/'+el.dataset.campaign, { dedupe: false });
     if (isCurrent()) view(campaign);
   }));
+  host.querySelector('[data-instagram]')?.addEventListener('click', () => handle(openInstagram));
   host.querySelector('[data-create]')?.addEventListener('click', () => edit({ name:'', profile:instagram, description:'', whatsapp:'', pieces:[] }));
   function view(campaign) {
     const link = campaign.share_token ? location.origin+'/aprovar/'+campaign.share_token : '';

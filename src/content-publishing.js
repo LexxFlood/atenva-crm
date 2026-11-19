@@ -1,9 +1,10 @@
+import { CONTENT_APPROVAL_COMPANY_SLUG } from '../public/assets/content-approval-scope.js';
 import { get, run } from './db.js';
 import { instagramPublishingClient } from './instagram.js';
 
 const eligible = `p.status='approved' AND p.publish_at>=? AND p.publish_at<=?
   AND p.reviewed_at<=p.publish_at AND c.publish_account IS NOT NULL
-  AND cp.deleted_at IS NULL AND (cp.status='active' OR (cp.status='trial' AND (cp.trial_ends_at IS NULL OR cp.trial_ends_at>?)))`;
+  AND cp.slug=? AND cp.deleted_at IS NULL AND (cp.status='active' OR (cp.status='trial' AND (cp.trial_ends_at IS NULL OR cp.trial_ends_at>?)))`;
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function prepare(client, row, deadline) {
@@ -45,18 +46,20 @@ async function prepare(client, row, deadline) {
 export async function processApprovedContent({ read, write, deadline, clock=Date.now, graphClient=instagramPublishingClient }) {
   const date = clock(), current = new Date(date).toISOString(), recent = new Date(date-86400000).toISOString();
   const expired = new Date(date-5*60000).toISOString();
-  const stale = await read(()=>get("SELECT id FROM content_pieces WHERE publish_state IN ('claimed','publishing') AND claimed_at<? LIMIT 1",[expired]));
+  const stalled = `publish_state IN ('claimed','publishing') AND claimed_at<?
+    AND campaign_id IN (SELECT c.id FROM content_campaigns c JOIN company_profiles cp ON cp.id=c.company_id WHERE cp.slug=?)`;
+  const stale = await read(()=>get(`SELECT id FROM content_pieces WHERE ${stalled} LIMIT 1`,[expired,CONTENT_APPROVAL_COMPANY_SLUG]));
   if (stale) await write(()=>run(`UPDATE content_pieces SET
     publish_error='Execução interrompida. Confira a publicação no Instagram.',
     publish_state=CASE WHEN publish_state='publishing' THEN 'verify' ELSE 'failed' END
-    WHERE publish_state IN ('claimed','publishing') AND claimed_at<?`,[expired]));
+    WHERE ${stalled}`,[expired,CONTENT_APPROVAL_COMPANY_SLUG]));
   const query = `SELECT p.*,c.company_id,c.publish_account FROM content_pieces p
     JOIN content_campaigns c ON c.id=p.campaign_id JOIN company_profiles cp ON cp.id=c.company_id
     JOIN instagram_connections ig ON ig.company_id=c.company_id AND ig.instagram_id=c.publish_account
     WHERE ${eligible} AND p.publish_state='waiting' ORDER BY p.publish_at,p.id LIMIT 1`;
-  if (!await read(()=>get(query,[recent,current,current]))) return {processed:0};
+  if (!await read(()=>get(query,[recent,current,CONTENT_APPROVAL_COMPANY_SLUG,current]))) return {processed:0};
   const row = await write(()=>{
-    const item = get(query,[recent,current,current]);
+    const item = get(query,[recent,current,CONTENT_APPROVAL_COMPANY_SLUG,current]);
     if (item) run("UPDATE content_pieces SET publish_state='claimed',claimed_at=? WHERE id=?",[current,item.id]);
     return item;
   });
@@ -69,7 +72,7 @@ export async function processApprovedContent({ read, write, deadline, clock=Date
     const publish = await write(()=>{
       const fresh = get(`SELECT p.id FROM content_pieces p JOIN content_campaigns c ON c.id=p.campaign_id
         JOIN company_profiles cp ON cp.id=c.company_id JOIN instagram_connections ig ON ig.company_id=c.company_id AND ig.instagram_id=c.publish_account
-        WHERE ${eligible} AND p.id=? AND p.publish_state='claimed' AND c.publish_account=?`,[recent,current,current,row.id,row.publish_account]);
+        WHERE ${eligible} AND p.id=? AND p.publish_state='claimed' AND c.publish_account=?`,[recent,current,CONTENT_APPROVAL_COMPANY_SLUG,current,row.id,row.publish_account]);
       if (!fresh) return false;
       run("UPDATE content_pieces SET publish_state='publishing' WHERE id=?",[row.id]);
       return true;

@@ -12,7 +12,7 @@ const { contentApprovalApi, publicContentApproval } = await import('../src/conte
 const { processApprovedContent } = await import('../src/content-publishing.js');
 const root = '/api/content-approval';
 const company = name => Number(run("INSERT INTO company_profiles(name,slug,status) VALUES (?,?,'active')",[name,name]).lastInsertRowid);
-const admin = { companyId:company('approval-team'), role:'admin' };
+const admin = { companyId:company('mais-tracao'), role:'admin' };
 const other = { companyId:company('approval-other'), role:'admin' };
 const agent = { ...admin, role:'agent' };
 const media = [{type:'image',url:'https://media.invalid/slide.jpg'}];
@@ -26,7 +26,11 @@ test.after(()=>{db.close();rmSync(directory,{recursive:true,force:true});});
 test('public decisions persist, cannot cross campaigns, and prevent stale edits',async ()=>{
   let campaign = await contentApprovalApi('POST',root,draft,admin);
   const route = root+'/'+campaign.id;
-  await assert.rejects(contentApprovalApi('GET',route,null,other),{statusCode:404});
+  for (const user of [other,{...other,isMaster:true}]) {
+    await assert.rejects(contentApprovalApi('GET',root,null,user),{statusCode:404});
+    await assert.rejects(contentApprovalApi('GET',route,null,user),{statusCode:404});
+    await assert.rejects(contentApprovalApi('POST',root,draft,user),{statusCode:404});
+  }
   await assert.rejects(contentApprovalApi('PUT',route,campaign,agent),{statusCode:403});
   campaign = await contentApprovalApi('POST',route+'/share',{enabled:true,revision:campaign.revision},admin);
   assert.equal((await contentApprovalApi('GET',route,null,agent)).share_token,undefined);
@@ -39,6 +43,10 @@ test('public decisions persist, cannot cross campaigns, and prevent stale edits'
   assert.equal(updated.pieces[0].feedback,'Trocar o título');
   assert.equal(updated.pieces[0].reviewer,'Cliente');
   assert.equal(publicContentApproval(updated.share_token).pieces[0].reviewer,undefined);
+  run('UPDATE content_campaigns SET company_id=? WHERE id=?',[other.companyId,campaign.id]);
+  assert.throws(()=>publicContentApproval(updated.share_token),{statusCode:404});
+  assert.throws(()=>publicContentApproval(updated.share_token,{id:campaign.pieces[0].id,status:'approved',reviewer:'Cliente',revision:updated.revision}),{statusCode:404});
+  run('UPDATE content_campaigns SET company_id=? WHERE id=?',[admin.companyId,campaign.id]);
   await contentApprovalApi('POST',route+'/share',{enabled:false,revision:updated.revision},admin);
   assert.throws(()=>publicContentApproval(updated.share_token),{statusCode:404});
 });
@@ -65,6 +73,10 @@ test('cron publishes only approved due pieces, and never resends an ambiguous pu
   const execute = date => processApprovedContent({read:async fn=>fn(),write:async fn=>fn(),clock:()=>Date.parse(date),deadline:Date.now()+90_000,graphClient});
   assert.deepEqual(await execute('2040-01-01T14:59:59Z'),{processed:0});
   assert.equal(calls.length,0);
+  run("UPDATE company_profiles SET slug='approval-disabled' WHERE id=?",[admin.companyId]);
+  assert.deepEqual(await execute('2040-01-01T15:00:00Z'),{processed:0});
+  assert.equal(calls.length,0);
+  run("UPDATE company_profiles SET slug='mais-tracao' WHERE id=?",[admin.companyId]);
   assert.equal((await execute('2040-01-01T15:00:00Z')).published,1);
   assert.equal(calls[0].body.caption,'Legenda pronta');
   assert.equal(get('SELECT published_id FROM content_pieces WHERE id=?',[id]).published_id,'123456');
