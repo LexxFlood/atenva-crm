@@ -1,3 +1,4 @@
+import { authorizeContentUpload, issueContentUpload, signedContentMedia, verifyContentPreview } from './src/content-media.js';
 import { processApprovedContent } from './src/content-publishing.js';
 import { publicContentApproval } from './src/content-approval.js';
 import {isUnknownWebhookPath} from './src/webhook-paths.js';
@@ -60,7 +61,7 @@ function securityHeaders(contentType = '') {
     // O Embedded Signup da Meta abre um popup e devolve os dados por postMessage.
     // `same-origin` isolava o popup e a CSP impedia o SDK oficial de carregar.
     'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
-    'Content-Security-Policy': "default-src 'self'; script-src 'self' https://connect.facebook.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: https:; media-src 'self' data: blob: https:; connect-src 'self' https://graph.facebook.com https://www.facebook.com; frame-src 'self' https://www.facebook.com https://web.facebook.com; font-src 'self' https://fonts.gstatic.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+    'Content-Security-Policy': "default-src 'self'; script-src 'self' https://connect.facebook.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: https:; media-src 'self' data: blob: https:; connect-src 'self' https://graph.facebook.com https://www.facebook.com https://vercel.com/api/blob/ https://*.blob.vercel-storage.com; frame-src 'self' https://www.facebook.com https://web.facebook.com; font-src 'self' https://fonts.gstatic.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
   };
   if (process.env.NODE_ENV === 'production') headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
   if (contentType) headers['Content-Type'] = contentType;
@@ -503,6 +504,33 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
   if (!url.pathname.startsWith('/api/')) return handleRequest(request, response);
   if (isUnknownWebhookPath(url.pathname)) {
     return sendJson(response,404,{error:'Webhook não encontrado.'});
+  }
+  if (request.method==='POST' && url.pathname==='/api/content-media/upload') {
+    try {
+      if (!sameOrigin(request)) return sendJson(response,403,{error:'Origem da solicitação recusada.'});
+      if (!allowRate(`content-media-upload:${clientIp(request)}`,210,60_000)) return sendJson(response,429,{error:'Aguarde antes de enviar mais arquivos.'});
+      const raw = await readBody(request,{maxBytes:4096});
+      let body;
+      try { body = JSON.parse(raw.toString('utf8')); }
+      catch { return sendJson(response,400,{error:'JSON inválido.'}); }
+      await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{
+        const auth = authenticate(request);
+        if (auth && request.headers['x-csrf-token']!==auth.csrfToken) throw Object.assign(new Error('Atualize a sessão.'),{statusCode:403});
+        authorizeContentUpload(auth?.user,body);
+      });
+      return sendJson(response,200,await issueContentUpload(body));
+    } catch (error) {
+      return sendJson(response,error.statusCode || 502,{error:error.statusCode?error.message:'Não foi possível autorizar o envio da mídia.'});
+    }
+  }
+  if (request.method==='GET' && url.pathname.startsWith('/api/content-media/')) {
+    const asset = url.pathname.slice('/api/content-media/'.length);
+    if (!verifyContentPreview(asset,url.searchParams.get('expires'),url.searchParams.get('key'))) return sendJson(response,404,{error:'Mídia indisponível.'});
+    try {
+      const location = await signedContentMedia(asset);
+      response.writeHead(302,{...securityHeaders(),Location:location,'Cache-Control':'private, no-store'});
+      return response.end();
+    } catch { return sendJson(response,502,{error:'Mídia temporariamente indisponível.'}); }
   }
   if(request.method==='POST'&&/^\/api\/conversations\/\d+\/messages$/.test(url.pathname))return handleConversationTextRequest(request,response,url);
   if(request.method==='POST'&&/^\/api\/conversations\/\d+\/audio$/.test(url.pathname))return handleConversationAudioRequest(request,response,url);

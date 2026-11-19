@@ -1,3 +1,4 @@
+import { signedContentMedia } from './content-media.js';
 import { CONTENT_APPROVAL_COMPANY_SLUG } from '../public/assets/content-approval-scope.js';
 import { get, run } from './db.js';
 import { instagramPublishingClient } from './instagram.js';
@@ -31,8 +32,9 @@ async function prepare(client, row, deadline) {
   const items = [];
   for (const item of media) {
     const image = item.type==='image';
+    const url = item.asset ? await signedContentMedia(item.asset, 60*60_000) : item.url;
     items.push(await container({
-      [image?'image_url':'video_url']:item.url,
+      [image?'image_url':'video_url']:url,
       ...(carousel ? {is_carousel_item:true,...(image?{}:{media_type:'VIDEO'})}
         : row.kind==='story' ? {media_type:'STORIES'}
         : {caption:row.caption,...(image?{}:{media_type:'REELS'})})

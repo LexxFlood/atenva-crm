@@ -42,3 +42,5 @@
 .approval-notice:empty{display:none}
 @media(max-width:600px){.approval-detail{grid-template-columns:1fr}.approval-detail :is(img,video){max-height:58dvh}.approval-media-input{grid-template-columns:1fr}.approval-grid .approval-tile-info{font-size:11px}.approval-grid .approval-status{border-radius:8px}}
 .approval-link{width:min(100%,580px);min-width:0}
+.approval-import{display:grid;gap:8px;padding:12px;border:1px solid var(--line);border-radius:12px}
+.approval-import small{color:var(--muted)}

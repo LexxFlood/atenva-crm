@@ -88,3 +88,56 @@ test('cron publishes only approved due pieces, and never resends an ambiguous pu
   assert.deepEqual(await execute('2040-01-01T15:01:01Z'),{processed:0});
   assert.equal(calls.filter(call=>call.path.endsWith('/media_publish')).length,2);
 });
+
+test('publication control preserves the public review link',async ()=>{
+  let campaign = await contentApprovalApi('POST',root,draft,admin);
+  const route = root+'/'+campaign.id;
+  campaign = await contentApprovalApi('POST',route+'/share',{enabled:true,revision:campaign.revision},admin);
+  const token = campaign.share_token;
+  const saved = await contentApprovalApi('POST',route+'/publish',{enabled:false,revision:campaign.revision},admin);
+  assert.equal(saved.share_token,token);
+  assert.equal(saved.publish_account,null);
+  assert.equal(publicContentApproval(token).revision,saved.revision);
+});
+
+test('folder planning groups naturally ordered slides, captions, video, stories and dates',async ()=>{
+  const {planContentFolder} = await import('../public/assets/content-folder-import.js');
+  const file = (path,size=10) => ({name:path.split('/').at(-1),webkitRelativePath:path,size});
+  const planned = planContentFolder([file('artes/01 Carrossel 2026-12-01 18h30/10.jpg'),
+    file('artes/01 Carrossel 2026-12-01 18h30/2.png'),file('artes/01 Carrossel 2026-12-01 18h30/legenda.txt'),
+    file('artes/02 Agenda.mp4'),file('artes/Story-Evento/01.jpg'),file('artes/.ignore/logo.jpg')],5);
+  assert.deepEqual(planned.map(p=>p.kind),['carousel','reel','story']);
+  assert.equal(planned[0].scheduled_at,'2026-12-01T18:30');
+  assert.deepEqual(planned[0].files.map(f=>f.name),['2.png','10.jpg']);
+  assert.equal(planned[0].captionFile.name,'legenda.txt');
+  assert.throws(()=>planContentFolder([file('artes/1.jpg',12_000_001)],5),/limite/);
+});
+
+test('private assets are scoped to the company and previews expire',async ()=>{
+  const {authorizeContentUpload,verifyContentPreview} = await import('../src/content-media.js');
+  const before = [process.env.BLOB_STORE_ID,process.env.SESSION_SECRET];
+  process.env.BLOB_STORE_ID='store_fixture';
+  process.env.SESSION_SECRET='fixture-only-content-signing-secret';
+  try {
+    const pathname = `approval/${admin.companyId}/01234567-1234-1234-1234-123456789abc.jpg`;
+    authorizeContentUpload(admin,{pathname,size:100});
+    assert.throws(()=>authorizeContentUpload(other,{pathname,size:100}),{statusCode:404});
+    assert.throws(()=>authorizeContentUpload(agent,{pathname,size:100}),{statusCode:403});
+    const input = structuredClone(draft);
+    input.pieces[0].media = [{type:'image',asset:pathname}];
+    const saved = await contentApprovalApi('POST', root,input,admin);
+    const preview = new URL(saved.pieces[0].media[0].url,'https://local.test');
+    const expires = preview.searchParams.get('expires'), key = preview.searchParams.get('key');
+    assert.ok(verifyContentPreview(pathname,expires,key));
+    assert.equal(verifyContentPreview(pathname.replace('.jpg','.png'),expires,key),false);
+    assert.equal(verifyContentPreview(pathname,Date.now()-1,key),false);
+    const invalid = structuredClone(input);
+    invalid.pieces[0].media[0].asset = pathname.replace(`/${admin.companyId}/`,`/${other.companyId}/`);
+    await assert.rejects(contentApprovalApi('POST',root,invalid,admin),{statusCode:400});
+    assert.deepEqual(JSON.parse(get('SELECT media FROM content_pieces WHERE id=?',[saved.pieces[0].id]).media),[{type:'image',asset:pathname}]);
+  } finally {
+    for (const [i,name] of ['BLOB_STORE_ID','SESSION_SECRET'].entries()) {
+      if (before[i]===undefined) delete process.env[name]; else process.env[name]=before[i];
+    }
+  }
+});

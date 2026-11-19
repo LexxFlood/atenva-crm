@@ -134,7 +134,7 @@ export async function showPublicContentApproval(token) {
 }
 
 export async function renderContentApproval(host, { api, isCurrent, user, openInstagram }) {
-  const { campaigns, instagram } = await api(endpoint, { dedupe: false });
+  const { campaigns, instagram, uploads } = await api(endpoint, { dedupe: false });
   if (!isCurrent()) return;
   const canEdit = user.isMaster || ['owner','admin','manager'].includes(user.companyRole || user.role);
   const refresh = () => renderContentApproval(host, { api, isCurrent, user, openInstagram });
@@ -212,6 +212,9 @@ export async function renderContentApproval(host, { api, isCurrent, user, openIn
       <label>Perfil do Instagram<input name="profile" maxlength="60" value="${escape(campaign.profile)}"></label>
       <label>Mensagem para o cliente<textarea name="description" maxlength="1500">${escape(campaign.description)}</textarea></label>
       <label>WhatsApp da agência, com DDI<input name="whatsapp" type="tel" maxlength="40" value="${escape(campaign.whatsapp)}"></label>
+      ${uploads ? `<section class="approval-import"><label>Importar pasta de artes<input type="file" webkitdirectory multiple data-folder></label>
+      <label>Selecionar arquivos<input type="file" accept=".jpg,.jpeg,.png,.webp,.mp4,.mov,.txt" multiple data-files></label>
+      <small>Arquivos soltos viram peças individuais. Cada subpasta reúne as mídias de uma peça. Comece o nome da pasta com “Story” para criar uma sequência de Stories. Use legenda.txt dentro da pasta ou um .txt com o mesmo nome de uma arte solta.</small></section>` : '<p>O envio de arquivos está temporariamente indisponível. Você pode adicionar mídias por links HTTPS.</p>'}
       <label>Importar peças de um JSON<input type="file" accept=".json,application/json" data-import></label>
       <details><summary>Formato do arquivo</summary><p>Use uma lista de peças com title, kind, scheduled_at, caption e media. Cada mídia deve ter type (image ou video) e url HTTPS.</p></details>
       <div data-pieces></div>${button('Adicionar peça','data-add')}
@@ -220,7 +223,8 @@ export async function renderContentApproval(host, { api, isCurrent, user, openIn
     const sync = () => section.querySelectorAll('fieldset').forEach((row,index) => {
       const value = name => row.querySelector(`[name="${name}"]`).value;
       Object.assign(draft[index], { title:value('title'), kind:value('kind'), scheduled_at:value('scheduled_at'), caption:value('caption'),
-        media:[...row.querySelectorAll('[data-media-row]')].map(item=>({ type:item.querySelector('select').value, url:item.querySelector('input').value })) });
+        media:[...row.querySelectorAll('[data-media-row]')].map(item=>item.dataset.asset
+          ? {type:item.dataset.type,asset:item.dataset.asset} : { type:item.querySelector('select').value, url:item.querySelector('input').value }) });
     });
     function draw() {
       section.innerHTML = draft.map((piece,index)=>`<fieldset data-index="${index}"><legend>Peça ${index+1}</legend>
@@ -229,10 +233,47 @@ export async function renderContentApproval(host, { api, isCurrent, user, openIn
         <label>Formato<select name="kind">${Object.entries(types).map(([key,label])=>`<option value="${key}" ${piece.kind===key?'selected':''}>${label}</option>`).join('')}</select></label>
         <label>Data e hora (Brasília)<input type="datetime-local" name="scheduled_at" value="${escape(piece.scheduled_at)}"></label>
         <label>Legenda<textarea name="caption" maxlength="5000">${escape(piece.caption)}</textarea></label>
-        ${piece.media.map((item,i)=>`<div data-media-row class="approval-media-input"><label>Tipo<select><option value="image">Imagem</option><option value="video" ${item.type==='video'?'selected':''}>Vídeo</option></select></label><label>Link direto HTTPS<input type="url" required maxlength="2048" value="${escape(item.url)}"></label>${button('Remover',`data-remove-media="${i}"`)}</div>`).join('')}
+        ${piece.media.map((item,i)=>item.asset ? `<div data-media-row data-asset="${escape(item.asset)}" data-type="${item.type}" class="approval-toolbar"><span>${item.type==='video'?'Vídeo enviado':'Imagem enviada'}</span>${button('Remover',`data-remove-media="${i}"`)}</div>` : `<div data-media-row class="approval-media-input"><label>Tipo<select><option value="image">Imagem</option><option value="video" ${item.type==='video'?'selected':''}>Vídeo</option></select></label><label>Link direto HTTPS<input type="url" required maxlength="2048" value="${escape(item.url)}"></label>${button('Remover',`data-remove-media="${i}"`)}</div>`).join('')}
         ${button('Adicionar mídia',`data-add-media ${piece.media.length>=20?'disabled':''}`)}</fieldset>`).join('');
       form.querySelector('[data-add]').disabled = draft.length >= 100;
     }
+    const controller = new AbortController();
+    dialog.addEventListener('close',()=>controller.abort(),{once:true});
+    let importing = false;
+    async function importFiles(event) {
+      const input = event.currentTarget, files = [...input.files];
+      if (!files.length || importing) return;
+      const notice = form.querySelector('.approval-notice');
+      const submit = form.querySelector('[type=submit]');
+      importing = true; submit.disabled = true;
+      try {
+        const {planContentFolder} = await import('./content-folder-import.js');
+        const groups = planContentFolder(files, 100-draft.length);
+        const total = groups.reduce((sum,group)=>sum+group.files.length,0);
+        let uploaded = 0;
+        for (const group of groups) {
+          const assets = [];
+          for (const item of group.files) {
+            if (!isCurrent() || !dialog.open) return;
+            notice.textContent = `Enviando arquivo ${uploaded+1} de ${total}…`;
+            const pathname = `approval/${user.companyId}/${crypto.randomUUID()}.${item.suffix}`;
+            const grant = await api('/api/content-media/upload',{method:'POST',body:{pathname,size:item.file.size},signal:controller.signal});
+            const response = await fetch(grant.url,{method:'PUT',headers:grant.headers,body:item.file,signal:controller.signal,credentials:'omit'});
+            if (!response.ok) throw Error(`Não foi possível enviar ${item.name}. As peças já importadas continuam no editor.`);
+            assets.push({type:item.type,asset:pathname}); uploaded++;
+          }
+          const caption = group.captionFile ? (await group.captionFile.text()).trim().slice(0,5000) : '';
+          if (!isCurrent() || !dialog.open) return;
+          sync();
+          draft.push({title:group.title,kind:group.kind,scheduled_at:group.scheduled_at,caption,media:assets});
+          draw();
+        }
+        notice.textContent = `${groups.length} peças importadas. Confira a ordem e salve a campanha.`;
+      } catch (error) {
+        if (!controller.signal.aborted) notice.textContent = error.message;
+      } finally { importing = false; submit.disabled = false; input.value = ''; }
+    }
+    for (const input of form.querySelectorAll('[data-folder],[data-files]')) input.onchange = importFiles;
     form.querySelector('[data-import]').onchange = async event => {
       const input = event.currentTarget, file = input.files[0];
       if (!file) return;
@@ -240,6 +281,7 @@ export async function renderContentApproval(host, { api, isCurrent, user, openIn
       try {
         if (file.size > 1_000_000) throw Error('O arquivo excede 1 MB.');
         const items = JSON.parse(await file.text());
+        if (importing) throw Error('Aguarde o envio da pasta.');
         if (!Array.isArray(items) || !items.length || draft.length+items.length>100) throw Error('Importe uma lista com até 100 peças no total.');
         const prepared = items.map(item => {
           if (!item || typeof item.title!=='string' || !item.title.trim() || !Object.hasOwn(types,item.kind) || !Array.isArray(item.media) || item.media.length>20) throw Error('Confira o título, o formato e a lista de mídias de cada peça.');
@@ -272,7 +314,7 @@ export async function renderContentApproval(host, { api, isCurrent, user, openIn
     };
     form.onsubmit = async event => {
       event.preventDefault();
-      if (!isCurrent()) return;
+      if (!isCurrent() || importing) return;
       sync();
       const body = Object.fromEntries(['name','profile','description','whatsapp'].map(name=>[name,form.elements.namedItem(name).value]));
       const submit = form.querySelector('[type=submit]');

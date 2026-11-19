@@ -1,3 +1,4 @@
+import { assetType, contentMediaAvailable, contentPreviewUrl } from './content-media.js';
 import { CONTENT_APPROVAL_COMPANY_SLUG } from '../public/assets/content-approval-scope.js';
 import { assertInstagramPublishingAccess } from './instagram.js';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -15,9 +16,16 @@ function owned(id, companyId) {
   return row;
 }
 
+function previews(rows, includeAsset) {
+  return rows.map(piece => ({ ...piece, media:piece.media.map(item => {
+    if (!item.asset) return item;
+    return { type:item.type, url:contentPreviewUrl(item.asset), ...(includeAsset ? {asset:item.asset} : {}) };
+  }) }));
+}
+
 function internal(row) {
   const { company_id, ...campaign } = row;
-  return { ...campaign, pieces: pieces(row.id) };
+  return { ...campaign, pieces: previews(pieces(row.id), true) };
 }
 
 function publicCampaign(token) {
@@ -33,9 +41,14 @@ function requireRevision(row, body) {
   if (row.revision !== body?.revision) throw fail('A campanha foi atualizada. Feche e reabra para carregar a versão atual.', 409);
 }
 
-function mediaList(value) {
+function mediaList(value, companyId) {
   if (!Array.isArray(value) || value.length > 20) throw fail('Informe até 20 mídias por peça.');
   return value.map(item => {
+    if (item?.asset) {
+      const type = assetType(item.asset, companyId)?.split('/')[0];
+      if (!type || type !== item.type) throw fail('Arquivo inválido para esta empresa.');
+      return {type,asset:item.asset};
+    }
     let url;
     try { url = new URL(clean(item?.url, 2048)); } catch { throw fail('Use um link HTTPS direto para cada mídia.'); }
     if (url.protocol !== 'https:' || url.username || url.password) throw fail('Use um link HTTPS direto para cada mídia.');
@@ -62,7 +75,7 @@ function saveCampaign(row, body) {
     const parsed = scheduled ? new Date(scheduled+'-03:00') : null;
     if (parsed && new Date(parsed.getTime()-10800000).toISOString().slice(0,16)!==scheduled) throw fail('Data de publicação inválida.');
     const publishAt = parsed?.toISOString() || '';
-    const media = mediaList(piece.media);
+    const media = mediaList(piece.media,row.company_id);
     const changed = old && (old.title !== title || old.kind !== kind || old.caption !== caption || JSON.stringify(old.media) !== JSON.stringify(media));
     if (old && ['claimed','publishing','published','verify'].includes(old.publish_state)) {
       if (changed || old.scheduled_at !== scheduled) throw fail('Esta peça já foi enviada ou está em processamento.', 409);
@@ -95,7 +108,7 @@ export async function contentApprovalApi(method, path, body, user) {
   if (path === '/api/content-approval' && method === 'GET') {
     const account = get('SELECT username FROM instagram_connections WHERE company_id=?', [company]);
     const campaigns = all('SELECT id,name,profile,updated_at FROM content_campaigns WHERE company_id=? ORDER BY updated_at DESC,id', [company]);
-    return { campaigns, instagram: account?.username || '' };
+    return { campaigns, instagram: account?.username || '', uploads:contentMediaAvailable() };
   }
   const match = path.match(/^\/api\/content-approval\/([a-f0-9-]{36})(?:\/(share|publish))?$/);
   const canEdit = user.isMaster || ['owner','admin','manager'].includes(user.companyRole || user.role);
@@ -122,7 +135,7 @@ export async function contentApprovalApi(method, path, body, user) {
     const row = owned(match[1], company);
     requireRevision(row, body);
     if (method === 'PUT' && !match[2]) saveCampaign(row, body);
-    else if (method === 'POST' && match[2]) {
+    else if (method === 'POST' && match[2] === 'share') {
       if (typeof body.enabled !== 'boolean') throw fail('Informe se deseja compartilhar a campanha.');
       const token = body.enabled ? row.share_token || randomBytes(32).toString('base64url') : null;
       if (token && !pieces(row.id).length) throw fail('Adicione pelo menos uma peça antes de compartilhar.');
@@ -141,7 +154,7 @@ export async function contentApprovalApi(method, path, body, user) {
 export function publicContentApproval(token, body) {
   if (body === undefined) {
     const { id, ...row } = publicCampaign(token);
-    return { ...row, pieces: pieces(id).map(({ reviewer, publish_state, publish_error, published_id, ...piece }) => piece) };
+    return { ...row, pieces: previews(pieces(id), false).map(({ reviewer, publish_state, publish_error, published_id, ...piece }) => piece) };
   }
   return transaction(() => {
     const row = publicCampaign(token);
