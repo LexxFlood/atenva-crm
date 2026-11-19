@@ -3,7 +3,6 @@ import { all, get, now, run, transaction } from './db.js';
 import { sendWhatsAppTemplate, whatsappDeliveryStatus } from './whatsapp.js';
 import { existingLeadOwner, nextLeadOwner } from './team-routing.js';
 import { metaConfig, metaIsConfigured } from './integrations.js';
-import { ycloudRequest, ycloudStatus } from './ycloud.js';
 
 const MAX_FILE_BYTES = 1_200_000;
 const MAX_ROWS = 500;
@@ -257,35 +256,6 @@ export function approvedTemplates(companyId = 1) {
 }
 
 export async function syncApprovedTemplates(companyId = 1) {
-  if (whatsappDeliveryStatus(companyId).provider === 'ycloud') {
-    const status=ycloudStatus(companyId);
-    const active=status.numbers.find(number=>number.phoneNumberId===status.active_phone_number_id) || status.numbers.find(number=>number.status==='CONNECTED');
-    if(!active?.businessAccountId)throw appError('Conecte um número WhatsApp antes de sincronizar modelos.');
-    const templates=[];
-    for(let page=1;page<=100;page++){
-      const query=new URLSearchParams({'filter.wabaId':active.businessAccountId,'filter.status':'APPROVED',limit:'100',page:String(page)});
-      const payload=await ycloudRequest(`/whatsapp/templates?${query}`,{companyId});
-      if(!Array.isArray(payload.items))throw appError('Lista de modelos do provedor inválida.',502);
-      for(const item of payload.items){
-        if(String(item.wabaId)!==String(active.businessAccountId))throw appError('O provedor retornou modelos de outra conta WhatsApp.',502);
-        if(item.status==='APPROVED')templates.push(item);
-      }
-      if(payload.items.length<100)break;
-      if(page===100)throw appError('A lista de modelos excede o limite de sincronização.',502);
-    }
-    transaction(()=>{
-      run("UPDATE message_templates SET status='draft' WHERE company_id=? AND source='meta'",[companyId]);
-      for(const item of templates){
-        const name=String(item.name||'');
-        if(!/^[a-z0-9_]{1,512}$/.test(name))continue;
-        const category=['MARKETING','UTILITY','AUTHENTICATION'].includes(item.category)?item.category.toLowerCase():'marketing';
-        run(`INSERT INTO message_templates(company_id,meta_name,provider_name,display_name,category,language,body,status,source)
-          VALUES (?,?,?,?,?,?,?,'approved','meta') ON CONFLICT(meta_name) DO UPDATE SET provider_name=excluded.provider_name,display_name=excluded.display_name,category=excluded.category,language=excluded.language,body=excluded.body,status='approved',source='meta'`,
-          [companyId,`${companyId}:ycloud:${active.businessAccountId}:${name}:${item.language}`,name,name.replace(/_/g,' ').slice(0,160),category,item.language||'pt_BR',item.components?.find(component=>component.type==='BODY')?.text||'']);
-      }
-    });
-    return {count:templates.length,templates:approvedTemplates(companyId),provider:'ycloud'};
-  }
   const config = metaConfig(companyId);
   if (!config.accessToken || !config.businessAccountId) throw appError('Conecte a Meta e informe o Business Account ID antes de sincronizar modelos.');
   const fields = 'name,status,category,language,components';

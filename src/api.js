@@ -25,7 +25,6 @@ import {messagePreferences,messageAction,ownedMessage,replyContext} from './mess
 import {validateChatAttachment} from './chat-attachments.js';
 import {mediaLimits,mediaError} from './media-stream.js';
 import {prepareMetaMediaStream} from './whatsapp.js';
-import {prepareYCloudMediaStream} from './ycloud.js';
 import {normalizeVoiceAudio} from './voice-audio.js';
 import {insightsDashboard} from './insights-dashboard.js';
 import { persistWhatsAppEcho } from './whatsapp-echo.js';
@@ -54,7 +53,6 @@ import { googleCalendarView, googleCalendarEditor, saveGoogleCalendarEvent, crea
 import { archiveCadence, contactJourney, enrollContacts, listCadences, processCadences, recordAttribution, relationshipOverview, saveCadence, stopCadencesForContact } from './relationships.js';
 import { appendHumanSignature, messageSignature, saveMessageSignature, existingLeadOwner, nextLeadOwner } from './team-routing.js';
 import { connectWhatsAppDirect } from './integrations.js';
-import { companyForYCloudIdentifiers, connectYCloudAccount, createYCloudOnboardingLink, processYCloudWebhook, syncYCloudNumbers, ycloudStatus, ycloudRichInboxEnabled, prepareYCloudMedia } from './ycloud.js';
 
 import {googleAdsStatus,googleAdsAuthorizationUrl,discoverGoogleAdsAccounts,selectGoogleAdsAccount,syncGoogleAds,disconnectGoogleAds,googleAdsWebhookConfig,importGoogleAdsLead} from './google-ads.js';
 
@@ -668,7 +666,7 @@ async function processWebhook(payload, {resolveCompany = companyForMetaIdentifie
     if(previouslyReceived(event,companyId)){outcomes.push({kind:'duplicate',id:event.externalId});continue;}
     // O recebimento HTTP apenas persiste os dados necessários à transcrição.
     // Downloads e Whisper são executados pelo job, sem bloquear o banco.
-    let media=null;if(!deferAgent&&event.type==='audio'&&(event.mediaId||event.raw?.audio?.link))try{media=await downloadWhatsAppMedia(event.mediaId,companyId,event.phoneNumberId,event.raw?.audio);}catch{}
+    let media=null;if(!deferAgent&&event.type==='audio'&&event.mediaId)try{media=await downloadWhatsAppMedia(event.mediaId,companyId,event.phoneNumberId);}catch{}
     const audioBase64=media?.base64||event.audioBase64;const audioMimeType=media?.mimeType||event.audioMimeType;
     const pendingAudio=deferAgent&&event.type==='audio';
     const audioContent = pendingAudio ? '[Áudio em processamento] Transcrição pendente.' : await inboundAudioText(audioBase64,audioMimeType,event.type==='audio'&&!audioBase64?'[Áudio sem transcrição] A equipe deve ouvir esta mensagem no WhatsApp.':event.content);
@@ -685,10 +683,10 @@ async function processWebhook(payload, {resolveCompany = companyForMetaIdentifie
       audioMetadata: {
         ...(event.type==='audio'?{voice_note:event.raw?.audio?.voice===true}:{}),
         ...(event.raw?.context?.id?{reply:(()=>{const replied=get(`SELECT m.id,m.content FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE m.whatsapp_message_id=? AND ct.company_id=? AND (ct.whatsapp_id=? OR replace(ct.phone,'+','')=?)`,[event.raw.context.id,companyId,event.from,event.from]);return replied?{local_id:replied.id,content:String(replied.content).slice(0,500),sender:'Mensagem anterior'}:null;})()}:{}),
-        ...(pendingAudio?{audio_pending:true,audio_media_id:event.mediaId||null,audio_link:event.raw?.audio?.link||null,audio_mime_type:event.raw?.audio?.mime_type||'audio/ogg'}:{}),
-        ...(['audio','image','sticker','video','document'].includes(event.type)&&(event.mediaId||event.raw?.[event.type]?.link)?{
-          provider:event.raw?.provider==='ycloud'?'ycloud':'meta',
-          media:{type:event.type,id:event.mediaId,link:event.raw?.[event.type]?.link,mime_type:event.raw?.[event.type]?.mime_type,
+        ...(pendingAudio?{audio_pending:true,audio_media_id:event.mediaId||null,audio_mime_type:event.raw?.audio?.mime_type||'audio/ogg'}:{}),
+        ...(['audio','image','sticker','video','document'].includes(event.type)&&event.mediaId?{
+          provider:'meta',
+          media:{type:event.type,id:event.mediaId,mime_type:event.raw?.[event.type]?.mime_type,
             caption:String(event.raw?.[event.type]?.caption||'').slice(0,2000),filename:String(event.raw?.[event.type]?.filename||'').slice(0,200)}
         }:{}),
         ...(event.type==='unsupported'?{unsupported_type:String(event.raw?.unsupported?.type||''),provider_error_codes:(event.raw?.errors||[]).map(error=>String(error.code)).slice(0,5)}:{})
@@ -777,15 +775,9 @@ async function processMetaLeadWebhook(payload, expectedCompanyId = null) {
 
 function metaIntegrationStatus(request,companyId){
     const meta = publicMetaConfig(companyId);
-    const hosted = ycloudStatus(companyId);
-    const useHosted=whatsappDeliveryStatus(companyId).provider==='ycloud';
-    const numbers = hosted.numbers.map(number => ({phone_number_id:number.phoneNumberId,business_account_id:number.businessAccountId,verified_name:number.verifiedName,display_phone_number:number.displayPhoneNumber || number.phoneNumber,quality_rating:number.qualityRating,active:useHosted&&number.phoneNumberId===hosted.active_phone_number_id,provider:'ycloud',status:number.status}));
-    const active = numbers.find(number=>number.active) || numbers[0];
     return {
     ...meta,
-    ...(useHosted ? {connected:true,provider:'ycloud',verified_name:active?.verified_name,display_phone_number:active?.display_phone_number,quality_rating:active?.quality_rating,webhooks_subscribed:true,connected_at:hosted.connected_at} : {}),
-    whatsapp_onboarding: hosted,
-    whatsapp_numbers: [...numbers,...meta.whatsapp_numbers.map(number=>({...number,active:!useHosted&&number.active,provider:'meta'}))],
+    whatsapp_numbers:meta.whatsapp_numbers.map(number=>({...number,provider:'meta'})),
     instagram:instagramStatus(companyId),
     oauth: metaOauthStatus(companyId),
     own_app:clientMetaAppStatus(companyId),
@@ -811,10 +803,8 @@ export function prepareConversationMedia(companyId,conversationId,messageId,{pla
  }
 
  if(!media||!['audio','image','sticker','video','document'].includes(media.type))throw Object.assign(new Error('Arquivo não disponibilizado nesta conversa.'),{statusCode:404});
- const options={maxBytes:3*1024*1024};
- const download=metadata.provider==='ycloud'||media.link
-   ?prepareYCloudMedia(media,companyId,metadata.phone_number_id,options)
-   :prepareMetaMedia(media.id,companyId,metadata.phone_number_id,options);
+ if(metadata.provider&&metadata.provider!=='meta')throw mediaError('O arquivo original não está disponível.',404);
+ const download=prepareMetaMedia(media.id,companyId,metadata.phone_number_id,{maxBytes:3*1024*1024});
  return async()=>{const file=await download();const mime=String(file.mimeType).split(';')[0].trim().toLowerCase();
  const allowed=media.type==='audio'?['audio/ogg','audio/mp4','audio/aac','audio/mpeg','audio/amr','audio/webm','audio/wav']:media.type==='image'||media.type==='sticker'?['image/jpeg','image/png','image/webp']:media.type==='video'?['video/mp4','video/3gpp']:['application/pdf','text/plain','application/zip','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'];
  if(!allowed.includes(mime))throw Object.assign(new Error('Este formato deve ser aberto no WhatsApp.'),{statusCode:415});
@@ -839,7 +829,10 @@ export function prepareConversationMediaStream(companyId,conversationId,messageI
   };
  }else if(type==='audio'&&playback){
   const download=prepareConversationMedia(companyId,conversationId,messageId,{playback:true});open=async()=>{const file=await download(),buffer=Buffer.from(file.data.split(',')[1],'base64');return new Response(buffer,{headers:{'Content-Type':file.mime_type,'Content-Length':String(buffer.length)}});};
- }else open=metadata.provider==='ycloud'||media?.link?prepareYCloudMediaStream(media,companyId,metadata.phone_number_id):prepareMetaMediaStream(media?.id,companyId,metadata.phone_number_id);
+ }else{
+  if(metadata.provider&&metadata.provider!=='meta')throw mediaError('O arquivo original não está disponível.',404);
+  open=prepareMetaMediaStream(media?.id,companyId,metadata.phone_number_id);
+ }
  return {open,type,filename,etag:`"${fingerprint}"`,maxBytes:Infinity};
 }
 
@@ -966,21 +959,6 @@ export async function routeApi(request, response, url, body, context) {
       outcomes=await processMetaLeadWebhook(body,companyId);
     }else if(channel==='instagram')outcomes=await processInstagramWebhook(body,{expectedCompanyId:companyId});
     else outcomes=await processWebhook(body,{deferAgent:request.deferInboundAgent,onAgentQueued:job=>request.deferredInboundJobs?.push(job),resolveCompany:ids=>{const owner=companyForMetaIdentifiers(ids);if(owner!==Number(companyId))throw Object.assign(new Error('Número de outro cliente neste webhook.'),{statusCode:403});return owner;}});
-    return {received:true,processed:outcomes.length};
-  }
-  if (method === 'POST' && (path === '/api/webhooks/ycloud' || /^\/api\/webhooks\/ycloud\/[A-Za-z0-9_-]{32,100}$/.test(path))) {
-    const receiverId=path.startsWith('/api/webhooks/ycloud/')?path.slice('/api/webhooks/ycloud/'.length):'';
-    if(receiverId){
-      const owner=get("SELECT c.id FROM settings s JOIN company_profiles c ON c.id=CAST(substr(s.key,20) AS INTEGER) WHERE s.key LIKE 'integration:ycloud:%' AND json_extract(s.value,'$.hookToken')=?",[receiverId]);
-      if(owner)assertActiveWhatsAppCompany(owner.id);
-    }
-    const event = await processYCloudWebhook(request.rawBody, request.headers['ycloud-signature'],receiverId);
-    const outcomes = event.payload ? await processWebhook(event.payload, {deferAgent:request.deferInboundAgent,onAgentQueued:job=>request.deferredInboundJobs?.push(job),resolveCompany: identifiers => {
-      const companyId = companyForYCloudIdentifiers(identifiers);
-      if (companyId !== event.companyId) throw Object.assign(new Error('Número do webhook não pertence à empresa vinculada.'), {statusCode:403});
-      assertActiveWhatsAppCompany(companyId);
-      return companyId;
-    }}) : [];
     return {received:true,processed:outcomes.length};
   }
   const googleAdsLeadPath=path.match(/^\/api\/webhooks\/google-ads\/(\d+)$/);
@@ -1871,23 +1849,6 @@ export async function routeApi(request, response, url, body, context) {
     if(!context.user.isMaster&&!clientMetaAppStatus(context.user.companyId).configured)throw Object.assign(new Error('A configuração global do webhook é feita pelo Onboarding Manager Atenva.'),{statusCode:403});
     requireRole(context,['admin']);return configureInstagramWebhook(String(process.env.PUBLIC_URL||'https://atenva.com.br'),context.user.companyId);
   }
-  if (method === 'POST' && path === '/api/whatsapp/onboarding-link') {
-    requireRole(context,['admin','manager']);
-    const hosted=ycloudStatus(context.user.companyId);
-    if(!hosted.onboarding_available&&!context.user.isMaster) throw Object.assign(new Error('A conexão simplificada está aguardando ativação do provedor para a Atenva.'),{statusCode:503});
-    return createYCloudOnboardingLink(context.user.companyId,{onboardingType:body?.onboarding_type || 'WHATSAPP_BUSINESS_PLATFORM'});
-  }
-  if (method === 'POST' && path === '/api/whatsapp/ycloud/connect') {
-    requireRole(context,['admin','manager']);
-    assertActiveWhatsAppCompany(context.user.companyId);
-    const result=await connectYCloudAccount(context.user.companyId,{apiKey:body?.api_key},oauthCallbackBaseUrl(request));
-    if(!result.connected)throw Object.assign(new Error('A conta YCloud ainda não tem um número WhatsApp conectado. Conclua o cadastro do número no provedor e tente novamente.'),{statusCode:409,code:'WHATSAPP_NOT_CONNECTED'});
-    return result;
-  }
-  if (method === 'POST' && path === '/api/whatsapp/numbers/sync') {
-    requireRole(context,['admin','manager']);
-    return syncYCloudNumbers(context.user.companyId);
-  }
   if (method === 'GET' && path === '/api/meta/oauth/start') return {url:metaAuthorizationUrl(context.user,`${oauthCallbackBaseUrl(request)}/api/integrations/meta/callback`)};
   if(method==='POST'&&path==='/api/meta/whatsapp/direct-connect'){
     requireRole(context,['admin']);
@@ -1903,20 +1864,7 @@ export async function routeApi(request, response, url, body, context) {
   }
   if (method === 'PUT' && path === '/api/meta/whatsapp/numbers/active') {
     requireRole(context, ['admin', 'manager']);
-    if (companyForYCloudIdentifiers({phoneNumberId:String(body.phone_number_id||'')}) === Number(context.user.companyId)) {
-      const status=ycloudStatus(context.user.companyId);
-      const number=status.numbers.find(number=>number.phoneNumberId===String(body.phone_number_id)&&number.status==='CONNECTED');
-      if(!number)throw Object.assign(new Error('Número WhatsApp indisponível.'),{statusCode:400});
-      const key=`integration:ycloud:${context.user.companyId}`;
-      const config=asJson(get('SELECT value FROM settings WHERE key=?',[key])?.value,{});
-      config.activePhoneNumberId=number.phoneNumberId;
-      run('UPDATE settings SET value=?,updated_at=? WHERE key=?',[JSON.stringify(config),now(),key]);
-      run('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[`whatsapp:provider:${context.user.companyId}`,'ycloud',now()]);
-      return {selected:true,provider:'ycloud',phone_number_id:number.phoneNumberId};
-    }
-    const result=await selectWhatsAppNumber(context.user.companyId, body.phone_number_id);
-    run('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[`whatsapp:provider:${context.user.companyId}`,'meta',now()]);
-    return result;
+    return selectWhatsAppNumber(context.user.companyId, body.phone_number_id);
   }
   if (method === 'GET' && path === '/api/message-templates') return approvedTemplates(context.user.companyId);
   if (method === 'POST' && path === '/api/message-templates') {

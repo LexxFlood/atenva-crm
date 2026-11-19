@@ -49,7 +49,7 @@ test('HTTP callbacks require the tenant signature and reject foreign Instagram p
  }finally{child.kill();}
 });
 test('disconnect affects only the selected app, preserves WhatsApp and invalidates its webhook',()=>{
- run('INSERT INTO settings(key,value) VALUES (?,?)',[`integration:ycloud:${one}`,'{"fixture":"keep"}']);
- const previous=clientMetaAppSetup(one,'https://atenva.test');disconnectOwnMetaApplication(one);assert.equal(clientMetaApp(one),null);assert.equal(clientMetaWebhook(new URL(previous.webhooks.leads).pathname),null);assert.equal(metaMarketingConfig(one).accessToken,'');assert.equal(clientMetaApp(two).appId,'20002');assert.equal(metaMarketingConfig(two).accessToken,'second-token');assert.equal(get('SELECT value FROM settings WHERE key=?',[`integration:ycloud:${one}`]).value,'{"fixture":"keep"}');assert.ok(get("SELECT id FROM security_events WHERE event_type='client_meta_app_disconnected'"));
+ run('INSERT INTO settings(key,value) VALUES (?,?)',[`integration:meta-whatsapp:${one}`,'{"fixture":"keep"}']);
+ const previous=clientMetaAppSetup(one,'https://atenva.test');disconnectOwnMetaApplication(one);assert.equal(clientMetaApp(one),null);assert.equal(clientMetaWebhook(new URL(previous.webhooks.leads).pathname),null);assert.equal(metaMarketingConfig(one).accessToken,'');assert.equal(clientMetaApp(two).appId,'20002');assert.equal(metaMarketingConfig(two).accessToken,'second-token');assert.equal(get('SELECT value FROM settings WHERE key=?',[`integration:meta-whatsapp:${one}`]).value,'{"fixture":"keep"}');assert.ok(get("SELECT id FROM security_events WHERE event_type='client_meta_app_disconnected'"));
 });
 after(()=>{globalThis.fetch=original;db.close();rmSync(folder,{recursive:true,force:true});});

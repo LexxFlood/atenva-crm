@@ -2,7 +2,6 @@ import {all,get} from './db.js';
 import {googleStatus} from './google-calendar.js';
 import {whatsappDeliveryStatus} from './whatsapp.js';
 import {metaOauthStatus} from './integrations.js';
-import {ycloudConfigured,ycloudStatus} from './ycloud.js';
 import {buildAgendaNotices,agendaTasks} from './agenda-notices.js';
 const preference="CASE WHEN json_valid(pref.value) THEN pref.value ELSE '{}' END";
 export function inboxNotifications(companyId,userId){
@@ -11,4 +10,4 @@ export function inboxNotifications(companyId,userId){
  const conversations=all(`SELECT c.id,ct.name,CASE WHEN ${field('manual_unread')}=1 THEN MAX(1,c.unread_count) ELSE c.unread_count END AS unread_count,(SELECT substr(content,1,300) FROM messages WHERE conversation_id=c.id ORDER BY julianday(created_at) DESC,id DESC LIMIT 1) AS last_message ${from} ${where} ORDER BY COALESCE(${field('pinned')},0) DESC,julianday(c.last_message_at) DESC,c.id DESC LIMIT 4`,params);
  return {conversations,total};
 }
-export function notificationSummary(companyId,userId){const delivery=whatsappDeliveryStatus(companyId),google=googleStatus(companyId);return {inbox:inboxNotifications(companyId,userId),agenda:buildAgendaNotices(agendaTasks(companyId)),whatsapp:{connected:delivery.configured,reachable:delivery.configured||metaOauthStatus().configured||(ycloudConfigured(companyId)&&ycloudStatus(companyId).onboarding_available)},google:{configured:google.configured,connected:google.connected}};}
+export function notificationSummary(companyId,userId){const delivery=whatsappDeliveryStatus(companyId),google=googleStatus(companyId);return {inbox:inboxNotifications(companyId,userId),agenda:buildAgendaNotices(agendaTasks(companyId)),whatsapp:{connected:delivery.configured,reachable:delivery.configured||metaOauthStatus().configured},google:{configured:google.configured,connected:google.connected}};}

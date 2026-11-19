@@ -2278,7 +2278,7 @@ function loadFacebookSdk(appId, apiVersion = 'v26.0') {
   return facebookSdkPromise;
 }
 
-function chooseWhatsAppOnboardingMode(FB, configId, launch) {
+function chooseWhatsAppOnboardingMode(FB, configId) {
   return new Promise((resolve,reject)=>{
     if(!document.querySelector('link[data-whatsapp-onboarding-style]')){
       const stylesheet=document.createElement('link');stylesheet.rel='stylesheet';stylesheet.href='/whatsapp-onboarding.css';stylesheet.dataset.whatsappOnboardingStyle='true';document.head.append(stylesheet);
@@ -2294,7 +2294,7 @@ function chooseWhatsAppOnboardingMode(FB, configId, launch) {
       </div>
     </section>`;
     const close=()=>{overlay.remove();resolve(null);};overlay.querySelector('.modal-close').addEventListener('click',close);overlay.addEventListener('click',event=>{if(event.target===overlay)close();});
-    overlay.querySelectorAll('[data-onboarding-mode]').forEach(button=>button.addEventListener('click',()=>{const mode=button.dataset.onboardingMode;overlay.remove();(launch ? launch(mode) : embeddedSignupResult(FB,configId,mode)).then(resolve,reject);}));
+    overlay.querySelectorAll('[data-onboarding-mode]').forEach(button=>button.addEventListener('click',()=>{const mode=button.dataset.onboardingMode;overlay.remove();embeddedSignupResult(FB,configId,mode).then(resolve,reject);}));
     document.body.append(overlay);
   });
 }
@@ -2327,46 +2327,15 @@ function installOfficialWhatsAppConnect(status) {
   const isMaster=Boolean(state.user?.isMaster);const automaticReady=Boolean(status.oauth?.embedded_signup_configured);const productionReady=Boolean(status.oauth?.embedded_signup_production_ready);const onboarding=whatsAppOnboardingView(status,{isMaster});const canLaunchSignup=onboarding.canLaunchSignup;const box=document.createElement('div');box.className=`embedded-signup-box ${canLaunchSignup||status.connected?'':'is-pending'}`;box.innerHTML=onboarding.html;
   if(form)form.before(box);else setup.append(box);
   if(form&&isMaster){const advanced=document.createElement('details');advanced.className='manual-meta-config';advanced.open=!automaticReady&&!status.connected;advanced.innerHTML='<summary>Configuração manual · suporte Atenva</summary>';form.before(advanced);advanced.append(form);}else form?.remove();
-  const hostedNow=document.createElement('section');hostedNow.className='whatsapp-direct-option';
-  hostedNow.innerHTML=`<strong>Conectar agora pelo provedor oficial</strong><p>Cadastre seu WhatsApp pelo assistente da YCloud e conecte ao Atenva com uma única chave. Os números e os eventos são configurados automaticamente.</p><button type="button" class="primary-button" id="connect-whatsapp-ycloud">${icon('whatsapp')} Conectar com uma chave</button>`;
-  box.after(hostedNow);hostedNow.querySelector('button').addEventListener('click',openYCloudConnect);
   if(isMaster||state.user?.role==='admin'||['owner','admin'].includes(state.user?.companyRole)){
     const direct=document.createElement('details');direct.className='whatsapp-direct-option manual-meta-config';
     direct.innerHTML=`<summary>Configuração avançada · conta Cloud API existente</summary><p>Use somente se sua empresa já possui uma Cloud API configurada. Para cadastrar um WhatsApp novo, utilize o cadastro com Facebook acima.</p><button type="button" class="ghost-button" id="connect-whatsapp-direct">${icon('link')} Conectar conta oficial existente</button>`;
     setup.append(direct);direct.querySelector('button').addEventListener('click',openWhatsAppDirectConnect);
   }
-  box.querySelector('#sync-whatsapp-ycloud')?.addEventListener('click',async event=>{
-    const button=event.currentTarget;button.disabled=true;button.textContent='Sincronizando…';
-    try{
-      const result=await api('/api/whatsapp/numbers/sync',{method:'POST',timeoutMs:30000});
-      if(result.connected)toast('WhatsApp validado',`${(result.numbers||[]).filter(number=>number.status==='CONNECTED').length} número(s) conectado(s) confirmado(s) pelo provedor. Nenhuma mensagem foi enviada.`);
-      else toast('Conexão precisa de atenção','O provedor não retornou um número conectado. Confira a conta YCloud desta empresa.','error');
-      await loadHealth();await renderMeta();
-    }catch(error){toast('Não foi possível sincronizar',error.message,'error');}
-    finally{button.disabled=false;button.textContent='Sincronizar números';}
-  });
   box.querySelector('#connect-whatsapp-official')?.addEventListener('click',async event=>{
     if(!canLaunchSignup)return;
     const button=event.currentTarget;button.disabled=true;button.textContent='Abrindo Meta…';
     try{
-      if(status.whatsapp_onboarding?.provider==='ycloud'&&(status.whatsapp_onboarding.onboarding_available||isMaster&&status.whatsapp_onboarding.configured)){
-        await chooseWhatsAppOnboardingMode(null,null,async mode=>{
-          const popup=window.open('about:blank','atenva-whatsapp-connect','popup,width=780,height=850');
-          if(!popup)throw new Error('Permita abrir a janela de conexão do WhatsApp neste site.');
-          popup.opener=null;
-          try{
-            const result=await api('/api/whatsapp/onboarding-link',{method:'POST',body:{onboarding_type:mode==='coexistence'?'WHATSAPP_BUSINESS_APP':'WHATSAPP_BUSINESS_PLATFORM'},timeoutMs:30000});
-            const link=new URL(result.onboardingUrl);
-            if(link.origin!=='https://connect.ycloud.com')throw new Error('O provedor retornou um endereço de conexão inválido.');
-            popup.location.replace(link.href);
-            watchWhatsAppBinding(status);
-            toast('Conclua a conexão na janela aberta','Autorize sua empresa e confirme seu número. O Atenva atualizará o vínculo após receber a confirmação segura do provedor.');
-            return result;
-          }catch(error){popup.close();throw error;}
-        });
-        button.disabled=false;button.textContent=status.connected?'Adicionar outro número':'Conectar com Facebook';
-        return;
-      }
       const FB=await loadFacebookSdk(status.oauth.app_id,status.oauth.api_version);
       const result=await chooseWhatsAppOnboardingMode(FB,status.oauth.business_login_config_id);if(!result){button.disabled=false;button.textContent=status.connected?'Adicionar outro número':productionReady?'Conectar com Facebook':'Testar com administrador do app';return;}
       button.textContent='Ativando webhook…';
@@ -2378,38 +2347,6 @@ function installOfficialWhatsAppConnect(status) {
   box.querySelectorAll('[data-whatsapp-number]').forEach(button=>button.addEventListener('click',async()=>{if(button.classList.contains('active'))return;try{await api('/api/meta/whatsapp/numbers/active',{method:'PUT',body:{phone_number_id:button.dataset.whatsappNumber}});toast('Número de envio alterado','As próximas mensagens sairão pelo número selecionado.');await renderMeta();}catch(error){toast('Não foi possível alterar o número',error.message,'error');}}));
 }
 
-let stopWhatsAppBindingWatch=()=>{};
-function watchWhatsAppBinding(previous) {
-  stopWhatsAppBindingWatch();
-  const companyId=state.user?.companyId;
-  const ids=new Set((previous.whatsapp_numbers||[]).map(number=>String(number.phone_number_id)));
-  const deadline=Date.now()+10*60_000;let loading=false;
-  const poll=async()=>{
-    if(Date.now()>deadline||state.user?.companyId!==companyId){stopWhatsAppBindingWatch();return;}
-    if(loading||document.hidden)return;
-    loading=true;
-    try{
-      const result=await api('/api/meta/status');
-      if(state.user?.companyId!==companyId)return;
-      if((result.whatsapp_numbers||[]).some(number=>!ids.has(String(number.phone_number_id)))){
-        stopWhatsAppBindingWatch();toast('Número vinculado','O provedor confirmou sua conexão. Envie uma mensagem de outro celular e responda pela aba Conversas para validar o atendimento.');
-        await loadHealth();if(state.view==='meta')await renderMeta();
-      }
-    }catch{}finally{loading=false;}
-  };
-  const timer=setInterval(poll,5000);window.addEventListener('focus',poll);
-  stopWhatsAppBindingWatch=()=>{clearInterval(timer);window.removeEventListener('focus',poll);};
-}
-function openYCloudConnect() {
-  const host=document.querySelector('#detail-modal-content');
-  host.innerHTML=`<div class="modal-icon">${icon('whatsapp')}</div><p class="overline">WhatsApp oficial</p><h2>Conectar WhatsApp ao Atenva</h2><ol class="whatsapp-connect-steps"><li><a href="https://www.ycloud.com/console/#/entry/register" target="_blank" rel="noopener noreferrer">Crie uma conta na YCloud</a> com o e-mail da sua empresa, ou entre na conta existente.</li><li>No <a href="https://www.ycloud.com/console/#/app/getStarted" target="_blank" rel="noopener noreferrer">painel da YCloud</a>, clique em <b>Create Channel</b>, entre com Facebook e confirme seu número. Para manter o app no celular, escolha a conexão com WhatsApp Business, quando disponível.</li><li>Abra <a href="https://www.ycloud.com/console/#/app/developers/apikey" target="_blank" rel="noopener noreferrer">Developers → API key</a>, copie a chave e cole abaixo.</li></ol><form id="ycloud-connect-form" class="direct-whatsapp-form"><label>Chave de conexão YCloud<input type="password" name="api_key" required autocomplete="off" placeholder="Cole a chave da conta da sua empresa" maxlength="512" /></label><p>O Atenva identifica seus números e configura o recebimento das conversas. A chave fica protegida no servidor, vinculada somente a esta empresa. Confira o plano e as cobranças de mensagens no provedor antes de contratar.</p><p id="ycloud-connect-error" class="login-error" role="alert" hidden></p><div class="modal-actions"><button type="button" class="ghost-button" id="cancel-ycloud-connect">Cancelar</button><button type="submit" class="primary-button">Validar e conectar</button></div></form>`;
-  openModal('detail-modal');host.querySelector('#cancel-ycloud-connect').onclick=closeModals;
-  host.querySelector('#ycloud-connect-form').onsubmit=async event=>{
-    event.preventDefault();const button=event.currentTarget.querySelector('[type="submit"]');const input=event.currentTarget.elements.api_key;const error=host.querySelector('#ycloud-connect-error');button.disabled=true;button.textContent='Identificando números…';error.hidden=true;
-    try{const connected=await api('/api/whatsapp/ycloud/connect',{method:'POST',body:{api_key:input.value.trim()},timeoutMs:60000});input.value='';if(!connected.connected)throw new Error('Cadastre e verifique um número na YCloud antes de conectar.');closeModals();toast('WhatsApp vinculado','Envie uma mensagem de outro celular para seu número e responda pela aba Conversas para confirmar o atendimento.');await loadHealth();await renderMeta();}
-    catch(failure){error.textContent=failure.message;error.hidden=false;button.disabled=false;button.textContent='Validar e conectar';}
-  };
-}
 function openWhatsAppDirectConnect() {
   const host=document.querySelector('#detail-modal-content');
   host.innerHTML=`<div class="modal-icon">${icon('whatsapp')}</div><p class="overline">WhatsApp oficial · sua conta</p><h2>Conectar o número da empresa</h2><p>Use as credenciais do aplicativo Meta que já administra esse número na Cloud API. O número precisa estar cadastrado e verificado na Meta.</p><form id="whatsapp-direct-form" class="direct-whatsapp-form">

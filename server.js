@@ -33,7 +33,6 @@ import { runWithRequestContext } from './src/request-context.js';
 import { createStaticAssetHandler } from './src/static-assets.js';
 import { managedWhatsAppChallenge } from './src/whatsapp-verification.js';
 import { registerBackgroundTask } from './src/background-task.js';
-import { verifyYCloudSignature, ycloudConfigured, ycloudStatus } from './src/ycloud.js';
 
 export const config = { maxDuration:120 };
 
@@ -149,12 +148,6 @@ async function handleRequest(request, response) {
       if(url.pathname==='/api/webhooks/instagram'&&request.method==='POST'&&!verifyInstagramSignature(rawBody,request.headers['x-hub-signature-256']))return sendJson(response,401,{error:'Assinatura do Instagram inválida.'});
       const ownMetaPath=url.pathname.startsWith('/api/webhooks/meta-client/');
       if(ownMetaPath){const hook=clientMetaWebhook(url.pathname);if(!hook)return sendJson(response,404,{error:'Webhook não encontrado.'});if(request.method!=='POST')return sendJson(response,405,{error:'Método não permitido.'});if(!verifyClientMetaSignature(hook,rawBody,request.headers['x-hub-signature-256']))return sendJson(response,401,{error:'Assinatura do aplicativo inválida.'});request.clientMetaWebhook={companyId:hook.companyId,channel:hook.channel};}
-      const ycloudWebhook=url.pathname==='/api/webhooks/ycloud'||/^\/api\/webhooks\/ycloud\/[A-Za-z0-9_-]{32,100}$/.test(url.pathname);
-      if (ycloudWebhook && request.method === 'POST') {
-        const receiverId=url.pathname.startsWith('/api/webhooks/ycloud/')?url.pathname.slice('/api/webhooks/ycloud/'.length):'';
-        if (!verifyYCloudSignature(rawBody, request.headers['ycloud-signature'],Date.now(),receiverId)) return sendJson(response,401,{error:'Assinatura do webhook inválida ou expirada.'});
-        request.rawBody = rawBody;
-      }
       if (url.pathname === '/api/webhooks/whatsapp' && request.method === 'POST' && !verifySignature(rawBody, request.headers['x-hub-signature-256'])) {
         return sendJson(response, 401, { error: 'Assinatura do webhook inválida' });
       }
@@ -238,8 +231,7 @@ async function handleRequest(request, response) {
         const companyId=auth?.user?.companyId||1;
         const delivery=whatsappDeliveryStatus(companyId);
         const official=delivery.configured;
-        const hostedReady=ycloudConfigured(companyId)&&ycloudStatus(companyId).onboarding_available;
-        const officialReady=metaOauthStatus().configured||hostedReady;
+        const officialReady=metaOauthStatus().configured;
         const officialState=official?'connected':'awaiting_connection';
         return sendJson(response, 200, {
           status: 'ok',
@@ -247,7 +239,7 @@ async function handleRequest(request, response) {
           authenticated: Boolean(auth),
           whatsapp: official,
           whatsappDelivery: delivery,
-          whatsappProvider: delivery.provider || (hostedReady ? 'ycloud' : officialReady ? 'meta_cloud_api' : null),
+          whatsappProvider: delivery.provider || (officialReady ? 'meta_cloud_api' : null),
           whatsappReachable: officialReady,
           whatsappConnected: official,
           whatsappState: officialReady ? officialState : 'not_configured',
@@ -259,7 +251,7 @@ async function handleRequest(request, response) {
         });
       }
 
-      const isWebhook = Boolean(request.clientMetaWebhook) || url.pathname === '/api/webhooks/whatsapp' || url.pathname === '/api/webhooks/instagram' || ycloudWebhook || url.pathname === '/api/webhooks/meta-leads' || /^\/api\/webhooks\/google-ads\/\d+$/.test(url.pathname);
+      const isWebhook = Boolean(request.clientMetaWebhook) || url.pathname === '/api/webhooks/whatsapp' || url.pathname === '/api/webhooks/instagram' || url.pathname === '/api/webhooks/meta-leads' || /^\/api\/webhooks\/google-ads\/\d+$/.test(url.pathname);
       const isPublicInvitation = /^\/api\/invitations\/[A-Za-z0-9_-]+(?:\/accept)?$/.test(url.pathname);
       const isPublicRegistration=url.pathname==='/api/public/register';
       if (!isWebhook && !isPublicInvitation && !isPublicRegistration && !auth) return sendJson(response, 401, { error: 'Inicie sessão para continuar.' });
@@ -491,6 +483,9 @@ async function handleGoogleReadRequest(request,response,url) {
 const requestHandler = (request, response) => runWithRequestContext(request, async () => {
   const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
   if (!url.pathname.startsWith('/api/')) return handleRequest(request, response);
+  if (url.pathname.startsWith('/api/webhooks/') && !/^\/api\/webhooks\/(?:whatsapp|instagram|meta-leads|google-ads\/\d+|meta-client\/[A-Za-z0-9_-]{32}\/(?:leads|instagram|whatsapp))$/.test(url.pathname)) {
+    return sendJson(response,404,{error:'Webhook não encontrado.'});
+  }
   if(request.method==='POST'&&/^\/api\/conversations\/\d+\/messages$/.test(url.pathname))return handleConversationTextRequest(request,response,url);
   if(request.method==='POST'&&/^\/api\/conversations\/\d+\/audio$/.test(url.pathname))return handleConversationAudioRequest(request,response,url);
   if(request.method==='POST'&&/^\/api\/conversations\/\d+\/messages\/\d+\/transcription$/.test(url.pathname))return handleConversationTranscriptionRequest(request,response,url);
@@ -504,7 +499,7 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
   // A janela de mensagens, Groq e o envio externo acontecem sem ocupar o lock
   // do snapshot. Se a execução for interrompida, o cron retoma jobs pendentes.
   const inboundWebhook=request.method==='POST' &&
-    (url.pathname==='/api/webhooks/whatsapp' || /^\/api\/webhooks\/meta-client\/[A-Za-z0-9_-]{32}\/whatsapp$/.test(url.pathname) || url.pathname==='/api/webhooks/ycloud' || /^\/api\/webhooks\/ycloud\/[A-Za-z0-9_-]{32,100}$/.test(url.pathname));
+    (url.pathname==='/api/webhooks/whatsapp' || /^\/api\/webhooks\/meta-client\/[A-Za-z0-9_-]{32}\/whatsapp$/.test(url.pathname));
   if(inboundWebhook){
     request.deferInboundAgent=true;
     request.deferredInboundJobs=[];

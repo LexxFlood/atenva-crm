@@ -5,21 +5,8 @@ import {createHash} from 'node:crypto';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { acceptsMetaVerifyToken, companyForMetaIdentifiers, companyForMetaWebhook, metaConfig, metaIsConfigured } from './integrations.js';
 import { get } from './db.js';
-import { companyForYCloudIdentifiers, downloadYCloudMedia, prepareYCloudAudioDelivery, prepareYCloudTextDelivery, sendYCloudReaction, sendYCloudMedia, sendYCloudAudio, sendYCloudTemplate, ycloudConfigured, ycloudStatus } from './ycloud.js';
-
-function useYCloud(companyId, options = {}) {
-  if (!ycloudConfigured(companyId)) return false;
-  let phoneNumberId = options.phoneNumberId || '';
-  if (!phoneNumberId && options.conversationId) phoneNumberId = get(`SELECT json_extract(m.metadata,'$.phone_number_id') AS phone FROM messages m
-    JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id
-    WHERE c.id=? AND ct.company_id=? AND m.direction='inbound' AND json_extract(m.metadata,'$.phone_number_id') IS NOT NULL ORDER BY m.id DESC LIMIT 1`, [options.conversationId, companyId])?.phone || '';
-  if (phoneNumberId) return companyForYCloudIdentifiers({phoneNumberId}) === Number(companyId);
-  if (get('SELECT value FROM settings WHERE key=?',[`whatsapp:provider:${companyId}`])?.value === 'meta' && metaIsConfigured(companyId)) return false;
-  return ycloudStatus(companyId).connected;
-}
 
 export function whatsappDeliveryStatus(companyId=1) {
-  if (useYCloud(companyId)) return {configured:true,provider:'ycloud',simulated:false,credentials_present:true};
   const cfg=config(companyId);
   const official=metaIsConfigured(companyId);
   const simulated=process.env.WHATSAPP_SIMULATE==='true' && process.env.NODE_ENV!=='production';
@@ -128,7 +115,6 @@ export function verifySignature(rawBody, signatureHeader) {
 
 export function prepareWhatsAppTextDelivery(to, body, companyId = 1, options = {}) {
   if(String(to||'').startsWith('instagram:'))throw Object.assign(new Error('Este destinatário pertence ao Instagram; use a conversa do Direct.'),{statusCode:409});
-  if (useYCloud(companyId, options)) return prepareYCloudTextDelivery(to, body, companyId, options);
   validateRecipient(to,companyId,options);
   if(!String(body||'').trim())throw Object.assign(new Error('Mensagem vazia.'),{statusCode:400,retryable:false});
   const cfg = config(companyId,options);
@@ -161,14 +147,12 @@ export function prepareWhatsAppTextDelivery(to, body, companyId = 1, options = {
 export async function sendWhatsAppText(to,body,companyId=1,options={}){return prepareWhatsAppTextDelivery(to,body,companyId,options)();}
 
 export async function sendWhatsAppReaction(to,messageId,emoji,companyId,options={}){
- if(useYCloud(companyId,options))return sendYCloudReaction(to,messageId,emoji,companyId,options);
  validateRecipient(to,companyId,options);const cfg=config(companyId,options);if(!cfg.connected)return simulationOrThrow(companyId);
  return providerRequest(`https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/messages`,{method:'POST',headers:{Authorization:`Bearer ${cfg.token}`,'Content-Type':'application/json'},body:JSON.stringify({messaging_product:'whatsapp',recipient_type:'individual',to:metaTestRecipient(to,cfg),type:'reaction',reaction:{message_id:messageId,emoji}})});
 }
 
 export async function sendWhatsAppMedia(to,media,companyId,options={}){
  if(String(to||'').startsWith('instagram:'))throw Object.assign(new Error('Anexos disponíveis em conversas do WhatsApp.'),{statusCode:409});
- if(useYCloud(companyId,options))return sendYCloudMedia(to,media,companyId,options);
  validateRecipient(to,companyId,options);const cfg=config(companyId,options);if(!cfg.connected)return simulationOrThrow(companyId);
  const form=new FormData();form.set('messaging_product','whatsapp');form.set('type',media.mime);form.set('file',new Blob([media.bytes],{type:media.mime}),media.filename);
  const upload=await fetch(`https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/media`,{method:'POST',headers:{Authorization:`Bearer ${cfg.token}`},body:form,signal:AbortSignal.timeout(20000)});
@@ -179,7 +163,6 @@ export async function sendWhatsAppMedia(to,media,companyId,options={}){
 
 export function prepareWhatsAppAudioDelivery(to,companyId=1,options={}){
   if(String(to||'').startsWith('instagram:'))throw Object.assign(new Error('Este destinatário pertence ao Instagram; use a conversa do Direct.'),{statusCode:409});
-  if(useYCloud(companyId,options))return prepareYCloudAudioDelivery(to,companyId,options);
   validateRecipient(to,companyId,options);
   const cfg={...config(companyId,options)},recipient=metaTestRecipient(to,cfg),simulation=cfg.connected?null:simulationOrThrow(companyId);
   return async(audioBase64,mimeType='audio/ogg')=>{
@@ -204,7 +187,6 @@ export async function sendWhatsAppAudio(to,audioBase64,companyId=1,mimeType='aud
 
 export async function sendWhatsAppTemplate(to, template, companyId = 1, options = {}) {
   if(String(to||'').startsWith('instagram:'))throw Object.assign(new Error('Este destinatário pertence ao Instagram; use a conversa do Direct.'),{statusCode:409});
-  if (useYCloud(companyId, options)) return sendYCloudTemplate(to, template, companyId, options);
   validateRecipient(to,companyId,{template:true});
   const cfg = config(companyId,options);
   if (!cfg.token || !cfg.phoneNumberId) {
@@ -227,8 +209,7 @@ export async function sendWhatsAppTemplate(to, template, companyId = 1, options 
   });
 }
 
-export async function downloadWhatsAppMedia(mediaId, companyId=1, phoneNumberId='', media=null) {
-  if (phoneNumberId && companyForYCloudIdentifiers({phoneNumberId}) === Number(companyId)) return downloadYCloudMedia(media, companyId, phoneNumberId);
+export async function downloadWhatsAppMedia(mediaId, companyId=1, phoneNumberId='') {
   return prepareMetaMedia(mediaId,companyId,phoneNumberId)();
 }
 
