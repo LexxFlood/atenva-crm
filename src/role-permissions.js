@@ -3,7 +3,14 @@ import {permissionKeys,configurableRoles,defaultRolePermissions,canUse} from '..
 const key=company=>`company-role-permissions:${company}`,fail=(message,statusCode=400)=>Object.assign(new Error(message),{statusCode});
 export function companyRolePermissions(companyId){
  const record=asJson(get('SELECT value FROM settings WHERE key=?',[key(companyId)])?.value,{});
- return {revision:Number(record.revision)||0,roles:Object.fromEntries(configurableRoles.map(role=>[role,Object.fromEntries(permissionKeys.map(name=>[name,typeof record.roles?.[role]?.[name]==='boolean'?record.roles[role][name]:defaultRolePermissions(role)[name]]))]))};
+ return {revision:Number(record.revision)||0,roles:Object.fromEntries(configurableRoles.map(role=>{
+  // Reuse defaults only within this lookup. Persisted grants are read afresh so
+  // revocations remain immediate and fully configured roles need no defaults.
+  let defaults;
+  return [role,Object.fromEntries(permissionKeys.map(name=>[name,
+   typeof record.roles?.[role]?.[name]==='boolean'?record.roles[role][name]:(defaults??=defaultRolePermissions(role))[name]
+  ]))];
+ }))};
 }
 export function effectivePermissions(user){if(user?.isMaster||user?.role==='admin'||['owner','admin'].includes(user?.companyRole))return Object.fromEntries(permissionKeys.map(name=>[name,true]));return companyRolePermissions(user?.companyId).roles[user?.role]||Object.fromEntries(permissionKeys.map(name=>[name,false]));}
 export function requirePermission(context,name){const user=context?.user;if(!canUse(user&&{...user,permissions:effectivePermissions(user)},name))throw fail('Seu nível de acesso não permite esta ação. Consulte o Administrador Geral.',403);}
