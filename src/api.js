@@ -1,3 +1,4 @@
+import { contentApprovalApi } from './content-approval.js';
 import {createManualConversation} from './manual-conversations.js';
 import {companyRolePermissions,saveCompanyRolePermissions,effectivePermissions,enforceActionPermissions,requirePermission} from './role-permissions.js';
 import {lossReasons,resolveLossReason,editLossReasons,lossReasonMetrics} from './loss-reasons.js';
@@ -951,6 +952,7 @@ export async function routeApi(request, response, url, body, context) {
   guardPrivateRoute(method,path,body,context);
   enforceActionPermissions(method,path,body,context);
   if(path.startsWith('/api/padock/'))return padockApi(method,path,body,context,url);
+  if(path==='/api/content-approval'||path.startsWith('/api/content-approval/'))return contentApprovalApi(method,path,body,context?.user);
   if(path==='/api/forms'||path.startsWith('/api/forms/'))return formsApi(method,path,body,context,url.searchParams);
   if(method==='POST'&&request.clientMetaWebhook){
     const {companyId,channel}=request.clientMetaWebhook;assertActiveWhatsAppCompany(companyId);let outcomes=[];

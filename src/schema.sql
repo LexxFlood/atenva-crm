@@ -803,3 +803,37 @@ CREATE TABLE IF NOT EXISTS invitation_email_delivery (
  attempted_at TEXT,
  sent_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS content_campaigns (
+  id TEXT PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES company_profiles(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  profile TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  whatsapp TEXT NOT NULL DEFAULT '',
+  share_token TEXT UNIQUE,
+  publish_account TEXT,
+  revision INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_content_campaigns_company ON content_campaigns(company_id, updated_at DESC);
+CREATE TABLE IF NOT EXISTS content_pieces (
+  id TEXT PRIMARY KEY,
+  campaign_id TEXT NOT NULL REFERENCES content_campaigns(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  scheduled_at TEXT NOT NULL DEFAULT '',
+  caption TEXT NOT NULL DEFAULT '',
+  media TEXT NOT NULL DEFAULT '[]',
+  position INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  feedback TEXT NOT NULL DEFAULT '',
+  reviewer TEXT NOT NULL DEFAULT '',
+  reviewed_at TEXT,
+  publish_at TEXT NOT NULL DEFAULT '',
+  publish_state TEXT NOT NULL DEFAULT 'waiting',
+  publish_error TEXT,
+  published_id TEXT,
+  claimed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_content_pieces_campaign ON content_pieces(campaign_id, position);

@@ -1818,7 +1818,7 @@ function scopedPreference(key){return `atenva:${key}:${state.user?.companyId||st
 function setPageHeading(view,label=titles[view]){
  if(state.user?.companySlug==='padock-camiseteria'&&view==='pipeline')label='CRM';
  if(state.user?.companySlug==='padock-camiseteria'&&view==='inbox')label='WhatsApp';
-  const symbols={forms:'file',overview:'home',inbox:'whatsapp',email:'send',pipeline:'flag',qualification:'trend',contacts:'users',automations:'sparkles',tasks:'calendar',agent:'sparkles',knowledge:'file','meta-ads':'chart',meta:'link',administration:'settings'};
+  const symbols={'content-approval':'file',forms:'file',overview:'home',inbox:'whatsapp',email:'send',pipeline:'flag',qualification:'trend',contacts:'users',automations:'sparkles',tasks:'calendar',agent:'sparkles',knowledge:'file','meta-ads':'chart',meta:'link',administration:'settings'};
   document.querySelector('#page-title').innerHTML=`<span class="page-title-icon" aria-hidden="true">${document.querySelector(`.nav-item[data-view="${view}"] i`)?.innerHTML||icon(symbols[view]||'home')}</span><span>${escapeHtml(label)}</span>`;
 }
 async function loadTaskWindow(range,key,onLocal=()=>{}){
@@ -2806,8 +2806,15 @@ async function renderAutomations(){
 }
 let formsWorkspace;
 async function renderForms(){const {createFormsWorkspace}=await import('./assets/forms.js');formsWorkspace ||= createFormsWorkspace({api,toast,isCurrent:()=>state.view==='forms'});return formsWorkspace.render();}
-const renderers = { 'padock-orders':()=>renderPadock('padock-orders'),'padock-quotes':()=>renderPadock('padock-quotes'),'padock-clients':()=>renderPadock('padock-clients'),'padock-finance':()=>renderPadock('padock-finance'),'padock-fiscal':()=>renderPadock('padock-fiscal'),'padock-print':()=>renderPadock('padock-print'), forms:renderForms, overview: ()=>state.user?.companySlug==='padock-camiseteria'?renderPadock('overview'):renderOverview(), inbox: renderInbox, email:renderEmail, pipeline: renderPipeline, qualification: renderQualification, contacts: renderContacts, automations:renderAutomations, tasks: renderTasks, agent: renderAgent, knowledge: renderKnowledge, 'meta-ads': renderChannels, meta: renderMeta, administration: renderAdministration };
-const titles = { 'padock-orders':'Pedidos','padock-quotes':'Orçamentos','padock-clients':'Clientes','padock-finance':'Financeiro','padock-fiscal':'Notas fiscais','padock-print':'Ordens de produção', forms:'Formulários', overview: 'Visão geral', inbox: 'Conversas', email:'E-mail', pipeline: 'Funis', qualification: 'Insights', contacts: 'Contatos', automations:'Automações', tasks: 'Tarefas', agent: 'Agente Atenva', knowledge: 'Conhecimento', 'meta-ads': 'Canais', meta: 'Integrações', administration: 'Administração' };
+async function renderApprovalWorkspace(){
+  const company = state.user?.companyId, userId = state.user?.id, token = navigationToken;
+  const isCurrent = () => state.view === 'content-approval' && state.user?.companyId === company && state.user?.id === userId && navigationToken === token;
+  const {renderContentApproval} = await import('./assets/content-approval.js');
+  if (isCurrent()) return renderContentApproval(document.querySelector('#view-content-approval'), {api,isCurrent,user:state.user});
+}
+
+const renderers = { 'content-approval':renderApprovalWorkspace, 'padock-orders':()=>renderPadock('padock-orders'),'padock-quotes':()=>renderPadock('padock-quotes'),'padock-clients':()=>renderPadock('padock-clients'),'padock-finance':()=>renderPadock('padock-finance'),'padock-fiscal':()=>renderPadock('padock-fiscal'),'padock-print':()=>renderPadock('padock-print'), forms:renderForms, overview: ()=>state.user?.companySlug==='padock-camiseteria'?renderPadock('overview'):renderOverview(), inbox: renderInbox, email:renderEmail, pipeline: renderPipeline, qualification: renderQualification, contacts: renderContacts, automations:renderAutomations, tasks: renderTasks, agent: renderAgent, knowledge: renderKnowledge, 'meta-ads': renderChannels, meta: renderMeta, administration: renderAdministration };
+const titles = { 'content-approval':'Aprovação de conteúdo', 'padock-orders':'Pedidos','padock-quotes':'Orçamentos','padock-clients':'Clientes','padock-finance':'Financeiro','padock-fiscal':'Notas fiscais','padock-print':'Ordens de produção', forms:'Formulários', overview: 'Visão geral', inbox: 'Conversas', email:'E-mail', pipeline: 'Funis', qualification: 'Insights', contacts: 'Contatos', automations:'Automações', tasks: 'Tarefas', agent: 'Agente Atenva', knowledge: 'Conhecimento', 'meta-ads': 'Canais', meta: 'Integrações', administration: 'Administração' };
 
 function rememberedWorkspaceView(){
  let saved='';try{saved=localStorage.getItem(scopedPreference('last-view'))||'';}catch{}
@@ -2821,6 +2828,7 @@ async function navigate(view, payload, {force=false}={}) {
   if (!renderers[view]) return;
   if(view.startsWith('padock-')&&state.user?.companySlug!=='padock-camiseteria')view='overview';
   if(!view.startsWith('padock-'))padockWorkspace?.close();
+  document.querySelector('#view-content-approval dialog')?.close();
   if(state.view==='forms'&&view!=='forms'&&formsWorkspace&&!formsWorkspace.canLeave())return;
   const token = ++navigationToken;
   if(view!=='inbox'){conversationPreviewCleanup?.();conversationPreviewCleanup=null;closeInboxTagPopover();messageActionsCleanup?.();messageActionsCleanup=null;chatToolsCleanup?.();chatToolsCleanup=null;chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;}
@@ -2832,7 +2840,7 @@ async function navigate(view, payload, {force=false}={}) {
   const target = document.querySelector(`#view-${view}`);
   document.querySelectorAll('.view').forEach(item => item.classList.toggle('active', item === target));
   document.querySelectorAll('.nav-item').forEach(item => item.classList.toggle('active', item.dataset.view === view));
-  const reusable=!force&&!target?.querySelector('.view-load-error')&&!view.startsWith('padock-')&&!(view==='overview'&&state.user?.companySlug==='padock-camiseteria')&&view!=='inbox'&&view!=='email'&&view!=='tasks'&&view!=='forms'&&Object.hasOwn(renderers,view)&&!payload&&Date.now()-(recentViews.get(view)||0)<15000&&target?.children.length;
+  const reusable=!force&&!target?.querySelector('.view-load-error')&&!view.startsWith('padock-')&&!(view==='overview'&&state.user?.companySlug==='padock-camiseteria')&&view!=='inbox'&&view!=='email'&&view!=='tasks'&&view!=='forms'&&view!=='content-approval'&&Object.hasOwn(renderers,view)&&!payload&&Date.now()-(recentViews.get(view)||0)<15000&&target?.children.length;
   if(reusable){if(view==='meta-ads')animateChannelMetrics(target);target.classList.remove('view-enter');requestAnimationFrame(()=>{if(token===navigationToken)target.classList.add('view-enter');});return;}
   if(view!=='tasks')setLoading(`#view-${view}`);
   try {
@@ -3492,7 +3500,9 @@ new ResizeObserver(() => {
 }).observe(topbar);
 
 const publicFormRoute=location.pathname.match(/^\/f\/([a-f0-9-]{36})\/?$/);
-if(publicFormRoute){const {showPublicForm}=await import('./assets/forms.js');await showPublicForm(publicFormRoute[1]);}else bootstrap();
+const publicApprovalRoute=location.pathname.match(/^\/aprovar\/([A-Za-z0-9_-]{43})\/?$/);
+if(publicApprovalRoute){const {showPublicContentApproval}=await import('./assets/content-approval.js');await showPublicContentApproval(publicApprovalRoute[1]);}
+else if(publicFormRoute){const {showPublicForm}=await import('./assets/forms.js');await showPublicForm(publicFormRoute[1]);}else bootstrap();
 
 
 

@@ -1,3 +1,5 @@
+import { processApprovedContent } from './src/content-publishing.js';
+import { publicContentApproval } from './src/content-approval.js';
 import {isUnknownWebhookPath} from './src/webhook-paths.js';
 import {MAX_CHAT_UPLOAD_REQUEST_BYTES} from './public/assets/chat-upload-policy.js';
 import {createMediaCache} from './src/media-cache.js';
@@ -201,6 +203,17 @@ async function handleRequest(request, response) {
       }
 
       if(request.method==='GET'&&url.pathname==='/api/public/forms/resolve'){try{return sendJson(response,200,resolveFormLink(request.headers['x-forwarded-host']||request.headers.host,url.searchParams.get('path')));}catch(error){if(error.statusCode===404)return sendJson(response,404,{error:error.message});throw error;}}
+      const approvalMatch = url.pathname.match(/^\/api\/public\/content-approval\/([A-Za-z0-9_-]{43})$/);
+      if (approvalMatch) {
+        if (request.method === 'GET') return sendJson(response, 200, publicContentApproval(approvalMatch[1]));
+        if (request.method !== 'POST') return sendJson(response, 405, { error: 'Método não permitido.' });
+        if (!sameOrigin(request)) return sendJson(response, 403, { error: 'Origem da solicitação recusada.' });
+        if (!allowRate(`content-review:${ip}`, 60, 60_000)) return sendJson(response, 429, { error: 'Aguarde um minuto para enviar mais decisões.' });
+        const result = publicContentApproval(approvalMatch[1], body ?? null);
+        await persistDatabaseSnapshot(databasePath, db);
+        return sendJson(response, 200, result);
+      }
+
       const publicFormMatch=url.pathname.match(/^\/api\/public\/forms\/([a-f0-9-]{36})$/);
       if(publicFormMatch){
         if(request.method==='GET')return sendJson(response,200,publicForm(publicFormMatch[1]));
@@ -552,6 +565,15 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
       // Scheduled follow-ups run first; share one budget with pending AI work.
       const deadline=Date.now()+100_000;
       const result=await processScheduledMessages(null,{inboundResult:{processed:0,failed:0,results:[]},withDatabase});
+      if(Date.now()+65_000<deadline){
+        try {
+          const read=callback=>withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},callback);
+          result.content=await processApprovedContent({read,write:withDatabase,deadline:Math.min(deadline-25_000,Date.now()+65_000)});
+        } catch(error) {
+          console.error('[cron] falha na publicação de conteúdo:',error.code||'CONTENT_PUBLISH_FAILED');
+          result.content={error:true};
+        }
+      }
       if(Date.now()+25_000<deadline){const inbound=await processPendingInboundMessagesWithDatabase(null,null,deadline,withDatabase);result.processed+=inbound.processed;result.failed+=inbound.failed;result.inbound=inbound;}
       await withDatabase(()=>run('UPDATE automation_health SET last_run_at=?,result=? WHERE id=1',[now(),JSON.stringify({processed:result.processed,failed:result.failed})]));
       return sendJson(response,200,result);

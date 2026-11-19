@@ -145,3 +145,26 @@ export async function processInstagramWebhook(body,{expectedCompanyId=null}={}){
  return outcomes;
 }
 
+
+export function instagramPublishingClient(companyId, accountId) {
+  const account = get('SELECT token_cipher FROM instagram_connections WHERE company_id=? AND instagram_id=?', [companyId,accountId]);
+  if (!account || !/^\d+$/.test(accountId)) return null;
+  const token = unseal(account.token_cipher);
+  return (path, body) => graph(path, token, body ? { method:'POST', body:JSON.stringify(body), redirect:'error' } : { redirect:'error' });
+}
+
+export async function assertInstagramPublishingAccess(companyId, accountId) {
+  const account = get('SELECT token_cipher FROM instagram_connections WHERE company_id=? AND instagram_id=?', [companyId,accountId]);
+  const cfg = metaOauthStatus(companyId);
+  const secret = appSecret(companyId);
+  if (!account || !cfg.app_id || !secret) throw fail('Configure o Instagram profissional em Integrações.',409);
+  let result;
+  try {
+    result = await graph(`/debug_token?input_token=${encodeURIComponent(unseal(account.token_cipher))}`,`${cfg.app_id}|${secret}`,{redirect:'error'});
+  } catch {
+    throw fail('A Meta não confirmou a autorização. Reconecte o Instagram em Integrações.',409);
+  }
+  if (!result.data?.is_valid || String(result.data.app_id)!==String(cfg.app_id) || !result.data.scopes?.includes('instagram_content_publish')) {
+    throw fail('Autorize instagram_content_publish na Meta e reconecte a conta antes de ativar.',409);
+  }
+}
