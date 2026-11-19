@@ -349,17 +349,18 @@ async function handleConversationTextRequest(request,response,url){
    if(request.headers['x-csrf-token']!==auth.csrfToken)throw Object.assign(new Error('Proteção de sessão inválida. Atualize a página.'),{statusCode:403});
    return {auth,input:prepareConversationTextDelivery(auth.user.companyId,auth.user,id,body)};
   });
-  const result=await orderedTextSend(`${initial.auth.user.companyId}:${id}`,async()=>{
+  await orderedTextSend(`${initial.auth.user.companyId}:${id}`,async()=>{
    const providerStart=performance.now();
    const sent=await initial.input.send().finally(()=>recordDatabaseTiming(response,'message_provider',performance.now()-providerStart));
    return withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot,onTiming:(name,duration)=>recordDatabaseTiming(response,name,duration)},async()=>{
     const payload=finishConversationTextDelivery(initial.input,sent);
     const persistStart=performance.now();
     await persistDatabaseSnapshot(databasePath,db).finally(()=>recordDatabaseTiming(response,'message_commit',performance.now()-persistStart));
-    return payload;
+    // The message is durable now. Keep the request alive for lease cleanup
+    // without making the browser wait for that additional network round trip.
+    return sendJson(response,200,payload);
    });
   });
-  return sendJson(response,200,result);
  }catch(error){
   console.error('[text-send]',JSON.stringify({code:error.code||'TEXT_SEND_ERROR',status:error.statusCode||503}));
   if(!response.headersSent)return sendJson(response,error.statusCode||503,{error:error.message||'Não foi possível confirmar o envio. Confira o histórico antes de reenviar.',code:error.code||'TEXT_SEND_ERROR'});

@@ -1,7 +1,7 @@
-import test,{after} from 'node:test';import assert from 'node:assert/strict';import {mkdtempSync,rmSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';import {Readable} from 'node:stream';
+import test,{after} from 'node:test';import assert from 'node:assert/strict';import {mkdtempSync,readFileSync,rmSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';import {Readable} from 'node:stream';
 const directory=mkdtempSync(join(tmpdir(),'text-performance-'));
 Object.assign(process.env,{DATABASE_PATH:join(directory,'test.db'),VERCEL:'1',NODE_ENV:'test',ADMIN_EMAIL:'send@example.test',ADMIN_PASSWORD:'SendTest!2026',WHATSAPP_SIMULATE:'false'});
-const {db,run,get}=await import('../src/db.js');const {seed}=await import('../src/seed.js');seed();const {ensureAdminCredentials,login}=await import('../src/auth.js');ensureAdminCredentials();const auth=login({email:process.env.ADMIN_EMAIL,password:process.env.ADMIN_PASSWORD});
+const {db,databasePath,closeDatabase,run,get}=await import('../src/db.js');const {seed}=await import('../src/seed.js');seed();const {ensureAdminCredentials,login}=await import('../src/auth.js');ensureAdminCredentials();const auth=login({email:process.env.ADMIN_EMAIL,password:process.env.ADMIN_PASSWORD});
 run('UPDATE conversations SET customer_window_until=?',[new Date(Date.now()+86400000).toISOString()]);
 const {saveMetaConfig,testMetaConnection}=await import('../src/integrations.js');
 saveMetaConfig({phone_number_id:'7654321',business_account_id:'1234567',access_token:'fixture-key',app_secret:'fixture-app-secret',verify_token:'fixture-verify-token'});
@@ -9,8 +9,8 @@ const fetchDuringSetup=globalThis.fetch;
 globalThis.fetch=async()=>Response.json({success:true,display_phone_number:'+5561999990001'});
 try{await testMetaConnection();}finally{globalThis.fetch=fetchDuringSetup;}
 const {default:handler}=await import('../server.js');const {bufferTextReceipt}=await import('../src/text-receipts.js');
-async function request(method,url,body,headers={}){const req=Readable.from(body?[Buffer.from(JSON.stringify(body))]:[]);Object.assign(req,{method,url,headers:{host:'atenva.test',origin:'https://atenva.test','x-forwarded-proto':'https',cookie:auth.cookie.split(';')[0],'x-csrf-token':auth.csrfToken,...headers},socket:{remoteAddress:'text-performance'}});const result={headersSent:false,statusCode:200};const res={get headersSent(){return result.headersSent;},get statusCode(){return result.statusCode;},writeHead(status){result.headersSent=true;result.statusCode=status;},end(body){result.body=JSON.parse(body);}};await handler(req,res);return result;}
-after(()=>{db.close();rmSync(directory,{recursive:true,force:true});});
+async function request(method,url,body,headers={},onEnd=()=>{}){const req=Readable.from(body?[Buffer.from(JSON.stringify(body))]:[]);Object.assign(req,{method,url,headers:{host:'atenva.test',origin:'https://atenva.test','x-forwarded-proto':'https',cookie:auth.cookie.split(';')[0],'x-csrf-token':auth.csrfToken,...headers},socket:{remoteAddress:'text-performance'}});const result={headersSent:false,statusCode:200};const res={get headersSent(){return result.headersSent;},get statusCode(){return result.statusCode;},writeHead(status){result.headersSent=true;result.statusCode=status;},end(body){result.body=JSON.parse(body);onEnd(result);}};await handler(req,res);return result;}
+after(()=>{closeDatabase();rmSync(directory,{recursive:true,force:true});});
 test('slow WhatsApp sends leave inbox reads free, preserve send order and consume early receipts',async()=>{
  const original=globalThis.fetch;let started,release;const began=new Promise(resolve=>{started=resolve;}),gate=new Promise(resolve=>{release=resolve;});const calls=[];
  globalThis.fetch=async(url,options)=>{assert.equal(new URL(url).hostname,'graph.facebook.com');assert.equal(options.headers.Authorization,'Bearer fixture-key');calls.push(JSON.parse(options.body).text.body);if(calls.length===1){started();await gate;}return Response.json({messages:[{id:'wamid.performance-'+calls.length}]});};
@@ -27,4 +27,35 @@ test('slow WhatsApp sends leave inbox reads free, preserve send order and consum
 test('fast text route still rejects wrong CSRF and foreign conversations before provider access',async()=>{
  const previous=globalThis.fetch;globalThis.fetch=async()=>assert.fail('must not call WhatsApp');
  try{assert.equal((await request('POST','/api/conversations/1/messages',{content:'Teste'},{'x-csrf-token':'wrong'})).statusCode,403);assert.equal((await request('POST','/api/conversations/999999/messages',{content:'Teste'})).statusCode,404);}finally{globalThis.fetch=previous;}
+});
+test('the browser gets confirmation after durable storage without waiting for lease release',async()=>{
+ db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
+ const initial=readFileSync(databasePath),originalFetch=globalThis.fetch;
+ Object.assign(process.env,{ORACLE_SNAPSHOT_URL:'http://127.0.0.1:43210/snapshot',ORACLE_SNAPSHOT_KEY:'local-test-key-for-a-fixture-only'});
+ let committed=false,releaseStarted=false,responseAtCommit=false;
+ const release=Promise.withResolvers(),releasing=Promise.withResolvers();
+ globalThis.fetch=async(input,options={})=>{
+  const url=new URL(input),action=url.searchParams.get('action');
+  if(url.hostname==='graph.facebook.com')return Response.json({messages:[{id:'wamid.fast-commit'}]});
+  if(action==='acquire')return Response.json({lease:'isolated-test-lease'});
+  if(action==='release'){releaseStarted=true;releasing.resolve();await release.promise;return Response.json({released:true});}
+  if(options.method==='PUT'){committed=true;return Response.json({version:2});}
+  if(options.headers['If-None-Match']==='"initial"')return new Response(null,{status:304,headers:{etag:'"initial"'}});
+  return new Response(initial,{headers:{etag:'"initial"'}});
+ };
+ try{
+  const turnaround=request('POST','/api/conversations/1/messages',{content:'Confirmar'}, {},result=>{
+   responseAtCommit=committed&&!releaseStarted&&result.statusCode===200;
+  });
+  let timer;
+  try{await Promise.race([releasing.promise,turnaround,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Lease release never started')),1000);})]);}
+  finally{clearTimeout(timer);release.resolve();}
+  const result=await turnaround;
+  assert.equal(result.statusCode,200);
+  assert.equal(responseAtCommit,true);
+  assert.equal(result.body.provider_message_id,'wamid.fast-commit');
+ }finally{
+  release.resolve();globalThis.fetch=originalFetch;
+  delete process.env.ORACLE_SNAPSHOT_URL;delete process.env.ORACLE_SNAPSHOT_KEY;
+ }
 });
