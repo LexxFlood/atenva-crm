@@ -21,9 +21,9 @@ export function ensureAttributionHistory(companyId,contactId=null){
   return missing.length;
 }
 
-function relationshipSegment(item){
+function relationshipSegment(item, now){
   if(item.deal_status==='open')return 'em_negociacao';
-  const days=item.last_interaction_at?Math.floor((Date.now()-new Date(item.last_interaction_at).getTime())/86400000):999;
+  const days=item.last_interaction_at?Math.floor((now-Date.parse(item.last_interaction_at))/86400000):999;
   if(Number(item.won_count)>0&&days<=60)return 'cliente_ativo';
   if(Number(item.won_count)>0&&days<=120)return 'em_risco';
   if(item.lifecycle==='inactive'||days>120)return 'inativo';
@@ -31,7 +31,7 @@ function relationshipSegment(item){
 }
 
 export function relationshipOverview(companyId,options={}){
-  const contacts=all(`WITH scoped AS (SELECT id,company_id,name,phone,email,company,source,lifecycle,consent_status,created_at,updated_at,last_seen_at FROM contacts WHERE company_id=?),
+  const rows=all(`WITH scoped AS (SELECT id,company_id,name,phone,email,company,source,lifecycle,consent_status,created_at,updated_at,last_seen_at FROM contacts WHERE company_id=?),
     won AS (SELECT d.contact_id,COUNT(*) AS won_count,COALESCE(SUM(d.value_cents),0) AS ltv_cents FROM deals d JOIN scoped ct ON ct.id=d.contact_id WHERE d.status='won' GROUP BY d.contact_id),
     latest AS (SELECT d.contact_id,MAX(d.id) AS id FROM deals d JOIN scoped ct ON ct.id=d.contact_id GROUP BY d.contact_id),
     interactions AS (SELECT c.contact_id,MAX((SELECT MAX(m.created_at) FROM messages m WHERE m.conversation_id=c.id)) AS last_interaction_at FROM conversations c JOIN scoped ct ON ct.id=c.contact_id GROUP BY c.contact_id),
@@ -43,13 +43,31 @@ export function relationshipOverview(companyId,options={}){
     COALESCE(en.count,0) AS active_cadences FROM scoped ct LEFT JOIN won w ON w.contact_id=ct.id LEFT JOIN latest l ON l.contact_id=ct.id LEFT JOIN deals d ON d.id=l.id
     LEFT JOIN interactions i ON i.contact_id=ct.id LEFT JOIN enrolled en ON en.contact_id=ct.id
     LEFT JOIN pipeline_stages s ON s.id=d.stage_id LEFT JOIN pipelines p ON p.id=s.pipeline_id
-    ORDER BY last_interaction_at DESC,ct.id DESC`,[companyId,companyId]).map(item=>({...item,source_label:sourceLabels[item.source]||item.source||'Não informado',relationship_segment:relationshipSegment(item),destination:item.pipeline_name?(item.stage_name?`${item.pipeline_name} · ${item.stage_name}`:item.pipeline_name):(item.lifecycle==='customer'?'Base de clientes':'Base de contatos')}));
-  const counts={novo:0,em_negociacao:0,cliente_ativo:0,em_risco:0,inativo:0};contacts.forEach(item=>{counts[item.relationship_segment]=(counts[item.relationship_segment]||0)+1;});
-  const summary={total:contacts.length,...counts,customers:contacts.filter(item=>Number(item.won_count)>0).length,ltv_cents:contacts.reduce((sum,item)=>sum+Number(item.ltv_cents||0),0),active_cadences:contacts.reduce((sum,item)=>sum+Number(item.active_cadences||0),0)};
-  if(options.limit===undefined)return {contacts,summary};
-  const matched=options.segment&&options.segment!=='all'?contacts.filter(item=>item.relationship_segment===options.segment):contacts;
-  const limit=Math.max(1,Math.min(100,Number(options.limit)||100)),offset=Math.max(0,Math.floor(Number(options.offset)||0));
-  return {contacts:matched.slice(offset,offset+limit),summary,total:matched.length,offset,limit};
+    ORDER BY last_interaction_at DESC,ct.id DESC`,[companyId,companyId]);
+  const now = Date.now();
+  const paginated = options.limit !== undefined;
+  const segment = paginated && options.segment && options.segment !== 'all' ? options.segment : null;
+  const limit = Math.max(1,Math.min(100,Number(options.limit)||100));
+  const offset = Math.max(0,Math.floor(Number(options.offset)||0));
+  const end = Math.floor(offset+limit); // Array.slice truncated a fractional end index.
+  const summary = {total:rows.length,novo:0,em_negociacao:0,cliente_ativo:0,em_risco:0,inativo:0,customers:0,ltv_cents:0,active_cadences:0};
+  const contacts = [];
+  let total = 0;
+  for (const item of rows) {
+    const relationship_segment = relationshipSegment(item, now);
+    summary[relationship_segment]++;
+    if (Number(item.won_count)>0) summary.customers++;
+    summary.ltv_cents += Number(item.ltv_cents||0);
+    summary.active_cadences += Number(item.active_cadences||0);
+    if (segment && segment!==relationship_segment) continue;
+    const index = total++;
+    if (paginated && (index<offset || index>=end)) continue;
+    const destination = item.pipeline_name
+      ? (item.stage_name ? `${item.pipeline_name} · ${item.stage_name}` : item.pipeline_name)
+      : (item.lifecycle==='customer' ? 'Base de clientes' : 'Base de contatos');
+    contacts.push({...item,source_label:sourceLabels[item.source]||item.source||'Não informado',relationship_segment,destination});
+  }
+  return paginated ? {contacts,summary,total,offset,limit} : {contacts,summary};
 }
 
 export function contactJourney(companyId,contactId){
