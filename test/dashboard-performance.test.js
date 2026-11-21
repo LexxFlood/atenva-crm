@@ -57,3 +57,27 @@ test('shared last-message lookup preserves chronological previews, reaction excl
  const emptyContact=Number(run("INSERT INTO contacts(company_id,name,phone) VALUES(1,'Empty preview','+550000000455')").lastInsertRowid),empty=Number(run('INSERT INTO conversations(contact_id) VALUES(?)',[emptyContact]).lastInsertRowid);
  const blank=(await request('/api/conversations')).find(c=>c.id===empty);assert.equal(blank.last_message,null);assert.equal(blank.last_sender,null);
 });
+
+test('dashboard counters keep each status, date window and company independent',async()=>{
+  run("INSERT INTO company_profiles(id,name,slug,status) VALUES(43,'Counters','counter-fixture','active')");
+  const create = (qualification,commercial_type,lifecycle='lead') => Number(run(
+    "INSERT INTO contacts(company_id,name,phone,created_at,qualification,commercial_type,lifecycle) VALUES(43,?,?,'2026-11-11',?,?,?)",
+    [qualification,'fixture:'+qualification+':'+lifecycle+':'+commercial_type,qualification,commercial_type,lifecycle]).lastInsertRowid);
+  const lead=create('lead','lead'), mql=create('mql','lead'), sql=create('sql','lead');
+  create('customer','customer','customer');
+  create('lead','collaborator');
+  const open=Number(run("INSERT INTO conversations(contact_id,status,mode,unread_count) VALUES(?,'open','human',1)",[lead]).lastInsertRowid);
+  const waiting=Number(run("INSERT INTO conversations(contact_id,status,mode) VALUES(?,'waiting','autopilot')",[mql]).lastInsertRowid);
+  const closed=Number(run("INSERT INTO conversations(contact_id,status,mode,unread_count) VALUES(?,'closed','human',2)",[sql]).lastInsertRowid);
+  run("INSERT INTO messages(conversation_id,direction,sender_type,content,created_at) VALUES(?,'inbound','contact','Pending','2026-11-11')",[open]);
+  run("INSERT INTO agent_runs(conversation_id,status) VALUES(?,'completed'),(?,'failed'),(?,'handoff')",[open,waiting,closed]);
+  const read = end => routeApi({method:'GET'},null,new URL('http://fixture/api/dashboard?start=2026-11-01&end='+end),{},
+    {user:{...context.user,companyId:43}});
+  const {metrics}=await read('2026-11-11');
+  assert.deepEqual({...metrics},{
+    new_contacts:3,active_leads:3,leads:1,mqls:1,sqls:1,
+    open_conversations:2,unanswered_conversations:1,unread_conversations:2,handoffs:1,
+    pipeline_value:0,won_deals:0,ai_resolutions:1,total_runs:3,response_minutes:null,response_samples:0
+  });
+  assert.deepEqual({...((await read('2026-11-10')).metrics)},{...metrics,new_contacts:0});
+});

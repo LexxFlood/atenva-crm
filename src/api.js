@@ -347,21 +347,39 @@ function dashboardPreferences(user){
 
 function dashboard(url, companyId) {
   const range = dateRange(url);
-  const metrics = get(`SELECT
-    (SELECT COUNT(*) FROM contacts WHERE company_id=:companyId AND COALESCE(commercial_type,CASE WHEN lifecycle='customer' OR qualification='customer' THEN 'customer' ELSE 'lead' END)='lead' AND date(created_at) BETWEEN :start AND :end) AS new_contacts,
-    (SELECT COUNT(*) FROM contacts WHERE company_id=:companyId AND lifecycle='lead' AND COALESCE(commercial_type,CASE WHEN qualification='customer' THEN 'customer' ELSE 'lead' END)='lead') AS active_leads,
-    (SELECT COUNT(*) FROM contacts WHERE company_id=:companyId AND COALESCE(commercial_type,CASE WHEN lifecycle='customer' OR qualification='customer' THEN 'customer' ELSE 'lead' END)='lead' AND qualification='lead') AS leads,
-    (SELECT COUNT(*) FROM contacts WHERE company_id=:companyId AND COALESCE(commercial_type,CASE WHEN lifecycle='customer' OR qualification='customer' THEN 'customer' ELSE 'lead' END)='lead' AND qualification='mql') AS mqls,
-    (SELECT COUNT(*) FROM contacts WHERE company_id=:companyId AND COALESCE(commercial_type,CASE WHEN lifecycle='customer' OR qualification='customer' THEN 'customer' ELSE 'lead' END)='lead' AND qualification='sql') AS sqls,
-    (SELECT COUNT(*) FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=:companyId AND c.status IN ('open','waiting')) AS open_conversations,
-    (SELECT COUNT(*) FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=:companyId AND c.status IN ('open','waiting') AND
-      (SELECT direction FROM messages WHERE conversation_id=c.id ORDER BY id DESC LIMIT 1)='inbound') AS unanswered_conversations,
-    (SELECT COUNT(*) FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=:companyId AND c.unread_count > 0) AS unread_conversations,
-    (SELECT COUNT(*) FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=:companyId AND c.mode = 'human' AND c.status != 'closed') AS handoffs,
-    (SELECT COALESCE(SUM(d.value_cents),0) FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ct.company_id=:companyId AND d.status='open') AS pipeline_value,
-    (SELECT COUNT(*) FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ct.company_id=:companyId AND d.status='won') AS won_deals,
-    (SELECT COUNT(*) FROM agent_runs r JOIN conversations c ON c.id=r.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=:companyId AND r.status='completed') AS ai_resolutions,
-    (SELECT COUNT(*) FROM agent_runs r JOIN conversations c ON c.id=r.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=:companyId) AS total_runs`, { companyId, start: range.start, end: range.end });
+  const metrics = get(`WITH contact_metrics AS (
+    SELECT
+      COUNT(*) FILTER (WHERE commercial_class='lead' AND date(created_at) BETWEEN :start AND :end) AS new_contacts,
+      COUNT(*) FILTER (WHERE commercial_class='lead' AND lifecycle='lead') AS active_leads,
+      COUNT(*) FILTER (WHERE commercial_class='lead' AND qualification='lead') AS leads,
+      COUNT(*) FILTER (WHERE commercial_class='lead' AND qualification='mql') AS mqls,
+      COUNT(*) FILTER (WHERE commercial_class='lead' AND qualification='sql') AS sqls
+    FROM (
+      SELECT created_at,lifecycle,qualification,
+        COALESCE(commercial_type,CASE WHEN lifecycle='customer' OR qualification='customer' THEN 'customer' ELSE 'lead' END) AS commercial_class
+      FROM contacts WHERE company_id=:companyId
+    )
+  ), conversation_metrics AS (
+    SELECT
+      COUNT(*) FILTER (WHERE c.status IN ('open','waiting')) AS open_conversations,
+      COUNT(*) FILTER (WHERE c.status IN ('open','waiting') AND
+        (SELECT direction FROM messages WHERE conversation_id=c.id ORDER BY id DESC LIMIT 1)='inbound') AS unanswered_conversations,
+      COUNT(*) FILTER (WHERE c.unread_count>0) AS unread_conversations,
+      COUNT(*) FILTER (WHERE c.mode='human' AND c.status!='closed') AS handoffs
+    FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=:companyId
+  ), deal_metrics AS (
+    SELECT
+      COALESCE(SUM(d.value_cents) FILTER (WHERE d.status='open'),0) AS pipeline_value,
+      COUNT(*) FILTER (WHERE d.status='won') AS won_deals
+    FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id
+    WHERE ct.company_id=:companyId AND d.status IN ('open','won')
+  ), run_metrics AS (
+    SELECT COUNT(*) FILTER (WHERE r.status='completed') AS ai_resolutions, COUNT(*) AS total_runs
+    FROM agent_runs r JOIN conversations c ON c.id=r.conversation_id JOIN contacts ct ON ct.id=c.contact_id
+    WHERE ct.company_id=:companyId
+  )
+  SELECT * FROM contact_metrics CROSS JOIN conversation_metrics CROSS JOIN deal_metrics CROSS JOIN run_metrics`,
+  {companyId,start:range.start,end:range.end});
 
   const response=responseTrend(companyId,range);
   metrics.response_minutes=response.minutes;
