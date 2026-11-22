@@ -8,7 +8,7 @@ const projection = `SELECT ct.id,ct.company_id,ct.whatsapp_id,ct.phone,ct.name,c
       d.id AS deal_id,d.lead_temperature,d.value_cents, d.score, d.status AS deal_status, d.lost_reason, COALESCE(ps.display_name,s.display_name,s.name) AS stage_name,p.id AS pipeline_id,p.name AS pipeline_name
       FROM contacts ct LEFT JOIN contact_tags t ON t.contact_id=ct.id
       LEFT JOIN organizations o ON o.id=ct.organization_id
-      LEFT JOIN approved_deals d ON d.id=(SELECT id FROM approved_deals WHERE contact_id=ct.id ORDER BY id DESC LIMIT 1)
+      LEFT JOIN deals d ON d.id=(SELECT id FROM approved_deals WHERE contact_id=ct.id ORDER BY id DESC LIMIT 1)
       LEFT JOIN pipeline_stages s ON s.id=d.stage_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=ct.company_id LEFT JOIN pipelines p ON p.id=s.pipeline_id WHERE ct.company_id=? GROUP BY ct.id`;
 
 const sources = ['WhatsApp','Instagram','Facebook','Meta Ads','Google Ads','Indicação','Orgânico','Outro','Cadastro manual'];
@@ -30,7 +30,7 @@ export function contactBrowser(companyId, url) {
   const dealFilter=Boolean(query.get('pipeline')||query.get('stage'));
   const filterRows=`SELECT ct.id,ct.updated_at,ct.name,COALESCE(o.name,ct.company) AS company,o.id AS organization_id,ct.lifecycle,ct.qualification,${acquisitionChannel} AS acquisition_channel${dealFilter?',p.id AS pipeline_id,COALESCE(ps.display_name,s.display_name,s.name) AS stage_name':''}
    FROM contacts ct LEFT JOIN organizations o ON o.id=ct.organization_id
-   ${dealFilter?'LEFT JOIN approved_deals d ON d.id=(SELECT id FROM approved_deals WHERE contact_id=ct.id ORDER BY id DESC LIMIT 1) LEFT JOIN pipeline_stages s ON s.id=d.stage_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=ct.company_id LEFT JOIN pipelines p ON p.id=s.pipeline_id':''}
+   ${dealFilter?'LEFT JOIN deals d ON d.id=(SELECT id FROM approved_deals WHERE contact_id=ct.id ORDER BY id DESC LIMIT 1) LEFT JOIN pipeline_stages s ON s.id=d.stage_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=ct.company_id LEFT JOIN pipelines p ON p.id=s.pipeline_id':''}
    WHERE ct.company_id=?`;
   const cte=`WITH records AS (${filterRows}) `;
   const total=Number(get('SELECT COUNT(*) AS n FROM contacts WHERE company_id=?',[companyId]).n);
@@ -50,7 +50,9 @@ export function contactBrowser(companyId, url) {
   return {items,total,matched,page,pages,page_size:pageSize,options};
 }
 export function contactRecord(companyId,id) {
- const record=get(`WITH records AS (${projection}) SELECT * FROM records WHERE id=?`,[companyId,id]);
+ // Keep eligibility in the scalar lookup and fetch the chosen row by primary
+ // key. Joining approved_deals a second time materializes every tenant's deals.
+ const record=get(projection.replace('GROUP BY ct.id','AND ct.id=? GROUP BY ct.id'),[companyId,id]);
  if(!record)throw Object.assign(Error('Contato não encontrado.'),{statusCode:404});
  return record;
 }

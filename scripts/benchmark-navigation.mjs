@@ -3,6 +3,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
+if (process.argv.includes('--browser')) {
+  await import('./benchmark-navigation-browser.mjs');
+  process.exit(0);
+}
+
 // Disposable synthetic data only. Never open the production snapshot.
 const root = mkdtempSync(join(tmpdir(), 'atenva-navigation-benchmark-'));
 process.env.DATABASE_PATH = join(root, 'fixture.sqlite');

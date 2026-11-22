@@ -1,12 +1,40 @@
 // Short, in-memory reuse only. Tenant/user headers remain part of every API key.
-const references=new Set(['/api/loss-reasons','/api/users','/api/users?scope=team','/api/pipelines','/api/pipeline-stages','/api/dashboard/preferences','/api/company/profile','/api/organizations','/api/task-types','/api/qualification/config','/api/forms/palette','/api/invitation-email/status']);
+const references=new Set(['/api/loss-reasons','/api/users','/api/users?scope=team','/api/pipelines','/api/pipeline-stages','/api/dashboard/preferences','/api/company/profile','/api/organizations','/api/task-types','/api/task-types?include_inactive=1','/api/qualification/config','/api/forms/palette','/api/invitation-email/status']);
 const localReads=new Set(['/api/dashboard','/api/insights/dashboard','/api/pipeline','/api/contacts/page','/api/knowledge','/api/agent/workspace','/api/companies','/api/companies/deleted','/api/invitations','/api/platform/users','/api/forms','/api/integrations/status','/api/automations/overview','/api/cadences','/api/pipeline-automations']);
 export function workspaceReadMaxAge(path){const pathname=path.split('?')[0];return references.has(path)?15000:localReads.has(pathname)?5000:pathname==='/api/tasks'&&new URLSearchParams(path.split('?')[1]||'').get('internal_only')==='1'?2000:0;}
+// Equivalent GETs share data even when callers build their query or header
+// objects in a different order. Transport/auth policies, all header values and
+// tenant/user/role scope still distinguish requests.
+export function workspaceReadKey(path,{headers={},scope='',timeouts=[],suppressSessionExpiry=false,version=null}={}){
+ const separator=path.indexOf('?'),pathname=separator<0?path:path.slice(0,separator),query=new URLSearchParams(separator<0?'':path.slice(separator+1));query.sort();
+ const canonical=pathname+(query.size?'?'+query:'');
+ const normalizedHeaders=[...new Headers(headers)].sort(([a],[b])=>a.localeCompare(b));
+ return JSON.stringify([canonical,normalizedHeaders,timeouts,Boolean(suppressSessionExpiry),version,scope]);
+}
 export function mutationAffectedViews(path=''){
  if(/^\/api\/conversations\/\d+\/list-actions$/.test(path))return ['inbox','overview'];
  if(path==='/api/user/preferences/sidebar-order')return [];
  return null; // Unknown writes invalidate everything; never guess dependencies.
 }
-export const workspaceWarmReads={'content-approval':[],'padock-orders':[],'padock-quotes':[],'padock-clients':[],'padock-finance':[],'padock-fiscal':[],'padock-print':[],overview:[],inbox:[],email:[],pipeline:['/api/loss-reasons'],qualification:['/api/qualification/config'],contacts:['/api/organizations'],forms:['/api/forms?summary=1'],automations:['/api/automations/overview?offset=0&segment=all'],tasks:['/api/task-types','/api/users?scope=team'],agent:[],knowledge:['/api/qualification/config','/api/knowledge'], 'meta-ads':[],meta:['/api/integrations/status'],administration:['/api/company/profile','/api/companies','/api/invitations']};
+export const workspaceWarmReads={'content-approval':[],'padock-orders':[],'padock-quotes':[],'padock-clients':[],'padock-finance':[],'padock-fiscal':[],'padock-print':[],overview:[],inbox:[],email:[],pipeline:['/api/loss-reasons'],qualification:['/api/qualification/config'],contacts:['/api/organizations'],forms:['/api/forms?summary=1'],automations:['/api/automations/overview?offset=0&segment=all'],tasks:['/api/task-types?include_inactive=1','/api/users?scope=team'],agent:[],knowledge:['/api/knowledge'], 'meta-ads':[],meta:['/api/integrations/status'],administration:['/api/company/profile','/api/companies','/api/invitation-email/status']};
+export function workspaceWarmReadOptions(path){return path==='/api/integrations/status'?{timeoutMs:5000,suppressSessionExpiry:true}:{};}
+const workspaceCodeWarmers={
+ email:()=>import('../email.js?v=20261110.2'),
+ forms:()=>import('./forms.js'),
+ qualification:()=>Promise.all([import('./insights-dashboard.js?v=20261111.2'),import('./insights-layout.js?v=20261111.4')]),
+ automations:()=>import('../relationships.js?v=20261107.2'),
+ meta:()=>Promise.all([import('../meta-own-app.js?v=20261111.1'),import('../whatsapp-onboarding.js?v=20261107.2')])
+};
+export function warmWorkspaceCode(view){return workspaceCodeWarmers[view]?.()||Promise.resolve();}
+// Public code only: idle work never fetches CRM records or calls a provider.
+// Navigation cancels work that has not started; at most two sections are warmed.
+export function createIdleCodeWarmup({load=warmWorkspaceCode,schedule=callback=>globalThis.requestIdleCallback?requestIdleCallback(callback):setTimeout(callback,0),cancel=handle=>globalThis.cancelIdleCallback?cancelIdleCallback(handle):clearTimeout(handle)}={}){
+ let pending=null,generation=0,completedScope='';
+ const stop=()=>{generation++;if(pending!==null)cancel(pending);pending=null;};
+ return {cancel:stop,start({scope,currentView,isCurrent,views=['email','forms']}){
+  stop();if(completedScope===scope)return;const version=generation,queue=[...new Set(views)].filter(view=>view!==currentView&&Object.hasOwn(workspaceCodeWarmers,view)).slice(0,2);
+  const next=()=>{pending=schedule(async()=>{pending=null;if(version!==generation||!isCurrent())return;const view=queue.shift();if(!view){completedScope=scope;return;}try{await load(view);}catch{}if(version!==generation||!isCurrent())return;if(queue.length)next();else completedScope=scope;});};next();
+ }};
+}
 export function createViewLoads(){const pending=new Map();let generation=0;return {run(key,loader){if(pending.has(key))return pending.get(key);const version=generation;const promise=Promise.resolve().then(loader).then(result=>{if(version!==generation)throw Object.assign(new Error('A visualização foi alterada.'),{staleRequest:true});return result;}).finally(()=>{if(pending.get(key)===promise)pending.delete(key);});pending.set(key,promise);return promise;},clear(){generation++;pending.clear();}};}
 

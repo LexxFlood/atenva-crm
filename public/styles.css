@@ -1875,3 +1875,4 @@ html[data-theme="dark"] .message-bubble a.message-link{color:#7dcfff}
 @media(max-width:600px){#view-tasks .task-workspace-filters.task-separated-filters{grid-template-columns:minmax(0,1fr);gap:10px}.task-separated-filters .task-filter-panel>header label{font-size:13px}}
 
 .inbox-business-summary .inbox-contact-type{display:inline-flex;align-items:center;padding:4px 8px;border-radius:6px;background:var(--surface-soft);color:var(--muted);font-size:11px;line-height:1.3;font-weight:600}
+#view-tasks .task-list-pagination{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;border-top:1px solid var(--line);color:var(--muted);font-size:.8125rem}#view-tasks .task-list-pagination button{flex-shrink:0;min-height:40px}@media(max-width:600px){#view-tasks .task-list-pagination{padding:12px;flex-wrap:wrap}#view-tasks .task-list-pagination button{width:100%}}

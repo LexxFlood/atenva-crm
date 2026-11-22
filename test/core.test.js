@@ -1229,7 +1229,8 @@ test('navegação e integrações continuam utilizáveis durante falhas parciais
   const css=readFileSync(new URL('../public/styles.css',import.meta.url),'utf8');
   assert.match(app,/function refreshSession\(\)/);
   assert.match(app,/credentials:'same-origin'/);
-  assert.match(app,/api\('\/api\/integrations\/status'/);
+  assert.match(app,/readIntegrationSummary\(api/);
+  const providerStatus=readFileSync(new URL('../public/assets/provider-status.js',import.meta.url),'utf8');assert.match(providerStatus,/api\('\/api\/integrations\/status'/);
   const summary=readFileSync(new URL('../src/integration-summary.js',import.meta.url),'utf8');assert.match(summary,/catch\(error\)/);
   assert.match(app,/id="retry-integrations"/);
   assert.match(app,/if \(token !== navigationToken\) return;/);

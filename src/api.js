@@ -449,11 +449,12 @@ function getConversation(id, companyId, window = null) {
   const messagePage=window?{oldest_id:oldest,has_older:Boolean(oldest&&get("SELECT 1 FROM messages WHERE conversation_id=? AND id<? AND COALESCE(type,'text')<>'reaction' LIMIT 1",[id,oldest]))}:null;
   const tags = all('SELECT tag FROM contact_tags WHERE contact_id=? ORDER BY tag', [conversation.contact_id]).map(row => row.tag);
   const activities = all('SELECT * FROM activities WHERE conversation_id=? ORDER BY created_at DESC LIMIT 20', [id]);
-  const tasks=relatedTasks(companyId,{conversationId:id});
   const schedules = all(`SELECT sm.* FROM scheduled_messages sm JOIN conversations c ON c.id=sm.conversation_id
     JOIN contacts ct ON ct.id=c.contact_id WHERE sm.conversation_id=? AND ct.company_id=? ORDER BY sm.send_at,sm.id`, [id,companyId])
     .map(item=>({...item,payload:asJson(item.payload,{})}));
-  return { ...conversation,...contactSummaryFields(companyId,id), agent_available:conversationAgentAvailable(companyId),rich_media_enabled:true, messages, tags, activities, tasks, schedules, ...(messagePage?{message_page:messagePage}:{}) };
+  // The grounded summary already loads the same complete contact task list.
+  // Reuse it instead of executing the relationship union a second time.
+  return { ...conversation,...contactSummaryFields(companyId,id), agent_available:conversationAgentAvailable(companyId),rich_media_enabled:true, messages, tags, activities, schedules, ...(messagePage?{message_page:messagePage}:{}) };
 }
 
 export function prepareConversationTextDelivery(companyId,user,conversationId,body){

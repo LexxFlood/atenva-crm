@@ -93,3 +93,16 @@ test('workflow history, SLA and dead events respect selected pipeline, owner and
  const r=await scope.report(a.id);assert.equal(r.workflow.automatic_moves,1);assert.equal(r.workflow.sla.breaches,1);assert.equal(r.workflow.sla.warnings,0);assert.equal(r.workflow.dead_events,1);assert.ok(r.workflow.stages.every(row=>row.pipeline_id===a.id));assert.ok(!r.workflow.stages.some(row=>row.stage==='B entry'));assert.equal(r.workflow.stages.find(row=>row.stage==='A entry').average_minutes,30);
  const otherReport=await scope.report(b.id);assert.equal(otherReport.workflow.automatic_moves,3);assert.equal(otherReport.workflow.sla.warnings,1);assert.equal(otherReport.workflow.dead_events,1);
 });
+test('workflow residence keeps the immediate recorded predecessor across period boundaries and backdated entries',()=>{
+ const scope=tenant(),a=pipeline(scope,'A'),b=pipeline(scope,'B'),person=contact(scope),business=deal(scope,a,person),uuid=get('SELECT workflow_uuid FROM deals WHERE id=?',[business]).workflow_uuid;
+ run('DELETE FROM workflow_stage_history WHERE company_id=? AND deal_uuid=?',[scope.company,uuid]);
+ const add=(pipelineId,from,to,name,time,initial=0,actor='system')=>run("INSERT INTO workflow_stage_history(company_id,contact_id,deal_id,original_deal_id,deal_uuid,from_stage_id,to_stage_id,to_name,from_status,to_status,deal_version,pipeline_id,reason,initial,initiated_by_type,occurred_at) VALUES(?,?,?,?,?,?,?,?,'open','open',1,?,'Fixture predecessor',?,?,?)",[scope.company,person,business,business,uuid,from,to,name,pipelineId,initial,actor,time]);
+ add(a.id,null,a.stages[0],'A entrada','2026-11-09T22:00:00Z',1);
+ add(a.id,a.stages[0],a.stages[1],'A proposta','2026-11-10T12:00:00Z',0,'human');
+ add(b.id,a.stages[1],b.stages[0],'B entrada','2026-11-11T10:00:00Z');
+ add(a.id,b.stages[0],a.stages[0],'A entrada','2026-11-10T15:00:00Z');
+ const query=id=>new URL(`http://fixture?pipeline=${id}&start=${day}&end=${day}`),first=workflowAnalytics(scope.company,query(a.id)),second=workflowAnalytics(scope.company,query(b.id));
+ assert.equal(first.manual_moves,1);assert.equal(first.automatic_moves,1);assert.deepEqual(first.stages.find(row=>row.stage==='A entrada'),{stage:'A entrada',pipeline_id:a.id,entered:1,exited:1,average_minutes:840});
+ assert.ok(first.stages.every(row=>row.pipeline_id===a.id));assert.deepEqual(second.stages,[{stage:'B entrada',pipeline_id:b.id,entered:0,exited:1,average_minutes:0}]);assert.equal(second.automatic_moves,0);
+ assert.deepEqual(first.suggestions,{pending:0,approved:0,rejected:0,approval_rate:null});assert.deepEqual(first.sla,{warnings:0,breaches:0,open:0});
+});

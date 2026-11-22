@@ -15,12 +15,12 @@ import {channelMetricHeading} from './assets/channel-card-icons.js';
 import {systemTourSteps,productTourVersion} from './assets/product-tour.js';
 import {createReportReads,animateMetrics as animateChannelMetrics} from './assets/meta-report-controls.js';
 import {bindFunnelDropdown} from './assets/funnel-dropdown.js';
-import {workspaceReadMaxAge,mutationAffectedViews,workspaceWarmReads,createViewLoads} from './assets/workspace-performance.js';
+import {workspaceReadMaxAge,workspaceReadKey,mutationAffectedViews,workspaceWarmReads,workspaceWarmReadOptions,warmWorkspaceCode,createIdleCodeWarmup,createViewLoads} from './assets/workspace-performance.js';
 import {decorateInsights,companyAvatar,bindCompanyAvatarFallbacks} from './assets/workspace-visuals.js';
 import {bindTaskCellEditors} from './assets/task-cell-editor.js';
 import {taskTable} from './assets/task-table.js';
 import {defaultTaskTypes,taskDefinition,taskIcon,taskDeadlineRange,taskMatchesStatus,taskMatchesPeriod,normalizeTaskFilters} from './assets/task-policy.js';
-import {taskWorkspaceControls} from './assets/task-filters.js';
+import {taskWorkspaceControls,taskOwnerControl} from './assets/task-filters.js';
 import {openTaskTypes} from './assets/task-types-ui.js';
 import {contactTypes,contactType} from './assets/contact-type-policy.js';
 import {pipelinePeriod} from './assets/pipeline-tools.js';
@@ -45,6 +45,7 @@ import { workspaceRoutes, restoredWorkspaceView } from './assets/workspace-navig
 import {dealIdFromHash,dealHash} from './assets/deal-navigation.js';
 import { funnelStageShape, funnelBarPercent } from './assets/funnel-shape.js?v=20261110.2';
 import { filterInboxConversations, inboxFunnelGroups } from './assets/inbox-filters.js?v=20261113.2';
+import {createInboxBatches,primeInboxList,reconcileInboxList} from './assets/inbox-list.js';
 import { calendarEntryKind, filterCalendarEntries } from './assets/calendar-kind.js?v=20261110.3';
 import { bindInboxResize } from './assets/inbox-resize.js?v=20261109.15';
 import { bindDisclosureMotion, setAnimatedContactPanel } from './assets/disclosure-motion.js?v=20261109.15';
@@ -53,6 +54,7 @@ import { readThemePreference, writeThemePreference, preferredTheme } from './ass
 import { createPollingPolicy } from './polling-policy.js';
 import { singleFlight, recoverSession, transientSessionError } from './session-recovery.js?v=20261107.3';
 let whatsAppOnboardingView;
+import {readIntegrationSummary} from './assets/provider-status.js';
 import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261110.3';
 import { createRequestPool } from './request-pool.js?v=20261108.1';
 import { dateFromUtc } from './date-utils.js';
@@ -209,11 +211,11 @@ async function refreshInboxLive() {
     if(state.inboxListVersion)query.set('list_version',state.inboxListVersion);
     const result=await api(`/api/inbox/updates?${query}`,{timeoutMs:12_000});
     if(state.view!=='inbox'||state.user?.companyId!==companyId||requestId!==state.inboxRequestId||document.hidden)return;
-    inboxPolling.success(Boolean(result.conversations)&&JSON.stringify(state.conversations)!==JSON.stringify(result.conversations)||result.messages?.length>0);
+    const listChanged=Array.isArray(result.conversations);inboxPolling.success(listChanged||result.messages?.length>0);
     if(result.conversations)state.conversations=result.conversations;state.inboxListVersion=result.list_version||'';state.conversationsLoadedAt=Date.now();syncInboxFunnelStages(result.funnel_stages);refreshInboxTags();
     const list=document.querySelector('#conversation-list');
-    if(list)updateInboxList(list,filteredInboxRows(),selectedId);
-    document.querySelector('#nav-unread').textContent=state.conversations.filter(item=>item.unread_count>0).length;
+    if(list){if(listChanged)updateInboxList(list,filteredInboxRows(),selectedId);else refreshInboxListClock(list);}
+    if(listChanged)document.querySelector('#nav-unread').textContent=state.conversations.filter(item=>item.unread_count>0).length;
     const label=document.querySelector('[data-inbox-live]');if(label){label.textContent='Atualizado agora';label.classList.remove('is-offline');}
     if(!selectedId||state.selectedConversation?.id!==selectedId)return;
     const messages=state.selectedConversation.messages;
@@ -498,8 +500,9 @@ function api(path, options = {}) {
   const history=path.match(/^\/api\/conversations\/(\d+)\?message_limit=50$/),row=history?state.conversations.find(item=>Number(item.id)===Number(history[1])):null;
   const version=row?[row.last_message_id,row.unread_count,row.mode]:null;
   const timeouts=workspaceReadTimeouts(path,options);
-  const key = JSON.stringify([path, headers, timeouts, Boolean(options.suppressSessionExpiry),version]);
-  return requestPool.read(key, signal => recoverWorkspaceRead(timeoutMs=>apiRequest(path,{...options,signal,timeoutMs}),{timeouts,signal}), { maxAge: options.fresh ? 0 : Math.max(workspaceReadMaxAge(path),referenceReads.has(path)?15000:history?6000:0) });
+  const scope=JSON.stringify([scopedPreference('api-read'),state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions]);
+  const key = workspaceReadKey(path,{headers,scope,timeouts,suppressSessionExpiry:options.suppressSessionExpiry,version});
+  return requestPool.read(key, signal => recoverWorkspaceRead(timeoutMs=>apiRequest(path,{...options,headers,signal,timeoutMs}),{timeouts,signal}), { maxAge: options.fresh ? 0 : Math.max(workspaceReadMaxAge(path),referenceReads.has(path)?15000:history?6000:0) });
 }
 
 async function apiRequest(path, options = {}) {
@@ -601,6 +604,7 @@ function syncCompanyAddress(user = state.user) {
 function showApp(user) {
   inboxPolling.activity();
   state.user = user;
+  const appScope=scopedPreference('app-session');
   configurePadockNavigation(user);
   document.querySelector('[data-view="content-approval"]').hidden = user.companySlug !== CONTENT_APPROVAL_COMPANY_SLUG;
   syncCompanyAddress(user);
@@ -625,7 +629,7 @@ function showApp(user) {
   applyPermissionControls(document,user);
   document.querySelector('#eyebrow').textContent = new Intl.DateTimeFormat('pt-BR', { weekday: 'long', day: '2-digit', month: 'long' }).format(new Date());
   loadCompanySwitcher();
-  api('/api/agent/config').then(config=>{state.agentConfig=config;updateAgentNavigation(config);}).catch(()=>{});
+  api('/api/agent/config').then(config=>{if(state.user!==user||appScope!==scopedPreference('app-session'))return;state.agentConfig=config;updateAgentNavigation(config);}).catch(()=>{});
   refreshNotifications(false);
   clearInterval(scheduledMessageHeartbeat);
   scheduledMessageHeartbeat=null;
@@ -1018,6 +1022,11 @@ function inboxLoadingRows() {
 }
 
 let inboxResize=null,inboxSelectionDismissed=false,conversationPreviewCleanup=null;
+const inboxBatches=createInboxBatches();
+function inboxVisibleRows(items,selectedId){return inboxBatches.view(items,{selectedId,filterKey:JSON.stringify([scopedPreference('inbox-filters'),state.inboxQuery,state.inboxFilter,state.inboxTag,state.inboxOrigin,state.inboxFolder,state.inboxSelectedTags])});}
+function inboxMoreMarkup(batch){return batch.total?`<div class="inbox-filter-empty inbox-load-more"><span role="status" aria-live="polite" data-inbox-count>Exibindo ${batch.shown} de ${batch.total} conversas${batch.extra?'. A conversa selecionada está incluída.':'.'}</span><button type="button" class="ghost-button" data-load-inbox ${batch.remaining?'':'hidden'}>Carregar mais conversas (${batch.remaining})</button></div>`:'';}
+function updateInboxMore(list,batch){list.dataset.inboxRemaining=String(batch.remaining);let footer=list.querySelector('.inbox-load-more');if(!batch.total){footer?.remove();return;}if(!footer){const template=list.ownerDocument.createElement('template');template.innerHTML=inboxMoreMarkup(batch);footer=template.content.firstElementChild;list.append(footer);}const count=footer.querySelector('[data-inbox-count]'),text=`Exibindo ${batch.shown} de ${batch.total} conversas${batch.extra?'. A conversa selecionada está incluída.':'.'}`;if(count.textContent!==text)count.textContent=text;const button=footer.querySelector('[data-load-inbox]'),wasFocused=document.activeElement===button;button.textContent=`Carregar mais conversas (${batch.remaining})`;button.hidden=!batch.remaining;if(!batch.remaining&&wasFocused)[...list.querySelectorAll('[data-conversation]')].at(-1)?.focus({preventScroll:true});}
+function loadMoreInboxRows(list){if(!list?.isConnected||state.view!=='inbox'||list.closest('.inbox-layout')?.dataset.inboxScope!==scopedPreference('inbox-filters')||!Number(list.dataset.inboxRemaining))return;inboxBatches.more();updateInboxList(list,filteredInboxRows(),state.selectedConversation?.id);}
 function paintInbox(selectedId = null, options = {}) {
   const { listLoading = false, detailLoading = false } = options;
   const scope=scopedPreference('inbox-filters');if(state.inboxFilterScope!==scope){state.inboxFilterScope=scope;state.inboxFilter='all';state.inboxTag='';state.inboxQuery='';state.inboxOrigin='';state.inboxStages=[];state.inboxFolder='inbox';state.inboxSelectedTags=[];}
@@ -1026,25 +1035,25 @@ function paintInbox(selectedId = null, options = {}) {
   if (!host) return;
   const oldComposer=host.querySelector('#message-form'),oldText=oldComposer?.querySelector('textarea'),wasTyping=oldText===document.activeElement;
   if(oldComposer?.dataset.draftKey&&oldText)messageDrafts.set(oldComposer.dataset.draftKey,{value:oldText.value,start:oldText.selectionStart,end:oldText.selectionEnd});
-  const markup = `
-    <div data-inbox-scope="${escapeHtml(scope)}" class="inbox-layout ${selectedId ? 'chat-open' : 'list-open'} ${listLoading ? 'inbox-loading' : ''} ${contactDetailsAreOpen() ? '' : 'details-hidden'}">
+  const layout=host.querySelector('.inbox-layout'),preserveList=Boolean(layout&&layout.dataset.inboxScope===scope&&!listLoading&&!layout.classList.contains('inbox-loading')),items=filteredInboxRows(),batch=inboxVisibleRows(items,selectedId);
+  const layoutClass=`inbox-layout ${selectedId ? 'chat-open' : 'list-open'} ${listLoading ? 'inbox-loading' : ''} ${contactDetailsAreOpen() ? '' : 'details-hidden'}`;
+  const detailMarkup=`${selected ? renderChat(selected) : detailLoading ? '<section class="chat-column chat-loading"><div class="chat-loading-header"><i></i><span><b></b><small></small></span></div><div class="chat-loading-body"><span></span><span></span><span></span></div></section>' : '<div class="empty-state inbox-empty"><h3>Selecione uma conversa</h3><p>Escolha um contato para abrir o atendimento.</p></div>'}${selected ? renderContactDetail(selected) : ''}`;
+  const markup = preserveList?detailMarkup:`
+    <div data-inbox-scope="${escapeHtml(scope)}" class="${layoutClass}">
       <aside class="conversation-column">
         <div class="conversation-tools"><div class="conversation-tools-heading"><div><strong>Caixa de entrada</strong><span>${listLoading ? 'Carregando contatos…' : `${state.conversations.length} contatos`}</span></div><span class="whatsapp-channel-badge">${icon('whatsapp')} ${state.conversations.some(c=>c.channel==='instagram')?'WhatsApp e Instagram':'WhatsApp'}</span></div><button type="button" class="ghost-button new-manual-conversation" id="new-manual-conversation" data-permission="conversations.create">${icon('plus')} Nova conversa</button><div class="inbox-search">${icon('search')}<input id="conversation-search" value="${escapeHtml(state.inboxQuery)}" placeholder="Pesquisar ou iniciar nova conversa" ${listLoading ? 'disabled' : ''} /></div><div class="inbox-filters"><button class="filter-chip ${state.inboxFilter==='all'?'active':''}" data-filter="all" aria-pressed="${state.inboxFilter==='all'}">Todas</button><button class="filter-chip ${state.inboxFilter==='unread'?'active':''}" data-filter="unread" aria-pressed="${state.inboxFilter==='unread'}">Não lidas</button><label class="inbox-origin-filter"><select id="inbox-origin-filter" aria-label="Filtrar conversas por origem"><option value="">Todas as origens</option></select></label></div><label class="inbox-folder-label">Lista<select id="inbox-folder">${[['inbox','Caixa de entrada'],['favorites','Favoritas'],['archived','Arquivadas'],['hidden','Ocultas para mim']].map(([value,label])=>`<option value="${value}" ${(state.inboxFolder||'inbox')===value?'selected':''}>${label}</option>`).join('')}</select></label></div>
-        <div class="conversation-list" id="conversation-list">${listLoading ? inboxLoadingRows() : conversationRows(filteredInboxRows(), selectedId)}</div>
+        <div class="conversation-list" id="conversation-list">${listLoading ? inboxLoadingRows() : conversationRows(batch.items, selectedId)+inboxMoreMarkup(batch)}</div>
       </aside>
       <div class="inbox-divider" role="separator" tabindex="0" aria-label="Ajustar largura da caixa de entrada" aria-orientation="vertical" aria-controls="conversation-list" title="Arraste para ajustar a conversa. Clique duas vezes para restaurar."></div>
-      ${selected ? renderChat(selected) : detailLoading ? '<section class="chat-column chat-loading"><div class="chat-loading-header"><i></i><span><b></b><small></small></span></div><div class="chat-loading-body"><span></span><span></span><span></span></div></section>' : '<div class="empty-state inbox-empty"><h3>Selecione uma conversa</h3><p>Escolha um contato para abrir o atendimento.</p></div>'}
-      ${selected ? renderContactDetail(selected) : ''}
+      ${detailMarkup}
     </div>`;
-  const layout=host.querySelector('.inbox-layout'),preserveList=Boolean(layout&&layout.dataset.inboxScope===scope&&!listLoading&&!layout.classList.contains('inbox-loading'));
   if(preserveList){
     const template=document.createElement('template');template.innerHTML=markup;
-    const next=template.content.querySelector('.inbox-layout');
-    layout.className=next.className;
+    layout.className=layoutClass;
     for(const child of [...layout.children])if(!child.matches('.conversation-column,.inbox-divider'))child.remove();
-    for(const child of [...next.children])if(!child.matches('.conversation-column,.inbox-divider'))layout.append(child);
-    updateInboxList(layout.querySelector('#conversation-list'),filteredInboxRows(),selectedId);
-  }else host.innerHTML=markup;
+    layout.append(...template.content.children);
+    updateInboxList(layout.querySelector('#conversation-list'),items,selectedId);
+  }else{host.innerHTML=markup;if(!listLoading){const list=host.querySelector('#conversation-list');primeInboxList(list,batch.items,{revision:inboxRowRevision});list.dataset.inboxRemaining=String(batch.remaining);}}
   bindInbox({bindList:!preserveList});
   if(preserveList)inboxResize?.reflow();
   else {inboxResize?.destroy();const resizeScope=scopedPreference('inbox-width');inboxResize=bindInboxResize({root:host.querySelector('.inbox-layout'),key:resizeScope,isCurrent:()=>resizeScope===scopedPreference('inbox-width')});}
@@ -1096,6 +1105,7 @@ function selectInboxConversation(id){if(state.selectedConversation?.id===id&&doc
 async function renderInbox(preselectedId) {
   if(preselectedId)inboxSelectionDismissed=false;
   const requestId = ++state.inboxRequestId;
+  const scope=scopedPreference('inbox-load'),isCurrent=()=>requestId===state.inboxRequestId&&state.view==='inbox'&&scope===scopedPreference('inbox-load');
   const mobile = window.matchMedia('(max-width: 820px)').matches;
   const listIsFresh = state.conversations.length && Date.now() - state.conversationsLoadedAt < 30000;
   let selectedId = preselectedId || (!mobile&&!inboxSelectionDismissed ? state.selectedConversation?.id || state.conversations[0]?.id : null);
@@ -1112,30 +1122,31 @@ async function renderInbox(preselectedId) {
     try {
       const query=new URLSearchParams(selectedId?{conversation_id:String(selectedId)}:{open_first:mobile||inboxSelectionDismissed?'0':'1'});
       const bootstrap=await api(`/api/inbox/bootstrap?${query}`);
+      if(!isCurrent())return;
       state.conversations=bootstrap.conversations;state.inboxListVersion=bootstrap.list_version||'';loadedConversation=bootstrap.conversation;
       state.conversationsLoadedAt = Date.now();
     } catch (error) {
-      if(requestId===state.inboxRequestId){if(currentChat){currentChat.inert=false;currentChat.removeAttribute('aria-busy');}toast('Não foi possível carregar as conversas',error.message,'error');}
+      if(isCurrent()){if(currentChat){currentChat.inert=false;currentChat.removeAttribute('aria-busy');}toast('Não foi possível carregar as conversas',error.message,'error');}
       return;
     }
-    if (requestId !== state.inboxRequestId) return;
+    if(!isCurrent())return;
     selectedId = preselectedId || (!mobile&&!inboxSelectionDismissed ? state.selectedConversation?.id || state.conversations[0]?.id : null);
   }
 
   const cached = Number(state.selectedConversation?.id) === Number(selectedId) ? state.selectedConversation : null;
-  if(!listIsFresh&&!keepChat&&!warm)paintInbox(selectedId, { detailLoading: Boolean(selectedId && !cached) });
+  if(!listIsFresh&&!keepChat&&!warm&&!loadedConversation)paintInbox(selectedId, { detailLoading: Boolean(selectedId && !cached) });
 
   if (!selectedId) return;
 
   try {
     const conversation=loadedConversation||await conversationReads.load(conversationReadKey(selectedId),()=>api(`/api/conversations/${selectedId}?message_limit=50`,warm?{dedupe:false}:{}),{force:Boolean(warm)});
-    if (requestId !== state.inboxRequestId) return;
+    if(!isCurrent())return;
     const unchanged=warm&&JSON.stringify(state.selectedConversation)===JSON.stringify(conversation);
     state.selectedConversation = conversation;rememberConversation(conversation);
     if(!unchanged)paintInbox(selectedId);
     acknowledgeInboxRead(conversation);
   } catch (error) {
-    if (requestId !== state.inboxRequestId) return;
+    if(!isCurrent())return;
     if(keepChat){currentChat.inert=false;currentChat.removeAttribute('aria-busy');}else paintInbox(null);
     toast('Não foi possível abrir a conversa', error.message, 'error');
   }
@@ -1148,24 +1159,24 @@ async function previewInboxConversation(item){
  conversationPreviewCleanup=openConversationPreview({item:{...item,name:contactDisplayName(item)},api:inboxTagApi(),isCurrent:current,onOpen:selectInboxConversation,renderHistory:conversation=>conversationHistory(conversation,true),escapeHtml,avatar:contactAvatar,icon,restoreFocus:()=>document.querySelector(`[data-inbox-row="${Number(item.id)}"] [data-inbox-menu]`)?.focus({preventScroll:true}),bindMedia:(root,conversation,isCurrent)=>bindChatMedia({root,scope,conversationId:conversation.id,api:inboxTagApi(),mediaUrl:conversationMediaUrl,isCurrent}),bindPlayers:bindVoicePlayers});
 }
 
-function bindInboxList(list){if(!list.dataset.businessBound){list.dataset.businessBound='1';list.addEventListener('click',event=>{const button=event.target.closest('[data-edit-business]');if(button){event.preventDefault();event.stopPropagation();const item=state.conversations.find(c=>c.id===Number(button.dataset.editBusiness));if(item)void editInboxBusiness(item);}});}list.querySelectorAll('[data-conversation]').forEach(button=>{button.addEventListener('pointerenter',()=>prefetchConversation(Number(button.dataset.conversation)),{passive:true});button.addEventListener('focus',()=>prefetchConversation(Number(button.dataset.conversation)));});const scope=scopedPreference('inbox-tags');bindInboxActions({can:permission=>canUse(state.user,permission),list,onBusiness:editInboxBusiness,onPreview:previewInboxConversation,api:inboxTagApi(),scope,getItems:()=>state.conversations,onError:message=>toast('Não foi possível concluir',message,'error'),isCurrent:()=>state.view==='inbox'&&scope===scopedPreference('inbox-tags'),onChange:refreshInboxTagData});}
+function bindInboxList(list){if(!list)return;if(!list.dataset.businessBound){list.dataset.businessBound='1';list.addEventListener('click',event=>{const more=event.target.closest('[data-load-inbox]');if(more){event.preventDefault();loadMoreInboxRows(list);return;}const business=event.target.closest('[data-edit-business]');if(business){event.preventDefault();event.stopPropagation();const item=state.conversations.find(c=>c.id===Number(business.dataset.editBusiness));if(item)void editInboxBusiness(item);return;}const button=event.target.closest('[data-conversation]');if(button)selectInboxConversation(Number(button.dataset.conversation));});const prefetch=event=>{const button=event.target.closest('[data-conversation]');if(button&&!button.contains(event.relatedTarget))prefetchConversation(Number(button.dataset.conversation));};list.addEventListener('pointerover',prefetch,{passive:true});list.addEventListener('focusin',prefetch);let scheduled=false;list.addEventListener('scroll',()=>{if(scheduled||!Number(list.dataset.inboxRemaining)||list.scrollHeight-list.clientHeight-list.scrollTop>240)return;scheduled=true;requestAnimationFrame(()=>{scheduled=false;if(list.scrollHeight-list.clientHeight-list.scrollTop<=240)loadMoreInboxRows(list);});},{passive:true});}const scope=scopedPreference('inbox-tags');bindInboxActions({can:permission=>canUse(state.user,permission),list,onBusiness:editInboxBusiness,onPreview:previewInboxConversation,api:inboxTagApi(),scope,getItems:()=>state.conversations,onError:message=>toast('Não foi possível concluir',message,'error'),isCurrent:()=>state.view==='inbox'&&scope===scopedPreference('inbox-tags'),onChange:refreshInboxTagData});}
 
-const inboxListMarkup=new WeakMap();
+function inboxRowRevision(item){return JSON.stringify([agentLabel(),relativeTime(item.last_message_at),item.inbox_preferences?.muted_until==='forever'||Date.parse(item.inbox_preferences?.muted_until)>Date.now()]);}
+function refreshInboxListClock(list){for(const node of list.querySelectorAll('[data-inbox-time]')){const text=relativeTime(node.dataset.inboxTime);if(node.textContent!==text)node.textContent=text;}for(const node of list.querySelectorAll('[data-inbox-muted-until]')){const value=node.dataset.inboxMutedUntil,text=value==='forever'||Date.parse(value)>Date.now()?'🔕':'';if(node.textContent!==text)node.textContent=text;}}
 function updateInboxList(list,items,selectedId){
-  const markup=conversationRows(items,selectedId);
-  if(inboxListMarkup.get(list)===markup)return false;
-  const top=list.scrollTop;list.innerHTML=markup;list.scrollTop=top;inboxListMarkup.set(list,markup);
-  list.querySelectorAll('[data-conversation]').forEach(button=>button.onclick=()=>selectInboxConversation(Number(button.dataset.conversation)));bindInboxList(list);
-  return true;
+  const batch=inboxVisibleRows(items,selectedId),changed=reconcileInboxList(list,batch.items,selectedId,{renderRow:item=>conversationRow(item,null),emptyMarkup:'<div class="inbox-filter-empty" role="status">Nenhuma conversa corresponde aos filtros.</div>',revision:inboxRowRevision});updateInboxMore(list,batch);if(batch.reset)list.scrollTop=0;bindInboxList(list);return changed;
 }
 function inboxFunnelPositionHtml(conversation){const unique=[...new Map((conversation.funnel_positions||[]).map(position=>[position.stage_id,position])).values()];if(!unique.length)return '<span class="inbox-funnel-missing">Sem etapa no funil</span>';return `<span class="inbox-funnel-positions" aria-label="Etapas atuais no funil">${unique.slice(0,2).map(position=>`<small title="Sincronizado com Funil: ${escapeHtml(position.pipeline_name)} · ${escapeHtml(position.stage_name)}">${escapeHtml(position.pipeline_name)} · ${escapeHtml(position.stage_name)}</small>`).join('')}${unique.length>2?`<small title="${escapeHtml(unique.map(p=>`${p.pipeline_name} · ${p.stage_name}`).join('; '))}">+${unique.length-2} etapas</small>`:''}</span>`;}
 function conversationRows(items, selectedId) {
   if(!items.length)return '<div class="inbox-filter-empty" role="status">Nenhuma conversa corresponde aos filtros.</div>';
-  return items.map(c => `<div class="conversation-row ${c.id === selectedId ? 'active' : ''}" data-inbox-row="${c.id}"><button type="button" class="conversation-open" data-conversation="${c.id}">
+  return items.map(c=>conversationRow(c,selectedId)).join('');
+}
+function conversationRow(c,selectedId){
+  return `<div class="conversation-row ${c.id === selectedId ? 'active' : ''}" data-inbox-row="${c.id}"><button type="button" class="conversation-open" data-conversation="${c.id}">
     ${contactAvatar(c)}
     <span class="inbox-row-preview"><strong>${escapeHtml(contactDisplayName(c))}</strong><p>${c.last_sender === 'ai' ? `${escapeHtml(agentLabel())}: ` : ''}${escapeHtml(String(c.last_message==='[Áudio enviado pelo atendente]'?'Mensagem de voz':c.last_message || '').replace(/^\*([^*\r\n]{1,101}:)\*\n\n/,'$1 '))}</p>${inboxFunnelPositionHtml(c)}</span>
-    <span class="conversation-meta"><time>${relativeTime(c.last_message_at)}</time><span class="inbox-row-flags">${c.inbox_preferences?.pinned?'📌':''}${c.inbox_preferences?.favorite?'★':''}${c.inbox_preferences?.muted_until==='forever'||Date.parse(c.inbox_preferences?.muted_until)>Date.now()?'🔕':''}${c.inbox_blocked?'⊘':''}</span>${c.unread_count ? `<b class="unread">${c.unread_count}</b>` : ''}</span></button>${inboxBusinessPill(c)}<button type="button" class="inbox-row-menu" data-inbox-menu aria-label="Opções da conversa com ${escapeHtml(contactDisplayName(c))}" aria-haspopup="menu" aria-expanded="false">⌄</button>
-  </div>`).join('');
+    <span class="conversation-meta"><time data-inbox-time="${escapeHtml(c.last_message_at||'')}">${relativeTime(c.last_message_at)}</time><span class="inbox-row-flags">${c.inbox_preferences?.pinned?'📌':''}${c.inbox_preferences?.favorite?'★':''}${c.inbox_preferences?.muted_until?`<span data-inbox-muted-until="${escapeHtml(c.inbox_preferences.muted_until)}">${c.inbox_preferences.muted_until==='forever'||Date.parse(c.inbox_preferences.muted_until)>Date.now()?'🔕':''}</span>`:''}${c.inbox_blocked?'⊘':''}</span>${c.unread_count ? `<b class="unread">${c.unread_count}</b>` : ''}</span></button>${inboxBusinessPill(c)}<button type="button" class="inbox-row-menu" data-inbox-menu aria-label="Opções da conversa com ${escapeHtml(contactDisplayName(c))}" aria-haspopup="menu" aria-expanded="false">⌄</button>
+  </div>`;
 }
 
 let olderMessageRequest=null;
@@ -1344,7 +1355,7 @@ function bindInbox({bindList=true}={}) {
     document.querySelectorAll('#contact-side-form input[name=phone]').forEach(input=>{input.disabled=true;});
     const input=document.querySelector('#message-form textarea');if(input){input.maxLength=1000;input.placeholder='Responder pelo Instagram (até 24 horas da última mensagem)';}
   }
-  if(bindList){document.querySelectorAll('[data-conversation]').forEach(button=>button.onclick=()=>selectInboxConversation(Number(button.dataset.conversation)));bindInboxList(document.querySelector('#conversation-list'));}
+  if(bindList)bindInboxList(document.querySelector('#conversation-list'));
   const scroll = document.querySelector('#message-scroll'); if (scroll) scroll.scrollTop = scroll.scrollHeight;
   if(scroll)scroll.onclick=event=>{if(event.target.closest('[data-load-older]'))return void loadOlderMessages();const button=event.target.closest('[data-correct-ai]');if(button)openAiCorrection(Number(button.dataset.correctAi));};
   document.querySelector('#message-form')?.addEventListener('submit', sendMessage);
@@ -1504,11 +1515,12 @@ async function toggleConversationMode() {
  catch(error){if(scope===scopedPreference('conversation-mode'))toast('Não foi possível alterar a IA',error.message,'error');}finally{buttons.forEach(b=>b.disabled=!canUse(state.user,'conversations.edit'));}
 }
 
-let pipelineSelected=new Set(),pipelineRenderVersion=0;
+let pipelineSelected=new Set(),pipelineRenderVersion=0,pipelineDataKey=null,pipelinePaginationKey=null,pipelineListVisible=50;
+const pipelineStagePageSize=25,pipelineListPageSize=50,pipelineStageVisible=new Map();
 let funnelDropdown;
 let pipelineFilter={scope:'',status:'open',preset:'all',mode:'kanban',start:'',end:''};
 function pipelineReadPath(){const filter=pipelineFilter.scope===scopedPreference('pipeline-filters')?pipelineFilter:{status:'open'};const params=new URLSearchParams();if(state.selectedPipelineId)params.set('pipeline_id',state.selectedPipelineId);params.set('status',filter.status);params.set('include','workspace');if(filter.start&&filter.end){params.set('start',filter.start);params.set('end',filter.end);}return `/api/pipeline?${params}`;}
-async function renderPipeline() {
+async function renderPipeline({reuse=false}={}) {
   const requestVersion=++pipelineRenderVersion;
   funnelDropdown?.destroy();
   pipelineSelected.clear();
@@ -1517,12 +1529,13 @@ async function renderPipeline() {
   const stillCurrent = () => requestVersion===pipelineRenderVersion && state.view==='pipeline' && scope===scopedPreference('pipeline-filters');
   let pipeline;
   try {
-    pipeline = await api(pipelineReadPath());
+    const readKey=scope+':'+pipelineReadPath();pipeline=reuse&&pipelineDataKey===readKey&&state.pipeline?state.pipeline:await api(pipelineReadPath());
   } finally {
     if (stillCurrent()) document.querySelector('#view-pipeline').classList.remove('is-loading');
   }
   if (!stillCurrent()) return;
   state.pipelines=pipeline.pipelines;state.pipeline=pipeline;state.selectedPipelineId=pipeline.pipeline.id;state.users=pipeline.users.filter(user=>user.is_active!==0);state.leadSources=pipeline.lead_sources||[];
+  pipelineDataKey=scope+':'+pipelineReadPath();if(pipelinePaginationKey!==pipelineDataKey){pipelinePaginationKey=pipelineDataKey;pipelineStageVisible.clear();pipelineListVisible=pipelineListPageSize;}
   document.querySelector('#view-pipeline').innerHTML = `<div class="section-head"><div class="funnel-title-area"><h2>Funis</h2><p>Arraste oportunidades entre etapas ou até a bandeja inferior para excluir, perder ou ganhar.</p><div class="funnel-switcher"><button type="button" id="funnel-switcher" aria-expanded="false" aria-haspopup="listbox" aria-controls="funnel-switcher-menu"><span><small>Funil atual</small><strong>${escapeHtml(state.pipeline.pipeline.name)}</strong></span>${icon('arrow')}</button><div class="funnel-switcher-menu" id="funnel-switcher-menu" role="listbox" hidden>${state.pipelines.map(item => `<button type="button" role="option" data-funnel-id="${item.id}" aria-selected="${item.id === state.selectedPipelineId}"><span>${icon('pipeline')}</span><span><strong>${escapeHtml(item.name)}</strong><small>${item.id === state.selectedPipelineId ? 'Em exibição' : 'Abrir este funil'}</small></span>${item.id === state.selectedPipelineId ? icon('check') : ''}</button>`).join('')}<button type="button" role="option" aria-selected="false" id="new-pipeline"><span>${icon('plus')}</span><span><strong>Criar novo funil</strong><small>Adicionar outro fluxo</small></span></button></div></div></div><div class="pipeline-actions"><button class="ghost-button" id="edit-pipeline">${icon('sliders')} Editar funil</button><button class="primary-button" id="new-deal">${icon('plus')} Novo negócio</button></div></div>${pipelineToolsHtml()}<div class="pipeline-stats"><span><b>${state.pipeline.deals.filter(d=>d.status==='open').length}</b> em aberto</span><span class="won"><b>${state.pipeline.deals.filter(d=>d.status==='won').length}</b> ganhos</span><span class="lost"><b>${state.pipeline.deals.filter(d=>d.status==='lost').length}</b> perdidos</span><span><b>${state.pipeline.deals.filter(d=>d.status==='deleted').length}</b> excluídos</span></div>${pipelineContentHtml()}<div class="pipeline-drop-actions" id="pipeline-drop-actions"><div class="delete" data-deal-drop="delete">${icon('trash')}<strong>Excluir</strong><small>Mover para excluídos</small></div><div class="lost" data-deal-drop="lost">${icon('x')}<strong>Perda</strong><small>Registrar motivo</small></div><div class="won" data-deal-drop="won">${icon('check')}<strong>Ganho</strong><small>Enviar para clientes</small></div></div>`;
   const switcher=document.querySelector('#funnel-switcher'),menu=document.querySelector('#funnel-switcher-menu');
   funnelDropdown=bindFunnelDropdown(switcher,menu);
@@ -1534,11 +1547,12 @@ async function renderPipeline() {
   document.querySelectorAll('[data-new-deal-stage]').forEach(button => button.addEventListener('click', () => openNewDeal(Number(button.dataset.newDealStage))));
   bindPipelineTools();
   bindDealLeadControls({sources:state.leadSources||[],root:document.querySelector('#view-pipeline'),api,onSaved:(id,field,value,saved)=>{const deal=state.pipeline.deals.find(d=>d.id===id);if(deal){deal[field]=value;if(field==='lead_source_id'){deal.lead_source=(state.leadSources||[]).find(source=>source.id===value)||null;deal.lead_source_manual=saved?.lead_source_manual??1;}}},onError:message=>toast('Não foi possível atualizar',message,'error')});
-  bindDragAndDrop();
+  bindDragAndDrop();bindPipelinePages();
 }
 
 function pipelineToolsHtml(){return `<div class="pipeline-filterbar"><label>Período<select id="pipeline-period">${reportPeriodOptions(pipelineFilter,{preferred:pipelineFilter.preset,allowAll:true})}</select></label><label>De<input type="date" id="pipeline-start" value="${pipelineFilter.start}"></label><label>Até<input type="date" id="pipeline-end" value="${pipelineFilter.end}"></label><label>Status<select id="pipeline-status">${[['open','Em aberto'],['won','Ganhos'],['lost','Perdidos'],['deleted','Excluídos'],['all','Todos os negócios']].map(([value,label])=>`<option value="${value}" ${pipelineFilter.status===value?'selected':''}>${label}</option>`).join('')}</select></label><div class="pipeline-view-toggle" role="group" aria-label="Visualização do funil"><button type="button" data-pipeline-view="kanban" aria-pressed="${pipelineFilter.mode==='kanban'}">${icon('pipeline')} Funil</button><button type="button" data-pipeline-view="list" aria-pressed="${pipelineFilter.mode==='list'}">${icon('menu')} Lista</button></div></div><p class="pipeline-filter-note">Abertos: entrada no funil · ganhos e perdidos: fechamento · excluídos: exclusão. Classifique clientes e colaboradores na Lista ou em Conversas para evitar novos leads automáticos.</p>`;}
-function pipelineContentHtml(){const p=state.pipeline;if(pipelineFilter.mode==='kanban')return `<div class="pipeline-board" style="grid-template-columns:repeat(${Math.max(3,p.stages.length)},minmax(250px,1fr))">${p.stages.map(stage=>renderStage(stage,p.deals.filter(d=>d.stage_id===stage.id))).join('')}</div>`;return `<div class="pipeline-list-layout pipeline-list-full"><div class="panel pipeline-table-wrap">${pipelineBulkToolbarHtml()}<table class="data-table"><thead><tr><th class="deal-select-cell"><input type="checkbox" id="select-visible-deals" aria-label="Selecionar todos os negócios exibidos" ${p.deals.some(deal=>deal.status!=='deleted')?'':'disabled'}></th><th>Negócio</th><th>Contato</th><th>Etapa</th><th>Valor</th><th>Responsável</th><th>Status</th></tr></thead><tbody>${p.deals.map(deal=>`<tr data-deal-list-row="${deal.id}"><td class="deal-select-cell"><input type="checkbox" data-select-deal="${deal.id}" aria-label="Selecionar negócio ${escapeHtml(deal.title)}" ${deal.status==='deleted'?'disabled title="Negócio excluído: somente consulta"':''}></td><td><div class="deal-list-title">${deal.status==='deleted'?'':dealTaskButton(deal)}<button type="button" class="link-button" data-open-list-deal="${deal.id}" ${deal.status==='deleted'?'disabled':''}>${escapeHtml(dealBusinessName(deal))}</button>${dealLeadFields(deal,state.leadSources||[])}</div></td><td>${escapeHtml(deal.contact_name)}${deal.status==='deleted'?'':`<select class="deal-contact-type" data-deal-contact-type="${deal.contact_id}" data-source-deal-id="${deal.id}" aria-label="Tipo de contato de ${escapeHtml(deal.contact_name)}">${contactTypes.map(([value,label])=>`<option value="${value}" ${contactType(deal)===value?'selected':''}>${label}</option>`).join('')}</select>`}</td><td>${escapeHtml(p.stages.find(stage=>stage.id===deal.stage_id)?.name||'—')}</td><td>${money(deal.value_cents)}</td><td>${escapeHtml(deal.owner_name||'Sem responsável')}</td><td>${({open:'Em aberto',won:'Ganho',lost:'Perdido',deleted:'Excluído'})[deal.status]}</td></tr>`).join('')||'<tr><td colspan="7">Nenhum negócio neste filtro.</td></tr>'}</tbody></table></div></div>`;}
+function pipelineContentHtml(){const p=state.pipeline;if(pipelineFilter.mode==='kanban')return `<div class="pipeline-board" style="grid-template-columns:repeat(${Math.max(3,p.stages.length)},minmax(250px,1fr))">${p.stages.map(stage=>renderStage(stage,p.deals.filter(d=>d.stage_id===stage.id))).join('')}</div>`;return `<div class="pipeline-list-layout pipeline-list-full"><div class="panel pipeline-table-wrap">${pipelineBulkToolbarHtml()}<table class="data-table"><thead><tr><th class="deal-select-cell"><input type="checkbox" id="select-visible-deals" aria-label="Selecionar todos os negócios exibidos" ${p.deals.some(deal=>deal.status!=='deleted')?'':'disabled'}></th><th>Negócio</th><th>Contato</th><th>Etapa</th><th>Valor</th><th>Responsável</th><th>Status</th></tr></thead><tbody>${p.deals.slice(0,pipelineListVisible).map(pipelineListRow).join('')||'<tr><td colspan="7">Nenhum negócio neste filtro.</td></tr>'}</tbody></table>${pipelineListVisible<p.deals.length?`<button type="button" class="ghost-button" data-load-pipeline-list style="margin:16px">Carregar mais ${Math.min(pipelineListPageSize,p.deals.length-pipelineListVisible)} negócios (${pipelineListVisible} de ${p.deals.length} exibidos)</button>`:''}</div></div>`;}
+function pipelineListRow(deal){const p=state.pipeline;return `<tr data-deal-list-row="${deal.id}"><td class="deal-select-cell"><input type="checkbox" data-select-deal="${deal.id}" aria-label="Selecionar negócio ${escapeHtml(deal.title)}" ${deal.status==='deleted'?'disabled title="Negócio excluído: somente consulta"':''}></td><td><div class="deal-list-title">${deal.status==='deleted'?'':dealTaskButton(deal)}<button type="button" class="link-button" data-open-list-deal="${deal.id}" ${deal.status==='deleted'?'disabled':''}>${escapeHtml(dealBusinessName(deal))}</button>${dealLeadFields(deal,state.leadSources||[])}</div></td><td>${escapeHtml(deal.contact_name)}${deal.status==='deleted'?'':`<select class="deal-contact-type" data-deal-contact-type="${deal.contact_id}" data-source-deal-id="${deal.id}" aria-label="Tipo de contato de ${escapeHtml(deal.contact_name)}">${contactTypes.map(([value,label])=>`<option value="${value}" ${contactType(deal)===value?'selected':''}>${label}</option>`).join('')}</select>`}</td><td>${escapeHtml(p.stages.find(stage=>stage.id===deal.stage_id)?.name||'—')}</td><td>${money(deal.value_cents)}</td><td>${escapeHtml(deal.owner_name||'Sem responsável')}</td><td>${({open:'Em aberto',won:'Ganho',lost:'Perdido',deleted:'Excluído'})[deal.status]}</td></tr>`;}
 function bindPipelineTools(){
  bindDealClassificationControls(document.querySelector('#view-pipeline'));
  bindPipelineBulk();
@@ -1548,7 +1562,7 @@ function bindPipelineTools(){
  document.querySelector('#pipeline-start').onchange=applyDates;
  document.querySelector('#pipeline-end').onchange=applyDates;
  document.querySelector('#pipeline-status').onchange=event=>{pipelineFilter.status=event.target.value;void run(async()=>{});};
- document.querySelectorAll('[data-pipeline-view]').forEach(button=>button.onclick=()=>{pipelineFilter.mode=button.dataset.pipelineView;void run(async()=>{});});
+ document.querySelectorAll('[data-pipeline-view]').forEach(button=>button.onclick=()=>{pipelineFilter.mode=button.dataset.pipelineView;void renderPipeline({reuse:true}).catch(error=>toast('Não foi possível atualizar',error.message,'error'));});
  document.querySelectorAll('[data-open-list-deal]').forEach(button=>button.onclick=()=>openDealEditor(state.pipeline.deals.find(deal=>deal.id===Number(button.dataset.openListDeal))));
 }
 
@@ -1563,9 +1577,10 @@ function bindPipelineBulk(){
  action.onchange=async()=>{fields();if(action.value==='lost'){try{const reasons=await api('/api/loss-reasons');toolbar.querySelector('#deal-bulk-reason').innerHTML='<option value="">Selecione o motivo</option>'+reasons.map(reason=>`<option value="${reason.id}">${escapeHtml(reason.name)}</option>`).join('');}catch(error){toast('Não foi possível carregar os motivos',error.message,'error');}}};
  apply.onclick=async()=>{if(busy||!pipelineSelected.size||!action.value)return;const selectedAction=action.value,body={ids:[...pipelineSelected],pipeline_id:state.selectedPipelineId,action:selectedAction};if(selectedAction==='classify')body.commercial_type=toolbar.querySelector('#deal-bulk-contact-type').value;if(selectedAction==='stage')body.stage_id=Number(toolbar.querySelector('#deal-bulk-stage').value);if(selectedAction==='owner')body.owner_id=Number(toolbar.querySelector('#deal-bulk-owner').value);if(selectedAction==='lost'){body.lost_reason_id=Number(toolbar.querySelector('#deal-bulk-reason').value);body.recovery_strategy=toolbar.querySelector('#deal-bulk-recovery').value;if(!body.lost_reason_id||!body.recovery_strategy)return toast('Preencha os dados da perda','Escolha o motivo e o tratamento após a perda.','error');}
  const labels={stage:'alterar a etapa de',owner:'alterar o responsável de',won:'marcar como ganho',lost:'marcar como perdido',delete:'excluir',classify:'classificar os contatos de'};if(!confirm(`Confirma ${labels[selectedAction]} ${body.ids.length} negócio(s) selecionado(s)?${selectedAction==='delete'?' Os contatos serão mantidos.':''}`))return;
- busy=true;const scope=scopedPreference('pipeline-bulk');toolbar.querySelectorAll('button,select').forEach(el=>el.disabled=true);inputs.forEach(input=>input.disabled=true);master.disabled=true;
- try{const result=await api('/api/deals/bulk',{method:'POST',body,timeoutMs:90000});if(scope!==scopedPreference('pipeline-bulk'))return;toast('Ação concluída',`${result.updated} negócio(s) atualizado(s).`);await renderPipeline();}catch(error){if(scope!==scopedPreference('pipeline-bulk'))return;toast('Não foi possível executar a ação',error.message,'error');busy=false;toolbar.querySelectorAll('button,select').forEach(el=>el.disabled=false);inputs.forEach(input=>input.disabled=false);master.disabled=false;sync();}
+ busy=true;toolbar.dataset.busy='true';const scope=scopedPreference('pipeline-bulk');toolbar.querySelectorAll('button,select').forEach(el=>el.disabled=true);inputs.forEach(input=>input.disabled=true);master.disabled=true;
+ try{const result=await api('/api/deals/bulk',{method:'POST',body,timeoutMs:90000});if(scope!==scopedPreference('pipeline-bulk'))return;toast('Ação concluída',`${result.updated} negócio(s) atualizado(s).`);await renderPipeline();}catch(error){if(scope!==scopedPreference('pipeline-bulk'))return;toast('Não foi possível executar a ação',error.message,'error');busy=false;delete toolbar.dataset.busy;toolbar.querySelectorAll('button,select').forEach(el=>el.disabled=false);inputs.forEach(input=>input.disabled=false);master.disabled=false;sync();}
  };
+ sync();
 }
 
 function openNewPipeline(){
@@ -1619,7 +1634,26 @@ function refreshPipelineTaskIndicators(){if(state.view!=='pipeline'||document.hi
 setInterval(refreshPipelineTaskIndicators,30000);
 function renderStage(stage, deals, showCreateCard = false) {
 
-  return `<section class="stage-column" data-stage="${stage.id}"><header class="stage-header"><i class="stage-dot" style="background:${stage.color}"></i><strong>${escapeHtml(stage.name)}</strong><b>${deals.length}</b><span>${money(deals.reduce((sum, deal) => sum + deal.value_cents, 0), true)}</span></header>${deals.map(deal => `<article class="deal-item ${deal.status}" draggable="${deal.status === 'open'}" data-deal="${deal.id}">${deal.status!=='deleted'?dealTaskButton(deal):''}<div class="deal-person-heading"><span class="mini-avatar">${initials(dealPersonName(deal))}</span><h3 data-person-name>${escapeHtml(dealBusinessName(deal))}</h3></div>${deal.status !== 'open' ? `<span class="deal-status ${deal.status}">${deal.status==='deleted'?'Excluído':deal.status === 'won' ? 'Ganho' : `Perdido · ${escapeHtml(deal.lost_reason || '')}`}</span>` : ''}<div class="deal-bottom"><span class="deal-value">${money(deal.value_cents)}</span><span class="score-pill">${deal.score || 0}% fit</span></div><label class="deal-owner-control"><span class="mini-avatar">${escapeHtml(deal.owner_avatar || (deal.owner_name?initials(deal.owner_name):'—'))}</span><span>Responsável</span><select data-deal-owner="${deal.id}" ${deal.status==='deleted'?'disabled':''} aria-label="Responsável pelo negócio ${escapeHtml(deal.title)}"><option value="">- Selecionar atendente -</option>${state.users.map(user=>`<option value="${user.id}" ${Number(user.id)===Number(deal.owner_id)?'selected':''}>${escapeHtml(user.name)}</option>`).join('')}</select></label>${dealLeadFields(deal,state.leadSources||[])}${dealContactTypeControl(deal)}<label class="mobile-stage-control">Mover para<select data-deal-stage="${deal.id}" ${deal.status==='deleted'?'disabled':''}>${state.pipeline.stages.map(option => `<option value="${option.id}" ${option.id === deal.stage_id ? 'selected' : ''}>${escapeHtml(option.name)}</option>`).join('')}</select></label></article>`).join('')}</section>`;
+  return `<section class="stage-column" data-stage="${stage.id}"><header class="stage-header"><i class="stage-dot" style="background:${stage.color}"></i><strong>${escapeHtml(stage.name)}</strong><b>${deals.length}</b><span>${money(deals.reduce((sum, deal) => sum + deal.value_cents, 0), true)}</span></header>${deals.slice(0,pipelineStageVisible.get(stage.id)||pipelineStagePageSize).map(renderPipelineCard).join('')}${pipelineStageMore(stage.id,Math.min(deals.length,pipelineStageVisible.get(stage.id)||pipelineStagePageSize),deals.length)}</section>`;
+}
+
+function renderPipelineCard(deal){return `<article class="deal-item ${deal.status}" draggable="${deal.status === 'open'}" data-deal="${deal.id}">${deal.status!=='deleted'?dealTaskButton(deal):''}<div class="deal-person-heading"><span class="mini-avatar">${initials(dealPersonName(deal))}</span><h3 data-person-name>${escapeHtml(dealBusinessName(deal))}</h3></div>${deal.status !== 'open' ? `<span class="deal-status ${deal.status}">${deal.status==='deleted'?'Excluído':deal.status === 'won' ? 'Ganho' : `Perdido · ${escapeHtml(deal.lost_reason || '')}`}</span>` : ''}<div class="deal-bottom"><span class="deal-value">${money(deal.value_cents)}</span><span class="score-pill">${deal.score || 0}% fit</span></div><label class="deal-owner-control"><span class="mini-avatar">${escapeHtml(deal.owner_avatar || (deal.owner_name?initials(deal.owner_name):'—'))}</span><span>Responsável</span><select data-deal-owner="${deal.id}" ${deal.status==='deleted'?'disabled':''} aria-label="Responsável pelo negócio ${escapeHtml(deal.title)}"><option value="">- Selecionar atendente -</option>${state.users.map(user=>`<option value="${user.id}" ${Number(user.id)===Number(deal.owner_id)?'selected':''}>${escapeHtml(user.name)}</option>`).join('')}</select></label>${dealLeadFields(deal,state.leadSources||[])}${dealContactTypeControl(deal)}<label class="mobile-stage-control">Mover para<select data-deal-stage="${deal.id}" ${deal.status==='deleted'?'disabled':''}>${state.pipeline.stages.map(option => `<option value="${option.id}" ${option.id === deal.stage_id ? 'selected' : ''}>${escapeHtml(option.name)}</option>`).join('')}</select></label></article>`;}
+function pipelineStageMore(id,shown,total){return shown<total?`<button type="button" class="ghost-button" data-load-pipeline-stage="${id}" style="margin:12px;width:calc(100% - 24px)">Carregar mais ${Math.min(pipelineStagePageSize,total-shown)} negócios (${shown} de ${total} exibidos)</button>`:'';}
+function refreshPipelineStageTotals(){document.querySelectorAll('#view-pipeline .stage-column').forEach(column=>{const id=Number(column.dataset.stage),deals=state.pipeline.deals.filter(deal=>deal.stage_id===id),shown=column.querySelectorAll('[data-deal]').length;column.querySelector('.stage-header b').textContent=deals.length;column.querySelector('.stage-header span').textContent=money(deals.reduce((sum,deal)=>sum+deal.value_cents,0),true);const button=column.querySelector('[data-load-pipeline-stage]'),more=pipelineStageMore(id,shown,deals.length);if(button)button.outerHTML=more;else if(more)column.insertAdjacentHTML('beforeend',more);pipelineStageVisible.set(id,shown);});bindPipelinePages();}
+function bindPipelinePages(){
+ const root=document.querySelector('#view-pipeline'),scope=scopedPreference('pipeline-filters'),version=pipelineRenderVersion,current=()=>state.view==='pipeline'&&scope===scopedPreference('pipeline-filters')&&version===pipelineRenderVersion;
+ const rebind=()=>{bindPipelineTools();bindDealLeadControls({root,api,sources:state.leadSources||[],onSaved:(id,field,value,saved)=>{const deal=state.pipeline?.deals.find(item=>item.id===id);if(deal){deal[field]=value;if(field==='lead_source_id'){deal.lead_source=(state.leadSources||[]).find(source=>source.id===value)||null;deal.lead_source_manual=saved?.lead_source_manual??1;}}},onError:message=>toast('Não foi possível atualizar',message,'error')});bindDragAndDrop();bindPipelinePages();};
+ root.querySelectorAll('[data-load-pipeline-stage]').forEach(button=>button.onclick=()=>{
+  if(!current()||root.querySelector('#deal-bulk-toolbar')?.dataset.busy)return;
+  const id=Number(button.dataset.loadPipelineStage),column=button.closest('.stage-column'),deals=state.pipeline.deals.filter(deal=>deal.stage_id===id),rendered=new Set([...column.querySelectorAll('[data-deal]')].map(item=>Number(item.dataset.deal))),shown=column.querySelectorAll('[data-deal]').length;
+  const next=(pipelineFilter.status==='deleted'?deals.slice(shown):deals.filter(deal=>!rendered.has(deal.id))).slice(0,pipelineStagePageSize);if(!next.length)return button.remove();
+  button.insertAdjacentHTML('beforebegin',next.map(renderPipelineCard).join(''));const count=shown+next.length;pipelineStageVisible.set(id,count);button.outerHTML=pipelineStageMore(id,count,deals.length);rebind();
+  column.querySelector(`[data-deal="${next[0].id}"] button`)?.focus({preventScroll:true});
+ });
+ const listMore=root.querySelector('[data-load-pipeline-list]');if(listMore)listMore.onclick=function(){
+  if(!current()||root.querySelector('#deal-bulk-toolbar')?.dataset.busy)return;const next=state.pipeline.deals.slice(pipelineListVisible,pipelineListVisible+pipelineListPageSize);root.querySelector('tbody').insertAdjacentHTML('beforeend',next.map(pipelineListRow).join(''));pipelineListVisible+=next.length;
+  if(pipelineListVisible>=state.pipeline.deals.length)this.remove();else this.textContent=`Carregar mais ${Math.min(pipelineListPageSize,state.pipeline.deals.length-pipelineListVisible)} negócios (${pipelineListVisible} de ${state.pipeline.deals.length} exibidos)`;rebind();root.querySelector(`[data-deal-list-row="${next[0]?.id}"] input`)?.focus({preventScroll:true});
+ };
 }
 
 async function openNewDeal(stageId = null) {
@@ -1652,48 +1686,47 @@ document.querySelector('#deal-contact').addEventListener('change',toggleDealCont
 function bindDragAndDrop() {
   let dragged; let moved = false;
   document.querySelectorAll('.deal-item').forEach(item => {
-    item.addEventListener('dragstart', event => { dragged = item; moved = true; item.classList.add('dragging'); document.body.classList.add('pipeline-drag-active'); event.dataTransfer.effectAllowed='move'; event.dataTransfer.setData('text/plain',item.dataset.deal); });
-    item.addEventListener('dragend', () => { item.classList.remove('dragging'); document.body.classList.remove('pipeline-drag-active'); document.querySelectorAll('.stage-column,[data-deal-drop]').forEach(c=>c.classList.remove('dragover')); setTimeout(()=>{moved=false;},40); });
-    item.addEventListener('click', event => { if (!moved && !event.target.closest('button,select,label')) { const deal=state.pipeline.deals.find(entry=>entry.id===Number(item.dataset.deal)); if(deal&&deal.status!=='deleted')openDealEditor(deal); } });
+    item.ondragstart = event => { dragged = item; moved = true; item.classList.add('dragging'); document.body.classList.add('pipeline-drag-active'); event.dataTransfer.effectAllowed='move'; event.dataTransfer.setData('text/plain',item.dataset.deal); };
+    item.ondragend = () => { item.classList.remove('dragging'); document.body.classList.remove('pipeline-drag-active'); document.querySelectorAll('.stage-column,[data-deal-drop]').forEach(c=>c.classList.remove('dragover')); setTimeout(()=>{moved=false;},40); };
+    item.onclick = event => { if (!moved && !event.target.closest('button,select,label')) { const deal=state.pipeline.deals.find(entry=>entry.id===Number(item.dataset.deal)); if(deal&&deal.status!=='deleted')openDealEditor(deal); } };
   });
   document.querySelectorAll('.stage-column').forEach(column => {
-    column.addEventListener('dragover', event => { event.preventDefault(); column.classList.add('dragover'); });
-    column.addEventListener('dragleave', () => column.classList.remove('dragover'));
-    column.addEventListener('drop', async event => {
+    column.ondragover = event => { event.preventDefault(); column.classList.add('dragover'); };
+    column.ondragleave = () => column.classList.remove('dragover');
+    column.ondrop = async event => {
       event.preventDefault(); column.classList.remove('dragover'); if (!dragged) return;
-      const previous = dragged.parentElement; column.append(dragged); dragged.classList.add('just-moved');
-      try { const updated=await api(`/api/deals/${dragged.dataset.deal}`, { method: 'PATCH', body: { stage_id: Number(column.dataset.stage) } });const cached=state.pipeline.deals.find(deal=>deal.id===updated.id);if(cached)Object.assign(cached,updated);toast('Funil atualizado', 'A oportunidade foi movida para a nova etapa.'); }
-      catch(error){ previous.append(dragged);if(error.code!=='WORKFLOW_CANCELLED')toast('Não foi possível mover',error.message,'error'); }
+      const previous = dragged.parentElement; column.insertBefore(dragged,column.querySelector('[data-load-pipeline-stage]')); dragged.classList.add('just-moved');
+      try { const updated=await api(`/api/deals/${dragged.dataset.deal}`, { method: 'PATCH', body: { stage_id: Number(column.dataset.stage) } });const cached=state.pipeline.deals.find(deal=>deal.id===updated.id);if(cached)Object.assign(cached,updated);refreshPipelineStageTotals();toast('Funil atualizado', 'A oportunidade foi movida para a nova etapa.'); }
+      catch(error){ previous.insertBefore(dragged,previous.querySelector('[data-load-pipeline-stage]'));if(error.code!=='WORKFLOW_CANCELLED')toast('Não foi possível mover',error.message,'error'); }
       finally { setTimeout(()=>dragged?.classList.remove('just-moved'),350); }
-    });
+    };
   });
-  document.querySelectorAll('[data-deal-stage]').forEach(select => select.addEventListener('change', async () => {
+  document.querySelectorAll('[data-deal-stage]').forEach(select => select.onchange = async () => {
     select.disabled = true;
     await api(`/api/deals/${select.dataset.dealStage}`, { method: 'PATCH', body: { stage_id: Number(select.value) } });
     toast('Funil atualizado', 'A oportunidade foi movida para a nova etapa.');
     await renderPipeline();
-  }));
-  document.querySelectorAll('[data-deal-owner]').forEach(select=>select.addEventListener('change',async event=>{
+  });
+  document.querySelectorAll('[data-deal-owner]').forEach(select=>select.onchange=async event=>{
     event.stopPropagation();select.disabled=true;
     try{const updated=await api(`/api/deals/${select.dataset.dealOwner}`,{method:'PATCH',body:{owner_id:select.value?Number(select.value):null}});const deal=state.pipeline.deals.find(item=>item.id===Number(select.dataset.dealOwner));if(deal)Object.assign(deal,updated);toast('Responsável alterado',`${updated.owner_name || 'A pessoa escolhida'} agora cuida deste negócio.`);await renderPipeline();}
     catch(error){select.disabled=false;toast('Não foi possível alterar',error.message,'error');}
-  }));
-  document.querySelectorAll('[data-create-deal-task]').forEach(button => button.addEventListener('click', async event => {
+  });
+  document.querySelectorAll('[data-create-deal-task]').forEach(button => button.onclick = async event => {
     event.stopPropagation();
     const deal=state.pipeline.deals.find(item=>item.id===Number(button.dataset.createDealTask));
     if(deal){if(deal.task_activity?.total)await openContextTasks({deal});else await openTaskModal(null,null,deal);}
-  }));
+  });
   document.querySelectorAll('[data-deal-drop]').forEach(zone=>{
-    zone.addEventListener('dragover',event=>{event.preventDefault();event.stopPropagation();zone.classList.add('dragover');});
-    zone.addEventListener('dragleave',()=>zone.classList.remove('dragover'));
-    zone.addEventListener('drop',async event=>{event.preventDefault();event.stopPropagation();zone.classList.remove('dragover');if(!dragged)return;const id=Number(dragged.dataset.deal);document.body.classList.remove('pipeline-drag-active');
+    zone.ondragover=event=>{event.preventDefault();event.stopPropagation();zone.classList.add('dragover');};
+    zone.ondragleave=()=>zone.classList.remove('dragover');
+    zone.ondrop=async event=>{event.preventDefault();event.stopPropagation();zone.classList.remove('dragover');if(!dragged)return;const id=Number(dragged.dataset.deal);document.body.classList.remove('pipeline-drag-active');
       if(zone.dataset.dealDrop==='won'){try{await api(`/api/deals/${id}`,{method:'PATCH',body:{status:'won'}});toast('Negócio ganho','O contato foi enviado para clientes.');await renderPipeline();}catch(error){toast('Não foi possível concluir',error.message,'error');}}
       if(zone.dataset.dealDrop==='lost')await openLossDialog(id);
       if(zone.dataset.dealDrop==='delete'&&confirm('Excluir este negócio do funil? Ele ficará na lista de excluídos e o contato continuará salvo.')){try{await api(`/api/deals/${id}`,{method:'DELETE'});toast('Negócio excluído','O card foi removido e o contato foi mantido.');await renderPipeline();}catch(error){toast('Não foi possível excluir',error.message,'error');}}
-    });
+    };
   });
 }
-
 function canManageLossReasons(){return ['create','edit','delete','reorder'].some(action=>canUse(state.user,`loss_reasons.${action}`));}
 function bindLossReasonControls(root){root?.querySelectorAll('[data-manage-loss-reasons]').forEach(button=>button.onclick=()=>void manageLossReasons());}
 async function manageLossReasons(){
@@ -1898,13 +1931,14 @@ function openChartPreview(title, panel) {
 async function deleteSelectedContacts() { if(!confirm(`Excluir ${state.selectedContacts.size} contato(s)?`))return; await api('/api/contacts/bulk',{method:'DELETE',body:{ids:[...state.selectedContacts]}});state.selectedContacts.clear();toast('Contatos excluídos','A seleção foi removida.');await renderContacts(); }
 
 let taskCatalog={scope:'',items:defaultTaskTypes,at:0,pending:null};
-let taskFilters={scope:'',...normalizeTaskFilters()};let taskCalendarView='week';let taskListQuery='',taskListSort='due';
+let taskFilters={scope:'',...normalizeTaskFilters()};let taskCalendarView='week';let taskListQuery='',taskListSort='due',taskListLimit=50,taskListBatchKey='';
 function saveTaskFilters(){try{localStorage.setItem(taskFilters.scope,JSON.stringify({status:taskFilters.status,period:taskFilters.period,type:taskFilters.type,custom:taskFilters.custom}));}catch{}}
 function resetTaskPeriod(){taskFilters.period='all';saveTaskFilters();}
 async function manageCompanyTaskTypes(){const scope=scopedPreference('task-types'),headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken};await openTaskTypes({permissions:Object.fromEntries(['create','edit','delete','reorder'].map(action=>[action,canUse(state.user,`task_types.${action}`)])),api:(path,options={})=>api(path,{...options,headers}),isCurrent:()=>scope===scopedPreference('task-types'),onChange:async items=>{taskCatalog.at=0;await ensureTaskTypes();if(!items.some(type=>type.id===taskFilters.type))taskFilters.type='all';if(state.view==='tasks')paintTasks();}});}
 async function ensureTaskTypes(){const scope=scopedPreference('task-types');if(taskCatalog.scope!==scope)taskCatalog={scope,items:defaultTaskTypes,at:0,pending:null};if(Date.now()-taskCatalog.at<30000)return taskCatalog.items;if(taskCatalog.pending)return taskCatalog.pending;const record=taskCatalog;record.pending=api('/api/task-types?include_inactive=1').then(items=>{if(taskCatalog===record){record.items=items;record.at=Date.now();if(state.view==='tasks')scheduleTaskPaint();}return items;}).finally(()=>{record.pending=null;});return record.pending;}
 function taskTypeOptions(selected='followup',includeInactive=false){return taskCatalog.items.filter(type=>type.is_active!==false||(includeInactive&&type.id===selected)).map(type=>`<option value="${escapeHtml(type.id)}" ${selected===type.id?'selected':''}>${escapeHtml(type.name)}</option>`).join('');}
-function taskWorkspaceHeader(){return taskWorkspaceControls({filters:taskFilters,catalog:taskCatalog.items,users:state.users,owner:state.taskOwnerFilter,view:state.taskView,icon,escape:escapeHtml});}
+function taskWorkspaceHeader(){return taskWorkspaceControls({filters:taskFilters,catalog:taskCatalog.items,users:state.users,owner:state.taskOwnerFilter,usersLoading:state.taskTeamLoading,usersError:state.taskTeamError,view:state.taskView,icon,escape:escapeHtml});}
+function repaintTaskTeamControl(){const panel=document.querySelector('#view-tasks .task-filter-panel-owner');if(!panel)return;const focused=document.activeElement?.id==='task-owner-filter';panel.outerHTML=taskOwnerControl({users:state.users,owner:state.taskOwnerFilter,usersLoading:state.taskTeamLoading,usersError:state.taskTeamError,icon,escape:escapeHtml});const select=document.querySelector('#task-owner-filter');select.onchange=async event=>{state.taskOwnerFilter=event.target.value;await renderTasks();};if(focused)select.focus({preventScroll:true});}
 function bindTaskWorkspace(){
  document.querySelectorAll('[data-task-mode]').forEach(button=>button.onclick=()=>{if(button.dataset.taskMode==='calendar'){state.taskView=taskFilters.period==='all'?taskCalendarView:['today','yesterday','tomorrow'].includes(taskFilters.period)?'day':['week','last7'].includes(taskFilters.period)?'week':'month';if(taskFilters.period!=='all'){const range=taskDeadlineRange(taskFilters.period,taskFilters.custom);state.taskCalendarDate=new Date((['last7','last15','last30'].includes(taskFilters.period)?range.end:range.start)+'T12:00:00');}taskCalendarView=state.taskView;}else{if(state.taskView!=='list')taskCalendarView=state.taskView;state.taskView='list';}void renderTasks();});
  document.querySelectorAll('[data-task-type]').forEach(button=>button.onclick=()=>{taskFilters.type=button.dataset.taskType;saveTaskFilters();paintTasks();});
@@ -1964,7 +1998,7 @@ function invalidateViewData(path=''){
  }
  requestPool.clearCache();conversationReads.clear();viewLoads.clear();taskWindows.clear();taskLoads.clear();recentViews.clear();taskLoadVersion++;taskRenderVersion++;if(taskPaintFrame!==null)cancelAnimationFrame(taskPaintFrame);taskPaintFrame=null;
 }
-function calendarCompanyKey(){return `${state.user?.companyId||state.user?.company_id||''}:${state.user?.id||''}:${state.taskOwnerFilter||''}:${state.taskView==='list'?'tasks':'calendar'}`;}
+function calendarCompanyKey(){return `${state.user?.companyId||state.user?.company_id||''}:${state.user?.id||''}:${JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions])}:${state.taskOwnerFilter||''}:${state.taskView==='list'?'tasks':'calendar'}`;}
 function scopedPreference(key){return `atenva:${key}:${state.user?.companyId||state.user?.company_id||state.activeCompany?.id||''}:${state.user?.id||''}`;}
 function setPageHeading(view,label=titles[view]){
  if(state.user?.companySlug==='padock-camiseteria'&&view==='pipeline')label='CRM';
@@ -1972,51 +2006,57 @@ function setPageHeading(view,label=titles[view]){
   const symbols={'content-approval':'file',forms:'file',overview:'home',inbox:'whatsapp',email:'send',pipeline:'flag',qualification:'trend',contacts:'users',automations:'sparkles',tasks:'calendar',agent:'sparkles',knowledge:'file','meta-ads':'chart',meta:'link',administration:'settings'};
   document.querySelector('#page-title').innerHTML=`<span class="page-title-icon" aria-hidden="true">${document.querySelector(`.nav-item[data-view="${view}"] i`)?.innerHTML||icon(symbols[view]||'home')}</span><span>${escapeHtml(label)}</span>`;
 }
-async function loadTaskWindow(range,key,onLocal=()=>{}){
+async function loadTaskWindow(range,key,onLocal=()=>{},onTeam=()=>{}){
   const query=new URLSearchParams({start:range.start,end:range.end});const listOnly=state.taskView==='list';if(listOnly){query.set('internal_only','1');query.set('include_undated','1');query.set('all_dates','1');}if(state.taskOwnerFilter)query.set('assigned_to',state.taskOwnerFilter);
-  const local=Promise.all([api(`/api/tasks?${query}`),api('/api/users?scope=team')]);
-  const remote=listOnly?Promise.resolve({status:{connected:Boolean(state.googleCalendar?.connected)},events:[]}):api(`/api/integrations/google/view?start=${range.start}&end=${range.end}`,{timeoutMs:30000,suppressSessionExpiry:true}).catch(error=>({status:{connected:false,sync_error:error.message},events:[],calendars:[],colors:{}}));
-  const [tasks,users]=await local;
-  onLocal({tasks,users});
-  const view=await remote;
+  let team=null,teamError='';const knownUsers=state.users||[];
+  const usersRead=api('/api/users?scope=team').then(users=>{team=users;onTeam({users});return users;}).catch(error=>{teamError=error.message;team=knownUsers;onTeam({users:knownUsers,error:teamError});return knownUsers;});
+  const local=api('/api/tasks?'+query);
+  const remote=listOnly?Promise.resolve({status:state.googleCalendar||{connected:null,connection_unknown:true},events:[]}):api('/api/integrations/google/view?start='+range.start+'&end='+range.end,{timeoutMs:15000,suppressSessionExpiry:true}).catch(error=>({status:{connected:null,connection_unknown:true,sync_error:error.message},events:[],calendars:[],colors:{}}));
+  const tasks=await local;onLocal({tasks,users:team,team_pending:team===null,team_error:teamError});
+  const view=await remote,users=await usersRead;
   const google=view.status,events=view.events||[],editor=view.calendars?.length?{calendars:view.calendars,colors:view.colors}:null;
-  const byId=new Map(events.map(event=>[`${event.google_calendar_id}:${event.google_event_id}`,event]));const seen=new Set();
-  const merged=tasks.map(task=>{if(!task.google_event_id)return task;const id=`${task.google_calendar_id||'primary'}:${task.google_event_id}`;seen.add(id);return byId.has(id)?{...task,...byId.get(id),id:task.id,source:task.source,status:task.status,type:task.type||byId.get(id).type}:task;});
-  merged.push(...events.filter(event=>!seen.has(`${event.google_calendar_id}:${event.google_event_id}`)));
-  return {range,tasks:merged,users,google,editor,at:Date.now(),key};
+  const byId=new Map(events.map(event=>[String(event.google_calendar_id)+':'+event.google_event_id,event]));const seen=new Set();
+  const merged=tasks.map(task=>{if(!task.google_event_id)return task;const id=String(task.google_calendar_id||'primary')+':'+task.google_event_id;seen.add(id);return byId.has(id)?{...task,...byId.get(id),id:task.id,source:task.source,status:task.status,type:task.type||byId.get(id).type}:task;});
+  merged.push(...events.filter(event=>!seen.has(String(event.google_calendar_id)+':'+event.google_event_id)));
+  return {range,tasks:merged,users,team_pending:false,team_error:teamError,google,editor,at:Date.now(),key};
 }
 async function renderTasks({force=false}={}){
   const filterScope=scopedPreference('task-workspace');if(taskFilters.scope!==filterScope){let saved={};try{saved=JSON.parse(localStorage.getItem(filterScope)||'{}');}catch{}taskFilters={scope:filterScope,...normalizeTaskFilters(saved)};taskListQuery='';taskListSort='due';}
   void ensureTaskTypes().catch(error=>toast('Não foi possível carregar os tipos',error.message,'error'));
-  const renderVersion=++taskRenderVersion;
+  const teamScope=scopedPreference('task-team')+JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions]);if(state.taskTeamScope!==teamScope){state.taskTeamScope=teamScope;state.users=[];state.taskTeamLoading=true;state.taskTeamError='';}state.taskLoadError='';
+  const renderVersion=++taskRenderVersion,navigation=typeof navigationToken==='number'?navigationToken:0;const currentNavigation=()=>typeof navigationToken!=='number'||navigation===navigationToken;
   const requested=state.taskView==='list'?taskDeadlineRange(taskFilters.period,taskFilters.custom):calendarRange(state.taskCalendarDate,state.taskView);
   state.taskRange=requested;
   const key=calendarCompanyKey();let entry=taskWindows.get(key);
   const covered=entry&&entry.range.start<=requested.start&&entry.range.end>=requested.end;
-  const useData=data=>{state.tasks=data.tasks.filter(task=>{if(state.taskView==='list')return true;if(!task.due_at)return false;const b=eventBounds(task);return b.start<new Date(`${requested.end}T23:59:59.999`)&&b.end>new Date(`${requested.start}T00:00:00`);});state.users=data.users;state.googleCalendar=data.google;state.calendarEditor=data.editor||state.calendarEditor;};
+  const useData=data=>{state.tasks=data.tasks.filter(task=>{if(state.taskView==='list')return true;if(!task.due_at)return false;const b=eventBounds(task);return b.start<new Date(`${requested.end}T23:59:59.999`)&&b.end>new Date(`${requested.start}T00:00:00`);});state.users=data.users||[];state.taskTeamLoading=Boolean(data.team_pending);state.taskTeamError=data.team_error||'';state.googleCalendar=data.google;state.calendarEditor=data.editor||state.calendarEditor;};
   if(covered)useData(entry);else state.tasks=[];
   state.tasksLoading=!covered||force||entry.pending||Date.now()-entry.at>60000;
   paintTasks();
   if(!state.tasksLoading)return;
   const window=state.taskView==='list'?{start:'0001-01-01',end:'9999-12-31'}:calendarRange(state.taskCalendarDate,'month');
+  if(force){taskLoadVersion++;taskLoads.clear();}
   const loadKey=`${key}:${window.start}:${window.end}`;const version=taskLoadVersion;
-  if(force)taskLoads.delete(loadKey);
   let promise=taskLoads.get(loadKey);
   if(!promise){promise=loadTaskWindow(window,key,local=>{
-    if(covered||version!==taskLoadVersion||key!==calendarCompanyKey())return;
+    if(version!==taskLoadVersion||key!==calendarCompanyKey())return;
     // Keep local appointments usable while the Google request is still pending.
-    taskWindows.set(key,{...local,range:window,key,at:0,pending:true,google:state.googleCalendar,editor:state.calendarEditor});
-    if(state.view!=='tasks')return;
+    taskWindows.set(key,{...local,users:local.users||state.users,range:window,key,at:0,pending:true,google:state.googleCalendar,editor:state.calendarEditor});
+    if(!currentNavigation()||state.view!=='tasks')return;
     const current=state.taskView==='list'?state.taskRange:calendarRange(state.taskCalendarDate,state.taskView);
     if(current.start<window.start||current.end>window.end)return;
-    state.tasks=local.tasks.filter(task=>state.taskView==='list'||Boolean(task.due_at)&&eventsOnDayRange(task,current));state.users=local.users;scheduleTaskPaint();
+    state.tasks=local.tasks.filter(task=>state.taskView==='list'||Boolean(task.due_at)&&eventsOnDayRange(task,current));if(local.users)state.users=local.users;state.taskTeamLoading=local.team_pending;state.taskTeamError=local.team_error||'';scheduleTaskPaint();
+  },team=>{
+    if(version!==taskLoadVersion||key!==calendarCompanyKey())return;
+    const cached=taskWindows.get(key);if(cached)taskWindows.set(key,{...cached,users:team.users,team_pending:false,team_error:team.error||''});
+    state.users=team.users;state.taskTeamLoading=false;state.taskTeamError=team.error||'';if(currentNavigation()&&state.view==='tasks'){if(typeof repaintTaskTeamControl==='function')repaintTaskTeamControl();else scheduleTaskPaint();}
   });taskLoads.set(loadKey,promise);promise.finally(()=>{if(taskLoads.get(loadKey)===promise)taskLoads.delete(loadKey);}).catch(()=>{});}
-  try{entry=await promise;if(version!==taskLoadVersion||key!==calendarCompanyKey())return;taskWindows.set(key,entry);if(state.view!=='tasks'||renderVersion!==taskRenderVersion)return;
+  try{entry=await promise;if(version!==taskLoadVersion||key!==calendarCompanyKey())return;taskWindows.set(key,entry);if(!currentNavigation()||state.view!=='tasks'||renderVersion!==taskRenderVersion)return;
     const current=state.taskView==='list'?state.taskRange:calendarRange(state.taskCalendarDate,state.taskView);
     if(current.start<entry.range.start||current.end>entry.range.end)return;
     // A newer day/week selection can reuse the same in-flight month request.
-    state.taskRange=current;state.tasks=entry.tasks.filter(task=>state.taskView==='list'||Boolean(task.due_at)&&eventsOnDayRange(task,current));state.users=entry.users;state.googleCalendar=entry.google;state.calendarEditor=entry.editor||state.calendarEditor;state.tasksLoading=false;scheduleTaskPaint();
-  }catch(error){if(key!==calendarCompanyKey()||version!==taskLoadVersion)return;state.tasksLoading=false;state.googleCalendar={...(state.googleCalendar||{}),sync_error:error.message};if(state.view==='tasks')paintTasks();}
+    state.taskRange=current;state.tasks=entry.tasks.filter(task=>state.taskView==='list'||Boolean(task.due_at)&&eventsOnDayRange(task,current));state.users=entry.users;state.taskTeamLoading=false;state.taskTeamError=entry.team_error||'';state.googleCalendar=entry.google;state.calendarEditor=entry.editor||state.calendarEditor;state.tasksLoading=false;scheduleTaskPaint();
+  }catch(error){if(!currentNavigation()||key!==calendarCompanyKey()||version!==taskLoadVersion)return;state.tasksLoading=false;state.taskLoadError=error.message;if(state.view==='tasks')paintTasks();}
 }
 function eventsOnDayRange(task,range){const b=eventBounds(task);return b.start<new Date(`${range.end}T23:59:59.999`)&&b.end>new Date(`${range.start}T00:00:00`);}
 function localInputDate(value){const date=new Date(value);return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);}
@@ -2044,25 +2084,29 @@ async function openCalendarEventEditor(task=null,slot=null){
 
 function paintTasks() {
   const taskHost=document.querySelector('#view-tasks');
+  const focused=taskHost.contains(document.activeElement)?document.activeElement:null,focusState=focused?.id?{id:focused.id,start:focused.selectionStart,end:focused.selectionEnd}:null;
+  const unsavedDates=Object.fromEntries(['task-start','task-end'].flatMap(id=>{const input=taskHost.querySelector('#'+id);return input?[[id,input.value]]:[];}));
   const paintKey=JSON.stringify([calendarCompanyKey(),state.taskView,state.taskRange?.start,state.taskRange?.end]);
   const scrollTop=taskHost.dataset.calendarPaintKey===paintKey?taskHost.querySelector('.time-calendar-scroll')?.scrollTop:null;
+  const tableScroll=taskHost.dataset.calendarPaintKey===paintKey?taskHost.querySelector('.task-table-scroll'):null,tablePosition=tableScroll?{top:tableScroll.scrollTop,left:tableScroll.scrollLeft}:null;
   taskHost.dataset.calendarPaintKey=paintKey;
 
   const filteredTasks=(state.taskView==='list'?state.tasks.filter(task=>task.source!=='google'):state.tasks).filter(task=>(taskFilters.type==='all'||(task.source==='google'?'meeting':task.type)===taskFilters.type)&&taskMatchesPeriod(task,taskFilters.period,taskFilters.custom)).map(task=>({...task,task_type_definition:taskDefinition(task,taskCatalog.items)})).filter(task=>state.taskView!=='list'||!taskListQuery.trim()||[task.title,task.description,task.contact_name,task.deal_title,task.assigned_name].some(value=>String(value||'').toLocaleLowerCase('pt-BR').includes(taskListQuery.trim().toLocaleLowerCase('pt-BR'))));
   const visibleTasks=filteredTasks.filter(task=>taskMatchesStatus(task,taskFilters.status));
-  const internalTaskIds=new Set(visibleTasks.filter(task=>task.source!=='google').map(task=>String(task.id)));state.selectedTasks=new Set([...state.selectedTasks].filter(id=>internalTaskIds.has(String(id))));
+  const internalTaskIds=new Set(state.tasks.filter(task=>task.source!=='google').map(task=>String(task.id)));state.selectedTasks=new Set([...state.selectedTasks].filter(id=>internalTaskIds.has(String(id))));
   const pending = filteredTasks.filter(task => task.status === 'pending'&&calendarEntryKind(task)!=='holiday');
   const completed=filteredTasks.filter(task=>task.status==='completed');
-  const tableTasks=visibleTasks;
-  const listMarkup=state.taskView!=='list'?'':`<section class="panel task-list-panel"><header class="task-list-heading"><div><h2>Tarefas</h2><span>${tableTasks.length} ${taskFilters.status==='completed'?(tableTasks.length===1?'tarefa concluída':'tarefas concluídas'):(tableTasks.length===1?'tarefa pendente':'tarefas pendentes')}</span></div><label class="task-list-search">${icon('search')}<input id="task-list-search" type="search" value="${escapeHtml(taskListQuery)}" placeholder="Buscar assunto, contato ou negócio" aria-label="Buscar tarefas"></label><label class="task-list-sort">Ordenar por<select id="task-list-sort"><option value="due" ${taskListSort==='due'?'selected':''}>Prazo</option><option value="priority" ${taskListSort==='priority'?'selected':''}>Prioridade</option><option value="title" ${taskListSort==='title'?'selected':''}>Assunto</option></select></label></header>${taskTable(tableTasks,{types:taskCatalog.items,selected:state.selectedTasks,master:true,sort:taskListSort})}</section>`;
+  const tableTasks=visibleTasks,batchKey=JSON.stringify([taskFilters.scope,taskFilters.type,taskFilters.status,taskFilters.period,taskFilters.custom,taskListQuery,taskListSort,state.taskOwnerFilter]);if(batchKey!==taskListBatchKey){taskListBatchKey=batchKey;taskListLimit=50;}
+  const listMarkup=state.taskView!=='list'?'':`<section class="panel task-list-panel"><header class="task-list-heading"><div><h2>Tarefas</h2><span>${tableTasks.length} ${taskFilters.status==='completed'?(tableTasks.length===1?'tarefa concluída':'tarefas concluídas'):(tableTasks.length===1?'tarefa pendente':'tarefas pendentes')}</span></div><label class="task-list-search">${icon('search')}<input id="task-list-search" type="search" value="${escapeHtml(taskListQuery)}" placeholder="Buscar assunto, contato ou negócio" aria-label="Buscar tarefas"></label><label class="task-list-sort">Ordenar por<select id="task-list-sort"><option value="due" ${taskListSort==='due'?'selected':''}>Prazo</option><option value="priority" ${taskListSort==='priority'?'selected':''}>Prioridade</option><option value="title" ${taskListSort==='title'?'selected':''}>Assunto</option></select></label></header>${taskTable(tableTasks,{types:taskCatalog.items,selected:state.selectedTasks,master:true,sort:taskListSort,limit:taskListLimit})}</section>`;
   const calendarMarkup=state.taskView==='list'?'':renderCalendar(tableTasks,state.taskCalendarDate,state.taskView);
-  document.querySelector('#view-tasks').innerHTML = `${taskWorkspaceHeader()}<div class="calendar-load-status" role="status">${state.tasksLoading?'Atualizando agenda…':''}</div><div class="task-summary"><span><b>${pending.length}</b> pendentes</span><span><b>${completed.length}</b> concluídas</span></div>${state.googleCalendar?.sync_error?`<p class="calendar-sync-warning" role="status">Não foi possível atualizar o Google Agenda: ${escapeHtml(state.googleCalendar.sync_error)}</p>`:''}<div class="task-bulk-toolbar" id="task-bulk-toolbar" ${state.selectedTasks.size?'':'hidden'}><strong id="task-selection-count">${state.selectedTasks.size} selecionada${state.selectedTasks.size===1?'':'s'}</strong><div><button data-task-bulk="complete">${icon('check')} Concluir</button><button data-task-bulk="edit">${icon('sliders')} Responsável/data</button><button data-task-bulk="reschedule">${icon('calendar')} Reagendar</button><button data-task-bulk="move">${icon('arrow')} Mover</button><button class="danger" data-task-bulk="delete">${icon('trash')} Excluir</button><button class="quiet" data-task-bulk="clear">Limpar seleção</button></div></div>${state.taskView==='list'?listMarkup:calendarMarkup}<div class="task-drop-actions" aria-label="Ações rápidas para tarefa"><div class="delete" data-task-drop="delete">${icon('trash')}<strong>Excluir</strong><small>Apagar tarefa</small></div><div data-task-drop="tomorrow">${icon('calendar')}<strong>Amanhã</strong><small>Manter horário</small></div><div data-task-drop="two-days">${icon('clock')}<strong>Em dois dias</strong><small>Manter horário</small></div><div data-task-drop="next-monday">${icon('calendar')}<strong>Próxima segunda</strong><small>Reagendar</small></div><div data-task-drop="next-month">${icon('calendar')}<strong>Próximo mês</strong><small>Mesmo dia</small></div><div class="done" data-task-drop="done">${icon('check')}<strong>Feito</strong><small>Marcar concluída</small></div></div>`;
+  document.querySelector('#view-tasks').innerHTML = `${taskWorkspaceHeader()}${state.taskLoadError?`<p class="calendar-sync-warning" role="alert">Não foi possível atualizar as tarefas: ${escapeHtml(state.taskLoadError)}. Use Atualizar para tentar novamente.</p>`:''}<div class="calendar-load-status" role="status">${state.tasksLoading?'Atualizando agenda…':''}</div><div class="task-summary"><span><b>${pending.length}</b> pendentes</span><span><b>${completed.length}</b> concluídas</span></div>${state.googleCalendar?.sync_error?`<p class="calendar-sync-warning" role="status">Não foi possível atualizar o Google Agenda: ${escapeHtml(state.googleCalendar.sync_error)}</p>`:''}<div class="task-bulk-toolbar" id="task-bulk-toolbar" ${state.selectedTasks.size?'':'hidden'}><strong id="task-selection-count">${state.selectedTasks.size} selecionada${state.selectedTasks.size===1?'':'s'}</strong><div><button data-task-bulk="complete">${icon('check')} Concluir</button><button data-task-bulk="edit">${icon('sliders')} Responsável/data</button><button data-task-bulk="reschedule">${icon('calendar')} Reagendar</button><button data-task-bulk="move">${icon('arrow')} Mover</button><button class="danger" data-task-bulk="delete">${icon('trash')} Excluir</button><button class="quiet" data-task-bulk="clear">Limpar seleção</button></div></div>${state.taskView==='list'?listMarkup:calendarMarkup}<div class="task-drop-actions" aria-label="Ações rápidas para tarefa"><div class="delete" data-task-drop="delete">${icon('trash')}<strong>Excluir</strong><small>Apagar tarefa</small></div><div data-task-drop="tomorrow">${icon('calendar')}<strong>Amanhã</strong><small>Manter horário</small></div><div data-task-drop="two-days">${icon('clock')}<strong>Em dois dias</strong><small>Manter horário</small></div><div data-task-drop="next-monday">${icon('calendar')}<strong>Próxima segunda</strong><small>Reagendar</small></div><div data-task-drop="next-month">${icon('calendar')}<strong>Próximo mês</strong><small>Mesmo dia</small></div><div class="done" data-task-drop="done">${icon('check')}<strong>Feito</strong><small>Marcar concluída</small></div></div>`;
 
   document.querySelector('#refresh-calendar').addEventListener('click',()=>renderTasks({force:true}));
   document.querySelector('#new-task').addEventListener('click', () => openTaskModal());
   bindTaskWorkspace();
   document.querySelector('#task-list-search')?.addEventListener('input',event=>{const position=event.target.selectionStart;taskListQuery=event.target.value;paintTasks();const field=document.querySelector('#task-list-search');field.focus({preventScroll:true});field.setSelectionRange(position,position);});
   document.querySelector('#task-list-sort')?.addEventListener('change',event=>{taskListSort=event.target.value;paintTasks();});
+  document.querySelector('#task-load-more')?.addEventListener('click',()=>{const scroll=document.querySelector('#view-tasks .task-table-scroll'),top=scroll?.scrollTop||0;taskListLimit+=50;paintTasks();const next=document.querySelector('#view-tasks .task-table-scroll');if(next)next.scrollTop=top;document.querySelector('#task-load-more')?.focus({preventScroll:true});});
 
   document.querySelector('#task-owner-filter').addEventListener('change', async event => { state.taskOwnerFilter = event.target.value; await renderTasks(); });
   document.querySelectorAll('[data-task-view]').forEach(button => button.addEventListener('click',()=>{state.taskView=button.dataset.taskView;taskCalendarView=state.taskView;renderTasks();}));
@@ -2070,7 +2114,7 @@ function paintTasks() {
   const updateTaskMaster=()=>{const all=[...document.querySelectorAll('[data-select-task]')].filter(input=>!input.closest('details:not([open])')&&input.getClientRects().length),master=document.querySelector('#select-visible-tasks');if(master){master.disabled=!all.length;master.checked=all.length>0&&all.every(input=>input.checked);master.indeterminate=all.some(input=>input.checked)&&!master.checked;}};
   document.querySelectorAll('[data-select-task]').forEach(input=>input.addEventListener('change',()=>{const id=String(input.dataset.selectTask);if(input.checked)state.selectedTasks.add(id);else state.selectedTasks.delete(id);input.closest('.calendar-task,.task-list-row')?.classList.toggle('selected',input.checked);updateTaskMaster();renderTaskBulkToolbar();}));
   document.querySelector('#select-visible-tasks')?.addEventListener('change',event=>{document.querySelectorAll('[data-select-task]').forEach(input=>{if(input.closest('details:not([open])')||!input.getClientRects().length)return;input.checked=event.currentTarget.checked;const id=String(input.dataset.selectTask);if(input.checked)state.selectedTasks.add(id);else state.selectedTasks.delete(id);input.closest('.calendar-task,.task-list-row')?.classList.toggle('selected',input.checked);});updateTaskMaster();renderTaskBulkToolbar();});
-  updateTaskMaster();
+  updateTaskMaster();renderTaskBulkToolbar();
   document.querySelectorAll('[data-task-bulk]').forEach(button=>button.addEventListener('click',()=>handleTaskBulkAction(button.dataset.taskBulk)));
   document.querySelectorAll('[data-edit-task]').forEach(card=>card.addEventListener('click',event=>{if(event.target.closest('[data-task-field]'))return;if(!taskDragClickSuppressed)openTaskModal(null,state.tasks.find(item=>String(item.id)===String(card.dataset.editTask)));}));
   document.querySelectorAll('[data-task-edit-button]').forEach(button=>button.addEventListener('click',event=>{event.stopPropagation();openTaskModal(null,state.tasks.find(item=>String(item.id)===String(button.dataset.taskEditButton)));}));
@@ -2087,6 +2131,9 @@ function paintTasks() {
   };
   const timeScroll=taskHost.querySelector('.time-calendar-scroll');if(timeScroll)timeScroll.scrollTop=scrollTop??8*64;
   bindTaskDragAndDrop();
+  const table=taskHost.querySelector('.task-table-scroll');if(table&&tablePosition){table.scrollTop=tablePosition.top;table.scrollLeft=tablePosition.left;}
+  for(const [id,value] of Object.entries(unsavedDates)){const input=taskHost.querySelector('#'+id);if(input)input.value=value;}
+  if(focusState){const next=taskHost.querySelector('#'+focusState.id);if(next){next.focus({preventScroll:true});if(typeof focusState.start==='number'&&typeof next.setSelectionRange==='function')try{next.setSelectionRange(focusState.start,focusState.end);}catch{}}}
   bindTaskCellEditors({host:taskHost,tasks:state.tasks,types:taskCatalog.items,users:state.users,api,headers:{...companyRequestHeaders(),'X-CSRF-Token':csrfToken},scopeKey:()=>scopedPreference('task-cell'),onSave:async result=>{toast('Campo atualizado',result.calendar_sync_warning||'A alteração foi salva.');await renderTasks();}});
 }
 
@@ -2097,7 +2144,7 @@ function selectedTaskItems() {
 function renderTaskBulkToolbar() {
   const toolbar=document.querySelector('#task-bulk-toolbar');const count=document.querySelector('#task-selection-count');
   if(!toolbar||!count)return;
-  const total=selectedTaskItems().length;toolbar.hidden=!total;count.textContent=`${total} selecionada${total===1?'':'s'}`;
+  const total=selectedTaskItems().length,shown=new Set([...document.querySelectorAll('[data-select-task]')].map(input=>String(input.dataset.selectTask))),outside=selectedTaskItems().filter(task=>!shown.has(String(task.id))).length;toolbar.hidden=!total;count.textContent=`${total} selecionada${total===1?'':'s'}${outside?` · ${outside} fora das linhas exibidas`:''}`;
 }
 
 async function submitTaskBulk(action, payload={}) {
@@ -2231,15 +2278,15 @@ async function renderCampaigns(selectedId = state.selectedCampaignId) {
   document.querySelector('#cancel-campaign')?.addEventListener('click', async () => { await api(`/api/campaigns/${state.selectedCampaignId}/cancel`, { method: 'POST', body: {} }); toast('Campanha cancelada', 'Os contatos restantes não serão enviados.'); await renderCampaigns(state.selectedCampaignId); });
 }
 
-let channelProvider='meta',channelScope='';
+let channelProvider='meta',channelScope='',channelPaintVersion=0,googleChannelPaintVersion=0;
 async function renderChannels(){
- const scope=scopedPreference('channels');if(channelScope!==scope){channelScope=scope;channelProvider='meta';}
+ const paint=++channelPaintVersion,navigation=navigationToken,scope=scopedPreference('channels')+JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions]);if(channelScope!==scope){channelScope=scope;channelProvider='meta';}
  const root=document.querySelector('#view-meta-ads');
  root.innerHTML=`<div class="section-head channels-heading"><p>Acompanhe investimento, campanhas e resultados dos seus canais de aquisição.</p><button type="button" class="ghost-button" data-view-link="meta">${icon('settings')} Integrações</button></div><div class="channel-tabs" role="tablist" aria-label="Canais de aquisição">${[['meta','Meta Ads','meta.svg'],['google','Google Ads','google-ads.svg']].map(([key,label,logo])=>`<button type="button" role="tab" id="channel-tab-${key}" data-channel-provider="${key}" aria-controls="channel-panel-${key}" aria-selected="${channelProvider===key}" tabindex="${channelProvider===key?'0':'-1'}"><img src="/assets/integrations/${logo}" alt="" width="24" height="24">${label}</button>`).join('')}</div><section role="tabpanel" id="channel-panel-meta" aria-labelledby="channel-tab-meta" ${channelProvider==='meta'?'':'hidden'}><div id="channels-meta-content"></div></section><section role="tabpanel" id="channel-panel-google" aria-labelledby="channel-tab-google" ${channelProvider==='google'?'':'hidden'}><div id="channels-google-content"></div></section>`;
  bindViewLinks();
  const loaded=new Set();
  const choose=async(provider,focus=false)=>{
-  if(scope!==scopedPreference('channels')||!root.isConnected)return;
+  if(navigation!==navigationToken||paint!==channelPaintVersion||state.view!=='meta-ads'||scope!==scopedPreference('channels')+JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions])||!root.isConnected)return;
   channelProvider=provider;root.querySelectorAll('[data-channel-provider]').forEach(button=>{const selected=button.dataset.channelProvider===provider;button.setAttribute('aria-selected',String(selected));button.tabIndex=selected?0:-1;if(selected&&focus)button.focus();});
   root.querySelector('#channel-panel-meta').hidden=provider!=='meta';root.querySelector('#channel-panel-google').hidden=provider!=='google';
   if(loaded.has(provider)){if(provider==='meta')animateChannelMetrics(root.querySelector('#channels-meta-content'));return;}loaded.add(provider);await(provider==='meta'?renderMetaAds():renderGoogleChannel());
@@ -2249,17 +2296,18 @@ async function renderChannels(){
 }
 async function renderGoogleChannel(){
  const host=document.querySelector('#channels-google-content');if(!host)return;
+ const paint=++googleChannelPaintVersion,navigation=navigationToken,scope=scopedPreference('channels')+JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions]),current=()=>navigation===navigationToken&&paint===googleChannelPaintVersion&&scope===scopedPreference('channels')+JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions])&&host.isConnected&&state.view==='meta-ads';
  host.innerHTML='<div class="empty-inline" role="status">Carregando dados do Google Ads…</div>';
- let status;try{status=await api('/api/integrations/google-ads/status');}catch(error){if(host.isConnected){host.innerHTML=`<div class="empty-state"><h3>Não foi possível carregar o Google Ads</h3><p>${escapeHtml(error.message)}</p><button class="ghost-button" data-view-link="meta">Revisar integração</button></div>`;bindViewLinks();}return;}
- if(!host.isConnected)return;
+ let status;try{status=await api('/api/integrations/google-ads/status');}catch(error){if(current()){host.innerHTML=`<div class="empty-state"><h3>Não foi possível carregar o Google Ads</h3><p>${escapeHtml(error.message)}</p><button class="ghost-button" data-view-link="meta">Revisar integração</button></div>`;bindViewLinks();}return;}
+ if(!current())return;
  const report=status.report,account=(status.accounts||[]).find(a=>a.id===status.selected_account_id),accounts=(status.accounts||[]).filter(a=>!a.manager);
  const integer=value=>Number(value||0).toLocaleString('pt-BR'),money=value=>Number(value||0).toLocaleString('pt-BR',{style:'currency',currency:report?.currency||account?.currency||'BRL'});
  const {start,end}=reportPresetRange('last30');
  const cards=report?[['Investimento',money(report.totals.cost)],['Impressões',integer(report.totals.impressions)],['Cliques',integer(report.totals.clicks)],['Conversões',Number(report.totals.conversions||0).toLocaleString('pt-BR')],['CTR',Number(report.totals.ctr||0).toLocaleString('pt-BR',{maximumFractionDigits:2})+'%'],['Custo por conversão',money(report.totals.cost_per_conversion)]]:[];
  host.innerHTML=`<div class="section-head"><div><h2>Google Ads</h2><p>${report?`Resultados de ${escapeHtml(report.start)} a ${escapeHtml(report.end)} · ${escapeHtml(account?.name||'Conta selecionada')}`:'Campanhas, investimento e conversões da conta deste cliente.'}</p></div></div>${status.sync_error?`<p class="integration-notice" role="status">${escapeHtml(status.sync_error)}</p>`:''}${status.connected?`<form class="channel-google-filters"><label>Conta de anúncios<select id="channel-google-account"><option value="">Selecione uma conta</option>${accounts.map(a=>`<option value="${escapeHtml(a.id)}" ${a.id===status.selected_account_id?'selected':''}>${escapeHtml(a.name)} · ${escapeHtml(a.currency||'')}</option>`).join('')}</select></label><label>Período<select name="period">${reportPeriodOptions({start:report?.start||start,end:report?.end||end})}</select></label><label>De<input name="start" type="date" value="${report?.start||start}" required></label><label>Até<input name="end" type="date" value="${report?.end||end}" required></label><button class="primary-button" ${status.selected_account_id?'':'disabled'}>Atualizar dados</button></form>`:''}${report?`<p class="channel-sync-caption">Última sincronização: ${escapeHtml(relativeTime(status.last_synced_at))}. Conversões seguem a configuração da conta Google.</p><div class="meta-ad-grid">${cards.map(([label,value])=>`<article class="meta-ad-card"><span class="channel-metric-title">${channelMetricHeading(label,undefined,icon)}</span><strong>${escapeHtml(value)}</strong></article>`).join('')}</div><section class="panel"><div class="panel-header"><h3 class="channel-metric-title">${channelMetricHeading('Campanhas','campaigns',icon)}</h3></div><div class="admin-table-wrap"><table class="data-table"><thead><tr><th>Campanha</th><th>Impressões</th><th>Cliques</th><th>Investimento</th><th>Conversões</th></tr></thead><tbody>${report.campaigns.map(c=>`<tr><td>${escapeHtml(c.name)}</td><td>${integer(c.impressions)}</td><td>${integer(c.clicks)}</td><td>${money(c.cost)}</td><td>${Number(c.conversions||0).toLocaleString('pt-BR')}</td></tr>`).join('')||'<tr><td colspan="5">Sem resultados neste período.</td></tr>'}</tbody></table></div></section>`:`<div class="empty-state"><h3>${status.connected?'Selecione e sincronize sua conta':'Conecte o Google Ads'}</h3><p>${status.connected?'Escolha uma conta autorizada acima. Os dados aparecerão após a sincronização.':'Autorize uma conta do Google Ads em Integrações para acompanhar seus resultados aqui.'}</p><button class="ghost-button" data-view-link="meta">Abrir Integrações</button></div>`}`;
  bindViewLinks();
- const select=host.querySelector('#channel-google-account');if(select)select.onchange=async()=>{if(!select.value)return;select.disabled=true;try{await api('/api/integrations/google-ads/select',{method:'POST',body:{account_id:select.value},timeoutMs:60000});if(host.isConnected)await renderGoogleChannel();}catch(error){toast('Google Ads',error.message,'error');select.disabled=false;}};
- const form=host.querySelector('form');if(form)form.onsubmit=async event=>{event.preventDefault();const body=Object.fromEntries(new FormData(form));delete body.period;if(!validReportRange(body.start,body.end))return toast('Período inválido','Revise as datas antes de atualizar.','error');const button=form.querySelector('button');button.disabled=true;try{await api('/api/integrations/google-ads/sync',{method:'POST',body,timeoutMs:60000});if(host.isConnected)await renderGoogleChannel();}catch(error){toast('Google Ads',error.message,'error');button.disabled=false;}};
+ const select=host.querySelector('#channel-google-account');if(select)select.onchange=async()=>{if(!select.value)return;select.disabled=true;try{await api('/api/integrations/google-ads/select',{method:'POST',body:{account_id:select.value},timeoutMs:60000});if(current())await renderGoogleChannel();}catch(error){toast('Google Ads',error.message,'error');select.disabled=false;}};
+ const form=host.querySelector('form');if(form)form.onsubmit=async event=>{event.preventDefault();const body=Object.fromEntries(new FormData(form));delete body.period;if(!validReportRange(body.start,body.end))return toast('Período inválido','Revise as datas antes de atualizar.','error');const button=form.querySelector('button');button.disabled=true;try{await api('/api/integrations/google-ads/sync',{method:'POST',body,timeoutMs:60000});if(current())await renderGoogleChannel();}catch(error){toast('Google Ads',error.message,'error');button.disabled=false;}};
  bindReportPeriodFields(form);
 }
 
@@ -2267,7 +2315,7 @@ let metaAdsPaintVersion=0,metaReportCleanup=()=>{};
 const metaReportRead=createReportReads();
 async function renderMetaAds() {
   const host=document.querySelector('#channels-meta-content');if(!host)return;
-  const paint=++metaAdsPaintVersion,scope=scopedPreference('meta-ads-report'),current=()=>paint===metaAdsPaintVersion&&scope===scopedPreference('meta-ads-report')&&host.isConnected&&state.view==='meta-ads';
+  const paint=++metaAdsPaintVersion,navigation=navigationToken,scope=scopedPreference('meta-ads-report')+JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions]),current=()=>navigation===navigationToken&&paint===metaAdsPaintVersion&&scope===scopedPreference('meta-ads-report')+JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions])&&host.isConnected&&state.view==='meta-ads';
   const read=path=>metaReportRead(scope,path,()=>api(path));
   const existing=host.querySelector('#meta-ads-filters');
   if(!existing)host.innerHTML='<div class="meta-report-skeleton" role="status"><p>Carregando suas campanhas…</p><div></div><div></div><div></div></div>';
@@ -2331,7 +2379,7 @@ function bindInstagramIntegration(){
   action('#instagram-load-accounts',async()=>{const accounts=await api('/api/integrations/instagram/accounts');const picker=host.querySelector('#instagram-account-picker');picker.innerHTML=accounts.length?`<form class="google-ads-controls" id="instagram-connect-form"><label>Conta profissional<select name="page_id" required>${accounts.map(account=>`<option value="${escapeHtml(account.page_id)}">${escapeHtml(account.username||account.name)} · ${escapeHtml(account.page_name)}</option>`).join('')}</select></label><button class="primary-button">Conectar esta conta</button></form>`:'<p>Nenhuma conta profissional foi liberada. Autorize o Instagram e confira o vínculo com a Página do Facebook.</p>';picker.querySelector('form')?.addEventListener('submit',async event=>{event.preventDefault();const button=event.currentTarget.querySelector('button');button.disabled=true;try{await api('/api/integrations/instagram/connect',{method:'POST',body:Object.fromEntries(new FormData(event.currentTarget)),timeoutMs:30000});toast('Instagram conectado','Envie uma mensagem de teste para confirmar a chegada no Direct.');await renderMeta();}catch(error){toast('Não foi possível conectar',error.message,'error');button.disabled=false;}});});
 }
 
-function organizeIntegrationProviders({status,google,adsStatus}) {
+function organizeIntegrationProviders({status,google,adsStatus,known={meta:true,google:true,google_ads:true}}) {
   const root=document.querySelector('#view-meta');
   const metaCard=root.querySelector('.meta-login-card');
   const metaGroup=document.createElement('section');metaGroup.className='panel integration-meta-group';
@@ -2351,20 +2399,24 @@ function organizeIntegrationProviders({status,google,adsStatus}) {
       details.innerHTML=`<summary class="integration-collapsed-heading"><span class="integration-brand-logo"><img src="/assets/integrations/${logo}" alt="" width="40" height="40"></span><span><strong>${label==='Agenda'?'Google Agenda':label}</strong><small>${escapeHtml(subtitle)}</small></span>${icon('chevron')}</summary><div class="integration-disclosure-body"></div>`;
       details.querySelector('.integration-disclosure-body').append(content);card=details;
     }
+    const unknown=key==='agenda'?!known.google:key==='google-ads'?!known.google_ads:!known.meta;
     const connected=key==='agenda'?Boolean(google.connected&&!google.needs_reconnect):key==='meta'?Boolean(status.oauth_connected):key==='google-ads'?Boolean(adsStatus?.connected&&!adsStatus?.needs_reconnect):Boolean(status.connected);
-    const summary=card.querySelector(':scope > summary');if(summary){summary.querySelectorAll(':scope > .stage-badge').forEach(badge=>badge.remove());const badge=document.createElement('span');badge.className=`integration-status-badge ${connected?'is-connected':'is-disconnected'}`;badge.textContent=connected?'Conectado':'Não conectado';summary.insertBefore(badge,summary.lastElementChild?.tagName.toLowerCase()==='svg'?summary.lastElementChild:null);}
-    card.open=false;card.id=`integration-provider-${key}`;card.dataset.integrationProvider=key;list.append(card);nav.insertAdjacentHTML('beforeend',`<button type="button" data-provider-target="${key}"><img src="/assets/integrations/${logo}" alt="" width="24" height="24"><span>${label}</span></button>`);}
+    const summary=card.querySelector(':scope > summary');if(summary){summary.querySelectorAll(':scope > .stage-badge').forEach(badge=>badge.remove());const badge=document.createElement('span');badge.className=`integration-status-badge ${unknown?'':connected?'is-connected':'is-disconnected'}`;badge.textContent=unknown?'Não verificado':connected?'Conectado':'Não conectado';summary.insertBefore(badge,summary.lastElementChild?.tagName.toLowerCase()==='svg'?summary.lastElementChild:null);}
+    card.open=false;card.id=`integration-provider-${key}`;card.dataset.integrationProvider=key;list.append(card);nav.insertAdjacentHTML('beforeend',`<button type="button" data-provider-target="${key}"><img src="/assets/integrations/${logo}" alt="" width="24" height="24"><span>${label}</span></button>`);
+    if(unknown){const body=card.querySelector(':scope > .integration-disclosure-body,:scope > .google-ads-body,:scope > .meta-layout');if(body){body.innerHTML='<p class="integration-notice" role="status">Não foi possível confirmar esta conexão.</p><button type="button" class="ghost-button" data-retry-provider>Tentar novamente</button>';body.querySelector('button').onclick=()=>renderMeta({expanded:key});}}
+  }
   root.querySelector('.section-head').after(nav);root.append(list);
   nav.querySelectorAll('[data-provider-target]').forEach(button=>button.addEventListener('click',()=>{const card=root.querySelector(`#integration-provider-${button.dataset.providerTarget}`);if(card.tagName==='DETAILS')card.open=true;card.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'});}));
 }
 
+function integrationScopeKey(){return scopedPreference('integration-details')+JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions]);}
 const integrationDetailReads=createReadCache({ttl:60000,maxEntries:30});let integrationPaintToken=0;
 async function renderMeta(options={}) {
-  const {expanded=null,forceDetails=false}=options||{},root=document.querySelector('#view-meta'),paintScope=scopedPreference('integration-details'),paintToken=++integrationPaintToken;
-  root.innerHTML=`<div class="section-head"><p>Gerencie suas integrações.</p></div><div class="integration-opening" role="status" aria-label="Carregando conexões">${[['Google Agenda','google-calendar.png'],['Google Ads','google-ads.svg'],['Meta','meta.svg'],['WhatsApp','whatsapp.svg']].map(([name,logo])=>`<div class="panel"><img src="/assets/integrations/${logo}" alt="" width="40" height="40"><strong>${name}</strong><span>Verificando conexão…</span></div>`).join('')}</div>`;
-  const [{ownMetaAppCard,bindOwnMetaApp},onboarding,summary]=await Promise.all([import('./meta-own-app.js?v=20261111.1'),import('./whatsapp-onboarding.js?v=20261107.2'),api('/api/integrations/status',{timeoutMs:15000,suppressSessionExpiry:true}).catch(error=>({errors:[error.message]}))]);
-  whatsAppOnboardingView=onboarding.whatsAppOnboardingView;
-  if(paintToken!==integrationPaintToken||paintScope!==scopedPreference('integration-details')||state.view!=='meta')return;
+  const {expanded=null,forceDetails=false}=options||{},root=document.querySelector('#view-meta'),paintScope=integrationScopeKey(),navigation=navigationToken,paintToken=++integrationPaintToken;
+  root.innerHTML='<div class="section-head"><p>Gerencie suas integrações.</p></div><div class="integration-provider-list">'+[['agenda','Google Agenda','google-calendar.png'],['google-ads','Google Ads','google-ads.svg'],['meta','Meta','meta.svg'],['whatsapp','WhatsApp','whatsapp.svg']].map(([key,name,logo])=>'<details class="panel integration-provider-disclosure" id="integration-provider-'+key+'"><summary class="integration-collapsed-heading"><span class="integration-brand-logo"><img src="/assets/integrations/'+logo+'" alt="" width="40" height="40"></span><span><strong>'+name+'</strong><small>Verificando conexão…</small></span><span class="integration-status-badge" role="status">Carregando</span>'+icon('chevron')+'</summary><div class="integration-disclosure-body"><p role="status">Carregando os dados desta conexão…</p></div></details>').join('')+'</div>';
+  const summary=await readIntegrationSummary(api,{isCurrent:()=>navigation===navigationToken&&paintToken===integrationPaintToken&&paintScope===integrationScopeKey()&&state.view==='meta'});
+  const currentIntegration=()=>navigation===navigationToken&&paintToken===integrationPaintToken&&paintScope===integrationScopeKey()&&state.view==='meta';
+  if(!currentIntegration())return;
   const status=summary.meta||{connected:false,oauth_connected:false,oauth:{configured:false,lead_retrieval_enabled:false},ad_accounts_connected:0,pages_connected:0,lead_pages_subscribed:0};
   const google=summary.google||{connected:false,configured:false},adsStatus=summary.google_ads||null;
   const integrationErrors=summary.errors||[];let googleCalendarError='';
@@ -2377,11 +2429,11 @@ async function renderMeta(options={}) {
   document.querySelector('.google-integration-card')?.insertAdjacentHTML('afterend',`<section class="panel integration-readiness"><div><p class="overline">Meta · liberação de produção</p><h3>${status.oauth?.tech_provider_approved?'Aprovação informada no ambiente':'Aprovação não confirmada'}</h3><p>${status.oauth?.tech_provider_approved?'O ambiente foi marcado como aprovado. Confirme as permissões e o status real no painel da Meta antes de conectar clientes.':'Não há aprovação de Tech Provider registrada no Atenva. Verifique a situação da empresa e do aplicativo no painel da Meta; a ausência dessa configuração não comprova reprovação.'}</p></div><div class="readiness-items"><span class="${status.oauth?.tech_provider_approved?'ready':'pending'}">${icon(status.oauth?.tech_provider_approved?'check':'clock')} Tech Provider · configuração</span><span class="${status.oauth?.lead_retrieval_enabled?'ready':'pending'}">${icon(status.oauth?.lead_retrieval_enabled?'check':'clock')} Lead Retrieval · configuração</span><span class="pending">${icon('clock')} Direct · instagram_manage_messages</span></div></section>`);
   document.querySelector('.google-integration-card')?.insertAdjacentHTML('afterend',googleAdsCard(adsStatus));
   document.querySelector('.meta-login-card').insertAdjacentHTML('afterend',instagramIntegrationCard(status));
-  organizeIntegrationProviders({status,google,adsStatus});
+  organizeIntegrationProviders({status,google,adsStatus,known:{meta:Boolean(summary.meta),google:Boolean(summary.google),google_ads:Boolean(summary.google_ads)}});
   const hydrated=new Set();
   const hydrate=async(key,force=false)=>{
     if(hydrated.has(key)&&!force)return;
-    const current=()=>paintToken===integrationPaintToken&&paintScope===scopedPreference('integration-details')&&state.view==='meta';
+    const current=()=>navigation===navigationToken&&paintToken===integrationPaintToken&&paintScope===integrationScopeKey()&&state.view==='meta';
     const target=key==='agenda'?root.querySelector('#google-calendar-details'):root.querySelector('.meta-assets');
     if(!target||key==='agenda'&&!google.connected||key==='meta'&&!status.oauth_connected)return;
     target.innerHTML='<p class="empty-inline" role="status">Atualizando detalhes da conexão…</p>';
@@ -2400,11 +2452,11 @@ async function renderMeta(options={}) {
   for(const key of ['agenda','meta']){const card=root.querySelector(`#integration-provider-${key}`);card?.addEventListener('toggle',()=>{if(card.open)void hydrate(key,forceDetails);});}
   if(expanded){const card=root.querySelector(`#integration-provider-${expanded}`);if(card)card.open=true;}
 
-  if(state.user?.role==='admin'||state.user?.isMaster){root.querySelector('.meta-login-card')?.insertAdjacentHTML('afterend',ownMetaAppCard(status));const group=root.querySelector('.integration-meta-group');const ownCard=root.querySelector('.own-meta-app');if(group&&ownCard)group.append(ownCard);bindOwnMetaApp({root,status,api,reload:async()=>{integrationDetailReads.clear();await renderMeta({expanded:'meta'});const own=root.querySelector('.own-meta-app');if(own)own.open=true;},isCurrent:()=>paintToken===integrationPaintToken&&paintScope===scopedPreference('integration-details')&&state.view==='meta'});}
+  if(summary.meta&&(state.user?.role==='admin'||state.user?.isMaster))void import('./meta-own-app.js?v=20261111.1').then(({ownMetaAppCard,bindOwnMetaApp})=>{if(!currentIntegration())return;if(state.user?.role==='admin'||state.user?.isMaster){root.querySelector('.meta-login-card')?.insertAdjacentHTML('afterend',ownMetaAppCard(status));const group=root.querySelector('.integration-meta-group');const ownCard=root.querySelector('.own-meta-app');if(group&&ownCard)group.append(ownCard);bindOwnMetaApp({root,status,api,reload:async()=>{integrationDetailReads.clear();await renderMeta({expanded:'meta'});const own=root.querySelector('.own-meta-app');if(own)own.open=true;},isCurrent:()=>navigation===navigationToken&&paintToken===integrationPaintToken&&paintScope===integrationScopeKey()&&state.view==='meta'});}}).catch(error=>{if(currentIntegration())toast('Configuração adicional indisponível',error.message,'error');});
   if(status.own_app?.configured){const oauth=root.querySelector('#connect-meta-oauth');if(oauth)oauth.hidden=true;const readiness=root.querySelector('.integration-readiness');if(readiness)readiness.innerHTML='<div><h3>Aplicativo próprio deste cliente</h3><p>As credenciais pertencem à empresa. Confira as permissões e teste cada canal; a validação do token não confirma aprovação de produção.</p></div>';const authorize=root.querySelector('#authorize-instagram');if(authorize)authorize.hidden=true;}
   bindInstagramIntegration();
   bindGoogleAdsCard();
-  installOfficialWhatsAppConnect(status);
+  const setup=root.querySelector('.connection-setup');if(setup){const manual=root.querySelector('#meta-config-form');if(manual)manual.hidden=true;const loading=document.createElement('p');loading.setAttribute('role','status');loading.textContent='Carregando opções de conexão…';setup.prepend(loading);void import('./whatsapp-onboarding.js?v=20261107.2').then(onboarding=>{if(!currentIntegration())return;loading.remove();if(manual)manual.hidden=false;whatsAppOnboardingView=onboarding.whatsAppOnboardingView;installOfficialWhatsAppConnect(status);}).catch(error=>{if(!currentIntegration())return;loading.textContent='Não foi possível carregar as opções de conexão: '+error.message;const retry=document.createElement('button');retry.className='ghost-button';retry.textContent='Tentar novamente';retry.onclick=()=>renderMeta({expanded:'whatsapp'});setup.prepend(retry);});}
   document.querySelector('#retry-integrations')?.addEventListener('click',()=>renderMeta());
   document.querySelector('#connect-google')?.addEventListener('click',async event=>{event.currentTarget.disabled=true;try{const result=await api('/api/integrations/google/start');location.href=result.url;}catch(error){toast('Não foi possível conectar',error.message,'error');event.currentTarget.disabled=false;}});
   document.querySelector('#sync-google')?.addEventListener('click',async event=>{event.currentTarget.disabled=true;try{const result=await api('/api/integrations/google/sync',{method:'POST',body:{},timeoutMs:45_000,suppressSessionExpiry:true});toast('Agendas sincronizadas',`${result.events} evento(s) de ${result.calendars} agenda(s) atualizados.`);await renderMeta();}catch(error){toast('Não foi possível sincronizar',error.message,'error');event.currentTarget.disabled=false;}});
@@ -2620,11 +2672,14 @@ async function renderLegacyPipelineAutomations(scope=scopedPreference('pipeline-
 }
 
 
+let agentRenderVersion=0;
 async function renderAgent() {
+  const version=++agentRenderVersion,scope=scopedPreference('agent-load');
   setLoading('#view-agent');
   const query = new URLSearchParams();
   if (state.agentCommandSessionId) query.set('session_id', state.agentCommandSessionId);
   const workspace = await api(`/api/agent/workspace?${query}`);
+  if(version!==agentRenderVersion||scope!==scopedPreference('agent-load')||state.view!=='agent')return;
   state.agentConfig = workspace.config;
   state.agentCommandSessions = workspace.sessions;
   state.agentLearning = workspace.learning;
@@ -2704,21 +2759,28 @@ function bindAgentLearning(){
   document.querySelectorAll('[data-delete-learning]').forEach(button=>button.addEventListener('click',async()=>{if(!confirm('Remover esta instrução do agente?'))return;await api(`/api/agent/learning/${button.dataset.deleteLearning}`,{method:'DELETE'});toast('Instrução removida','O agente deixou de aplicar esta orientação.');await renderAgent();}));
 }
 
-async function renderKnowledge() {
-  const host=document.querySelector('#view-knowledge'); setLoading('#view-knowledge');
-  let qualification;
-  try{[state.knowledge,qualification]=await Promise.all([api('/api/knowledge'),api('/api/qualification/config')]);}catch(error){host.innerHTML=`<div class="section-head"><div><h2>Conhecimento</h2><p>Playbooks e informações usadas pelo agente.</p></div></div><div class="knowledge-load-error">${icon('info')}<div><h3>Não foi possível carregar o conhecimento</h3><p>${escapeHtml(error.message)}</p><button class="primary-button" id="retry-knowledge">Tentar novamente</button></div></div>`;host.querySelector('#retry-knowledge').addEventListener('click',renderKnowledge);return;}
+let knowledgeRenderVersion=0;
+async function renderKnowledge({openPlaybook=false}={}) {
+  const host=document.querySelector('#view-knowledge'),version=++knowledgeRenderVersion,scope=scopedPreference('knowledge-load'),current=()=>version===knowledgeRenderVersion&&scope===scopedPreference('knowledge-load')&&state.view==='knowledge'&&host.isConnected;setLoading('#view-knowledge');
+  const settle=request=>request.then(value=>({value}),error=>({error})),playbookRequest=settle(api('/api/qualification/config'));
+  try{const documents=await api('/api/knowledge');if(!current())return;state.knowledge=documents;}catch(error){if(!current())return;host.classList.remove('is-loading');host.innerHTML=`<div class="section-head"><div><h2>Conhecimento</h2><p>Playbooks e informações usadas pelo agente.</p></div></div><div class="knowledge-load-error">${icon('info')}<div><h3>Não foi possível carregar o conhecimento</h3><p>${escapeHtml(error.message)}</p><button class="primary-button" id="retry-knowledge">Tentar novamente</button></div></div>`;host.querySelector('#retry-knowledge').addEventListener('click',renderKnowledge);return;}
+  host.classList.remove('is-loading');
   const agentName=state.agentConfig?.name||'Atenva';
   const activeDocuments=state.knowledge.filter(doc=>doc.status==='active');
-  host.innerHTML = `<div class="section-head"><div><h2>Conhecimento do ${escapeHtml(agentName)}</h2><p>O agente prioriza fontes oficiais e sinaliza conteúdos conflitantes antes de responder.</p></div><button class="primary-button" data-add-knowledge>${icon('plus')} Adicionar fonte</button></div>${qualificationPlaybook(qualification)}${activeDocuments.length?`<div class="knowledge-grid">${activeDocuments.map(doc => `<article class="knowledge-card ${doc.conflict_count?'has-conflict':''}"><header><span class="doc-icon">${icon('book')}</span><span class="knowledge-actions"><button data-edit-doc="${doc.id}" title="Editar">${icon('settings')}</button><button data-archive-doc="${doc.id}" title="Arquivar">${icon('trash')}</button></span></header><div><span class="status-badge">${escapeHtml(doc.category)}</span>${doc.is_authoritative?'<span class="source-badge official">Fonte oficial</span>':''}${doc.conflict_count?`<span class="source-badge conflict">${doc.conflict_count} conflito(s)</span>`:''}</div><h3>${escapeHtml(doc.title)}</h3><p>${escapeHtml(doc.content)}</p><div class="knowledge-footer"><span>Prioridade ${doc.priority} · versão ${doc.version}</span><span>Atualizado ${relativeTime(doc.updated_at)}</span></div></article>`).join('')}</div>`:`<div class="knowledge-empty">${icon('book')}<h3>Comece pelo playbook da empresa</h3><p>Adicione orientações comerciais, serviços, objeções, preços e regras. O ${escapeHtml(agentName)} usará esse conteúdo nas conversas e qualificações.</p><button class="primary-button" data-add-knowledge>${icon('plus')} Adicionar primeiro conhecimento</button></div>`}`;
-  document.querySelector('#qualification-form').addEventListener('submit', async event => { event.preventDefault(); const form = event.currentTarget; const values = new FormData(form); const body = Object.fromEntries(values); body.required_fields = values.getAll('required_fields'); body.sql_required_fields = values.getAll('sql_required_fields'); body.mql_stage_id = body.mql_stage_id ? Number(body.mql_stage_id) : null; body.sql_stage_id = body.sql_stage_id ? Number(body.sql_stage_id) : null; body.mql_min_score = Number(body.mql_min_score); body.sql_min_score = Number(body.sql_min_score); try { await api('/api/qualification/config', { method: 'PUT', body }); toast('Regras atualizadas', 'Todos os contatos foram reclassificados.'); await renderKnowledge(); document.querySelector('.qualification-playbook').open=true; } catch (error) { toast('Não foi possível salvar', error.message, 'error'); } });
+  host.innerHTML = `<div class="section-head"><div><h2>Conhecimento do ${escapeHtml(agentName)}</h2><p>O agente prioriza fontes oficiais e sinaliza conteúdos conflitantes antes de responder.</p></div><button class="primary-button" data-add-knowledge>${icon('plus')} Adicionar fonte</button></div><div data-knowledge-playbook><p role="status">Carregando regras de qualificação…</p></div>${activeDocuments.length?`<div class="knowledge-grid">${activeDocuments.map(doc => `<article class="knowledge-card ${doc.conflict_count?'has-conflict':''}"><header><span class="doc-icon">${icon('book')}</span><span class="knowledge-actions"><button data-edit-doc="${doc.id}" title="Editar">${icon('settings')}</button><button data-archive-doc="${doc.id}" title="Arquivar">${icon('trash')}</button></span></header><div><span class="status-badge">${escapeHtml(doc.category)}</span>${doc.is_authoritative?'<span class="source-badge official">Fonte oficial</span>':''}${doc.conflict_count?`<span class="source-badge conflict">${doc.conflict_count} conflito(s)</span>`:''}</div><h3>${escapeHtml(doc.title)}</h3><p>${escapeHtml(doc.content)}</p><div class="knowledge-footer"><span>Prioridade ${doc.priority} · versão ${doc.version}</span><span>Atualizado ${relativeTime(doc.updated_at)}</span></div></article>`).join('')}</div>`:`<div class="knowledge-empty">${icon('book')}<h3>Comece pelo playbook da empresa</h3><p>Adicione orientações comerciais, serviços, objeções, preços e regras. O ${escapeHtml(agentName)} usará esse conteúdo nas conversas e qualificações.</p><button class="primary-button" data-add-knowledge>${icon('plus')} Adicionar primeiro conhecimento</button></div>`}`;
 
-  document.querySelector('#recalculate-qualification').addEventListener('click', async () => { await api('/api/qualification/recalculate', { method: 'POST' }); toast('Qualificação atualizada', 'Lead, MQL e SQL foram recalculados.'); await renderKnowledge(); document.querySelector('.qualification-playbook').open=true; });
   host.querySelectorAll('[data-add-knowledge]').forEach(button=>button.addEventListener('click', () => { const form=document.querySelector('#knowledge-form');form.reset();form.elements.id.value='';document.querySelector('#knowledge-modal-title').textContent='Novo conhecimento';openModal('knowledge-modal'); }));
   document.querySelectorAll('[data-edit-doc]').forEach(button=>button.addEventListener('click',()=>{const doc=state.knowledge.find(item=>item.id===Number(button.dataset.editDoc));const form=document.querySelector('#knowledge-form');form.elements.id.value=doc.id;form.elements.title.value=doc.title;form.elements.category.value=doc.category;form.elements.content.value=doc.content;form.elements.priority.value=doc.priority||50;form.elements.is_authoritative.checked=Boolean(doc.is_authoritative);document.querySelector('#knowledge-modal-title').textContent='Editar conhecimento';openModal('knowledge-modal');}));
   document.querySelectorAll('[data-archive-doc]').forEach(button => button.addEventListener('click', async () => { await api(`/api/knowledge/${button.dataset.archiveDoc}`, { method: 'DELETE' }); toast('Fonte arquivada', `${agentLabel()} deixou de usar este conteúdo.`); await renderKnowledge(); }));
+  async function loadPlaybook(request=settle(api('/api/qualification/config',{fresh:true}))){
+   const result=await request;if(!current())return;const slot=host.querySelector('[data-knowledge-playbook]');
+   if(result.error){slot.innerHTML=`<p role="alert">Não foi possível carregar as regras de qualificação.</p><button type="button" class="ghost-button" data-retry-playbook>Tentar novamente</button>`;slot.querySelector('[data-retry-playbook]').onclick=()=>{slot.innerHTML='<p role="status">Carregando regras de qualificação…</p>';void loadPlaybook();};return;}
+   slot.innerHTML=qualificationPlaybook(result.value);if(openPlaybook)slot.querySelector('.qualification-playbook').open=true;
+  slot.querySelector('#qualification-form').addEventListener('submit', async event => { event.preventDefault(); const form = event.currentTarget; const values = new FormData(form); const body = Object.fromEntries(values); body.required_fields = values.getAll('required_fields'); body.sql_required_fields = values.getAll('sql_required_fields'); body.mql_stage_id = body.mql_stage_id ? Number(body.mql_stage_id) : null; body.sql_stage_id = body.sql_stage_id ? Number(body.sql_stage_id) : null; body.mql_min_score = Number(body.mql_min_score); body.sql_min_score = Number(body.sql_min_score); try { await api('/api/qualification/config', { method: 'PUT', body }); toast('Regras atualizadas', 'Todos os contatos foram reclassificados.'); if(current())await renderKnowledge({openPlaybook:true}); } catch (error) { toast('Não foi possível salvar', error.message, 'error'); } });
+  slot.querySelector('#recalculate-qualification').addEventListener('click', async () => { await api('/api/qualification/recalculate', { method: 'POST' }); toast('Qualificação atualizada', 'Lead, MQL e SQL foram recalculados.'); if(current())await renderKnowledge({openPlaybook:true}); });
+  }
+  void loadPlaybook(playbookRequest);
 }
-
 async function openClientOnboarding() {
   await navigate('administration');
   const section = document.querySelector('#admin-clients');
@@ -2783,12 +2845,14 @@ function bindClientOnboarding(form) {
   }, true);
 }
 
+let administrationRenderVersion=0;
 async function renderAdministration() {
+  const version=++administrationRenderVersion,scope=scopedPreference('administration-load'),current=()=>version===administrationRenderVersion&&scope===scopedPreference('administration-load')&&state.view==='administration';
   const expandedSection=document.querySelector('#view-administration .admin-section[open]')?.id;
   const canManage = state.user?.isMaster || state.user?.role === 'admin' || ['owner', 'admin'].includes(state.user?.companyRole);
   if (!canManage) throw new Error('Somente administradores podem acessar esta área.');
   let emailStatus;
-  [state.users, state.companies, state.invitations, state.companyProfile, state.deletedCompanyProfiles,emailStatus] = await Promise.all([api(state.user.isMaster?'/api/platform/users':'/api/users'), api('/api/companies'), api('/api/invitations'),api('/api/company/profile'),state.user.isMaster?api('/api/companies/deleted'):Promise.resolve([]),api('/api/invitation-email/status')]);
+  const required=await Promise.all([api(state.user.isMaster?'/api/platform/users':'/api/users'),api('/api/companies'),api('/api/company/profile'),api('/api/invitation-email/status')]);if(!current())return;[state.users,state.companies,state.companyProfile,emailStatus]=required;state.invitations=[];state.deletedCompanyProfiles=[];
   const isMaster = Boolean(state.user?.isMaster);
   const isGeneralAdmin = Boolean(state.user?.isGeneralAdmin);
   const deletedProfiles=state.deletedCompanyProfiles||[];
@@ -2832,7 +2896,7 @@ async function renderAdministration() {
       <div class="full admin-form-actions"><button class="ghost-button" type="button" data-client-back hidden>Voltar</button><button class="primary-button" type="button" data-client-next>Continuar ${icon('arrow')}</button><button class="primary-button" type="submit" data-client-submit hidden>${icon('plus')} Criar cliente e acesso</button></div>
     </form>
     <div class="invite-result client-provision-result" id="client-provision-result" role="status" tabindex="-1" hidden><strong>Cliente pronto para entrar</strong><span id="client-provision-summary"></span><label>Link do ambiente<div><input id="client-access-link" readonly /><button type="button" class="ghost-button" data-copy-client="access">Copiar</button></div></label><label data-client-invite-result>Convite do administrador<div><input id="client-invite-link" readonly /><button type="button" class="ghost-button" data-copy-client="invite">Copiar</button></div></label><small id="client-access-instructions"></small><button class="primary-button" type="button" id="open-created-client">Abrir ambiente do cliente ${icon('arrow')}</button></div>
-    <div class="admin-table-wrap client-table"><table class="data-table"><thead><tr><th>Cliente</th><th>Plano</th><th>Usuários</th><th>Status</th><th>Acesso</th><th>Perfil</th></tr></thead><tbody>${state.companies.map(company=>`<tr><td><strong>${escapeHtml(company.name)}</strong><small class="table-subtitle">${escapeHtml(company.slug)}</small></td><td><select data-client-plan="${company.id}"><option value="starter" ${company.plan==='starter'?'selected':''}>Inicial</option><option value="business" ${company.plan==='business'||!company.plan?'selected':''}>Profissional</option><option value="scale" ${company.plan==='scale'?'selected':''}>Escala</option></select></td><td>${Number(company.member_count||0)} / ${Number(company.max_users||10)}</td><td><select data-client-status="${company.id}"><option value="trial" ${company.status==='trial'?'selected':''}>Teste</option><option value="active" ${company.status==='active'?'selected':''}>Ativo</option><option value="suspended" ${company.status==='suspended'?'selected':''}>Suspenso</option><option value="cancelled" ${company.status==='cancelled'?'selected':''}>Cancelado</option></select></td><td><button class="table-action" data-copy-url="${escapeHtml(company.access_url||`${location.origin}/${company.slug}`)}">Copiar link</button></td><td>${Number(company.id)===1?'<small>Perfil principal</small>':`<button type="button" class="table-action danger" data-delete-profile="${company.id}" ${Number(company.id)===Number(state.user.companyId)?'disabled title="Troque de perfil antes de excluir este ambiente"':''}>Excluir perfil</button>`}</td></tr>`).join('')}</tbody></table></div><details class="deleted-profiles"><summary>Perfis excluídos (${deletedProfiles.length})</summary><p>Perfis excluídos ficam fora da lista e com acesso bloqueado. Você pode restaurá-los aqui; automações permanecem pausadas.</p>${deletedProfiles.map(company=>`<div class="deleted-profile-row"><span><strong>${escapeHtml(company.name)}</strong><small>${escapeHtml(company.slug)}</small></span><button type="button" class="ghost-button" data-restore-profile="${company.id}">Restaurar perfil</button></div>`).join('')||'<p>Nenhum perfil excluído.</p>'}</details></div></details>` : '';
+    <div class="admin-table-wrap client-table"><table class="data-table"><thead><tr><th>Cliente</th><th>Plano</th><th>Usuários</th><th>Status</th><th>Acesso</th><th>Perfil</th></tr></thead><tbody>${state.companies.map(company=>`<tr><td><strong>${escapeHtml(company.name)}</strong><small class="table-subtitle">${escapeHtml(company.slug)}</small></td><td><select data-client-plan="${company.id}"><option value="starter" ${company.plan==='starter'?'selected':''}>Inicial</option><option value="business" ${company.plan==='business'||!company.plan?'selected':''}>Profissional</option><option value="scale" ${company.plan==='scale'?'selected':''}>Escala</option></select></td><td>${Number(company.member_count||0)} / ${Number(company.max_users||10)}</td><td><select data-client-status="${company.id}"><option value="trial" ${company.status==='trial'?'selected':''}>Teste</option><option value="active" ${company.status==='active'?'selected':''}>Ativo</option><option value="suspended" ${company.status==='suspended'?'selected':''}>Suspenso</option><option value="cancelled" ${company.status==='cancelled'?'selected':''}>Cancelado</option></select></td><td><button class="table-action" data-copy-url="${escapeHtml(company.access_url||`${location.origin}/${company.slug}`)}">Copiar link</button></td><td>${Number(company.id)===1?'<small>Perfil principal</small>':`<button type="button" class="table-action danger" data-delete-profile="${company.id}" ${Number(company.id)===Number(state.user.companyId)?'disabled title="Troque de perfil antes de excluir este ambiente"':''}>Excluir perfil</button>`}</td></tr>`).join('')}</tbody></table></div><details class="deleted-profiles"><summary>Perfis excluídos</summary><div data-deleted-profiles-body><p>Abra esta lista para carregar os perfis excluídos.</p></div></details></div></details>` : '';
   const accessLevel=isGeneralAdmin?'Administrador Geral':isMaster?'Onboarding Manager':'Administrador da empresa';
   const accessScope=isGeneralAdmin?'Gestão principal da Atenva':isMaster?'Gestão operacional das empresas':state.user.companyName||'Sua empresa';
   document.querySelector('#view-administration').innerHTML = `<div class="admin-workspace"><div class="admin-menu-heading"><div><h2>Conta e equipe</h2><p>${isMaster ? 'Configure a conta, organize ambientes e gerencie acessos.' : 'Configure a conta e gerencie a equipe da sua empresa.'}</p></div><div class="admin-access-context"><span>Seu nível de acesso</span><strong>${accessLevel}</strong><small>${escapeHtml(accessScope)}</small></div></div>
@@ -2856,7 +2920,7 @@ async function renderAdministration() {
         <div class="invite-result" id="invite-result" hidden><strong data-invite-result-title>Convite pronto</strong><span data-invite-result-message></span><div><input id="invite-link" readonly /><button type="button" class="ghost-button" id="copy-invite">Copiar link</button></div></div>
       </div></details>
       ${directAccessPanel}
-    <details name="administration-section" class="admin-section admin-invitations-panel" id="admin-invitation-history"><summary><span class="admin-section-icon">${icon('clock')}</span><span><strong>Histórico de convites</strong><small>Acompanhe ou revogue convites ainda não utilizados</small></span><span class="stage-badge">${state.invitations.length}</span>${icon('chevron')}</summary><div class="admin-section-body"><div class="admin-table-wrap"><table class="data-table"><thead><tr><th>E-mail</th><th>Organização</th><th>Nível de permissão</th><th>Criado por</th><th>Validade</th><th>Status / e-mail</th><th></th></tr></thead><tbody>${state.invitations.length ? state.invitations.map(invitation => { const status = statusLabel(invitation); return `<tr><td><strong>${escapeHtml(invitation.email)}</strong></td><td>${escapeHtml(invitation.company_name || 'Todas as empresas')}</td><td>${escapeHtml(roleLabels[invitation.role] || invitation.role)}</td><td>${escapeHtml(invitation.inviter_name || '—')}</td><td>${relativeTime(invitation.expires_at)}</td><td><span class="invitation-status ${status.toLowerCase()}">${status}</span><small class="admin-cell-note">${({sent:'E-mail enviado',sending:'Envio em andamento',failed:'Falha no e-mail',not_configured:'E-mail não configurado',pending:'Aguardando envio'})[invitation.email_status]||'Envio não registrado'}</small></td><td>${['Pendente','Expirado'].includes(status)&&(invitation.role!=='master'||isGeneralAdmin)?`<button type="button" class="table-action" data-resend-invite="${invitation.id}" ${emailStatus.configured?'':'disabled'}>Reenviar e-mail</button>`:''}${status === 'Pendente' && (invitation.role!=='master'||isGeneralAdmin) ? `<button class="table-action" data-revoke-invite="${invitation.id}">Revogar</button>` : ''}</td></tr>`; }).join('') : '<tr><td colspan="7" class="empty-table">Nenhum convite criado ainda.</td></tr>'}</tbody></table></div></div></details></div></div>`;
+    <details name="administration-section" class="admin-section admin-invitations-panel" id="admin-invitation-history"><summary><span class="admin-section-icon">${icon('clock')}</span><span><strong>Histórico de convites</strong><small>Acompanhe ou revogue convites ainda não utilizados</small></span><span class="stage-badge"><span data-invitation-count>Carregar histórico</span></span>${icon('chevron')}</summary><div class="admin-section-body" data-invitation-history-body><p>Abra esta lista para carregar o histórico de convites.</p></div></details></div></div>`;
   document.querySelector('#company-lead-sources').onclick=()=>void manageLeadSources();
   if(canUse(state.user,'revenue.manage')){const list=document.querySelector('.company-preferences-list');list.insertAdjacentHTML('beforeend','<div role="listitem"><button type="button" class="company-preference-row" id="company-revenue-preferences"><span class="admin-section-icon">'+icon('trend')+'</span><span><strong>Inteligência de receita</strong><small>Atribuição, etapas, consentimento e conversões para Meta e Google.</small></span>'+icon('chevron')+'</button></div>');document.querySelector('#company-revenue-preferences').onclick=async()=>{const scope=scopedPreference('revenue'),headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken},{revenueSettings}=await import('./assets/revenue-workspace.js');if(scope!==scopedPreference('revenue'))return;await revenueSettings({api:(path,options={})=>{if(scope!==scopedPreference('revenue'))throw Error('A empresa ativa mudou.');return api(path,{...options,headers:{...headers,...options.headers}});},isCurrent:()=>scope===scopedPreference('revenue')});};}
   document.querySelector('#company-role-permissions')?.addEventListener('click',async()=>{const scope=scopedPreference('role-permissions'),headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken};try{const {openRolePermissions}=await import('./assets/role-permissions-ui.js');await openRolePermissions({api:(path,options={})=>api(path,{...options,headers}),companyName:state.user.companyName,isCurrent:()=>scope===scopedPreference('role-permissions')});}catch(error){toast('Não foi possível abrir as permissões',error.message,'error');}});
@@ -2866,6 +2930,24 @@ async function renderAdministration() {
     document.querySelector('#view-administration .admin-menu').insertAdjacentHTML('beforeend',`<div class="admin-section"><button type="button" class="company-preference-row" id="admin-business-import" style="padding:22px"><span class="admin-section-icon">${icon('pipeline')}</span><span><strong>Importar negócios</strong><small>Importe uma planilha, escolha o funil e valide os dados antes de salvar.</small></span>${icon('chevron')}</button></div>`);
     document.querySelector('#admin-business-import').onclick=async event=>{const button=event.currentTarget,scope=scopedPreference('business-import'),headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken},isCurrent=()=>scope===scopedPreference('business-import')&&state.view==='administration';button.disabled=true;try{const {openBusinessImport}=await import('./assets/business-import.js');if(!isCurrent())return;await openBusinessImport({isCurrent,showToast:toast,api:(path,options={})=>{if(!isCurrent())throw Error('A empresa ativa mudou. Abra a importação novamente.');return api(path,{...options,headers:{...headers,...options.headers}});}});}catch(error){if(isCurrent())toast('Não foi possível abrir a importação',error.message,'error');}finally{if(button.isConnected)button.disabled=false;}};
   }
+  let invitationsLoaded=false,deletedLoaded=false,invitationsLoading=false,deletedLoading=false;
+  const history=document.querySelector('#admin-invitation-history'),deletedSection=document.querySelector('#view-administration .deleted-profiles');
+  async function loadInvitationHistory(){
+   if(!current()||invitationsLoading||invitationsLoaded)return;invitationsLoading=true;const body=history.querySelector('[data-invitation-history-body]');body.innerHTML='<p role="status">Carregando histórico de convites…</p>';
+   try{const invitations=await api('/api/invitations',{fresh:true});if(!current()||!body.isConnected)return;state.invitations=invitations;invitationsLoaded=true;history.querySelector('[data-invitation-count]').textContent=invitations.length;body.outerHTML=`<div class="admin-section-body"><div class="admin-table-wrap"><table class="data-table"><thead><tr><th>E-mail</th><th>Organização</th><th>Nível de permissão</th><th>Criado por</th><th>Validade</th><th>Status / e-mail</th><th></th></tr></thead><tbody>${state.invitations.length ? state.invitations.map(invitation => { const status = statusLabel(invitation); return `<tr><td><strong>${escapeHtml(invitation.email)}</strong></td><td>${escapeHtml(invitation.company_name || 'Todas as empresas')}</td><td>${escapeHtml(roleLabels[invitation.role] || invitation.role)}</td><td>${escapeHtml(invitation.inviter_name || '—')}</td><td>${relativeTime(invitation.expires_at)}</td><td><span class="invitation-status ${status.toLowerCase()}">${status}</span><small class="admin-cell-note">${({sent:'E-mail enviado',sending:'Envio em andamento',failed:'Falha no e-mail',not_configured:'E-mail não configurado',pending:'Aguardando envio'})[invitation.email_status]||'Envio não registrado'}</small></td><td>${['Pendente','Expirado'].includes(status)&&(invitation.role!=='master'||isGeneralAdmin)?`<button type="button" class="table-action" data-resend-invite="${invitation.id}" ${emailStatus.configured?'':'disabled'}>Reenviar e-mail</button>`:''}${status === 'Pendente' && (invitation.role!=='master'||isGeneralAdmin) ? `<button class="table-action" data-revoke-invite="${invitation.id}">Revogar</button>` : ''}</td></tr>`; }).join('') : '<tr><td colspan="7" class="empty-table">Nenhum convite criado ainda.</td></tr>'}</tbody></table></div></div>`;bindInvitationHistory();}
+   catch(error){if(current()&&body.isConnected){body.innerHTML=`<p role="alert">${escapeHtml(error.message)}</p><button type="button" class="ghost-button" data-retry-invitations>Tentar novamente</button>`;body.querySelector('[data-retry-invitations]').onclick=()=>void loadInvitationHistory();}}finally{invitationsLoading=false;}
+  }
+  function bindInvitationHistory(){const body=history.querySelector('.admin-section-body');
+  body.querySelectorAll('[data-resend-invite]').forEach(button=>button.onclick=async()=>{button.disabled=true;try{const result=await api(`/api/invitations/${button.dataset.resendInvite}/resend`,{method:'POST',timeoutMs:90000,body:{}});await renderAdministration();document.querySelector('#admin-invites').open=true;showInvitationResult(result);}catch(error){toast('Não foi possível reenviar',error.message,'error');button.disabled=false;}});
+  body.querySelectorAll('[data-revoke-invite]').forEach(button => button.addEventListener('click', async () => { await api(`/api/invitations/${button.dataset.revokeInvite}/revoke`, { method: 'POST' }); toast('Convite revogado', 'Este link não poderá mais ser utilizado.'); await renderAdministration(); }));
+  }
+  async function loadDeletedProfiles(){
+   if(!current()||deletedLoading||deletedLoaded||!deletedSection)return;deletedLoading=true;const body=deletedSection.querySelector('[data-deleted-profiles-body]');body.innerHTML='<p role="status">Carregando perfis excluídos…</p>';
+   try{const profiles=await api('/api/companies/deleted',{fresh:true});if(!current()||!body.isConnected)return;state.deletedCompanyProfiles=profiles;deletedLoaded=true;deletedSection.querySelector('summary').textContent=`Perfis excluídos (${profiles.length})`;const deletedProfiles=profiles;body.innerHTML=`<p>Perfis excluídos ficam fora da lista e com acesso bloqueado. Você pode restaurá-los aqui; automações permanecem pausadas.</p>${deletedProfiles.map(company=>`<div class="deleted-profile-row"><span><strong>${escapeHtml(company.name)}</strong><small>${escapeHtml(company.slug)}</small></span><button type="button" class="ghost-button" data-restore-profile="${company.id}">Restaurar perfil</button></div>`).join('')||'<p>Nenhum perfil excluído.</p>'}`;
+  body.querySelectorAll('[data-restore-profile]').forEach(button=>button.onclick=async()=>{button.disabled=true;try{await api(`/api/companies/${button.dataset.restoreProfile}/restore`,{method:'POST',timeoutMs:90_000,body:{}});await loadCompanySwitcher();await renderAdministration();toast('Perfil restaurado','Revise as integrações e ative as automações quando desejar.');}catch(error){toast('Não foi possível restaurar',error.message,'error');button.disabled=false;}});
+   }catch(error){if(current()&&body.isConnected){body.innerHTML=`<p role="alert">${escapeHtml(error.message)}</p><button type="button" class="ghost-button" data-retry-deleted>Tentar novamente</button>`;body.querySelector('[data-retry-deleted]').onclick=()=>void loadDeletedProfiles();}}finally{deletedLoading=false;}
+  }
+  history.addEventListener('toggle',()=>{if(history.open)void loadInvitationHistory();});deletedSection?.addEventListener('toggle',()=>{if(deletedSection.open)void loadDeletedProfiles();});
   const administrationSections=[...document.querySelectorAll('#view-administration .admin-menu > .admin-section')];
   administrationSections.forEach(section=>section.addEventListener('toggle',()=>{if(!section.open)return;administrationSections.forEach(other=>{if(other!==section)other.open=false;});}));
   document.querySelector('#admin-text-size')?.addEventListener('click',openTextSizeSettings);
@@ -2922,7 +3004,6 @@ async function renderAdministration() {
    const host=document.querySelector('#detail-modal-content');host.innerHTML=`<div class="modal-icon">${icon('trash')}</div><h2>Excluir perfil</h2><p>O perfil <strong>${escapeHtml(company.name)}</strong> será removido da lista e seu acesso será bloqueado. As automações serão pausadas. Ele poderá ser restaurado em “Perfis excluídos”.</p><form id="delete-profile-form"><label>Digite ${escapeHtml(company.name)} para confirmar<input name="confirmation" required autocomplete="off"></label><p class="login-error" id="delete-profile-error" role="alert" hidden></p><div class="modal-actions"><button type="button" class="ghost-button" id="cancel-delete-profile">Cancelar</button><button type="submit" class="danger-outline ghost-button">Excluir perfil</button></div></form>`;openModal('detail-modal');host.querySelector('#cancel-delete-profile').onclick=closeModals;
    host.querySelector('form').onsubmit=async event=>{event.preventDefault();const submit=event.currentTarget.querySelector('[type=submit]');submit.disabled=true;try{await api(`/api/companies/${company.id}`,{method:'DELETE',body:Object.fromEntries(new FormData(event.currentTarget))});closeModals();state.companies=await api('/api/companies');await loadCompanySwitcher();await renderAdministration();toast('Perfil excluído','O acesso está bloqueado. A recuperação está disponível em Perfis excluídos.');}catch(error){const box=host.querySelector('#delete-profile-error');box.hidden=false;box.textContent=error.message;submit.disabled=false;}};
   });
-  document.querySelectorAll('[data-restore-profile]').forEach(button=>button.onclick=async()=>{button.disabled=true;try{await api(`/api/companies/${button.dataset.restoreProfile}/restore`,{method:'POST',timeoutMs:90_000,body:{}});await loadCompanySwitcher();await renderAdministration();toast('Perfil restaurado','Revise as integrações e ative as automações quando desejar.');}catch(error){toast('Não foi possível restaurar',error.message,'error');button.disabled=false;}});
   document.querySelectorAll('[data-client-plan]').forEach(select=>select.addEventListener('change',async()=>{try{await api(`/api/companies/${select.dataset.clientPlan}`,{method:'PATCH',timeoutMs:90_000,body:{plan:select.value}});toast('Plano atualizado','A alteração já está valendo.');}catch(error){toast('Não foi possível alterar',error.message,'error');await renderAdministration();}}));
   document.querySelectorAll('[data-client-status]').forEach(select=>select.addEventListener('change',async()=>{try{await api(`/api/companies/${select.dataset.clientStatus}`,{method:'PATCH',timeoutMs:90_000,body:{status:select.value}});toast('Status atualizado',select.value==='suspended'?'O acesso do cliente foi suspenso.':'A alteração já está valendo.');}catch(error){toast('Não foi possível alterar',error.message,'error');await renderAdministration();}}));
   document.querySelector('#admin-invite-form').addEventListener('submit', async event => {
@@ -2940,14 +3021,12 @@ async function renderAdministration() {
     box.querySelector('[data-invite-result-title]').textContent=result.email_sent?'Convite enviado por e-mail':'Convite criado · e-mail não enviado';box.querySelector('[data-invite-result-message]').textContent=message;
     document.querySelector('#copy-invite').onclick=async()=>{await navigator.clipboard.writeText(input.value);toast('Link copiado','O link também pode ser compartilhado diretamente.');};toast(result.email_sent?'Convite enviado':'E-mail não enviado',message,result.email_sent?'success':'error');
   };
-  document.querySelectorAll('[data-resend-invite]').forEach(button=>button.onclick=async()=>{button.disabled=true;try{const result=await api(`/api/invitations/${button.dataset.resendInvite}/resend`,{method:'POST',timeoutMs:90000,body:{}});await renderAdministration();document.querySelector('#admin-invites').open=true;showInvitationResult(result);}catch(error){toast('Não foi possível reenviar',error.message,'error');button.disabled=false;}});
   document.querySelectorAll('[data-add-profile]').forEach(button=>button.onclick=()=>{
     const user=state.users.find(item=>Number(item.id)===Number(button.dataset.addProfile));if(!user)return;
     const available=state.companies.filter(company=>!user.memberships?.some(m=>Number(m.id)===Number(company.id)&&m.is_active)&&['active','trial'].includes(company.status));
     const host=document.querySelector('#detail-modal-content');host.innerHTML=`<h2>Convidar para outro perfil</h2><p>${escapeHtml(user.name)} · ${escapeHtml(user.email)}</p><p>A pessoa mantém o mesmo login e sua senha atual. O novo acesso só é liberado quando ela aceitar.</p><form id="add-profile-invite"><label>Novo perfil<select name="company_id" required><option value="">Selecione o perfil</option>${available.map(company=>`<option value="${company.id}">${escapeHtml(company.name)}</option>`).join('')}</select></label><label>Permissão neste perfil<select name="role"><option value="agent">Atendente</option><option value="manager">Gestor</option><option value="admin">Administrador da empresa</option></select></label><div class="modal-actions"><button type="button" class="ghost-button" data-cancel-profile>Cancelar</button><button class="primary-button" type="submit" ${available.length&&emailStatus.configured?'':'disabled'}>Enviar convite por e-mail</button></div></form>`;openModal('detail-modal');host.querySelector('[data-cancel-profile]').onclick=closeModals;
     host.querySelector('form').onsubmit=async event=>{event.preventDefault();const form=event.currentTarget,submit=form.querySelector('[type=submit]');submit.disabled=true;try{const result=await api('/api/invitations',{method:'POST',timeoutMs:90000,body:{...Object.fromEntries(new FormData(form)),email:user.email}});closeModals();await renderAdministration();document.querySelector('#admin-invites').open=true;showInvitationResult(result);}catch(error){toast('Não foi possível convidar',error.message,'error');submit.disabled=false;}};
   });
-  document.querySelectorAll('[data-revoke-invite]').forEach(button => button.addEventListener('click', async () => { await api(`/api/invitations/${button.dataset.revokeInvite}/revoke`, { method: 'POST' }); toast('Convite revogado', 'Este link não poderá mais ser utilizado.'); await renderAdministration(); }));
   document.querySelectorAll('[data-user-role]').forEach(select=>select.addEventListener('change',async()=>{try{await api(`/api/users/${select.dataset.userRole}`,{method:'PATCH',timeoutMs:90_000,body:{role:select.value,company_id:select.dataset.companyId}});toast('Permissão atualizada','O novo nível de acesso já está valendo.');}catch(error){toast('Não foi possível alterar',error.message,'error');await renderAdministration();}}));
   document.querySelectorAll('[data-user-status]').forEach(button=>button.addEventListener('click',async()=>{try{await api(`/api/users/${button.dataset.userStatus}`,{method:'PATCH',timeoutMs:90_000,body:{is_active:button.dataset.active!=='1',company_id:button.dataset.companyId}});await renderAdministration();}catch(error){toast('Não foi possível alterar',error.message,'error');}}));
   document.querySelectorAll('[data-platform-team]').forEach(select=>select.addEventListener('change',async()=>{select.disabled=true;try{await api(`/api/platform/users/${select.dataset.platformTeam}`,{method:'PATCH',timeoutMs:90_000,body:{team_company_id:select.value?Number(select.value):null}});toast('Equipe atualizada','A permissão global permanece independente da equipe visível.');await renderAdministration();}catch(error){toast('Não foi possível alterar',error.message,'error');select.disabled=false;}}));
@@ -2959,12 +3038,11 @@ async function renderAdministration() {
   document.querySelectorAll('[data-delete-user]').forEach(button=>button.addEventListener('click',async()=>{if(!confirm('Remover este acesso? A pessoa precisará ser convidada novamente.'))return;try{await api(`/api/users/${button.dataset.deleteUser}`,{method:'DELETE',timeoutMs:90_000});toast('Acesso removido','O usuário não possui mais acesso a esta empresa.');await renderAdministration();}catch(error){toast('Não foi possível excluir',error.message,'error');}}));
   if(expandedSection){const section=document.getElementById(expandedSection);if(section)section.open=true;}
 }
-
 async function completeTask(id, completed = true) { await api(`/api/tasks/${id}`, { method: 'PATCH', body: { status: completed ? 'completed' : 'pending' } }); toast(completed?'Tarefa concluída':'Tarefa reaberta', 'O histórico e o calendário foram atualizados.'); await refreshTaskSurfaces(); }
 
 let emailModule;
 async function renderEmail(){
-  const module=await (emailModule ||= import('./email.js?v=20261110.2').then(({createEmailModule})=>createEmailModule({state,api,escapeHtml,icon,openModal,closeModals,toast,relativeTime,onExit:()=>navigate('overview')})).catch(error=>{emailModule=null;throw error;}));
+  const module=await (emailModule ||= import('./email.js?v=20261110.2').then(({createEmailModule})=>createEmailModule({state,api,escapeHtml,icon,openModal,closeModals,toast,relativeTime,getNavigationToken:()=>navigationToken,onExit:()=>navigate('overview')})).catch(error=>{emailModule=null;throw error;}));
   if(state.view==='email')return module.renderEmail();
 }
 
@@ -3033,6 +3111,7 @@ async function navigate(view, payload, {force=false,fromHistory=false}={}) {
   document.querySelector('#view-content-approval dialog')?.close();
   if(state.view==='forms'&&view!=='forms'&&formsWorkspace&&!formsWorkspace.canLeave())return;
   const token = ++navigationToken;
+  cancelWorkspaceCodeWarmup();
   if(view!=='inbox'){conversationPreviewCleanup?.();conversationPreviewCleanup=null;closeInboxTagPopover();messageActionsCleanup?.();messageActionsCleanup=null;chatToolsCleanup?.();chatToolsCleanup=null;chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;}
   state.view = view;
   try{localStorage.setItem(scopedPreference('last-view'),view==='deal'?'pipeline':view);const hash=view==='deal'?dealHash(state.activeDealId):'#'+workspaceRoutes[view],url=location.pathname+location.search+hash;if((view==='deal'||previousView==='deal')&&!fromHistory&&location.hash!==hash)history.pushState({},'',url);else history.replaceState({},'',url);}catch{}
@@ -3043,7 +3122,7 @@ async function navigate(view, payload, {force=false,fromHistory=false}={}) {
   document.querySelectorAll('.view').forEach(item => item.classList.toggle('active', item === target));
   document.querySelectorAll('.nav-item').forEach(item => item.classList.toggle('active', item.dataset.view === view||view==='deal'&&item.dataset.view==='pipeline'));
   const reusable=!force&&!target?.querySelector('.view-load-error')&&!view.startsWith('padock-')&&!(view==='overview'&&state.user?.companySlug==='padock-camiseteria')&&view!=='inbox'&&view!=='email'&&view!=='tasks'&&view!=='forms'&&view!=='content-approval'&&Object.hasOwn(renderers,view)&&!payload&&Date.now()-(recentViews.get(view)||0)<15000&&target?.children.length;
-  if(reusable){if(view==='meta-ads')animateChannelMetrics(target);target.classList.remove('view-enter');requestAnimationFrame(()=>{if(token===navigationToken)target.classList.add('view-enter');});return;}
+  if(reusable){if(view==='meta-ads')animateChannelMetrics(target);target.classList.remove('view-enter');requestAnimationFrame(()=>{if(token===navigationToken)target.classList.add('view-enter');});scheduleWorkspaceCodeWarmup(view,token);return;}
   if(view!=='tasks')setLoading(`#view-${view}`);
   try {
     if(payload)await renderers[view](payload);
@@ -3064,6 +3143,7 @@ async function navigate(view, payload, {force=false,fromHistory=false}={}) {
       target.classList.remove('view-enter');
       requestAnimationFrame(() => { if(token === navigationToken) target.classList.add('view-enter'); });
       if(view==='inbox')scheduleInboxLive();
+      scheduleWorkspaceCodeWarmup(view,token);
     }
   }
 }
@@ -3071,29 +3151,34 @@ async function navigate(view, payload, {force=false,fromHistory=false}={}) {
 function bindViewLinks() { document.querySelectorAll('[data-view-link]').forEach(button => { button.onclick = () => navigate(button.dataset.viewLink); }); }
 window.addEventListener('popstate',()=>{if(!state.user)return;const id=dealIdFromHash(location.hash);if(id&&state.view==='deal'&&state.activeDealId===id)return;void navigate(id?'deal':rememberedWorkspaceView(),id?{dealId:id}:undefined,{force:true,fromHistory:true});});
 document.querySelectorAll('.nav-item').forEach(button => button.addEventListener('click', () => navigate(button.dataset.view)));
-let workspaceWarmTimer=null,workspaceWarmCount=0;
+let workspaceWarmTimer=null,workspaceWarmCount=0,workspaceCodeWarmTimer=null;
+const workspaceCodeWarmup=createIdleCodeWarmup(),workspaceWarmJobs=new Map();
+function cancelWorkspaceCodeWarmup(){clearTimeout(workspaceCodeWarmTimer);workspaceCodeWarmTimer=null;workspaceCodeWarmup.cancel();}
+function scheduleWorkspaceCodeWarmup(view,token){
+ if(view.startsWith('padock-')||view==='content-approval'||!state.user||navigator.connection?.saveData||['slow-2g','2g'].includes(navigator.connection?.effectiveType))return;
+ const scope=scopedPreference('workspace-code'),isCurrent=()=>Boolean(state.user)&&scope===scopedPreference('workspace-code')&&token===navigationToken&&!document.hidden;
+ workspaceCodeWarmTimer=setTimeout(()=>{workspaceCodeWarmTimer=null;if(isCurrent())workspaceCodeWarmup.start({scope,currentView:view,isCurrent});},700);
+}
 function warmWorkspace(view){
  if(!state.user||state.view===view||document.hidden||navigator.connection?.saveData||workspaceWarmCount>=2)return;
+ const key=`${scopedPreference('workspace-warm')}:${view}`;if(workspaceWarmJobs.has(key))return workspaceWarmJobs.get(key);
  workspaceWarmCount++;
- const jobs=(workspaceWarmReads[view]||[]).map(path=>api(path,path==='/api/integrations/status'?{timeoutMs:15000,suppressSessionExpiry:true}:{}).catch(()=>{}));
+ const jobs=(workspaceWarmReads[view]||[]).map(path=>api(path,workspaceWarmReadOptions(path)).catch(()=>{}));
  const warm=path=>jobs.push(api(path).catch(()=>{}));
  if(view==='pipeline')warm(pipelineReadPath());
- if(view==='administration'){warm(state.user.isMaster?'/api/platform/users':'/api/users');if(state.user.isMaster)warm('/api/companies/deleted');}
+ if(view==='administration')warm(state.user.isMaster?'/api/platform/users':'/api/users');
  if(view==='contacts')warm(`/api/contacts/page?${contactReadQuery().initialQuery}`);
  if(view==='agent'){const params=new URLSearchParams();if(state.agentCommandSessionId)params.set('session_id',state.agentCommandSessionId);warm(`/api/agent/workspace?${params}`);}
- if(view==='qualification'){let filters={};try{filters=JSON.parse(localStorage.getItem(scopedPreference('insights-report-filters'))||'{}')||{};}catch{}warm('/api/insights/dashboard?'+new URLSearchParams(Object.entries(filters).filter(([key,value])=>['start','end','owner','pipeline'].includes(key)&&value)));jobs.push(import('./assets/insights-dashboard.js?v=20261111.2').catch(()=>{}),import('./assets/insights-layout.js?v=20261111.4').catch(()=>{}));}
+ if(view==='qualification'){let filters={};try{filters=JSON.parse(localStorage.getItem(scopedPreference('insights-report-filters'))||'{}')||{};}catch{}warm('/api/insights/dashboard?'+new URLSearchParams(Object.entries(filters).filter(([key,value])=>['start','end','owner','pipeline'].includes(key)&&value)));}
  if(view==='tasks'&&state.taskView==='list'){const params=new URLSearchParams({start:'0001-01-01',end:'9999-12-31',internal_only:'1',include_undated:'1',all_dates:'1'});if(state.taskOwnerFilter)params.set('assigned_to',state.taskOwnerFilter);warm('/api/tasks?'+params);}
- if(view==='meta')jobs.push(import('./meta-own-app.js?v=20261111.1').catch(()=>{}),import('./whatsapp-onboarding.js?v=20261107.2').catch(()=>{}));
-
  if(view==='overview')jobs.push(api(`/api/dashboard?${overviewQuery()}`).catch(()=>{}));
- if(view==='automations')jobs.push(import('./relationships.js?v=20261107.2').catch(()=>{}));
- if(view==='email')jobs.push(import('./email.js?v=20261110.2').catch(()=>{}));
- if(view==='forms')jobs.push(import('./assets/forms.js').catch(()=>{}));
- Promise.allSettled(jobs).finally(()=>{workspaceWarmCount--;});
+ jobs.push(warmWorkspaceCode(view));
+ const pending=Promise.allSettled(jobs).finally(()=>{workspaceWarmCount--;if(workspaceWarmJobs.get(key)===pending)workspaceWarmJobs.delete(key);});workspaceWarmJobs.set(key,pending);return pending;
 }
 document.querySelectorAll('.nav-item').forEach(button=>{
  const schedule=()=>{clearTimeout(workspaceWarmTimer);const scope=scopedPreference('workspace-warm');workspaceWarmTimer=setTimeout(()=>{if(scope===scopedPreference('workspace-warm'))warmWorkspace(button.dataset.view);},140);};
  button.addEventListener('pointerenter',schedule,{passive:true});button.addEventListener('focus',schedule);
+ button.addEventListener('pointerdown',()=>{clearTimeout(workspaceWarmTimer);void warmWorkspace(button.dataset.view);},{passive:true});
  button.addEventListener('pointerleave',()=>clearTimeout(workspaceWarmTimer),{passive:true});button.addEventListener('blur',()=>clearTimeout(workspaceWarmTimer));
 });
 document.querySelectorAll('.nav-item').forEach(button=>button.title=button.querySelector('span')?.textContent?.trim()||'');

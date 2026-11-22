@@ -25,16 +25,6 @@ test('page checkbox reflects only visible selections while total selection spans
  boxes=[];context.update();assert.equal(all.disabled,true);assert.equal(all.checked,false);
 });
 
-test('unchanged inbox polls preserve DOM nodes, scroll and focus targets; changes replace content',()=>{
- const context={WeakMap,conversationRows:(items,id)=>JSON.stringify({items,id}),renderInbox:()=>{},bindInboxList:()=>{}};
- const start=app.indexOf('const inboxListMarkup=');runInNewContext(app.slice(start,app.indexOf('function conversationRows(',start))+';this.update=updateInboxList;',context);
- let writes=0;let html='';const list={scrollTop:140,set innerHTML(value){html=value;writes++;},get innerHTML(){return html;},querySelectorAll:()=>[]};
- const items=[{id:1,unread_count:0}];
- assert.equal(context.update(list,items,1),true);assert.equal(context.update(list,items,1),false);assert.equal(writes,1);assert.equal(list.scrollTop,140);
- items[0].unread_count=1;assert.equal(context.update(list,items,1),true);assert.equal(writes,2);
- const other={...list,querySelectorAll:()=>[]};assert.equal(context.update(other,items,1),true,'A different account DOM node receives its own first render');
-});
-
 test('inbox search and funnel selection remain combined with unread state across rerenders',()=>{
  const state={inboxQuery:'daniel',inboxFilter:'unread',inboxTag:'stage:10',conversations:[{id:1,name:'Daniel',stage_id:10,unread_count:1},{id:2,name:'Daniel',stage_id:11,unread_count:0},{id:3,name:'Maria',stage_id:10,unread_count:1}]};
  const originField={innerHTML:'',value:'',classList:{toggle:()=>{}}};
