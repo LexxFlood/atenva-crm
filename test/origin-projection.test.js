@@ -51,7 +51,7 @@ test('a second business has its own first evidence while the original contact an
 
 test('a manual channel remains distinct from the actual captured evidence and is never overwritten',async()=>{
  const id=person(),deal=await create(id);await api('PATCH',`/api/deals/${deal.id}`,{lead_source_id:sourceByCode(1,'indicacao').id});captureLeadEvidence({companyId:1,contactId:id,dealId:deal.id,content:track('site',{gclid:'manual-preserved',utm_campaign:'Busca real'}),messageId:'manual-origin'});
- const record=await api('GET',`/api/deals/${deal.id}`);assert.equal(record.lead_source.code,'indicacao');assert.equal(record.lead_source_manual,1);assert.equal(record.origin_attribution.source,'google_ads');const html=dealOriginDetails(record);assert.ok(html.includes('Indicação'));assert.ok(html.includes('Busca real'));assert.ok(html.includes('definido manualmente'));
+ const record=await api('GET',`/api/deals/${deal.id}`);assert.equal(record.lead_source.code,'indicacao');assert.equal(record.lead_source_manual,1);assert.equal(record.origin_attribution.source,'google_ads');const html=dealOriginDetails(record);assert.ok(html.includes('Indicação'));assert.ok(html.includes('Busca real'));assert.ok(html.includes('definida manualmente'));
  assert.ok(!dealOriginDetails({...record,lead_source:{name:'<img src=x onerror=alert(1)>'}}).includes('<img'));
  const outsider=await create(person(other),foreign);assert.throws(()=>captureLeadEvidence({companyId:1,contactId:id,dealId:outsider.id,content:track('site')}),error=>error.statusCode===404);
 });

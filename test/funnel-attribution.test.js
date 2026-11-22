@@ -25,12 +25,12 @@ after(()=>{db.close();rmSync(root,{recursive:true,force:true});});
 test('new manual business has no attendant; lead fields validate atomically and stay tenant scoped',async()=>{
  const deal=await makeDeal(),source=sourceByCode(1,'instagram'),outsider=sourceByCode(other,'site');assert.equal(deal.owner_id,null);
  await api('PATCH',`/api/deals/${deal.id}`,{lead_source_id:source.id,lead_temperature:'hot'});
- await assert.rejects(()=>api('PATCH',`/api/deals/${deal.id}`,{lead_source_id:sourceByCode(1,'site').id,lead_temperature:'invalid'}),/quente/);
+ await assert.rejects(()=>api('PATCH',`/api/deals/${deal.id}`,{lead_source_id:sourceByCode(1,'site').id,lead_temperature:'invalid'}),/intenção/);
  assert.equal(get('SELECT lead_source_id FROM deals WHERE id=?',[deal.id]).lead_source_id,source.id);
- await assert.rejects(()=>api('PATCH',`/api/deals/${deal.id}`,{lead_source_id:outsider.id}),/canal/);
+ await assert.rejects(()=>api('PATCH',`/api/deals/${deal.id}`,{lead_source_id:outsider.id}),/origem/);
  await assert.rejects(()=>api('PATCH',`/api/deals/${deal.id}`,{lead_temperature:'cold'},foreign),e=>e.statusCode===404);
  const count=get('SELECT COUNT(*) AS n FROM deals').n;
- await assert.rejects(()=>api('POST','/api/deals',{title:'Invalid new deal',stage_id:deal.stage_id,contact:{name:'Should not be inserted'},lead_source_id:outsider.id}),/canal/);assert.equal(get('SELECT COUNT(*) AS n FROM deals').n,count);
+ await assert.rejects(()=>api('POST','/api/deals',{title:'Invalid new deal',stage_id:deal.stage_id,contact:{name:'Should not be inserted'},lead_source_id:outsider.id}),/origem/);assert.equal(get('SELECT COUNT(*) AS n FROM deals').n,count);
  const attendants=availableAttendants(1);assert.ok(attendants.length);await api('PATCH',`/api/deals/${deal.id}`,{owner_id:attendants[0].id});await api('PATCH',`/api/deals/${deal.id}`,{owner_id:null});assert.equal(get('SELECT owner_id FROM deals WHERE id=?',[deal.id]).owner_id,null);
  assert.equal(dealPersonName({...deal,whatsapp_profile_name:'Nome do WhatsApp'}),'Nome do WhatsApp');assert.equal(dealPersonName({contact_name:'Nome · WhatsApp'}),'Nome');assert.equal(dealPersonName({whatsapp_profile_name:'~',contact_name:'Maria'}),'Maria');
 });
@@ -42,7 +42,7 @@ test('catalog supports ordering, custom symbols/colors, history and granular per
  await assert.rejects(()=>api('PUT','/api/lead-sources/order',{ids:ids.slice(1)}),/lista/);
  await assert.rejects(()=>api('DELETE',`/api/lead-sources/${custom.id}`,{},foreign),e=>e.statusCode===404);
  const deal=await makeDeal();await api('PATCH',`/api/deals/${deal.id}`,{lead_source_id:custom.id});await api('DELETE',`/api/lead-sources/${custom.id}`);assert.equal(get('SELECT lead_source_id FROM deals WHERE id=?',[deal.id]).lead_source_id,custom.id);
- await api('PATCH',`/api/deals/${deal.id}`,{lead_source_id:custom.id,lead_temperature:'cold'});const unassigned=await makeDeal();await assert.rejects(()=>api('PATCH',`/api/deals/${unassigned.id}`,{lead_source_id:custom.id}),/canal/);
+ await api('PATCH',`/api/deals/${deal.id}`,{lead_source_id:custom.id,lead_temperature:'cold'});const unassigned=await makeDeal();await assert.rejects(()=>api('PATCH',`/api/deals/${unassigned.id}`,{lead_source_id:custom.id}),/origem/);
  const restored=await api('POST','/api/lead-sources',{name:'Parcerias',icon:'flag',color:'#123abc'});assert.equal(restored.id,custom.id);
  const agent={user:{id:2,role:'agent',companyRole:'agent',companyId:1}};await assert.rejects(()=>api('DELETE',`/api/lead-sources/${custom.id}`,{},agent),e=>e.statusCode===403);await assert.rejects(()=>api('GET','/api/lead-tracking/links',{},agent),e=>e.statusCode===403);
 });

@@ -18,13 +18,13 @@ test('all eight sides/corners resize with direction-aware deltas and bounds',()=
  assert.deepEqual(resizeOverviewBlock({span:20,height:300},'se',99999,99999,10),{span:60,height:1000});assert.deepEqual(resizeOverviewBlock({span:20,height:300},'nw',99999,99999,10),{span:6,height:100});
 });
 function conversation(tenant,phone){const contact=Number(run('INSERT INTO contacts(company_id,name,phone) VALUES(?,?,?)',[tenant,'Response fixture',phone]).lastInsertRowid);return Number(run('INSERT INTO conversations(contact_id) VALUES(?)',[contact]).lastInsertRowid);}
-const message=(id,direction,time,status='sent',type='text')=>run("INSERT INTO messages(conversation_id,direction,sender_type,type,content,status,created_at) VALUES(?,?,'contact',?,'Fixture',?,?)",[id,direction,type,status,time]);
+const message=(id,direction,time,status='sent',type='text')=>run("INSERT INTO messages(conversation_id,direction,sender_type,type,content,status,created_at) VALUES(?,?,?,?,'Fixture',?,?)",[id,direction,direction==='inbound'?'contact':'human',type,status,time]);
 test('daily response graph uses actual first replies, null gaps, sample weighting and tenant isolation',async()=>{
  const a=conversation(company,'+55000011111'),b=conversation(company,'+55000011112'),c=conversation(foreign,'+55000011113');
  message(a,'inbound','2026-11-10 12:00:00');message(a,'outbound','2026-11-10 12:01:00','failed');message(a,'outbound','2026-11-10 12:02:00','sent','reaction');message(a,'outbound','2026-11-10T12:05:00Z');message(a,'outbound','2026-11-10 12:30:00');
  message(b,'inbound','2026-11-12 14:00:00');message(b,'inbound','2026-11-12 14:05:00');message(b,'outbound','2026-11-12 14:15:00');message(b,'inbound','2026-11-12 15:00:00');
  message(c,'inbound','2026-11-10 12:00:00');message(c,'outbound','2026-11-10 15:00:00');
- const result=await api('GET','/api/dashboard/response-trend?start=2026-11-10&end=2026-11-12');assert.equal(result.days.length,3);assert.equal(result.responses,3);assert.ok(Math.abs(result.days[0].minutes-5)<.001);assert.equal(result.days[1].minutes,null);assert.equal(result.days[1].responses,0);assert.ok(Math.abs(result.days[2].minutes-12.5)<.001);assert.ok(Math.abs(result.minutes-10)<.001);
+ const result=await api('GET','/api/dashboard/response-trend?start=2026-11-10&end=2026-11-12');assert.equal(result.days.length,3);assert.equal(result.responses,2);assert.ok(Math.abs(result.days[0].minutes-5)<.001);assert.equal(result.days[1].minutes,null);assert.equal(result.days[1].responses,0);assert.ok(Math.abs(result.days[2].minutes-15)<.001);assert.ok(Math.abs(result.minutes-10)<.001);
  assert.ok(Math.abs((await api('GET','/api/dashboard?start=2026-11-10&end=2026-11-12')).metrics.response_minutes-result.minutes)<.001);
  assert.match(responseTrendHtml(result),/polyline/);assert.match(responseTrendHtml(result),/Ver dados por dia/);
  for(const query of ['start=2026-02-30&end=2026-03-01','start=2026-11-12&end=2026-11-10','start=2020-01-01&end=2026-11-10'])await assert.rejects(()=>api('GET','/api/dashboard/response-trend?'+query),e=>e.statusCode===400);

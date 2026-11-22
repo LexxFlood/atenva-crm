@@ -1,11 +1,11 @@
-# Avanço de negócios por eventos
+# Avanço automático por etapas
 
-Disponível em todas as empresas, com dados, configurações, credenciais e permissões isolados por empresa. A atualização não ativa regras comerciais em contas existentes: o administrador configura e habilita cada funil em **Funis → Editar funil → Configurar regras**.
+Disponível em todas as empresas, com dados, configurações, credenciais e permissões isolados por empresa. O administrador configura e habilita cada funil em **Automações → Avanço automático por etapas → Configurar etapas**. O editor de funil permanece dedicado às colunas e aos resultados entre funis.
 
 ## Configuração e operação
 
-1. Salve as etapas do funil. Em **Configurar regras**, escolha os tipos de etapa, critérios de entrada e saída, evidências obrigatórias, limites de confiança e permissões da IA.
-2. Cadastre as transições: etapa de origem, evento, destino e comportamento (automático, sugestão ou manual). Saltos, reaberturas e exceções à pausa precisam de autorização explícita.
+1. Escolha o funil em **Automações → Avanço automático por etapas** e abra **Configurar etapas**. Comece por uma regra pronta (qualificação, reunião, proposta ou pagamento) ou clique em **Nova regra**.
+2. Confira quando a regra acontece, como avançar, a etapa atual e o destino. Critérios adicionais, saltos, reaberturas e exceções à pausa ficam em **Condições e opções avançadas** e precisam de autorização explícita. As permissões da IA, responsáveis e prazos ficam em uma área opcional por etapa.
 3. Configure, quando necessário, responsável fixo ou distribuição, equipe/squad, motivo da espera, próxima ação, SLA e escalonamento. As ações de entrada podem criar tarefas, avisos, resumo factual, score, atribuição ou mensagens com modelo aprovado.
 4. Habilite o avanço por eventos e salve. O padrão de confiança é: abaixo de 70%, ignorar; de 70% a 84%, sugerir; a partir de 85%, permitir somente transições intermediárias autorizadas. Os limites são configuráveis por etapa.
 

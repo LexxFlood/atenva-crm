@@ -1,4 +1,11 @@
 export function applyPipelineWorkflowSchema(database){
+ // Bump this key whenever this migration changes. Snapshots already contain
+ // the tables/triggers, and new businesses are initialized by those triggers.
+ // Re-scanning every business after each snapshot refresh delays all pages.
+ const version='pipeline-workflow-schema:v2';
+ if(database.prepare('SELECT 1 FROM settings WHERE key=?').get(version))return false;
+ database.exec('SAVEPOINT workflow_schema_migration');
+ try{
  const columns=new Set(database.prepare('PRAGMA table_info(deals)').all().map(column=>column.name));
  for(const [name,type] of [['workflow_uuid','TEXT'],['workflow_version','INTEGER NOT NULL DEFAULT 1'],['pipeline_version','INTEGER NOT NULL DEFAULT 1'],['stage_entered_at','TEXT'],['transition_context','TEXT']])if(!columns.has(name))database.exec(`ALTER TABLE deals ADD COLUMN ${name} ${type}`);
  database.exec(`
@@ -9,6 +16,7 @@ export function applyPipelineWorkflowSchema(database){
  CREATE TABLE IF NOT EXISTS workflow_pipeline_versions(company_id INTEGER NOT NULL REFERENCES company_profiles(id) ON DELETE CASCADE,pipeline_id INTEGER NOT NULL REFERENCES pipelines(id) ON DELETE CASCADE,revision INTEGER NOT NULL,snapshot TEXT NOT NULL,created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(company_id,pipeline_id,revision));
  CREATE TABLE IF NOT EXISTS workflow_conversation_deals(company_id INTEGER NOT NULL REFERENCES company_profiles(id) ON DELETE CASCADE,conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,deal_id INTEGER NOT NULL REFERENCES deals(id) ON DELETE CASCADE,is_primary INTEGER NOT NULL DEFAULT 1,selected_by INTEGER REFERENCES users(id) ON DELETE SET NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(company_id,conversation_id,deal_id));
  CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_primary_deal ON workflow_conversation_deals(company_id,conversation_id) WHERE is_primary=1;
+ CREATE INDEX IF NOT EXISTS idx_workflow_deal_conversations ON workflow_conversation_deals(company_id,deal_id,is_primary,conversation_id);
  CREATE TABLE IF NOT EXISTS workflow_deal_controls(deal_id INTEGER PRIMARY KEY REFERENCES deals(id) ON DELETE CASCADE,company_id INTEGER NOT NULL REFERENCES company_profiles(id) ON DELETE CASCADE,hold_policy TEXT NOT NULL DEFAULT 'none',hold_until TEXT,waiting_for TEXT,waiting_since TEXT,next_action_at TEXT,responsible_party TEXT,follow_up_policy TEXT,squad TEXT,solution TEXT,segment TEXT,updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
  CREATE TABLE IF NOT EXISTS workflow_events(id INTEGER PRIMARY KEY,uuid TEXT NOT NULL DEFAULT(lower(hex(randomblob(16)))) UNIQUE,company_id INTEGER NOT NULL REFERENCES company_profiles(id) ON DELETE CASCADE,contact_id INTEGER REFERENCES contacts(id) ON DELETE CASCADE,deal_id INTEGER REFERENCES deals(id) ON DELETE SET NULL,conversation_id INTEGER REFERENCES conversations(id) ON DELETE SET NULL,event_type TEXT NOT NULL,source TEXT NOT NULL,source_event_id TEXT NOT NULL,priority INTEGER NOT NULL DEFAULT 0,confidence REAL NOT NULL DEFAULT 1,evidence TEXT NOT NULL DEFAULT '{}',payload_hash TEXT,deal_uuid TEXT,expected_version INTEGER,expected_stage_id INTEGER,actor_id INTEGER REFERENCES users(id) ON DELETE SET NULL,status TEXT NOT NULL DEFAULT 'pending',attempts INTEGER NOT NULL DEFAULT 0,last_error TEXT,available_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,occurred_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,processed_at TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(company_id,source,event_type,source_event_id));
  CREATE INDEX IF NOT EXISTS idx_workflow_event_queue ON workflow_events(status,available_at,priority,id);
@@ -54,4 +62,8 @@ export function applyPipelineWorkflowSchema(database){
  INSERT INTO workflow_stage_history(company_id,contact_id,deal_id,original_deal_id,deal_uuid,to_stage_id,to_name,to_status,deal_version,pipeline_id,reason,context,initial)
  SELECT c.company_id,c.id,d.id,d.id,d.workflow_uuid,d.stage_id,COALESCE(ps.display_name,s.display_name,s.name),d.status,d.workflow_version,s.pipeline_id,'Estado inicial da atualização; histórico anterior não foi inferido.','{"migration":true}',1
  FROM deals d JOIN contacts c ON c.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=c.company_id WHERE NOT EXISTS(SELECT 1 FROM workflow_stage_history h WHERE h.company_id=c.company_id AND h.deal_uuid=d.workflow_uuid);`);
+ database.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run(version,'1');
+ database.exec('RELEASE SAVEPOINT workflow_schema_migration');
+ return true;
+ }catch(error){database.exec('ROLLBACK TO SAVEPOINT workflow_schema_migration; RELEASE SAVEPOINT workflow_schema_migration');throw error;}
 }

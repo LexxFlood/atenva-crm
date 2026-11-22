@@ -1,0 +1,27 @@
+// Response waits are customer turns, not individual messages in the same burst.
+// A successful reply closes the wait; failed sends and internal automation do not.
+const incoming = "m.direction='inbound' AND m.sender_type='contact' AND m.status NOT IN('queued','failed')";
+const replies = humanOnly => `m.direction='outbound' AND m.sender_type ${humanOnly ? "='human'" : "IN('human','ai')"} AND m.status IN('sent','delivered','read')`;
+
+export function responseTurnsCte({humanOnly=false,conversationCohort=false}={}) {
+ const reply=replies(humanOnly),eligible=`((${incoming}) OR (${reply})) AND COALESCE(m.type,'text')<>'reaction' AND julianday(m.created_at) IS NOT NULL`;
+ const fields="m.id,m.conversation_id,cv.assigned_to,m.direction,julianday(m.created_at) AS received_at";
+ const scope=conversationCohort
+  ? "date(cv.created_at,'-3 hours') BETWEEN :start AND :end"
+  : `EXISTS(SELECT 1 FROM messages m WHERE m.conversation_id=cv.id AND ${incoming} AND COALESCE(m.type,'text')<>'reaction' AND julianday(m.created_at)>=b.starts_at AND julianday(m.created_at)<b.ends_at)`;
+ const source=conversationCohort
+  ? `SELECT ${fields} FROM response_conversations cv JOIN messages m ON m.conversation_id=cv.id WHERE ${eligible}`
+  : `SELECT ${fields} FROM response_bounds b CROSS JOIN response_conversations cv CROSS JOIN messages m ON m.conversation_id=cv.id WHERE ${eligible} AND julianday(m.created_at)>=b.starts_at AND julianday(m.created_at)<b.ends_at
+     UNION ALL
+     SELECT ${fields} FROM response_conversations cv CROSS JOIN response_bounds b JOIN messages m ON m.id=(SELECT m.id FROM messages m WHERE m.conversation_id=cv.id AND ${eligible} AND julianday(m.created_at)<b.starts_at ORDER BY julianday(m.created_at) DESC,m.id DESC LIMIT 1)
+     UNION ALL
+     SELECT ${fields} FROM response_conversations cv CROSS JOIN response_bounds b JOIN messages m ON m.id=(SELECT m.id FROM messages m WHERE m.conversation_id=cv.id AND ${reply} AND COALESCE(m.type,'text')<>'reaction' AND julianday(m.created_at)>=b.ends_at ORDER BY julianday(m.created_at),m.id LIMIT 1)`;
+ return `response_bounds AS(SELECT julianday(:start||'T00:00:00-03:00') AS starts_at,julianday(:end||'T00:00:00-03:00')+1 AS ends_at),
+ response_conversations AS MATERIALIZED(SELECT cv.id,cv.assigned_to FROM conversations cv JOIN contacts ct ON ct.id=cv.contact_id CROSS JOIN response_bounds b WHERE ct.company_id=:companyId AND ${scope}),
+ response_eligible AS(${source}),
+ response_ordered AS(SELECT *,LAG(direction) OVER(PARTITION BY conversation_id ORDER BY received_at,id) AS previous_direction,
+  MIN(CASE WHEN direction='outbound' THEN received_at END) OVER(PARTITION BY conversation_id ORDER BY received_at,id ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS replied_at FROM response_eligible),
+ response_turns AS(SELECT *,date(received_at,'-3 hours') AS day,ROUND((replied_at-received_at)*86400000)/1000.0 AS seconds,
+  ROW_NUMBER() OVER(PARTITION BY conversation_id ORDER BY received_at,id) AS turn_number
+  FROM response_ordered WHERE direction='inbound' AND(previous_direction IS NULL OR previous_direction='outbound'))`;
+}

@@ -180,7 +180,9 @@ test('cria novo contato e negócio em uma única ação', async () => {
   assert.equal(deal.contact_name,'Contato Rápido');
   const contact=get('SELECT source,segment,custom_fields FROM contacts WHERE id=?',[deal.contact_id]);
   assert.equal(contact.source,'instagram');assert.equal(contact.segment,'Eventos');assert.equal(JSON.parse(contact.custom_fields).lead_temperature,'hot');
-  assert.equal(get('SELECT COUNT(*) AS count FROM contact_tags WHERE contact_id=?',[deal.contact_id]).count,4);
+  assert.equal(get('SELECT COUNT(*) AS count FROM contact_tags WHERE contact_id=?',[deal.contact_id]).count,3);
+  assert.equal(get('SELECT lead_temperature FROM deals WHERE id=?',[deal.id]).lead_temperature,'hot');
+  assert.equal(get("SELECT COUNT(*) AS count FROM contact_tags WHERE contact_id=? AND tag='Lead quente'",[deal.contact_id]).count,0);
   const organization=get('SELECT phone,email,socials,website,segment FROM organizations WHERE name=?',['Empresa teste']);assert.equal(organization.email,'empresa@example.com');assert.equal(organization.segment,'Eventos');
 });
 
@@ -1148,7 +1150,8 @@ test('funis, contatos e tarefas expõem os novos controles operacionais',()=>{
   const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');const css=readFileSync(new URL('../public/styles.css',import.meta.url),'utf8');
   assert.match(html,/<span>Funis<\/span>/);assert.match(app,/id="funnel-switcher-menu"/);assert.match(app,/data-deal-owner=/);assert.match(css,/\.deal-owner-control/);
   assert.match(app,/id="contact-search-scope"/);assert.match(app,/acquisition_channel/);assert.match(app,/pipeline_name/);assert.match(app,/Canal de aquisição/);
-  assert.match(app,/id="task-start"/);assert.match(app,/id="task-end"/);assert.match(app,/taskRange/);
+  const taskFilters=readFileSync(new URL('../public/assets/task-filters.js',import.meta.url),'utf8');
+  assert.match(taskFilters,/id="task-start"/);assert.match(taskFilters,/id="task-end"/);assert.match(taskFilters,/Status/);assert.match(taskFilters,/Período/);assert.match(app,/taskRange/);
 });
 
 test('card do funil abre edição direta com conversa no topo e anotação do SDR',()=>{

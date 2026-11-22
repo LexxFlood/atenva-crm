@@ -1,4 +1,6 @@
 import {pipelineWorkflowApi,isWorkflowPath} from './pipeline-workflow-api.js';
+import {attachConversationBusinesses,updateConversationBusiness} from './inbox-business.js';
+import {ensureLeadSources} from './lead-source-schema.js';
 import {workflowEnabled,workflowReplyAllowed,snapshotWorkflowVersion,bumpWorkflowStructure,workflowPipeline} from './pipeline-workflow-policy.js';
 import {flushWorkflowEvents,moveWorkflowDeal,workflowEtag,resolveWorkflowDeal,bindWorkflowDeal,registerWorkflowOutcomeHandler,workflowIdempotent} from './pipeline-workflow.js';
 import {revenueApi} from './revenue-api.js';
@@ -327,7 +329,7 @@ function conversationList(companyId, { id = null, limit = null } = {}) {
   const params = [companyId];
   if (id !== null) params.push(id);
   if (limit !== null) params.push(limit);
-  return withInboxFunnelPositions(companyId,all(`SELECT
+  return attachConversationBusinesses(companyId,withInboxFunnelPositions(companyId,all(`SELECT
       c.id, c.assigned_to, c.status, c.mode, c.priority, c.intent, c.sentiment, c.summary, c.next_action,
       c.customer_window_until, c.unread_count, c.last_message_at, CASE WHEN ib.conversation_id IS NULL THEN 'whatsapp' ELSE 'instagram' END AS channel, ib.instagram_id,
       ct.id AS contact_id, ct.commercial_type,ct.lifecycle, ct.name, ct.phone, ct.whatsapp_id, ct.email, COALESCE(o.name,ct.company) AS company, ct.organization_id, ct.segment, ct.location, ct.notes, ct.qualification, ct.profile_picture_url, ct.whatsapp_profile_name,
@@ -342,7 +344,7 @@ function conversationList(companyId, { id = null, limit = null } = {}) {
     LEFT JOIN users u ON u.id = c.assigned_to
     LEFT JOIN messages last_visible ON last_visible.id=(SELECT m.id FROM messages m WHERE m.conversation_id=c.id AND COALESCE(m.type,'text')<>'reaction' ORDER BY julianday(m.created_at) DESC,m.id DESC LIMIT 1)
     WHERE ct.company_id = ? ${id !== null ? 'AND c.id = ?' : ''}
-    ORDER BY julianday(c.last_message_at) DESC,c.id DESC ${limit !== null ? 'LIMIT ?' : ''}`, params));
+    ORDER BY julianday(c.last_message_at) DESC,c.id DESC ${limit !== null ? 'LIMIT ?' : ''}`, params)));
 }
 
 function companyPipelines(companyId){return all(`SELECT p.*,
@@ -1161,6 +1163,7 @@ async function routeApiHandler(request, response, url, body, context) {
     return {conversations,conversation,list_version:createHash('sha256').update(JSON.stringify(conversations)).digest('hex')};
   }
   if(method==='POST'&&path==='/api/conversations')return createManualConversation(context.user.companyId,context.user.id,body);
+  const businessFields=path.match(/^\/api\/conversations\/(\d+)\/business-fields$/);if(businessFields&&method==='PATCH')return updateConversationBusiness(context,parseId(businessFields[1]),body);
   if (method === 'GET' && path === '/api/conversations') return decorateInbox(context.user.companyId,context.user.id,conversationList(context.user.companyId));
   if(method==='GET'&&path==='/api/inbox/notifications')return inboxNotifications(context.user.companyId,context.user.id);
   if(method==='GET'&&path==='/api/notifications/summary')return notificationSummary(context.user.companyId,context.user.id);
@@ -1416,8 +1419,7 @@ async function routeApiHandler(request, response, url, body, context) {
       }
     }
     const sourceLabels={manual:'Cadastro manual',whatsapp:'WhatsApp',instagram:'Instagram',facebook:'Facebook',meta_ads:'Meta Ads',google_ads:'Google Ads',indicacao:'Indicação',organico:'Orgânico',outro:'Outro'};
-    const temperatureLabels={cold:'Lead frio',warm:'Lead morno',hot:'Lead quente'};
-    const tags = [...new Set([...String(contactInput.tags || '').split(','),sourceLabels[contactInput.source],temperatureLabels[contactInput.temperature]].map(tag=>String(tag||'').trim().slice(0,60)).filter(Boolean))].slice(0,12);
+    const tags = [...new Set([...String(contactInput.tags || '').split(','),sourceLabels[contactInput.source]].map(tag=>String(tag||'').trim().slice(0,60)).filter(Boolean))].slice(0,12);
     for (const tag of tags) run('INSERT OR IGNORE INTO contact_tags(contact_id,tag) VALUES (?,?)', [contact.id,tag]);
     const valueCents = Math.max(0, Math.round(Number(body?.value_cents) || 0));
     const score = Math.min(100, Math.max(0, Math.round(Number(body?.score) || 0)));
@@ -1584,7 +1586,7 @@ async function routeApiHandler(request, response, url, body, context) {
 
   if(path==='/api/lead-tracking/links'){requirePermission(context,'tracking.manage');if(method==='GET')return {links:trackingLinks(context.user.companyId),sources:leadSources(context.user.companyId)};if(method==='POST')return saveTrackingLink(context.user.companyId,body);}
   const trackingDelete=path.match(/^\/api\/lead-tracking\/links\/([A-Za-z0-9_-]{32})$/);if(method==='PATCH'&&trackingDelete)return editTrackingLink(context.user.companyId,trackingDelete[1],body);if(method==='DELETE'&&trackingDelete)return archiveTrackingLink(context.user.companyId,trackingDelete[1]);
-  if(method==='GET'&&path==='/api/lead-sources')return leadSources(context.user.companyId,{includeInactive:url.searchParams.get('include_inactive')==='1'});
+  if(method==='GET'&&path==='/api/lead-sources'){if(url.searchParams.get('catalog')==='1'){ensureLeadSources(db,context.user.companyId);return all('SELECT id,code,name,color,icon,is_active,position FROM company_lead_sources WHERE company_id=? ORDER BY position,id',[context.user.companyId]);}return leadSources(context.user.companyId,{includeInactive:url.searchParams.get('include_inactive')==='1'});}
   if(method==='POST'&&path==='/api/lead-sources')return editLeadSources(context.user.companyId,method,null,body);
   if(method==='PUT'&&path==='/api/lead-sources/order')return editLeadSources(context.user.companyId,method,'order',body);
   const leadSourceMatch=path.match(/^\/api\/lead-sources\/(\d+)$/);if(leadSourceMatch&&['PATCH','DELETE'].includes(method))return editLeadSources(context.user.companyId,method,Number(leadSourceMatch[1]),body);

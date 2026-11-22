@@ -5,7 +5,7 @@ export const permissionGroups=[
  {id:'conversations',name:'Conversas',actions:[['create','Criar conversa manualmente'],['edit','Alterar atendimento e responsável'],['delete','Ocultar ou limpar conversa']]},
  {id:'menu',name:'Menu lateral',actions:[['organize','Organizar itens do menu']]},
  {id:'loss_reasons',name:'Motivos de perda',actions:[['create','Criar motivo'],['edit','Editar nome, ícone e cor'],['delete','Excluir motivo'],['reorder','Reordenar motivos']]},
- {id:'lead_sources',name:'Canais de origem',actions:[['create','Criar canal'],['edit','Editar canal'],['delete','Excluir canal'],['reorder','Reordenar canais']]},
+ {id:'lead_sources',name:'Origens',actions:[['create','Criar origem'],['edit','Editar origem'],['delete','Excluir origem'],['reorder','Reordenar origens']]},
  {id:'tracking',name:'Rastreamento de origem',actions:[['manage','Gerenciar links e instalação no site']]},
  {id:'revenue',name:'Inteligência de receita',actions:[['view','Ver atribuição e receita'],['record','Registrar e corrigir vendas'],['correct','Corrigir origem com auditoria'],['manage','Configurar destinos e reprocessar conversões'],['privacy','Gerenciar consentimento e dados do titular']]},
  {id:'task_types',name:'Tipos de tarefa',actions:[['create','Criar tipo'],['edit','Editar nome, ícone e cor'],['delete','Excluir tipo'],['reorder','Reordenar tipos']]}

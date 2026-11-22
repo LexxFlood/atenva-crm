@@ -72,3 +72,13 @@ test('reference cache stays bounded and never retains failed responses', async (
   await assert.rejects(pool.read('failed',()=>{throw new Error('denied');},{maxAge:15000}),/denied/);
   assert.equal(await pool.read('failed',()=> 'recovered',{maxAge:15000}),'recovered');
 });
+
+test('targeted business updates keep unrelated reference reads reusable even while those reads are in flight',async()=>{
+ const pool=createRequestPool();let completeUsers,completeInbox,userReads=0;
+ const users=pool.read('company:a:users',()=>{userReads++;return new Promise(resolve=>completeUsers=resolve);},{maxAge:15000});
+ const inbox=pool.read('company:a:inbox',()=>new Promise(resolve=>completeInbox=resolve),{maxAge:5000});
+ await Promise.resolve();pool.clearCache(key=>key==='company:a:inbox');completeUsers([{id:1,name:'Atendente'}]);completeInbox('before mutation');await Promise.all([users,inbox]);
+ assert.deepEqual(await pool.read('company:a:users',()=>{userReads++;return [];},{maxAge:15000}),[{id:1,name:'Atendente'}]);assert.equal(userReads,1);
+ assert.equal(await pool.read('company:a:inbox',()=> 'after mutation',{maxAge:5000}),'after mutation');
+ pool.invalidate();assert.deepEqual(await pool.read('company:b:users',()=>[{id:2,name:'Outra empresa'}],{maxAge:15000}),[{id:2,name:'Outra empresa'}]);
+});
