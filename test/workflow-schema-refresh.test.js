@@ -12,7 +12,7 @@ after(()=>{db.close();rmSync(folder,{recursive:true,force:true});});
 
 test('snapshot refresh keeps completed workflow migrations and new records still get independent audit identities',()=>{
  assert.equal(applyPipelineWorkflowSchema(db),false);
- ensureCompanyPipelines(1);const contact=Number(db.prepare("INSERT INTO contacts(company_id,phone,name) VALUES(1,'workflow-refresh:fixture','Pessoa')").run().lastInsertRowid),stage=db.prepare('SELECT id FROM pipeline_stages WHERE company_id=1 LIMIT 1').get().id;
+ ensureCompanyPipelines(1);const contact=Number(db.prepare("INSERT INTO contacts(company_id,phone,name) VALUES(1,'workflow-refresh:fixture','Pessoa')").run().lastInsertRowid),sales=db.prepare("SELECT id FROM pipelines WHERE company_id=1 AND kind='sales'").get(),position=db.prepare('SELECT MAX(position)+1 AS value FROM pipeline_stages').get().value,stage=Number(db.prepare("INSERT INTO pipeline_stages(company_id,pipeline_id,name,display_name,local_position,position,color) VALUES(1,?,'workflow-refresh-stage','Entrada',1,?,'#246044')").run(sales.id,position).lastInsertRowid);
  const first=Number(db.prepare('INSERT INTO deals(contact_id,stage_id,title) VALUES(?,?,?)').run(contact,stage,'Primeiro').lastInsertRowid);
  const original=db.prepare('SELECT workflow_uuid FROM deals WHERE id=?').get(first).workflow_uuid;
  assert.ok(original);assert.equal(applyPipelineWorkflowSchema(db),false);

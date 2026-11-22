@@ -3,6 +3,8 @@ import {ingestLegacyAttribution} from './revenue-ledger.js';
 import { all, asJson, db, databasePath, get, now, run, transaction } from './db.js';
 import { persistDatabaseSnapshot } from './remote-snapshot.js';
 import { sendWhatsAppTemplate, sendWhatsAppText } from './whatsapp.js';
+import {commercialContactSql} from './contact-lifecycle-policy.js';
+import {salesPipelineSql} from './contact-reporting-policy.js';
 
 const sourceLabels={manual:'Cadastro manual',whatsapp:'WhatsApp',instagram:'Instagram',facebook:'Facebook',meta_ads:'Meta Ads',google_ads:'Google Ads',indicacao:'Indicação',organico:'Orgânico',outro:'Outro'};
 
@@ -33,9 +35,9 @@ function relationshipSegment(item, now){
 }
 
 export function relationshipOverview(companyId,options={}){
-  const rows=all(`WITH scoped AS (SELECT id,company_id,name,phone,email,company,source,lifecycle,consent_status,created_at,updated_at,last_seen_at FROM contacts WHERE company_id=?),
-    won AS (SELECT d.contact_id,COUNT(*) AS won_count,COALESCE(SUM(d.value_cents),0) AS ltv_cents FROM deals d JOIN scoped ct ON ct.id=d.contact_id WHERE d.status='won' GROUP BY d.contact_id),
-    latest AS (SELECT d.contact_id,MAX(d.id) AS id FROM deals d JOIN scoped ct ON ct.id=d.contact_id GROUP BY d.contact_id),
+  const rows=all(`WITH scoped AS (SELECT id,company_id,name,phone,email,company,source,lifecycle,consent_status,created_at,updated_at,last_seen_at FROM contacts ct WHERE company_id=? AND ${commercialContactSql('ct')}),
+    won AS (SELECT d.contact_id,COUNT(*) AS won_count,COALESCE(SUM(d.value_cents),0) AS ltv_cents FROM deals d JOIN scoped ct ON ct.id=d.contact_id WHERE d.status='won' AND ${salesPipelineSql('d','ct')} GROUP BY d.contact_id),
+    latest AS (SELECT d.contact_id,MAX(d.id) AS id FROM approved_deals d JOIN scoped ct ON ct.id=d.contact_id WHERE ${salesPipelineSql('d','ct')} GROUP BY d.contact_id),
     interactions AS (SELECT c.contact_id,MAX((SELECT MAX(m.created_at) FROM messages m WHERE m.conversation_id=c.id)) AS last_interaction_at FROM conversations c JOIN scoped ct ON ct.id=c.contact_id GROUP BY c.contact_id),
     enrolled AS (SELECT contact_id,COUNT(*) AS count FROM relationship_cadence_enrollments WHERE company_id=? AND status='active' GROUP BY contact_id)
     SELECT ct.id,ct.name,ct.phone,ct.email,ct.company,ct.source,ct.lifecycle,ct.consent_status,ct.created_at,ct.updated_at,
@@ -91,7 +93,7 @@ function hydrateCadence(item){
 
 export function listCadences(companyId){
  const cadences=all(`SELECT c.*,COALESCE(e.active_count,0) AS active_count,COALESCE(e.completed_count,0) AS completed_count
- FROM relationship_cadences c LEFT JOIN (SELECT cadence_id,SUM(status='active') AS active_count,SUM(status='completed') AS completed_count FROM relationship_cadence_enrollments WHERE company_id=? GROUP BY cadence_id) e ON e.cadence_id=c.id
+ FROM relationship_cadences c LEFT JOIN (SELECT enrollment.cadence_id,SUM(enrollment.status='active') AS active_count,SUM(enrollment.status='completed') AS completed_count FROM relationship_cadence_enrollments enrollment JOIN contacts ct ON ct.id=enrollment.contact_id AND ct.company_id=enrollment.company_id WHERE enrollment.company_id=? AND ${commercialContactSql('ct')} GROUP BY enrollment.cadence_id) e ON e.cadence_id=c.id
  WHERE c.company_id=? AND c.status<>'archived' ORDER BY c.updated_at DESC,c.id DESC`,[companyId,companyId]);
  const steps=all(`SELECT s.* FROM relationship_cadence_steps s JOIN relationship_cadences c ON c.id=s.cadence_id WHERE c.company_id=? AND c.status<>'archived' ORDER BY s.cadence_id,s.position`,[companyId]),byCadence=new Map();
  for(const step of steps){if(!byCadence.has(step.cadence_id))byCadence.set(step.cadence_id,[]);byCadence.get(step.cadence_id).push(step);}

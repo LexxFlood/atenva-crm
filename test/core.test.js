@@ -240,14 +240,15 @@ test('personaliza etapas do pipeline por empresa e adiciona coluna', async () =>
   assert.equal(after.stages.at(-1).name, 'Negociação final');
 });
 
-test('negócio ganho vai para o pipeline de clientes', async () => {
-  const deal = get("SELECT id, contact_id FROM deals WHERE status='open' ORDER BY id LIMIT 1");
+test('negócio ganho preserva a venda e cria atendimento independente no pipeline de clientes', async () => {
+  const source=get("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.kind='sales' AND p.company_id=1 ORDER BY s.local_position LIMIT 1"),contact=Number(run("INSERT INTO contacts(company_id,phone,name) VALUES(1,'core-won-independent','Venda independente')").lastInsertRowid),deal={id:Number(run("INSERT INTO deals(contact_id,stage_id,title,value_cents) VALUES(?,?,'Venda preservada',12345)",[contact,source.id]).lastInsertRowid),contact_id:contact};
   await routeApi({ method: 'PATCH' }, null, new URL(`http://local/api/deals/${deal.id}`), { status: 'won' }, { user: { id: 1, role: 'manager' } });
   const moved = get(`SELECT d.status, p.kind, c.lifecycle FROM deals d JOIN pipeline_stages s ON s.id=d.stage_id
     JOIN pipelines p ON p.id=s.pipeline_id JOIN contacts c ON c.id=d.contact_id WHERE d.id=?`, [deal.id]);
   assert.equal(moved.status, 'won');
-  assert.equal(moved.kind, 'customers');
+  assert.equal(moved.kind, 'sales');
   assert.equal(moved.lifecycle, 'customer');
+  assert.equal(get('SELECT historical_commercial_won FROM deals WHERE id=?',[deal.id]).historical_commercial_won,1);const customers=db.prepare("SELECT d.* FROM approved_deals d JOIN pipeline_stages s ON s.id=d.stage_id JOIN pipelines p ON p.id=s.pipeline_id WHERE d.contact_id=? AND p.kind='customers'").all(contact);assert.equal(customers.length,1);assert.equal(customers[0].value_cents,0);
 });
 
 test('negócio perdido exige tratamento e cria retomada separada', async () => {
@@ -262,8 +263,8 @@ test('negócio perdido exige tratamento e cria retomada separada', async () => {
 
 test('automatiza ganho e perda para etapas de outros funis', async()=>{
   const context={user:{id:1,role:'manager',companyId:1}};const source=get("SELECT id FROM pipelines WHERE kind='sales' LIMIT 1");const sourceStage=get('SELECT id FROM pipeline_stages WHERE pipeline_id=? ORDER BY local_position LIMIT 1',[source.id]);const target=get("SELECT s.id,s.pipeline_id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE lower(p.name)='retomada' ORDER BY s.local_position LIMIT 1");
-  await routeApi({method:'PUT'},null,new URL('http://local/api/pipeline-outcome-rules'),{pipeline_id:source.id,won_stage_id:target.id,lost_stage_id:target.id},context);
-  for(const outcome of ['won','lost']){const deal=await routeApi({method:'POST'},null,new URL('http://local/api/deals'),{title:`Automação ${outcome}`,contact_id:1,stage_id:sourceStage.id},context);const body=outcome==='won'?{status:'won'}:{status:'lost',lost_reason:'Sem prioridade',recovery_strategy:'arquivar'};await routeApi({method:'PATCH'},null,new URL(`http://local/api/deals/${deal.id}`),body,context);const followup=get("SELECT s.pipeline_id FROM deals d JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.source_deal_id=? AND d.status='open'",[deal.id]);assert.equal(followup.pipeline_id,target.pipeline_id);}
+  const customerTarget=get("SELECT s.id,s.pipeline_id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.kind='customers' AND p.company_id=1 ORDER BY s.local_position LIMIT 1");await routeApi({method:'PUT'},null,new URL('http://local/api/pipeline-outcome-rules'),{pipeline_id:source.id,won_stage_id:customerTarget.id,lost_stage_id:target.id},context);
+  for(const outcome of ['won','lost']){const contact=Number(run('INSERT INTO contacts(company_id,phone,name) VALUES(1,?,?)',[`core-outcome:${outcome}`,`Automação ${outcome}`]).lastInsertRowid),deal=await routeApi({method:'POST'},null,new URL('http://local/api/deals'),{title:`Automação ${outcome}`,contact_id:contact,stage_id:sourceStage.id},context);const body=outcome==='won'?{status:'won'}:{status:'lost',lost_reason:'Sem prioridade',recovery_strategy:'arquivar'};await routeApi({method:'PATCH'},null,new URL(`http://local/api/deals/${deal.id}`),body,context);const followup=get("SELECT s.pipeline_id FROM deals d JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.source_deal_id=? AND d.status='open'",[deal.id]);assert.equal(followup.pipeline_id,outcome==='won'?customerTarget.pipeline_id:target.pipeline_id);}
 });
 
 test('conversa avança o card automaticamente conforme os sinais configurados na etapa',async()=>{
@@ -1669,7 +1670,7 @@ test('renomear Retomada preserva o destino automático de oportunidades perdidas
   try {
     await api('PUT',`/api/pipelines/${pipeline.id}/stages`,{name:'Reativação comercial',stages});
     const source=get("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=1 AND p.kind='sales' ORDER BY s.local_position LIMIT 1");
-    const deal=await api('POST','/api/deals',{title:'Teste retomada renomeada',contact_id:1,stage_id:source.id});
+    const contact=Number(run("INSERT INTO contacts(company_id,phone,name) VALUES(1,'core-recovery-independent','Retomada independente')").lastInsertRowid),deal=await api('POST','/api/deals',{title:'Teste retomada renomeada',contact_id:contact,stage_id:source.id});
     await api('PATCH',`/api/deals/${deal.id}`,{status:'lost',lost_reason:'Preço',recovery_strategy:'retomada'});
     assert.equal(get('SELECT s.pipeline_id FROM deals d JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.source_deal_id=?',[deal.id]).pipeline_id,pipeline.id);
   } finally {await api('PUT',`/api/pipelines/${pipeline.id}/stages`,{name:pipeline.name,stages});}
@@ -1680,8 +1681,8 @@ test('editor salva nome, etapas novas, gatilhos e resultados em uma única trans
   const api=(method,path,body={})=>routeApi({method},null,new URL(`http://local${path}`),body,context);
   const pipeline=await api('POST','/api/pipelines',{name:'Editor atômico',stages:['Entrada']});
   const board=await api('GET',`/api/pipeline?pipeline_id=${pipeline.id}`);
-  const first=board.stages[0],target=ensureCompanyPipelines(1).find(p=>p.id!==pipeline.id),targetStage=get('SELECT id FROM pipeline_stages WHERE pipeline_id=? LIMIT 1',[target.id]);
-  const saved=await api('PUT',`/api/pipelines/${pipeline.id}/stages`,{name:'Editor completo',stages:[{id:first.id,name:'Contato',trigger_phrases:['Olá','Olá']},{id:null,name:'Proposta',trigger_phrases:['quero proposta']}],automations:{won_stage_id:targetStage.id,lost_stage_id:targetStage.id}});
+  const first=board.stages[0],target=ensureCompanyPipelines(1).find(p=>p.kind==='customers'),targetStage=get('SELECT id FROM pipeline_stages WHERE pipeline_id=? LIMIT 1',[target.id]),lossStage=get("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=1 AND p.kind='sales' LIMIT 1");
+  const saved=await api('PUT',`/api/pipelines/${pipeline.id}/stages`,{name:'Editor completo',stages:[{id:first.id,name:'Contato',trigger_phrases:['Olá','Olá']},{id:null,name:'Proposta',trigger_phrases:['quero proposta']}],automations:{won_stage_id:targetStage.id,lost_stage_id:lossStage.id}});
   assert.equal(saved.stages.length,2);
   const rules=await api('GET',`/api/pipeline-conversation-rules?pipeline_id=${pipeline.id}`);
   assert.equal(rules.length,2);assert.deepEqual(rules.find(rule=>rule.stage_id===saved.stages[1].id).trigger_phrases,['quero proposta']);

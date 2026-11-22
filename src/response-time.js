@@ -1,5 +1,6 @@
 // Response waits are customer turns, not individual messages in the same burst.
 // A successful reply closes the wait; failed sends and internal automation do not.
+import {commercialContactSql} from './contact-lifecycle-policy.js';
 const incoming = "m.direction='inbound' AND m.sender_type='contact' AND m.status NOT IN('queued','failed')";
 const replies = humanOnly => `m.direction='outbound' AND m.sender_type ${humanOnly ? "='human'" : "IN('human','ai')"} AND m.status IN('sent','delivered','read')`;
 
@@ -17,7 +18,7 @@ export function responseTurnsCte({humanOnly=false,conversationCohort=false}={}) 
      UNION ALL
      SELECT ${fields} FROM response_conversations cv CROSS JOIN response_bounds b JOIN messages m ON m.id=(SELECT m.id FROM messages m WHERE m.conversation_id=cv.id AND ${reply} AND COALESCE(m.type,'text')<>'reaction' AND julianday(m.created_at)>=b.ends_at ORDER BY julianday(m.created_at),m.id LIMIT 1)`;
  return `response_bounds AS(SELECT julianday(:start||'T00:00:00-03:00') AS starts_at,julianday(:end||'T00:00:00-03:00')+1 AS ends_at),
- response_conversations AS MATERIALIZED(SELECT cv.id,cv.assigned_to FROM conversations cv JOIN contacts ct ON ct.id=cv.contact_id CROSS JOIN response_bounds b WHERE ct.company_id=:companyId AND ${scope}),
+ response_conversations AS MATERIALIZED(SELECT cv.id,cv.assigned_to FROM conversations cv JOIN contacts ct ON ct.id=cv.contact_id CROSS JOIN response_bounds b WHERE ct.company_id=:companyId AND ${commercialContactSql('ct')} AND ${scope}),
  response_eligible AS(${source}),
  response_ordered AS(SELECT *,LAG(direction) OVER(PARTITION BY conversation_id ORDER BY received_at,id) AS previous_direction,
   MIN(CASE WHEN direction='outbound' THEN received_at END) OVER(PARTITION BY conversation_id ORDER BY received_at,id ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS replied_at FROM response_eligible),

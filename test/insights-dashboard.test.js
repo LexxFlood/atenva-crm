@@ -24,7 +24,7 @@ test('relatórios vazios retornam zeros e meses completos sem inventar ticket ou
 });
 test('período, responsável, valores e estimativas usam fatos de cada empresa',async()=>{
  deal({status:'won',value:20000,closed:'2026-10-11'});deal({status:'lost',closed:'2026-10-15'});deal();deal({status:'won',value:99000,closed:'2026-09-30',created:'2026-09-01'});deal({value:40000,owner:null});deal({status:'won',currency:'USD',value:30000,closed:'2026-11-01'});
- const otherStage=get('SELECT id FROM pipeline_stages WHERE company_id=1 LIMIT 1').id;deal({companyId:1,stageId:otherStage,status:'won',value:9999999,closed:'2026-10-10'});
+ const otherStage=get("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=1 AND p.kind='sales' ORDER BY s.id LIMIT 1").id;deal({companyId:1,stageId:otherStage,status:'won',value:9999999,closed:'2026-10-10'});
  run("INSERT INTO tasks(company_id,assigned_to,title,status,completed_at,due_at) VALUES (?,?,'Concluída','completed','2026-10-20','2026-10-19')",[company.id,user]);
  run("INSERT INTO tasks(company_id,assigned_to,title,status,due_at) VALUES (?,?,'Atrasada','pending','2026-10-19')",[company.id,user]);
  run("INSERT INTO tasks(company_id,assigned_to,title,status,due_at) VALUES (1,?,'Outra empresa','pending','2026-10-19')",[user]);
@@ -46,8 +46,9 @@ test('filtros globais alcançam funil, qualificação, perdas, carteira, tarefas
  run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES (?,?,'agent',1)",[c.id,other]);
  const stageId=get("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=? AND p.kind='sales' ORDER BY s.position LIMIT 1",[c.id]).id;
  const add=(date,assigned,status,qualification)=>{
- const ct=Number(run("INSERT INTO contacts(company_id,name,phone,created_at,qualification) VALUES (?,'Filtro',?,?,?)",[c.id,`+55119${String(++serial).padStart(9,'0')}`,date,qualification]).lastInsertRowid);
+ const ct=Number(run("INSERT INTO contacts(company_id,name,phone,created_at,qualification) VALUES (?,'Filtro',?,?,?)",[c.id,`+55119${String(++serial).padStart(9,'0')}`,date,qualification==='customer'?'lead':qualification]).lastInsertRowid);
  run("INSERT INTO deals(contact_id,stage_id,owner_id,title,status,value_cents,created_at,closed_at,lost_reason,recovery_strategy) VALUES (?,?,?,'Filtro',?,10000,?,'2026-10-20','Preço','remarketing')",[ct,stageId,assigned,status,date]);
+ if(qualification==='customer')run("UPDATE contacts SET commercial_type='customer',qualification='customer',lifecycle='customer' WHERE id=?",[ct]);
  run("INSERT INTO conversations(contact_id,assigned_to,created_at,mode) VALUES (?,?,?,'human')",[ct,assigned,date]);return ct;
  };
  let serial=0;
@@ -56,10 +57,13 @@ test('filtros globais alcançam funil, qualificação, perdas, carteira, tarefas
  for(const due of ['2026-09-01','2026-10-01'])run("INSERT INTO tasks(company_id,assigned_to,title,due_at,status) VALUES (?,?,'Filtro',?,'pending')",[c.id,user,due]);
  const read=(start,end,owner=user)=>routeApi({method:'GET'},null,new URL(`http://local/api/insights/dashboard?start=${start}&end=${end}&owner=${owner}`),{},ctx);
  const r=await read('2026-10-01','2026-10-31');
- assert.deepEqual(r.overview.win_rate,{won:1,total:3,percentage:1/3*100});assert.equal(r.overview.stages[0].value,3);
- assert.deepEqual({...r.overview.totals},{lead:0,mql:1,sql:1,customer:1});
+ assert.deepEqual(r.overview.win_rate,{won:0,total:2,percentage:0});assert.equal(r.overview.stages[0].value,2);
+ assert.deepEqual({...r.overview.totals},{lead:0,mql:1,sql:1,customer:0});
+ // The prior won amount remains a financial fact; the customer is no longer
+ // an acquisition-cohort member or an active sales-service conversation.
+ assert.equal(r.closed.won,1);assert.equal(r.closed.revenue,10000);
  assert.deepEqual(r.overview.loss_reasons.map(({label,value})=>({label,value})),[{label:'Preço',value:1}]);assert.deepEqual(r.overview.recovery.map(row=>({...row})),[{label:'remarketing',value:1}]);
- assert.equal(r.portfolio.count,1);assert.equal(r.portfolio.value,10000);assert.equal(r.stages[0].count,1);assert.equal(r.service.active,3);assert.equal(r.service.human,3);assert.equal(r.tasks.overdue,1);
+ assert.equal(r.portfolio.count,1);assert.equal(r.portfolio.value,10000);assert.equal(r.stages[0].count,1);assert.equal(r.service.active,2);assert.equal(r.service.human,2);assert.equal(r.tasks.overdue,1);
  const blank=await read('2026-08-01','2026-08-31');assert.equal(blank.overview.win_rate.total,0);assert.equal(blank.overview.stages[0].value,0);assert.equal(blank.overview.loss_reasons.length,0);assert.equal(blank.portfolio.count,0);assert.equal(blank.stages.length,0);assert.equal(blank.service.active,0);assert.equal(Number(blank.tasks.overdue||0),0);
  const otherReport=await read('2026-10-01','2026-10-31',other);assert.equal(otherReport.overview.win_rate.total,1);assert.equal(otherReport.overview.totals.lead,1);assert.equal(otherReport.portfolio.count,0);assert.equal(otherReport.service.active,1);
 });

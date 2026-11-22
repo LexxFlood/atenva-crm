@@ -27,7 +27,11 @@ A atribuição de responsável de um negócio só atualiza conversas vinculadas 
 
 **Automações** reúne **Ativações da Base**, **Disparos**, **Avanço Automático** e **Automação entre Funis**. Na última opção, escolha o funil de origem e um funil e uma etapa de destino para cada resultado: ganho, perdido ou excluído. Um campo de destino vazio desativa aquele encaminhamento. A exclusão começa desativada; regras anteriores de ganho e perda continuam disponíveis.
 
-O resultado original, o contato e seu histórico são preservados. Um negócio excluído fica no arquivo de exclusões. A automação cria um acompanhamento aberto em uma etapa ativa de outro funil, com o mesmo responsável, valor, Origem e Intenção. A evidência de origem conserva a data e a atribuição originais, sem registrar uma nova aquisição.
+O resultado original, o contato e seu histórico são preservados. Um negócio excluído fica no arquivo de exclusões. Perdas e exclusões de Lead ou Prospect podem criar um acompanhamento comercial aberto, com o mesmo responsável, valor, Origem e Intenção. Clientes, colaboradores, parceiros e outros contatos não retornam à prospecção por essas regras.
+
+Uma venda ganha permanece no funil e etapa originais como fato financeiro, fora da carteira comercial atual. O contato passa a Cliente, com um único atendimento no funil de clientes e valor inicial zero. O destino configurável para ganho é uma etapa do funil de clientes. Destinos antigos incompatíveis continuam legíveis para revisão e são ignorados com auditoria, sem impedir o fechamento. A preferência de responsável, Origem e Intenção vem do negócio efetivamente ganho, mesmo quando há outra oportunidade mais recente. A evidência conserva a data e a atribuição originais, sem registrar uma nova aquisição.
+
+Classificar pelo card ou pelos detalhes usa aquele negócio como origem do atendimento. Uma classificação pelo cadastro do contato, sem negócio selecionado, aproveita o atendimento já existente ou o registro anterior mais recente. As alterações de classificação invalidam versões antigas da automação; leituras, reinicializações e repetições da mesma classificação não reativam a prospecção.
 
 Cada resultado da identidade original do negócio só gera um acompanhamento, mesmo em uma repetição, reabertura ou após excluir o destino. Regras que voltam a um funil anterior são recusadas; a validação também acompanha a cadeia histórica e os movimentos automáticos legados. Exclusão, arquivo e criação do acompanhamento são atômicos, inclusive em ações em lote: uma falha preserva todos os negócios originais.
 

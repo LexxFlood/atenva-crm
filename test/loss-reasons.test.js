@@ -4,6 +4,12 @@ const directory=mkdtempSync(join(tmpdir(),'atenva-loss-reasons-'));process.env.D
 const {db,run,get,ensureCompanyPipelines}=await import('../src/db.js');const {routeApi}=await import('../src/api.js');const {applyLossReasonSchema,ensureCompanyLossReasons}=await import('../src/loss-reason-schema.js');
 const companyA=1,companyB=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Outro cliente','other-loss-client','active')").lastInsertRowid);
 ensureCompanyPipelines(companyB);
+// This isolated fixture does not seed demo data. Provision an actual sales
+// stage rather than accidentally testing losses in the customer-service funnel.
+for(const companyId of [companyA,companyB]){
+ const pipeline=get("SELECT id FROM pipelines WHERE company_id=? AND kind='sales' ORDER BY id LIMIT 1",[companyId]);
+ if(!get('SELECT id FROM pipeline_stages WHERE pipeline_id=? LIMIT 1',[pipeline.id]))run("INSERT INTO pipeline_stages(name,display_name,color,position,local_position,pipeline_id,company_id) VALUES(?,?,'#3C8D68',(SELECT COALESCE(MAX(position),0)+1 FROM pipeline_stages),1,?,?)",[`loss-sales-${companyId}`,'Entrada',pipeline.id,companyId]);
+}
 const manager=Number(run("INSERT INTO users(name,email,role,is_active,active_company_id) VALUES ('Gestor','gestor@loss.test','manager',1,1)").lastInsertRowid);
 const agent=Number(run("INSERT INTO users(name,email,role,is_active,active_company_id) VALUES ('Atendente','atendente@loss.test','agent',1,1)").lastInsertRowid);
 for(const id of [manager,agent])run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES (1,?,?,1)",[id,id===manager?'manager':'agent']);
@@ -11,7 +17,7 @@ const context=(companyId=companyA,role='manager',id=manager)=>({user:{id,company
 const call=(method,path,body={},ctx=context())=>routeApi({method,headers:{host:'loss.test'}},null,new URL(`https://loss.test${path}`),body,ctx);
 let counter=0;function deal(companyId=companyA,{value=10000,currency='BRL',owner=manager,admission='approved'}={}){
  const contact=Number(run("INSERT INTO contacts(company_id,name,phone,created_at) VALUES (?,'Contato',?,'2020-01-01')",[companyId,`loss:${++counter}`]).lastInsertRowid);
- const stage=get('SELECT id FROM pipeline_stages WHERE company_id=? ORDER BY id LIMIT 1',[companyId]).id;
+ const stage=get("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=? AND p.kind='sales' ORDER BY s.id LIMIT 1",[companyId]).id;
  return Number(run("INSERT INTO deals(contact_id,stage_id,owner_id,title,value_cents,currency,admission_status) VALUES (?,?,?,'Negócio',?,?,?)",[contact,stage,owner,value,currency,admission]).lastInsertRowid);
 }
 after(()=>{db.close();rmSync(directory,{recursive:true,force:true});});

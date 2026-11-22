@@ -23,6 +23,7 @@ export function applyRevenueSchema(database) {
   deal_id INTEGER REFERENCES deals(id) ON DELETE SET NULL,stage_id INTEGER REFERENCES pipeline_stages(id) ON DELETE SET NULL,
   attribution_id INTEGER REFERENCES revenue_attributions(id) ON DELETE SET NULL,event_name TEXT NOT NULL,
   event_value_cents INTEGER,currency TEXT,transaction_id TEXT,dedup_key TEXT NOT NULL,
+  financial_eligible INTEGER NOT NULL DEFAULT 1,
   event_uuid TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),source TEXT NOT NULL DEFAULT 'crm',created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
   metadata TEXT NOT NULL DEFAULT '{}',occurred_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,cancelled_at TEXT,
   UNIQUE(company_id,dedup_key));
@@ -68,6 +69,10 @@ export function applyRevenueSchema(database) {
  CREATE TABLE IF NOT EXISTS revenue_api_keys(id INTEGER PRIMARY KEY,company_id INTEGER NOT NULL REFERENCES company_profiles(id) ON DELETE CASCADE,name TEXT NOT NULL,key_hash TEXT NOT NULL UNIQUE,created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,revoked_at TEXT);
  CREATE TABLE IF NOT EXISTS revenue_idempotency(company_id INTEGER NOT NULL REFERENCES company_profiles(id) ON DELETE CASCADE,key TEXT NOT NULL,route TEXT NOT NULL,payload_hash TEXT NOT NULL,response TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(company_id,key,route));
  `);
+ // Existing ledger sales are immutable financial history. Future events write
+ // their eligibility snapshot explicitly, so contact/deal changes cannot turn
+ // customer-service activity into revenue or erase a genuine prior sale.
+ if(!database.prepare('PRAGMA table_info(revenue_journey_events)').all().some(c=>c.name==='financial_eligible'))database.exec('ALTER TABLE revenue_journey_events ADD COLUMN financial_eligible INTEGER NOT NULL DEFAULT 1');
  for(const [name,type] of [['consecutive_failures','INTEGER NOT NULL DEFAULT 0'],['poll_attempts','INTEGER NOT NULL DEFAULT 0'],['first_submitted_at','TEXT']])if(!database.prepare('PRAGMA table_info(revenue_conversion_exports)').all().some(c=>c.name===name))database.exec(`ALTER TABLE revenue_conversion_exports ADD COLUMN ${name} ${type}`);
  for(const [name,type] of [['slug','TEXT'],['updated_at','TEXT']])if(!database.prepare('PRAGMA table_info(lead_tracking_links)').all().some(c=>c.name===name))database.exec(`ALTER TABLE lead_tracking_links ADD COLUMN ${name} ${type}`);
  database.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_tracking_link_slug ON lead_tracking_links(company_id,slug) WHERE slug IS NOT NULL');

@@ -1,5 +1,6 @@
 import {all,get,now,run,transaction} from './db.js';
 import {workflowEnabled,workflowStage} from './pipeline-workflow-policy.js';
+import {contactAllowsPipeline} from '../public/assets/contact-type-policy.js';
 
 export function runStageAutomations(dealId,stageId,companyId,userId=null){
   const deal=get('SELECT d.* FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id WHERE d.id=? AND ct.company_id=?',[dealId,companyId]);
@@ -10,8 +11,8 @@ export function runStageAutomations(dealId,stageId,companyId,userId=null){
     transaction(()=>{
     if(history&&!run("INSERT OR IGNORE INTO workflow_action_runs(company_id,history_id,action_key,status) VALUES(?,?,?,'running')",[companyId,history.id,`legacy:${automation.id}`]).changes)return;
     if(automation.action_type==='move_deal'&&automation.target_stage_id&&automation.target_stage_id!==stageId){
-      const target=get('SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE s.id=? AND p.company_id=?',[automation.target_stage_id,companyId]);
-      if(target&&!workflowEnabled(companyId,stageId)&&!workflowEnabled(companyId,target.id)&&!workflowStage(companyId,target.id)?.policy.critical)run('UPDATE deals SET stage_id=?,transition_context=?,updated_at=? WHERE id=?',[target.id,JSON.stringify({initiated_by_type:'system',actor_id:userId,reason:`Automação configurada: ${automation.name}.`,legacy_automation_id:automation.id}),now(),dealId]);
+      const target=get('SELECT s.id,p.kind FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE s.id=? AND p.company_id=?',[automation.target_stage_id,companyId]),contact=get('SELECT * FROM contacts WHERE id=? AND company_id=?',[deal.contact_id,companyId]);
+      if(target&&contactAllowsPipeline(contact,target.kind)&&!workflowEnabled(companyId,stageId)&&!workflowEnabled(companyId,target.id)&&!workflowStage(companyId,target.id)?.policy.critical)run('UPDATE deals SET stage_id=?,transition_context=?,updated_at=? WHERE id=?',[target.id,JSON.stringify({initiated_by_type:'system',actor_id:userId,reason:`Automação configurada: ${automation.name}.`,legacy_automation_id:automation.id}),now(),dealId]);
     }
     if(automation.action_type==='add_tag'&&automation.action_value)run('INSERT OR IGNORE INTO contact_tags(contact_id,tag) VALUES (?,?)',[deal.contact_id,automation.action_value]);
     if(automation.action_type==='create_task')run(`INSERT INTO tasks(company_id,contact_id,deal_id,assigned_to,title,due_at,type,created_by)

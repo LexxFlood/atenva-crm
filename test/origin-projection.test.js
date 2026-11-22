@@ -18,8 +18,10 @@ const context={user:{id:1,role:'admin',isMaster:true,companyRole:'owner',company
 const other=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES('Origin other','origin-other','active')").lastInsertRowid);ensureCompanyPipelines(other);
 const foreign={user:{...context.user,companyId:other}};
 const api=(method,path,body={},ctx=context)=>routeApi({method},null,new URL('http://fixture'+path),body,ctx);
-const stage=companyId=>get('SELECT id FROM pipeline_stages WHERE company_id=? ORDER BY id LIMIT 1',[companyId]).id;
-const person=(companyId=1)=>Number(run("INSERT INTO contacts(company_id,name,phone,source) VALUES(?,'Contato de origem',?,'whatsapp')",[companyId,'5511'+String(Math.random()).slice(2,11)]).lastInsertRowid);
+// Acquisition evidence belongs to explicit leads in the sales pipeline. The
+// earliest seeded stage may be a customer-service stage, which is ineligible.
+const stage=companyId=>get("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE s.company_id=? AND p.company_id=? AND p.kind='sales' ORDER BY s.local_position,s.id LIMIT 1",[companyId,companyId]).id;
+const person=(companyId=1)=>Number(run("INSERT INTO contacts(company_id,name,phone,source,commercial_type) VALUES(?,'Contato de origem',?,'whatsapp','lead')",[companyId,'5511'+String(Math.random()).slice(2,11)]).lastInsertRowid);
 const create=(contactId,ctx=context)=>api('POST','/api/deals',{title:'Negócio de origem',stage_id:stage(ctx.user.companyId),contact_id:contactId},ctx);
 const track=(code,params={})=>{const link=saveTrackingLink(1,{name:'Origem '+code,phone:'5511999999999',source_id:sourceByCode(1,code).id});return new URL(trackingDestination(link.token,params).url).searchParams.get('text');};
 after(()=>{db.close();rmSync(directory,{recursive:true,force:true});});

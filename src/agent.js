@@ -1,4 +1,4 @@
-import {canProspectContact} from './contact-classification.js';
+import {canProspectContact,canCreateInboundDeal} from './contact-classification.js';
 import {resolveWorkflowDeal,bindWorkflowDeal,workflowAgentPolicy,workflowEtag,recordWorkflowAnalysis} from './pipeline-workflow.js';
 import {workflowEnabled,workflowStage} from './pipeline-workflow-policy.js';
 import { all, asJson, db, databasePath, get, now, run } from './db.js';
@@ -122,6 +122,7 @@ function ensureDeal(contactId, ownerId, intent,conversationId=null) {
     LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=ct.company_id
     WHERE d.contact_id = ? AND d.id=?`, [contactId,selected?.id||0]);
   if (deal) return deal;
+  if(!canCreateInboundDeal(contactId,companyId))return null;
   const contact = get('SELECT name, company, company_id FROM contacts WHERE id = ?', [contactId]);
   const stage = get(`SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id
     WHERE p.company_id=? AND p.kind='sales' ORDER BY p.is_default DESC, s.local_position LIMIT 1`, [contact.company_id]);

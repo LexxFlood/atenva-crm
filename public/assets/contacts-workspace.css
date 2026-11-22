@@ -1,0 +1,36 @@
+/* Contacts keep navigation, file transfers and selected-row actions separate. */
+.topbar-title:has(>.contact-view-selector){display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.contact-view-selector{width:auto;max-width:145px;min-height:34px;padding:5px 28px 5px 10px;border:1px solid var(--line-strong);border-radius:9px;background:var(--surface);color:var(--text);font:inherit;font-size:.8125rem;cursor:pointer}
+#view-contacts .contact-section-head{align-items:center;gap:16px}
+#view-contacts .contact-section-head>div:first-child{flex:1 1 260px;min-width:0}
+#view-contacts .contact-section-head p{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0}
+#view-contacts .contact-total-count{white-space:nowrap;font-size:.75rem}
+#view-contacts .contact-transfer-actions{display:flex;flex:0 1 auto;align-items:center;gap:8px;flex-wrap:wrap}
+#view-contacts .contact-transfer-actions>button,#view-contacts .contact-selection-actions>button{height:40px;min-height:40px;padding:0 12px;display:inline-flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;overflow-wrap:normal;font-size:.8125rem;line-height:1.3}
+#view-contacts .contact-transfer-actions svg,#view-contacts .contact-selection-actions svg{width:16px;height:16px;flex-shrink:0}
+#view-contacts .contact-toolbar{display:flex;flex-direction:row;align-items:center;gap:16px;flex-wrap:wrap;padding:16px}
+#view-contacts .contact-search-group{display:grid;grid-template-columns:minmax(145px,170px) minmax(170px,1fr);flex:1 1 380px;gap:8px;min-width:0;max-width:680px;align-items:center}
+#view-contacts .contact-search-group>.contact-filter-control{width:auto;min-width:0}
+#view-contacts .contact-search-group .inbox-search{width:100%;min-width:0}
+#view-contacts .contact-search-group select,#view-contacts .contact-search-group input{height:40px;min-height:40px;width:100%;margin:0;border:1px solid var(--line-strong);border-radius:9px;background:var(--surface-soft);font-size:.8125rem}
+#view-contacts .contact-search-group input{padding-left:38px;color:var(--text)}
+#view-contacts .contact-search-group .inbox-search svg{top:12px;left:12px;width:16px;height:16px}
+#view-contacts .contact-selection-actions{display:flex;flex:0 1 auto;align-items:center;justify-content:flex-end;gap:8px;width:auto;margin-left:auto}
+#view-contacts #contact-toolbar-selection{font-size:.75rem;color:var(--muted);margin-right:4px;white-space:nowrap}
+#view-contacts .contact-table-scroll{max-width:100%;min-width:0;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin}
+#view-contacts .contact-table-scroll:focus-visible{outline:2px solid var(--green-600);outline-offset:-2px}
+@media(max-width:1100px){#view-contacts .contact-section-head{align-items:flex-start;flex-wrap:wrap}#view-contacts .contact-transfer-actions{margin-left:auto}#view-contacts .contact-search-group{max-width:none}}
+@media(max-width:700px){
+ .topbar-title:has(>.contact-view-selector){gap:4px 10px}.contact-view-selector{min-height:32px;font-size:12px;padding-block:4px;max-width:128px}
+ #view-contacts .contact-section-head>div:first-child{flex-basis:100%}
+ #view-contacts .contact-transfer-actions{width:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ #view-contacts .contact-transfer-actions>button{min-height:44px;height:auto;min-width:0;padding:10px 8px;font-size:13px}
+ #view-contacts .contact-transfer-actions>#new-manual-conversation{grid-column:1/-1}
+ #view-contacts .contact-toolbar{padding:12px;gap:12px}
+ #view-contacts .contact-search-group{flex-basis:100%;grid-template-columns:minmax(0,1fr);gap:8px}
+ #view-contacts .contact-search-group select,#view-contacts .contact-search-group input{height:44px;min-height:44px}
+ #view-contacts .contact-search-group .inbox-search svg{top:14px}
+ #view-contacts .contact-selection-actions{flex:1 1 100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%;gap:8px}
+ #view-contacts #contact-toolbar-selection{grid-column:1/-1;margin:0;white-space:normal}
+ #view-contacts .contact-selection-actions>button{min-height:44px;height:auto;min-width:0;padding:10px}
+}

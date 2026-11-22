@@ -8,7 +8,7 @@ const organization=Number(run('INSERT INTO organizations(company_id,name) VALUES
 for(let i=0;i<126;i++){
  const id=Number(run('INSERT INTO contacts(company_id,name,phone,company,organization_id,source,lifecycle,qualification,updated_at,notes) VALUES(?,?,?,?,?,?,?,?,?,?)',[tenant,`Contact ${i}`,`+550044${i}`,'Legacy company',i%3===0?organization:null,['whatsapp','google_ads','unknown'][i%3],i%4?'lead':'customer',i%2?'mql':'lead',`2026-11-${String(i%9+1).padStart(2,'0')} 10:00:00`,'Large notes '.repeat(40)]).lastInsertRowid);ids.push(id);
  for(const tag of ['One','Two'])run('INSERT INTO contact_tags(contact_id,tag) VALUES(?,?)',[id,tag]);
- if(i%2===0)for(const stage of stages.slice(0,2))run('INSERT INTO deals(contact_id,stage_id,title,status) VALUES(?,?,?,?)',[id,stage.id,'Historical deal','open']);
+ if(i%2===0){const eligible=all("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE s.company_id=? AND p.kind "+(i%4?"<>'customers'":"='customers'")+" ORDER BY s.id LIMIT ?",[tenant,i%4?2:1]);for(const stage of eligible)run('INSERT INTO deals(contact_id,stage_id,title,status) VALUES(?,?,?,?)',[id,stage.id,'Historical deal','open']);}
 }
 run('INSERT INTO contacts(company_id,name,phone) VALUES(?,?,?)',[foreign,'Contact hidden','+550044foreign']);
 const records=ids.map(id=>JSON.parse(JSON.stringify(contactRecord(tenant,id)))).sort((a,b)=>b.updated_at.localeCompare(a.updated_at)||b.id-a.id);

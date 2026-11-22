@@ -259,7 +259,13 @@ if (!salesPipeline) {
   salesPipeline = { id: Number(result.lastInsertRowid) };
 }
 db.prepare('UPDATE pipeline_stages SET pipeline_id=COALESCE(pipeline_id, ?), display_name=COALESCE(display_name, name), local_position=COALESCE(local_position, position)').run(salesPipeline.id);
-db.prepare("UPDATE deals SET status='won', closed_at=COALESCE(closed_at, updated_at) WHERE stage_id IN (SELECT id FROM pipeline_stages WHERE COALESCE(display_name,name)='Ganho')").run();
+// Repair only the legacy open card in the original closed sales stage once.
+// A later loss or service-stage label must never become a sale on cold start.
+if(!db.prepare("SELECT 1 FROM settings WHERE key='migration:legacy-won-stage-status:v1'").get()){
+  const hasType=db.prepare('PRAGMA table_info(contacts)').all().some(column=>column.name==='commercial_type'),hasExclusion=db.prepare('PRAGMA table_info(deals)').all().some(column=>column.name==='commercial_excluded');
+  db.prepare(`UPDATE deals SET status='won',closed_at=COALESCE(closed_at,updated_at) WHERE status='open' ${hasExclusion?'AND commercial_excluded=0':''} AND contact_id IN(SELECT id FROM contacts WHERE ${hasType?"COALESCE(commercial_type,CASE WHEN lifecycle='customer' OR qualification='customer' THEN 'customer' ELSE 'lead' END) IN('lead','prospect')":"lifecycle<>'customer' AND qualification<>'customer'"}) AND stage_id IN(SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.kind='sales' AND p.company_id=s.company_id AND s.company_id=(SELECT company_id FROM contacts WHERE id=deals.contact_id) AND s.is_closed=1 AND COALESCE(s.display_name,s.name)='Ganho')`).run();
+  db.prepare("INSERT INTO settings(key,value) VALUES('migration:legacy-won-stage-status:v1','1')").run();
+}
 
 let customerPipeline = db.prepare("SELECT id FROM pipelines WHERE company_id=1 AND kind='customers' ORDER BY id LIMIT 1").get();
 if (!customerPipeline) {
@@ -273,10 +279,8 @@ if (!customerPipeline) {
     (name, position, color, probability, is_closed, pipeline_id, display_name, local_position, company_id)
     VALUES (?, ?, ?, ?, 0, ?, ?, ?, 1)`).run(`${customerPipeline.id}:${label}`, base + index + 1, color, probability, customerPipeline.id, label, index + 1));
 }
-const firstCustomerStage = db.prepare('SELECT id FROM pipeline_stages WHERE pipeline_id=? ORDER BY local_position LIMIT 1').get(customerPipeline.id);
-if (firstCustomerStage) db.prepare(`UPDATE deals SET stage_id=? WHERE status='won' AND stage_id IN
-  (SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=1 AND p.kind='sales')
-  AND contact_id IN (SELECT id FROM contacts WHERE company_id=1)`).run(firstCustomerStage.id);
+// Customer portfolio entries are independent of the original financial sale.
+// Never relocate a won opportunity during a cold start.
 
 const savedRecoveryId=Number(db.prepare('SELECT value FROM settings WHERE key=?').get('company:1:recovery_pipeline_id')?.value)||0;
 let recoveryPipeline = db.prepare("SELECT id FROM pipelines WHERE company_id=1 AND (id=? OR lower(name)='retomada') ORDER BY (id=?) DESC,id LIMIT 1").get(savedRecoveryId,savedRecoveryId);
@@ -418,12 +422,12 @@ export async function reloadDatabaseFromSnapshot(leaseToken = '') {
     migrateCompanyContactIdentity(db);
     applyAutomationMigrations();
     normalizeCanonicalCompanySlugs(db);
-    applyCommercialContactSchema(db);
     applyLossReasonSchema(db);
     applyLeadSourceSchema(db);
     applyRevenueSchema(db);
     applyPipelineWorkflowSchema(db);
     applyPipelineOutcomeSchema(db);
+    applyCommercialContactSchema(db);
     ensurePerformanceIndexes();
     return true;
   } catch (error) {

@@ -2,6 +2,7 @@ import {taskIconPaths} from '../public/assets/task-policy.js';
 import {all,get,run,transaction,db,now} from './db.js';
 import {ensureCompanyLossReasons,lossReasonKey} from './loss-reason-schema.js';
 import {reportDateSql} from './dashboard-customization.js';
+import {commercialDealSql} from './contact-reporting-policy.js';
 const fail=(message,statusCode=400)=>Object.assign(new Error(message),{statusCode});
 export function lossReasons(companyId){
  ensureCompanyLossReasons(db,companyId);
@@ -55,7 +56,7 @@ export function editLossReasons(companyId,method,id,input={}){
  return lossReasons(companyId).find(reason=>reason.id===resultId);
 }
 export function lossReasonMetrics(companyId,{start=null,end=null,owner=null,pipelineId=null}={}){
- const conditions=["c.company_id=?","d.status='lost'"],params=[companyId];
+ const conditions=["c.company_id=?","d.status='lost'",commercialDealSql('d','c')],params=[companyId];
  if(start){conditions.push(`${reportDateSql('COALESCE(d.closed_at,d.updated_at)')}>=?`);params.push(start);}
  if(end){conditions.push(`${reportDateSql('COALESCE(d.closed_at,d.updated_at)')}<=?`);params.push(end);}
  if(owner!==null){conditions.push('d.owner_id=?');params.push(owner);}

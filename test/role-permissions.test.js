@@ -48,7 +48,7 @@ test('denied task creation cannot bypass policy via Google Agenda or agent propo
 });
 
 test('a grant permits deal deletion while a denied cascade preserves linked records',async()=>{
- const stage=get('SELECT id FROM pipeline_stages WHERE company_id=1 LIMIT 1').id,created=await api('POST','/api/deals',{title:'Protected deal',stage_id:stage});
+ const stage=get("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE s.company_id=1 AND p.company_id=1 AND p.kind<>'customers' LIMIT 1").id,created=await api('POST','/api/deals',{title:'Protected deal',stage_id:stage});
  await save({manager:{'deals.delete':false}});await forbidden(()=>api('DELETE','/api/contacts/bulk',{ids:[created.contact_id]},manager));assert.ok(get('SELECT id FROM deals WHERE id=?',[created.id]));
  await save({agent:{'deals.delete':true}});await api('DELETE',`/api/deals/${created.id}`,{},agent);assert.ok(!get('SELECT id FROM deals WHERE id=?',[created.id]));
 });
