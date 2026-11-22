@@ -5,7 +5,7 @@ import {contactExportTable,csvDocument,safeCsvCell,xlsxDocument} from '../public
 
 test('exports only chosen fields, preserving numeric values and Portuguese labels',()=>{
  const table=contactExportTable([{name:'João',phone:'+5511999998888',email:'secret@test.com',value_cents:12345,lead_temperature:'hot',commercial_type:'prospect',deal_status:'open'}],['name','value_cents','lead_temperature','commercial_type','deal_status']);
- assert.deepEqual(table,[['Nome','Valor (R$)','Intenção','Tipo de contato','Status do negócio'],['João',123.45,'Alto','Prospect','Em aberto']]);
+ assert.deepEqual(table,[['Nome','Valor (R$)','Intenção','Tipo de contato','Status do negócio'],['João',123.45,'Alta','Prospect','Em aberto']]);
  assert.ok(!JSON.stringify(table).includes('secret@test.com'));
  assert.deepEqual(contactExportTable([{value_cents:''},{value_cents:null},{value_cents:0}],['value_cents']),[['Valor (R$)'],[''],[''],[0]]);
  assert.throws(()=>contactExportTable([],[]),/campo/);assert.throws(()=>contactExportTable([] ,['__proto__']),/campo/);

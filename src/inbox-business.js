@@ -6,11 +6,14 @@ import {classifyContact,contactType} from './contact-classification.js';
 import {contactTypes} from '../public/assets/contact-type-policy.js';
 import {withInboxFunnelPositions} from './inbox-funnel.js';
 const fail=(message,statusCode=400)=>Object.assign(new Error(message),{statusCode});
+// Historical assignment is shown only when the owner belongs to this company;
+// visiting another active workspace never changes the assigned person's name.
+const ownerJoin='LEFT JOIN users owner ON owner.id=d.owner_id AND EXISTS(SELECT 1 FROM user_company_memberships membership WHERE membership.user_id=owner.id AND membership.company_id=ct.company_id)';
 // One batched lookup for the inbox. Never choose the latest of several deals.
 export function attachConversationBusinesses(companyId,conversations){
  if(!conversations.length)return conversations;
  const contacts=[...new Set(conversations.map(c=>c.contact_id))],limited=contacts.length<=500;
- const deals=all(`SELECT d.id,d.contact_id,d.title,d.status,d.lead_source_id,d.lead_temperature,d.workflow_uuid,d.owner_id,d.currency,d.value_cents,d.score,s.pipeline_id,COALESCE(ps.display_name,s.display_name,s.name) AS stage_name,p.name AS pipeline_name FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id AND s.company_id=ct.company_id JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=ct.company_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=ct.company_id WHERE ct.company_id=? AND d.admission_status='approved' ${limited?`AND ct.id IN(${contacts.map(()=>'?').join(',')})`:''}`,[companyId,...(limited?contacts:[])]);
+ const deals=all(`SELECT d.id,d.contact_id,d.title,d.status,d.lead_source_id,d.lead_temperature,d.workflow_uuid,d.owner_id,owner.name AS owner_name,owner.avatar AS owner_avatar,d.currency,d.value_cents,d.score,d.stage_id,s.pipeline_id,COALESCE(ps.display_name,s.display_name,s.name) AS stage_name,p.name AS pipeline_name,p.kind AS pipeline_kind FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id AND s.company_id=ct.company_id JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=ct.company_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=ct.company_id ${ownerJoin} WHERE ct.company_id=? AND d.admission_status='approved' ${limited?`AND ct.id IN(${contacts.map(()=>'?').join(',')})`:''}`,[companyId,...(limited?contacts:[])]);
  const byContact=new Map(),byId=new Map(deals.map(d=>[d.id,d]));for(const d of deals){if(!byContact.has(d.contact_id))byContact.set(d.contact_id,[]);byContact.get(d.contact_id).push(d);}
  const bindings=new Map(all('SELECT conversation_id,deal_id FROM workflow_conversation_deals WHERE company_id=? AND is_primary=1',[companyId]).map(b=>[b.conversation_id,b.deal_id]));
  const sources=new Map(all('SELECT id,name,color,icon,is_active FROM company_lead_sources WHERE company_id=?',[companyId]).map(s=>[s.id,s]));
@@ -26,10 +29,10 @@ function conversationBusinessFields(companyId,conversationId){
 }
 export function conversationBusinessContext(companyId,conversationId){
  const row=conversationBusinessFields(companyId,conversationId);
- const deals=all(`SELECT d.id,d.title,d.status,d.workflow_uuid,d.workflow_version,d.lead_source_id,d.lead_temperature,
+ const deals=all(`SELECT d.id,d.title,d.status,d.workflow_uuid,d.workflow_version,d.updated_at,d.lead_source_id,d.lead_temperature,d.owner_id,owner.name AS owner_name,
  COALESCE(ps.display_name,s.display_name,s.name) AS stage_name,p.name AS pipeline_name,p.kind AS pipeline_kind
  FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id AND s.company_id=ct.company_id
- JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=ct.company_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=ct.company_id
+ JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=ct.company_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=ct.company_id ${ownerJoin}
  WHERE d.contact_id=? AND ct.company_id=? ORDER BY d.id DESC`,[row.contact_id,companyId]);
  return {selected_deal_id:row.business_deal_id,deals,contact:{id:row.contact_id,name:row.name,commercial_type:row.commercial_type,lifecycle:row.lifecycle,qualification:row.qualification}};
 }
@@ -37,14 +40,16 @@ const positiveId=(value,label)=>{if(!['number','string'].includes(typeof value)|
 export function updateConversationBusiness(context,conversationId,input){return transaction(()=>{
  const companyId=context.user.companyId;requirePermission(context,'deals.edit');
  if(!input||typeof input!=='object'||Array.isArray(input))throw fail('Informe os dados que deseja atualizar.');
- const conversation=conversationContact(companyId,conversationId),hasType=input.commercial_type!==undefined,hasFields=input.lead_source_id!==undefined||input.lead_temperature!==undefined,hasDeal=input.deal_id!==undefined&&input.deal_id!==null;
+ const conversation=conversationContact(companyId,conversationId),hasType=input.commercial_type!==undefined,hasTitle=input.deal_title!==undefined,hasFields=input.lead_source_id!==undefined||input.lead_temperature!==undefined,hasDeal=input.deal_id!==undefined&&input.deal_id!==null;
+ if(hasTitle&&(typeof input.deal_title!=='string'||!input.deal_title.trim()||input.deal_title.trim().length>180))throw fail('Informe um nome de negócio com até 180 caracteres.');
  if(hasType&&!contactTypes.some(([type])=>type===input.commercial_type))throw fail('Selecione um tipo de contato válido.');
  if(input.expected_contact_type!==undefined){if(!contactTypes.some(([type])=>type===input.expected_contact_type))throw fail('Tipo de contato anterior inválido.');if(input.expected_contact_type!==contactType(conversation))throw fail('O tipo de contato mudou. Reabra os dados antes de salvar.',409);}
- if(!hasDeal&&(hasFields||!hasType))throw fail('Escolha um negócio para atualizar a origem e a intenção.');
+ if(!hasDeal&&(hasFields||hasTitle||!hasType))throw fail('Escolha um negócio para atualizar os dados.');
  let deal=null,fields=null;
  if(hasDeal){
   deal=workflowDeal(companyId,positiveId(input.deal_id,'Negócio'));if(deal.contact_id!==conversation.contact_id)throw fail('Escolha um negócio deste contato.');
   if(input.expected_deal_uuid!==deal.workflow_uuid)throw fail('O negócio mudou. Reabra os dados antes de salvar.',409);
+  if(input.expected_deal_updated_at!==undefined&&(typeof input.expected_deal_updated_at!=='string'||input.expected_deal_updated_at!==deal.updated_at))throw fail('Os dados do negócio mudaram. Reabra o formulário antes de salvar.',409);
   if(!get('SELECT 1 FROM approved_deals WHERE id=? AND contact_id=?',[deal.id,conversation.contact_id]))throw fail('Este negócio foi retirado do funil. Reabra os dados do contato.',409);
   const source=input.lead_source_id;
   fields={...(source!==undefined?{lead_source_id:source===null||source===''?null:positiveId(source,'Origem')}:{}) ,...(input.lead_temperature!==undefined?{lead_temperature:input.lead_temperature}:{})};
@@ -53,7 +58,9 @@ export function updateConversationBusiness(context,conversationId,input){return 
  if(deal){
   const current=attachConversationBusinesses(companyId,[conversation])[0];
   if(current.business_deal_id!==deal.id){requirePermission(context,'conversations.edit');bindWorkflowDeal(companyId,conversationId,deal.id,context.user.id);}
-  if(hasFields){setDealLeadFields(companyId,deal.id,{...fields,attribution_actor_id:context.user.id});run('UPDATE deals SET updated_at=? WHERE id=?',[now(),deal.id]);}
+  if(hasFields)setDealLeadFields(companyId,deal.id,{...fields,attribution_actor_id:context.user.id});
+  if(hasTitle)run('UPDATE deals SET title=? WHERE id=?',[input.deal_title.trim(),deal.id]);
+  if(hasFields||hasTitle)run('UPDATE deals SET updated_at=? WHERE id=?',[now(),deal.id]);
  }
  if(hasType&&input.commercial_type!==contactType(conversation))classifyContact(companyId,context.user.id,conversation.contact_id,input.commercial_type,{sourceDealId:deal?.id||null});
  return conversationBusinessFields(companyId,conversationId);

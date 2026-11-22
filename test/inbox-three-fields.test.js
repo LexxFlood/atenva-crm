@@ -23,7 +23,7 @@ async function fixture(count=1){
  return {contactId,conversationId,deals,path:`/api/conversations/${conversationId}/business-fields`};
 }
 const body=(f,extra={})=>({deal_id:f.deals[0].id,expected_deal_uuid:f.deals[0].workflow_uuid,lead_source_id:source.id,lead_temperature:'hot',commercial_type:'prospect',...extra});
-const snapshot=f=>({contact:get('SELECT commercial_type,lifecycle,qualification FROM contacts WHERE id=?',[f.contactId]),deals:all('SELECT id,lead_source_id,lead_temperature,commercial_excluded FROM deals WHERE contact_id=? ORDER BY id',[f.contactId]),binding:all('SELECT deal_id,is_primary FROM workflow_conversation_deals WHERE conversation_id=?',[f.conversationId]),audit:get('SELECT COUNT(*) AS n FROM activities WHERE contact_id=?',[f.contactId]).n,attribution:get('SELECT COUNT(*) AS n FROM revenue_attributions WHERE contact_id=?',[f.contactId]).n});
+const snapshot=f=>({contact:get('SELECT commercial_type,lifecycle,qualification FROM contacts WHERE id=?',[f.contactId]),deals:all('SELECT id,title,owner_id,updated_at,lead_source_id,lead_temperature,commercial_excluded FROM deals WHERE contact_id=? ORDER BY id',[f.contactId]),binding:all('SELECT deal_id,is_primary FROM workflow_conversation_deals WHERE conversation_id=?',[f.conversationId]),audit:get('SELECT COUNT(*) AS n FROM activities WHERE contact_id=?',[f.contactId]).n,attribution:get('SELECT COUNT(*) AS n FROM revenue_attributions WHERE contact_id=?',[f.contactId]).n});
 after(()=>{db.close();rmSync(folder,{recursive:true,force:true});});
 
 test('one save updates origin, intent and type on exactly the selected business',async()=>{
@@ -32,9 +32,35 @@ test('one save updates origin, intent and type on exactly the selected business'
  assert.equal(get('SELECT lead_temperature FROM deals WHERE id=?',[f.deals[1].id]).lead_temperature,null);
  const current=await api('GET',`/api/conversations/${f.conversationId}/business-context`);assert.equal(current.contact.commercial_type,'prospect');assert.equal(current.selected_deal_id,f.deals[0].id);
 });
+test('business name is distinct from the person and is shared by the exact selected business across inbox and pipeline',async()=>{
+ const f=await fixture(2),name='Renovação · Plano Anual';
+ const result=await api('PATCH',f.path,body(f,{deal_title:`  ${name}  `}));
+ assert.equal(result.business.title,name);assert.equal(get('SELECT name FROM contacts WHERE id=?',[f.contactId]).name,`Pessoa ${sequence}`);
+ assert.notEqual(get('SELECT title FROM deals WHERE id=?',[f.deals[1].id]).title,name);
+ const detail=await api('GET',`/api/deals/${f.deals[0].id}`),context=await api('GET',`/api/conversations/${f.conversationId}/business-context`);
+ assert.equal(detail.title,name);assert.equal(context.deals.find(d=>d.id===detail.id).title,name);
+ const updated=await api('PATCH',f.path,{deal_id:detail.id,expected_deal_uuid:detail.workflow_uuid,deal_title:'A'.repeat(180)});assert.equal(updated.business.title.length,180);
+ for(const title of ['', '   ', null, 12, true, [], {}, 'A'.repeat(181)]){const before=snapshot(f);await assert.rejects(()=>api('PATCH',f.path,body(f,{deal_title:title,commercial_type:'staff'})),e=>e.statusCode===400);assert.deepEqual(snapshot(f),before);}
+ const empty=await fixture(0),before=snapshot(empty);await assert.rejects(()=>api('PATCH',empty.path,{deal_title:'Sem negócio',commercial_type:'partner'}),e=>e.statusCode===400);assert.deepEqual(snapshot(empty),before);
+});
+test('business owner names follow actual tenant assignment including historical members, never the logged-in user or another tenant',async()=>{
+ const f=await fixture(),owner=Number(run("INSERT INTO users(name,email,password_hash,role,is_active) VALUES('Responsável real','actual-owner@fixture.test','fixture','agent',1)").lastInsertRowid);
+ run("INSERT INTO user_company_memberships(user_id,company_id,role,is_active) VALUES(?,1,'agent',0)",[owner]);run('UPDATE deals SET owner_id=? WHERE id=?',[owner,f.deals[0].id]);
+ let current=await api('GET',`/api/conversations/${f.conversationId}/business-context`);assert.equal(current.deals[0].owner_name,'Responsável real');
+ let saved=await api('PATCH',f.path,body(f));assert.equal(saved.business.owner_name,'Responsável real');assert.equal(saved.business.owner_id,owner);
+ run("UPDATE users SET name='Novo nome responsável' WHERE id=?",[owner]);saved=await api('PATCH',f.path,body(f));assert.equal(saved.business.owner_name,'Novo nome responsável');
+ run('DELETE FROM user_company_memberships WHERE user_id=? AND company_id=1',[owner]);saved=await api('PATCH',f.path,body(f));assert.equal(saved.business.owner_name,null);
+ run('UPDATE deals SET owner_id=NULL WHERE id=?',[f.deals[0].id]);saved=await api('PATCH',f.path,body(f));assert.equal(saved.business.owner_id,null);assert.equal(saved.business.owner_name,null);
+});
+test('an open metadata form cannot overwrite a later full-page edit',async()=>{
+ const f=await fixture(),context=await api('GET',`/api/conversations/${f.conversationId}/business-context`),selected=context.deals[0];
+ run("UPDATE deals SET title='Nome atualizado em outra tela',updated_at='2026-11-22T21:00:00.123Z' WHERE id=?",[selected.id]);
+ const before=snapshot(f);await assert.rejects(()=>api('PATCH',f.path,body(f,{deal_title:'Nome antigo do formulário',expected_deal_updated_at:selected.updated_at})),e=>e.statusCode===409);assert.deepEqual(snapshot(f),before);
+ const fresh=await api('GET',`/api/conversations/${f.conversationId}/business-context`);const saved=await api('PATCH',f.path,body(f,{deal_title:'Nome atual confirmado',expected_deal_updated_at:fresh.deals[0].updated_at}));assert.equal(saved.business.title,'Nome atual confirmado');
+});
 test('customer conversion inherits edited fields from the selected business and same-type edits never replace its portfolio',async()=>{
- const f=await fixture(2),result=await api('PATCH',f.path,body(f,{commercial_type:'customer'}));
- assert.equal(result.commercial_type,'customer');assert.equal(result.lifecycle,'customer');assert.notEqual(result.business_deal_id,f.deals[0].id);assert.equal(result.business.value_cents,0);assert.equal(result.lead_source_id,source.id);assert.equal(result.lead_temperature,'hot');
+ const f=await fixture(2),result=await api('PATCH',f.path,body(f,{commercial_type:'customer',deal_title:'Carteira personalizada'}));
+ assert.equal(result.commercial_type,'customer');assert.equal(result.lifecycle,'customer');assert.notEqual(result.business_deal_id,f.deals[0].id);assert.equal(result.business.value_cents,0);assert.equal(result.business.title,'Carteira personalizada');assert.equal(result.lead_source_id,source.id);assert.equal(result.lead_temperature,'hot');
  assert.equal(get('SELECT source_deal_id FROM deals WHERE id=?',[result.business_deal_id]).source_deal_id,f.deals[0].id);
  const count=get('SELECT COUNT(*) AS n FROM deals WHERE contact_id=?',[f.contactId]).n;
  const repeat=await api('PATCH',f.path,{deal_id:result.business_deal_id,expected_deal_uuid:result.business_deal_uuid,lead_source_id:source.id,lead_temperature:'cold',commercial_type:'customer',expected_contact_type:'customer'});

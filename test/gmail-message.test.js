@@ -18,11 +18,21 @@ test('Gmail folder, inclusive date range and pagination reach the provider query
   const params = gmailListParameters({ folder: 'spam', query: 'from:cliente@exemplo.com', start: '2026-11-01', end: '2026-11-30', pageToken: 'next-token' });
   assert.equal(params.get('labelIds'), 'SPAM');
   assert.equal(params.get('includeSpamTrash'), 'true');
-  assert.equal(params.get('q'), 'from:cliente@exemplo.com after:2026/11/01 before:2026/12/01');
+  assert.equal(params.get('q'), `from:cliente@exemplo.com after:${Date.parse('2026-11-01T03:00:00Z')/1000} before:${Date.parse('2026-12-01T03:00:00Z')/1000}`);
   assert.equal(params.get('pageToken'), 'next-token');
   assert.equal(gmailListParameters({ folder: 'all' }).has('labelIds'), false);
   assert.equal(gmailListParameters().get('labelIds'), 'INBOX');
-  assert.equal(gmailListParameters({ end: '2026-12-31' }).get('q'), 'before:2027/01/01');
+  assert.equal(gmailListParameters({ end: '2026-12-31' }).get('q'), `before:${Date.parse('2027-01-01T03:00:00Z')/1000}`);
+});
+
+test('Gmail date bounds use São Paulo midnight, including UTC-adjacent days and leap February',()=>{
+  const query=gmailListParameters({query:'subject:"Reunião"',start:'2024-02-29',end:'2024-02-29'}).get('q');
+  assert.ok(query.startsWith('subject:"Reunião" '));
+  const from=Number(query.match(/after:(\d+)/)[1])*1000,to=Number(query.match(/before:(\d+)/)[1])*1000;
+  assert.equal(new Date(from).toISOString(),'2024-02-29T03:00:00.000Z');
+  assert.equal(new Date(to).toISOString(),'2024-03-01T03:00:00.000Z');
+  for(const instant of ['2024-02-29T03:00:00Z','2024-03-01T02:59:59Z'])assert.ok(Date.parse(instant)>=from&&Date.parse(instant)<to);
+  for(const instant of ['2024-02-29T02:59:59Z','2024-03-01T03:00:00Z'])assert.ok(!(Date.parse(instant)>=from&&Date.parse(instant)<to));
 });
 
 test('invalid folders and impossible or inverted dates fail with an actionable validation error', () => {

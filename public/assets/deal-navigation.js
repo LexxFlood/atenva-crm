@@ -1,0 +1,2 @@
+export function dealIdFromHash(hash){let value;try{value=decodeURIComponent(String(hash||'').replace(/^#/,''));}catch{return null;}const match=value.match(/^negocios\/([1-9]\d*)$/);if(!match)return null;const id=Number(match[1]);return Number.isSafeInteger(id)?id:null;}
+export function dealHash(id){if(!Number.isSafeInteger(Number(id))||Number(id)<1)throw new TypeError('Negócio inválido.');return `#negocios/${Number(id)}`;}

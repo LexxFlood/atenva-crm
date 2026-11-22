@@ -1,9 +1,14 @@
 import {taskIcon} from './task-policy.js';
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export function dealPersonName(deal){const candidates=[deal.whatsapp_profile_name,deal.contact_name,deal.phone,deal.title];return candidates.map(value=>String(value||'').replace(/\s*[·•-]\s*whatsapp\s*$/i,'').trim()).find(value=>/[\p{L}\p{N}]/u.test(value))||'Contato sem nome';}
+export function dealBusinessName(deal){
+ const title=String(deal.title||'').trim(),legacy=title.match(/^(.*?)\s*[·•-]\s*whatsapp\s*$/i),key=value=>String(value||'').normalize('NFKC').trim().replace(/\s+/g,' ').toLocaleLowerCase('pt-BR');
+ const generated=legacy&&[deal.contact_name,deal.whatsapp_profile_name,'Novo contato','Contato sem nome'].some(name=>key(name)&&key(name)===key(legacy[1]));
+ return generated||!title?dealPersonName(deal):title;
+}
 export function leadSourceOptions(sources,selected){return '<option value="">- Selecionar origem -</option>'+sources.filter(s=>s.is_active||s.id===Number(selected)).map(s=>`<option value="${s.id}" ${s.id===Number(selected)?'selected':''}>${esc(s.name)}${s.is_active?'':' (excluído)'}</option>`).join('');}
 // Existing persisted values are stable integration codes, while the UI uses intention.
-export const leadIntentLevels=Object.freeze([{value:'hot',label:'Alto',color:'#cf4c42'},{value:'warm',label:'Médio',color:'#cc9031'},{value:'cold',label:'Baixo',color:'#4b83c0'}]);
+export const leadIntentLevels=Object.freeze([{value:'hot',label:'Alta',color:'#2e8b57'},{value:'warm',label:'Média',color:'#cc9031'},{value:'cold',label:'Baixa',color:'#4b83c0'}]);
 export function leadIntentDefinition(value){return leadIntentLevels.find(level=>level.value===value)||{value:null,label:'Não definida',color:'#8b958d'};}
 export function leadIntentDot(value,{className='',label='Intenção'}={}){const level=leadIntentDefinition(value),caption=typeof label==='string'&&label.trim()?label:'Intenção';return `<span class="lead-intent-dot ${esc(className)}" role="img" aria-label="${esc(caption)}: ${esc(level.label)}" title="${esc(caption)}: ${esc(level.label)}" style="--lead-intent-color:${level.color}"></span>`;}
 export function temperatureOptions(selected){return '<option value="">- Selecione -</option>'+leadIntentLevels.map(({value,label})=>`<option value="${value}" ${value===selected?'selected':''}>${label}</option>`).join('');}

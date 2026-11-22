@@ -22,7 +22,8 @@
 #view-email .email-search-options>summary.filters-applied { color:var(--green-700); background:var(--lime-soft); }
 #view-email .email-date-options { position:absolute; right:0; top:calc(100% + 8px); z-index:25; width:min(390px,100%); display:grid; grid-template-columns:1fr 1fr; gap:12px; padding:16px; border:1px solid var(--line); border-radius:12px; background:var(--surface); box-shadow:var(--shadow-lg); }
 #view-email .email-date-options label { display:grid; gap:6px; color:var(--muted); font-size:.75rem; }
-#view-email .email-date-options input { width:100%; min-width:0; min-height:40px; padding:8px; border:1px solid var(--line); border-radius:8px; background:var(--surface-soft); color:var(--text); font:inherit; }
+#view-email .email-date-options :is(input,select) { width:100%; min-width:0; min-height:40px; padding:8px; border:1px solid var(--line); border-radius:8px; background:var(--surface-soft); color:var(--text); font:inherit; }
+#view-email .email-date-options>label:first-child { grid-column:1/-1; }
 #view-email .email-date-options>div { grid-column:1/-1; display:flex; justify-content:flex-end; gap:12px; align-items:center; }
 #view-email .email-workspace { flex:1; min-height:0; grid-template-columns:144px minmax(0,1fr); gap:12px; }
 #view-email .email-folders { flex-direction:column; max-height:100%; overflow:auto; }

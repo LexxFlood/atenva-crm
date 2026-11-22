@@ -1,0 +1,42 @@
+import {insightBlockId} from './insights-layout-model.js';
+const row=(label,...values)=>({label,values});
+const metric=(label,value,format='number')=>({kind:'metric',series:[{label:'Valor',format}],rows:[row(label,value)]});
+const stats=items=>({kind:'mixed',series:[{label:'Valor'}],rows:items.map(([label,value,format])=>({...row(label,value),format}))});
+const records=(series,rows)=>({kind:'records',series:series.map(label=>({label,format:'text'})),rows});
+const month=value=>new Date(`${value}-01T12:00:00Z`).toLocaleDateString('pt-BR',{month:'short',year:'2-digit',timeZone:'America/Sao_Paulo'});
+const date=value=>!value?'—':/^\d{4}-\d{2}-\d{2}$/.test(value)?new Date(value+'T12:00:00Z').toLocaleDateString('pt-BR',{timeZone:'America/Sao_Paulo'}):Number.isFinite(Date.parse(value))?new Date(String(value).includes('T')?value:String(value).replace(' ','T')+'Z').toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'}):String(value);
+export function overviewPresentationModels(d){
+ const models={},m=d.metrics||{};for(const [key,value] of Object.entries(m))models[key]=metric('No período',value,key==='response_minutes'?'minutes':key==='pipeline_value'?'money':'number');
+ models.traffic={kind:'volume',labelTitle:'Dia',series:[{label:'Recebidas',color:'#8fcf55'},{label:'Enviadas',color:'#286b50'}],rows:(d.trend||[]).map(item=>row(item.day,item.inbound,item.outbound)),pieRows:[row('Recebidas',(d.trend||[]).reduce((sum,item)=>sum+Number(item.inbound||0),0)),row('Enviadas',(d.trend||[]).reduce((sum,item)=>sum+Number(item.outbound||0),0))]};
+ models.funnel={kind:'funnel',labelTitle:'Etapa',series:[{label:'Negócios'},{label:'Valor',format:'money',chart:false}],rows:(d.stages||[]).map(item=>({...row(item.name,item.deal_count,item.value_cents),color:item.color}))};
+ models.loss_reasons={kind:'distribution',labelTitle:'Motivo',series:[{label:'Perdas'},{label:'Participação',format:'percent',chart:false},{label:'Valor',format:'money',chart:false}],rows:(d.loss_reasons||[]).map(item=>({...row(item.label,item.value,item.percentage,item.amount_cents),color:item.color}))};
+ models.conversations=records(['Última mensagem','Etapa','Não lidas','Última atividade'],(d.conversations||[]).map(item=>row(item.name||item.phone,item.last_message,item.stage_name||'—',item.unread_count,date(item.last_message_at))));
+ models.tasks=records(['Contato','Prazo'],(d.tasks||[]).map(item=>row(item.title,item.contact_name||'Tarefa interna',date(item.due_at))));
+ models.activity=records(['Descrição','Quando'],(d.recentActivities||[]).slice(0,6).map(item=>row(item.contact_name||'Sistema',item.description,date(item.created_at))));
+ models.automation=records(['Funcionamento'],[row('Automação do funil','A IA usa intenção e dados comerciais para avançar etapas. As alterações ficam registradas no histórico.')]);return models;
+}
+export function insightPresentationModels(report){
+ const o=report.overview||{},closed=report.closed||{},p=report.portfolio||{},t=report.tasks||{},s=report.service||{},w=report.workflow||{},models={};
+ models['win-rate']={kind:'metric',series:[{label:'Taxa',format:'percent'},{label:'Convertidos'},{label:'Contatos'}],rows:[row('Taxa de ganho',o.win_rate?.percentage??0,o.win_rate?.won??0,o.win_rate?.total??0)]};
+ models['funnel-chart']={kind:'funnel',labelTitle:'Etapa',series:[{label:'Contatos'}],rows:(o.stages||[]).map(item=>({...row(item.label,item.value),color:item.color}))};
+ for(const key of ['lead','mql','sql','customer'])models['qualification-'+key]=metric(({lead:'Lead',mql:'MQL',sql:'SQL',customer:'Cliente'})[key],o.totals?.[key]??0);
+ models['loss-reasons']={kind:'distribution',labelTitle:'Motivo',series:[{label:'Perdas'},{label:'Valor',format:'money',chart:false},{label:'Participação',format:'percent',chart:false}],rows:(o.loss_reasons||[]).map(item=>({...row(item.label,item.value,item.amount_cents,item.percentage),color:item.color}))};
+ models.recovery={kind:'distribution',labelTitle:'Tratamento',series:[{label:'Contatos'}],rows:(o.recovery||[]).map(item=>row(({retomada:'Retomada comercial',remarketing:'Remarketing',arquivar:'Arquivados'})[item.label]||item.label,item.value))};
+ const add=(name,model)=>models[insightBlockId(name)]=model;
+ add('Receita ganha',metric('Receita ganha',closed.revenue??0,'money'));add('Ticket médio',metric('Ticket médio',closed.ticket,'money'));add('Carteira em aberto',metric('Carteira em aberto',p.value??0,'money'));add('Conversão de encerrados',metric('Conversão',closed.win_rate??0,'percent'));
+ add('Negócios iniciados',{kind:'time',labelTitle:'Mês',series:[{label:'Abertos',color:'#7ac978'},{label:'Ganhos',color:'#205e45'},{label:'Perdidos',color:'#c88c65'}],rows:(report.monthly_started||[]).map(item=>row(month(item.month),item.open,item.won,item.lost))});
+ add('Receita ganha por mês',{kind:'time',labelTitle:'Mês',series:[{label:'Receita',format:'money'},{label:'Ganhos',chart:false}],rows:(report.monthly_revenue||[]).map(item=>row(month(item.month),item.value,item.count))});
+ add('Previsão de fechamento',{kind:'time',labelTitle:'Mês',series:[{label:'Valor aberto',format:'money'},{label:'Ponderado',format:'money'}],rows:(report.forecast||[]).map(item=>row(month(item.month),item.value,item.weighted))});
+ add('Desempenho por responsável',{kind:'records',labelTitle:'Responsável',series:[{label:'Ganhos'},{label:'Encerrados'},{label:'Conversão',format:'percent'},{label:'Receita',format:'money'}],rows:(report.team||[]).map(item=>row(item.name,item.won,item.closed,item.closed?item.won/item.closed*100:0,item.revenue))});
+ add('Gargalos por etapa',{kind:'distribution',labelTitle:'Etapa',series:[{label:'Negócios'},{label:'Sem atualização há 7+ dias',chart:false},{label:'Valor aberto',format:'money',chart:false}],rows:(report.stages||[]).map(item=>row(item.name,item.count,item.stale,item.value))});
+ add('Rastreamento de origem',{kind:'distribution',labelTitle:'Origem',series:[{label:'Negócios'},{label:'Ganhos',chart:false},{label:'Conversão',format:'percent',chart:false}],caption:'Negócios iniciados no período. Evidências por negócio continuam disponíveis na exibição padrão.',rows:(report.sources||[]).map(item=>row(item.source,item.total,item.won,item.total?item.won/item.total*100:0))});
+ add('Evolução automática do funil',stats([['Avanços automáticos',w.automatic_moves??0],['Movimentações humanas',w.manual_moves??0],['Sugestões pendentes',w.suggestions?.pending??0],['Prazos excedidos',w.sla?.breaches??0],['Sugestões aprovadas',w.suggestions?.approved??0],['Sugestões recusadas',w.suggestions?.rejected??0]]));
+ add('Atividades e ciclo de venda',stats([['Concluídas no período',t.completed??0],['Pendentes com prazo no período',t.pending_in_period??0],['Atrasadas no período',t.overdue??0],['Sem prazo criadas no período',t.undated??0],['Ciclo médio das vendas',closed.cycle_days,'days']]));
+ add('Atenção ao atendimento',stats([['Conversas abertas ou aguardando',s.active??0],['Aguardando resposta',s.awaiting??0],['Atendimento humano',s.human??0],['Negócios sem atualização há 7+ dias',p.stale??0]]));return models;
+}
+export function revenuePresentationModels(report){const o=report.overview,q=report.quality,currency=report.range.currency,caption=`Toda a empresa · ${currency} · ${report.range.start} a ${report.range.end}`;return {
+ 'revenue-summary':{...stats([['Receita atribuída',o.revenue_cents,'money'],['Vendas registradas',o.sales],['Conversas iniciadas',o.conversations],['Conversas com origem',o.tracked_rate,'percent'],['Ticket médio',o.average_ticket_cents,'money'],['Conversão de conversas',o.conversion_rate,'percent']]),currency,caption},
+ 'revenue-sources':{kind:'distribution',currency,caption,labelTitle:'Origem',series:[{label:'Receita',format:'money'},{label:'Conversas',chart:false},{label:'Qualificados',chart:false},{label:'Vendas',chart:false},{label:'Investimento',format:'money',chart:false},{label:'Retorno',chart:false}],rows:report.sources.map(item=>row(item.name,item.revenue_cents,item.conversations,item.qualified_leads,item.sales,item.spend_cents,item.roas))},
+ 'revenue-journey':{...stats([['Leads qualificados',o.qualified_leads],['Agendamentos',o.schedules],['Propostas',o.proposals],['Vendas',o.sales]]),currency,caption},
+ 'revenue-quality':{...stats([['Conversas sem origem',q.untracked],['Sessões ligadas a contatos',q.session_match_rate,'percent'],['Conversões confirmadas',q.export_health.succeeded],['Conversões aguardando',q.export_health.pending]]),currency,caption}
+};}

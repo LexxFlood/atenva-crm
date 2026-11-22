@@ -66,12 +66,13 @@ export function searchRecords(companyId, query) {
 }
 
 export function dealRecord(companyId,id) {
- const record=get(`SELECT d.*,ct.name AS contact_name,ct.whatsapp_profile_name,ct.commercial_type,ct.lifecycle,ct.qualification,COALESCE(o.name,ct.company) AS company,ct.phone,ct.email,ct.source,ct.segment,ct.notes AS sdr_notes,ct.organization_id,
-   COALESCE(s.display_name,s.name) AS stage_name,s.pipeline_id,
+ const record=get(`SELECT d.*,ct.name AS contact_name,ct.whatsapp_profile_name,ct.commercial_type,ct.lifecycle,ct.qualification,ct.custom_fields,ct.location,COALESCE(o.name,ct.company) AS company,ct.phone,ct.email,ct.source,ct.segment,ct.notes AS sdr_notes,ct.organization_id,
+   COALESCE(ps.display_name,s.display_name,s.name) AS stage_name,s.pipeline_id,p.name AS pipeline_name,p.kind AS pipeline_kind,u.name AS owner_name,u.avatar AS owner_avatar,
    cv.id AS conversation_id,cv.summary AS ai_summary,cv.next_action
-   FROM deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id
+   FROM deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id AND s.company_id=ct.company_id
+   JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=ct.company_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=ct.company_id LEFT JOIN users u ON u.id=d.owner_id AND EXISTS(SELECT 1 FROM user_company_memberships owner_scope WHERE owner_scope.user_id=u.id AND owner_scope.company_id=ct.company_id)
    LEFT JOIN organizations o ON o.id=ct.organization_id
-   LEFT JOIN conversations cv ON cv.id=(SELECT id FROM conversations WHERE contact_id=ct.id ORDER BY id DESC LIMIT 1)
+   LEFT JOIN conversations cv ON cv.id=COALESCE((SELECT b.conversation_id FROM workflow_conversation_deals b JOIN conversations linked ON linked.id=b.conversation_id AND linked.contact_id=ct.id WHERE b.company_id=ct.company_id AND b.deal_id=d.id AND b.is_primary=1 ORDER BY linked.id DESC LIMIT 1),(SELECT id FROM conversations WHERE contact_id=ct.id ORDER BY id DESC LIMIT 1))
    WHERE ct.company_id=? AND d.id=?`,[companyId,id]);
  if(!record)throw Object.assign(Error('Negócio não encontrado.'),{statusCode:404});
  return decorateDealSources(companyId,[record])[0];

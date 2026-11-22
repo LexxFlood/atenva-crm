@@ -8,7 +8,7 @@
 #view-meta-ads [role=tabpanel][hidden] { display:none; }
 #view-meta-ads [role=tabpanel] { min-width:0; }
 #channels-meta-content .section-head h2 { display:none; }
-.channel-google-filters { display:grid; grid-template-columns:minmax(180px,2fr) minmax(120px,1fr) minmax(120px,1fr) auto; align-items:end; gap:12px; margin-bottom:16px; }
+.channel-google-filters { display:grid; grid-template-columns:minmax(180px,2fr) minmax(170px,1.2fr) minmax(120px,1fr) minmax(120px,1fr) auto; align-items:end; gap:12px; margin-bottom:16px; }
 .channel-google-filters label { display:grid; min-width:0; gap:6px; color:var(--muted); font-size:.75rem; }
 .channel-google-filters :is(select,input) { width:100%; min-width:0; min-height:44px; padding:10px; background:var(--surface); border:1px solid var(--line); border-radius:10px; color:var(--text); font:inherit; font-size:.8125rem; }
 .channel-google-filters button { min-height:44px; }

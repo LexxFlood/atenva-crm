@@ -1,9 +1,16 @@
+import {presentationChoices} from './chart-presentation.js';
 export const overviewBlocks=['traffic','funnel','loss_reasons','conversations','automation','tasks','activity','new_contacts','open_conversations','unanswered_conversations','response_minutes','pipeline_value','won_deals','active_leads','mqls','sqls','handoffs'];
+export const overviewPresentationKind=key=>({traffic:'volume',funnel:'funnel',loss_reasons:'distribution',conversations:'records',automation:'records',tasks:'records',activity:'records'})[key]||'metric';
 export function normalizeOverviewLayout(value){
  if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Configuração de tamanho inválida.');
  const result={};for(const [key,size] of Object.entries(value)){
-  if(!overviewBlocks.includes(key)||!size||typeof size!=='object'||!Number.isInteger(size.span)||size.span<6||size.span>60||!Number.isInteger(size.height)||size.height<100||size.height>1000)throw new Error('Tamanho de bloco inválido.');
-  result[key]={span:size.span,height:size.height};
+  if(!overviewBlocks.includes(key)||!size||typeof size!=='object'||Array.isArray(size))throw new Error('Configuração de bloco inválida.');
+  const next={};if('span' in size||'height' in size){if(!Number.isInteger(size.span)||size.span<6||size.span>60||!Number.isInteger(size.height)||size.height<100||size.height>1000)throw new Error('Tamanho de bloco inválido.');next.span=size.span;next.height=size.height;}
+  if('hidden' in size){if(typeof size.hidden!=='boolean')throw new Error('Visibilidade de bloco inválida.');next.hidden=size.hidden;}
+  if('order' in size){if(!Number.isInteger(size.order)||size.order<0||size.order>100)throw new Error('Ordem de bloco inválida.');next.order=size.order;}
+  if('presentation' in size){if(!presentationChoices(overviewPresentationKind(key)).includes(size.presentation))throw new Error('Forma de exibição inválida para este bloco.');next.presentation=size.presentation;}
+  if('title' in size){if(typeof size.title!=='string'||size.title.length>100)throw new Error('Nome de bloco inválido.');next.title=size.title.trim();}
+  result[key]=next;
  }return result;
 }
 export function resizeOverviewBlock({span,height},direction,dx,dy,unit,minSpan=6,minHeight=100){

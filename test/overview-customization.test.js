@@ -17,6 +17,13 @@ test('all eight sides/corners resize with direction-aware deltas and bounds',()=
  for(const direction of ['n','ne','e','se','s','sw','w','nw']){const result=resizeOverviewBlock({span:20,height:300},direction,40,40,10);assert.equal(result.span,direction.includes('w')?16:direction.includes('e')?24:20);assert.equal(result.height,direction.includes('n')?260:direction.includes('s')?340:300);}
  assert.deepEqual(resizeOverviewBlock({span:20,height:300},'se',99999,99999,10),{span:60,height:1000});assert.deepEqual(resizeOverviewBlock({span:20,height:300},'nw',99999,99999,10),{span:6,height:100});
 });
+test('overview display, visibility, naming and ordering persist without losing legacy sizes or leaking across accounts',async()=>{
+ const layout={traffic:{span:37,height:380,presentation:'line',hidden:false,order:3,title:'Conversas por dia'},tasks:{hidden:true,order:7,presentation:'cards'},response_minutes:{presentation:'table'}};
+ await api('PUT','/api/dashboard/preferences',{layout});assert.deepEqual((await api('GET','/api/dashboard/preferences')).layout,layout);
+ assert.deepEqual((await api('GET','/api/dashboard/preferences',{}, {user:{...ctx.user,companyId:foreign}})).layout,{});assert.deepEqual((await api('GET','/api/dashboard/preferences',{}, {user:{...ctx.user,id:2}})).layout,{});
+ for(const invalid of [{funnel:{presentation:'line'}},{response_minutes:{presentation:'line'}},{tasks:{hidden:'yes'}},{traffic:{order:-1}}])await assert.rejects(()=>api('PUT','/api/dashboard/preferences',{layout:invalid}),error=>error.statusCode===400);
+ assert.deepEqual((await api('GET','/api/dashboard/preferences')).layout,layout);
+});
 function conversation(tenant,phone){const contact=Number(run('INSERT INTO contacts(company_id,name,phone) VALUES(?,?,?)',[tenant,'Response fixture',phone]).lastInsertRowid);return Number(run('INSERT INTO conversations(contact_id) VALUES(?)',[contact]).lastInsertRowid);}
 const message=(id,direction,time,status='sent',type='text')=>run("INSERT INTO messages(conversation_id,direction,sender_type,type,content,status,created_at) VALUES(?,?,?,?,'Fixture',?,?)",[id,direction,direction==='inbound'?'contact':'human',type,status,time]);
 test('daily response graph uses actual first replies, null gaps, sample weighting and tenant isolation',async()=>{

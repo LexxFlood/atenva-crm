@@ -20,10 +20,11 @@ export function gmailListParameters({ query = '', maxResults = 30, folder = 'inb
   const params = new URLSearchParams({ maxResults: String(Math.max(1, Math.min(50, Number(maxResults) || 30))) });
   if (folders[folder]) params.set('labelIds', folders[folder]);
   if (['spam', 'trash'].includes(folder)) params.set('includeSpamTrash', 'true');
-  // Gmail's date-only query uses its own timezone; the end boundary is exclusive.
+  // Gmail interprets date-only searches in Pacific time. Unix boundaries keep
+  // the CRM's São Paulo days, with the selected end day included in full.
   const terms = [String(query).slice(0, 500)];
-  if (start) terms.push(`after:${start.replaceAll('-', '/')}`);
-  if (end) terms.push(`before:${new Date(Date.parse(`${end}T00:00:00Z`) + 86400000).toISOString().slice(0, 10).replaceAll('-', '/')}`);
+  if (start) terms.push(`after:${Date.parse(`${start}T00:00:00-03:00`)/1000}`);
+  if (end) terms.push(`before:${Date.parse(`${end}T00:00:00-03:00`)/1000+86400}`);
   if (terms.join(' ').trim()) params.set('q', terms.join(' ').trim());
   if (pageToken) params.set('pageToken', String(pageToken).slice(0, 2000));
   return params;

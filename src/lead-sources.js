@@ -25,7 +25,7 @@ export function validateDealLeadFields(companyId,input={}, {existingSourceId=nul
   fields.lead_source_id=source?.id||null;
  }
  if(input.lead_temperature!==undefined){
-  if(input.lead_temperature!==null&&!['cold','warm','hot'].includes(input.lead_temperature))throw fail('Selecione uma intenção: Alto, Médio ou Baixo.');
+  if(input.lead_temperature!==null&&!['cold','warm','hot'].includes(input.lead_temperature))throw fail('Selecione uma intenção: Alta, Média ou Baixa.');
   fields.lead_temperature=input.lead_temperature;
  }
  return fields;

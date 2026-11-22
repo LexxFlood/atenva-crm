@@ -21,6 +21,7 @@ import {taskRelationFilter,relatedTasks,attachDealTaskActivity} from './task-rel
 import {refreshConversationSummary,contactSummaryFields} from './conversation-summary.js';
 import {taskTypes,validTaskType,editTaskType} from './task-types.js';
 import {canProspectContact,canCreateInboundDeal,classifyContact,reconcileContactLifecycle,assertContactPipeline,contactType} from './contact-classification.js';
+import {handleDealNotes} from './deal-notes.js';
 import {contactTypeSql,commercialContactSql,inboundLeadSql} from './contact-lifecycle-policy.js';
 import {commercialDealSql,historicalSalesSql} from './contact-reporting-policy.js';
 import {overviewLayout,saveOverviewLayout,responseTrend,reportDateSql,reportDateRange} from './dashboard-customization.js';
@@ -901,13 +902,16 @@ function mutateDealTransaction(method,id,body,context){
     const ownedDeal=get('SELECT d.*,ct.id AS contact_id FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE d.id=? AND ct.company_id=?', [id, context.user.companyId]);
     if(ownedDeal?.admission_status==='pending'&&(body.stage_id!==undefined||body.status!==undefined))throw Object.assign(new Error('Aprove a entrada do negócio antes de avançar ou encerrar.'),{statusCode:409});
     if (!ownedDeal) throw Object.assign(new Error('Oportunidade não encontrada.'), { statusCode: 404 });
+    const guardedWrite=body.expected_deal_uuid!==undefined||body.expected_version!==undefined||body.expected_updated_at!==undefined;
+    if(guardedWrite&&(body.expected_deal_uuid!==ownedDeal.workflow_uuid||String(body.expected_version||'').replace(/^"|"$/g,'')!==workflowEtag(ownedDeal)||body.expected_updated_at!==undefined&&body.expected_updated_at!==ownedDeal.updated_at)||context.workflowExpectedVersion&&String(context.workflowExpectedVersion).replace(/^"|"$/g,'')!==workflowEtag(ownedDeal))throw Object.assign(new Error('O negócio mudou. Atualize a página antes de salvar.'),{statusCode:409});
+    if(body.value_cents!==undefined&&(!Number.isSafeInteger(body.value_cents)||body.value_cents<0))throw Object.assign(new Error('Informe um valor válido para o negócio.'),{statusCode:400});
     if((body.stage_id&&Number(body.stage_id)!==ownedDeal.stage_id||body.status&&body.status!==ownedDeal.status)&&!get('SELECT 1 FROM approved_deals WHERE id=?',[id]))throw Object.assign(new Error('Este negócio foi retirado do funil pela classificação do contato.'),{statusCode:409});
     if(body.stage_id&&Number(body.stage_id)!==ownedDeal.stage_id)assertContactPipeline(context.user.companyId,ownedDeal.contact_id,parseId(body.stage_id),{existingDealId:id});
     if((body.stage_id&&Number(body.stage_id)!==ownedDeal.stage_id)||(body.status&&body.status!==ownedDeal.status))run('UPDATE deals SET transition_context=? WHERE id=?',[JSON.stringify({initiated_by_type:'human',actor_id:context.user.id,reason:String(body.workflow_reason||'Movimentação manual pela equipe.').slice(0,1000)}),id]);
     const selectedLossReason=body.status==='lost'?resolveLossReason(context.user.companyId,body):null;
     setDealLeadFields(context.user.companyId,id,{...body,attribution_actor_id:context.user.id});
     if (body.title !== undefined) {
-      const title=String(body.title||'').trim().slice(0,160);if(!title)throw Object.assign(new Error('Informe o nome do negócio.'),{statusCode:400});
+      if(typeof body.title!=='string')throw Object.assign(new Error('Informe um nome válido para o negócio.'),{statusCode:400});const title=body.title.trim();if(!title||title.length>180)throw Object.assign(new Error('Informe o nome do negócio com até 180 caracteres.'),{statusCode:400});
       run('UPDATE deals SET title=?,updated_at=? WHERE id=?',[title,now(),id]);
     }
     if (body.score !== undefined) run('UPDATE deals SET score=?,updated_at=? WHERE id=?',[Math.min(100,Math.max(0,Math.round(Number(body.score)||0))),now(),id]);
@@ -917,18 +921,20 @@ function mutateDealTransaction(method,id,body,context){
     }
     if (body.owner_id !== undefined) {
       const ownerId=body.owner_id===null||body.owner_id===''?null:parseId(body.owner_id);
-      const membership=availableAttendants(context.user.companyId).some(person=>person.id===ownerId);
+      const unchangedOwner=ownerId===ownedDeal.owner_id,membership=unchangedOwner?Boolean(get('SELECT 1 FROM users u JOIN user_company_memberships m ON m.user_id=u.id WHERE u.id=? AND m.company_id=?',[ownerId,context.user.companyId])):availableAttendants(context.user.companyId).some(person=>person.id===ownerId);
       if(ownerId&&!membership)throw Object.assign(new Error('O responsável não pertence a esta empresa.'),{statusCode:400});
-      run('UPDATE deals SET owner_id=?,updated_at=? WHERE id=?',[ownerId,now(),id]);
-      if(effectivePermissions(context.user)['conversations.edit'])run("UPDATE conversations SET assigned_to=?,updated_at=? WHERE contact_id=? AND status!='closed' AND(id IN(SELECT conversation_id FROM workflow_conversation_deals WHERE company_id=? AND deal_id=? AND is_primary=1) OR(NOT EXISTS(SELECT 1 FROM workflow_conversation_deals b WHERE b.conversation_id=conversations.id AND b.is_primary=1) AND(SELECT COUNT(*) FROM deals WHERE contact_id=? AND status='open')=1))",[ownerId,now(),ownedDeal.contact_id,context.user.companyId,id,ownedDeal.contact_id]);
+      if(!unchangedOwner)run('UPDATE deals SET owner_id=?,updated_at=? WHERE id=?',[ownerId,now(),id]);
+      if(!unchangedOwner&&effectivePermissions(context.user)['conversations.edit'])run("UPDATE conversations SET assigned_to=?,updated_at=? WHERE contact_id=? AND status!='closed' AND(id IN(SELECT conversation_id FROM workflow_conversation_deals WHERE company_id=? AND deal_id=? AND is_primary=1) OR(NOT EXISTS(SELECT 1 FROM workflow_conversation_deals b WHERE b.conversation_id=conversations.id AND b.is_primary=1) AND(SELECT COUNT(*) FROM deals WHERE contact_id=? AND status='open')=1))",[ownerId,now(),ownedDeal.contact_id,context.user.companyId,id,ownedDeal.contact_id]);
     }
     if (body.contact && typeof body.contact==='object') {
       const input=body.contact;const updates=[];const params=[];
       if(input.name!==undefined){updates.push('name=?');params.push(String(input.name||'').trim().slice(0,120)||'Contato sem nome');}
       if(input.email!==undefined){const email=String(input.email||'').trim().toLowerCase().slice(0,160);if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw Object.assign(new Error('Informe um e-mail válido.'),{statusCode:400});updates.push('email=?');params.push(email||null);}
-      if(input.phone!==undefined){const raw=String(input.phone||'').trim();const phone=raw?normalizedPhone(raw):`manual:${context.user.companyId}:${Date.now()}:${randomBytes(4).toString('hex')}`;const duplicate=get('SELECT id FROM contacts WHERE phone=? AND id<>?',[phone,ownedDeal.contact_id]);if(duplicate)throw Object.assign(new Error('Este telefone já pertence a outro contato.'),{statusCode:409});updates.push('phone=?');params.push(phone);}
+      if(input.phone!==undefined){const raw=String(input.phone||'').trim();const phone=raw?normalizedPhone(raw):`manual:${context.user.companyId}:${Date.now()}:${randomBytes(4).toString('hex')}`;const duplicate=get('SELECT id FROM contacts WHERE phone=? AND id<>? AND company_id=?',[phone,ownedDeal.contact_id,context.user.companyId]);if(duplicate)throw Object.assign(new Error('Este telefone já pertence a outro contato.'),{statusCode:409});updates.push('phone=?');params.push(phone);}
       if(input.source!==undefined){const source=['manual','whatsapp','instagram','facebook','meta_ads','google_ads','indicacao','organico','outro'].includes(input.source)?input.source:'manual';updates.push('source=?');params.push(source);}
       if(input.segment!==undefined){updates.push('segment=?');params.push(String(input.segment||'').trim().slice(0,100)||null);}
+      if(input.location!==undefined){updates.push('location=?');params.push(String(input.location||'').trim().slice(0,160)||null);}
+      if(input.custom_fields!==undefined){if(!input.custom_fields||typeof input.custom_fields!=='object'||Array.isArray(input.custom_fields))throw Object.assign(new Error('Dados complementares inválidos.'),{statusCode:400});const fields=asJson(get('SELECT custom_fields FROM contacts WHERE id=? AND company_id=?',[ownedDeal.contact_id,context.user.companyId]).custom_fields,{});for(const key of ['first_name','last_name','social','client_type','budget','payment_method','objective'])if(Object.hasOwn(input.custom_fields,key))fields[key]=String(input.custom_fields[key]??'').trim().slice(0,key==='objective'?1000:240);updates.push('custom_fields=?');params.push(JSON.stringify(fields));}
       if(input.notes!==undefined){updates.push('notes=?');params.push(String(input.notes||'').trim().slice(0,1000)||null);}
       if(input.company!==undefined){const company=String(input.company||'').trim().slice(0,120)||null;let organizationId=null;if(company){run('INSERT OR IGNORE INTO organizations(company_id,name) VALUES (?,?)',[context.user.companyId,company]);organizationId=get('SELECT id FROM organizations WHERE company_id=? AND lower(name)=lower(?)',[context.user.companyId,company])?.id||null;}updates.push('company=?','organization_id=?');params.push(company,organizationId);}
       if(updates.length)run(`UPDATE contacts SET ${updates.join(',')},updated_at=? WHERE id=? AND company_id=?`,[...params,now(),ownedDeal.contact_id,context.user.companyId]);
@@ -979,6 +985,7 @@ function mutateDealTransaction(method,id,body,context){
     }
     const updatedDeal = get('SELECT contact_id FROM deals WHERE id=?', [id]);
     if (updatedDeal) recalculateContactQualification(updatedDeal.contact_id);
+    if(guardedWrite)run('UPDATE deals SET workflow_version=workflow_version+1,updated_at=? WHERE id=? AND workflow_version=?',[now(),id,ownedDeal.workflow_version]);
     return get(`SELECT d.*,ct.name AS contact_name,ct.whatsapp_profile_name,COALESCE(o.name,ct.company) AS company,ct.phone,ct.email,ct.source,ct.segment,ct.notes AS sdr_notes,COALESCE(s.display_name,s.name) AS stage_name,s.pipeline_id,u.name AS owner_name,u.avatar AS owner_avatar FROM deals d JOIN contacts ct ON ct.id=d.contact_id LEFT JOIN organizations o ON o.id=ct.organization_id LEFT JOIN users u ON u.id=d.owner_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.id=?`, [id]);
   }
 
@@ -1449,9 +1456,10 @@ async function routeApiHandler(request, response, url, body, context) {
   }
   match = path.match(/^\/api\/deals\/(\d+)$/);
   if(match&&['PATCH','DELETE'].includes(method))return mutateDeal(method,parseId(match[1]),body,{...context,workflowIdempotencyKey:request.headers?.['idempotency-key'],workflowExpectedVersion:request.headers?.['if-match']});
+  const dealNotes=path.match(/^\/api\/deals\/(\d+)\/notes$/);if(dealNotes&&['GET','POST'].includes(method))return handleDealNotes(method,context.user.companyId,parseId(dealNotes[1]),method==='GET'?Object.fromEntries(url.searchParams):body,context,request);
 
   const classification=path.match(/^\/api\/contacts\/(\d+)\/commercial-type$/);
-  if(method==='PATCH'&&classification)return classifyContact(context.user.companyId,context.user.id,parseId(classification[1]),body?.commercial_type,{sourceDealId:body?.source_deal_id});
+  if(method==='PATCH'&&classification){if(body?.expected_deal_uuid!==undefined){const source=get('SELECT d.* FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE d.id=? AND d.contact_id=? AND ct.company_id=?',[Number(body.source_deal_id),parseId(classification[1]),context.user.companyId]);if(!source||source.workflow_uuid!==body.expected_deal_uuid||body.expected_version&&workflowEtag(source)!==body.expected_version)throw Object.assign(new Error('O negócio mudou. Atualize a página antes de classificar.'),{statusCode:409});}return classifyContact(context.user.companyId,context.user.id,parseId(classification[1]),body?.commercial_type,{sourceDealId:body?.source_deal_id});}
   if(method==='GET'&&path==='/api/contacts/page')return contactBrowser(context.user.companyId,url);
   if(method==='GET'&&path==='/api/search')return searchRecords(context.user.companyId,url.searchParams.get('q'));
   const dealRead=path.match(/^\/api\/deals\/(\d+)$/),taskRead=path.match(/^\/api\/tasks\/(\d+)$/);

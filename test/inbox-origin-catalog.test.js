@@ -26,5 +26,5 @@ test('a response from before a settings change cannot overwrite the refreshed ca
 
 test('overlapping catalog reads share a single request and intention buttons announce their current state',async()=>{
  const catalog=createOriginCatalog();let resolve,calls=0;const load=()=>{calls++;return new Promise(done=>{resolve=done;});};const first=catalog.read('company-a:user-1',load),second=catalog.read('company-a:user-1',load);assert.equal(first,second);await Promise.resolve();assert.equal(calls,1);resolve([]);await first;
- const markup=inboxBusinessPill({id:1,name:'Marina',business_deal_id:7,lead_temperature:'hot'});assert.match(markup,/aria-label="Intenção do negócio de Marina: Alto\. Alterar intenção"/);
+ const markup=inboxBusinessPill({id:1,name:'Marina',business_deal_id:7,lead_temperature:'hot'});assert.match(markup,/aria-label="Intenção do negócio de Marina: Alta\. Alterar intenção"/);
 });

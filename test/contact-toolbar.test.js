@@ -30,5 +30,5 @@ test('current business fields distinguish a missing eligible deal from genuine z
  const absent={id:1,name:'Colaborador sem negócio',deal_id:null,pipeline_name:'Histórico excluído',stage_name:'Etapa antiga',value_cents:90000,score:80,created_at:'2026-01-01'};
  const zero={id:2,name:'Lead com zero',deal_id:9,pipeline_name:'Comercial',stage_name:'Entrada',value_cents:0,score:0,lead_temperature:'cold',created_at:'2026-01-01'};
  const absentRow=context.rows([absent]),zeroRow=context.rows([zero]);assert.doesNotMatch(absentRow,/Histórico excluído|Etapa antiga|R\$|80%/);assert.match(absentRow,/score-pill">—/);assert.match(zeroRow,/Comercial/);assert.match(zeroRow,/R\$ 0/);assert.match(zeroRow,/0%/);
- state.contacts=[absent,zero];context.detail(1);assert.doesNotMatch(host.innerHTML,/Histórico excluído|Etapa antiga|R\$|Alto/);context.detail(2);assert.match(host.innerHTML,/R\$ 0/);assert.match(host.innerHTML,/Baixo/);
+ state.contacts=[absent,zero];context.detail(1);assert.doesNotMatch(host.innerHTML,/Histórico excluído|Etapa antiga|R\$|Alta/);context.detail(2);assert.match(host.innerHTML,/R\$ 0/);assert.match(host.innerHTML,/Baixa/);
 });

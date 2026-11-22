@@ -1,0 +1,3 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {dealIdFromHash,dealHash} from '../public/assets/deal-navigation.js';
+test('a bookmark carries only a positive safe business identity and round trips without changing the company path',()=>{for(const id of [1,42,Number.MAX_SAFE_INTEGER])assert.equal(dealIdFromHash(dealHash(id)),id);assert.equal(dealIdFromHash('#negocios%2F42'),42);for(const hash of ['#negocios','#negocios/0','#negocios/-1','#negocios/1.2','#negocios/1/notes','#negocios/9007199254740992','#negocios/%','#funis'])assert.equal(dealIdFromHash(hash),null);for(const id of [0,-1,1.2,'bad',Number.MAX_SAFE_INTEGER+1])assert.throws(()=>dealHash(id),TypeError);});

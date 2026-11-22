@@ -4,9 +4,10 @@ export function normalizeInsightsLayout(raw,definitions){
  for(const [index,definition] of definitions.entries()){
   const previous=input.version===3?input.blocks?.[definition.id]:input.version===2?input.blocks?.[index]:input[index];const config=previous&&typeof previous==='object'?previous:{};
   let span=Number(config.span);if(!input.version&&Number.isFinite(span))span*=5;
-  blocks[definition.id]={span:Number.isInteger(span)&&span>=6&&span<=60?span:definition.span||30,height:Number.isFinite(config.height)&&config.height>=100&&config.height<=1000?Math.round(config.height):0,hidden:typeof config.hidden==='boolean'?config.hidden:Boolean(definition.optional),title:typeof config.title==='string'?config.title.trim().slice(0,100):'',subtitle:typeof config.subtitle==='string'?config.subtitle.trim().slice(0,240):''};
+  blocks[definition.id]={span:Number.isInteger(span)&&span>=6&&span<=60?span:definition.span||30,height:Number.isFinite(config.height)&&config.height>=100&&config.height<=1000?Math.round(config.height):0,hidden:typeof config.hidden==='boolean'?config.hidden:Boolean(definition.optional),title:typeof config.title==='string'?config.title.trim().slice(0,100):'',subtitle:typeof config.subtitle==='string'?config.subtitle.trim().slice(0,240):'',presentation:presentationChoices(definition.kind).includes(config.presentation)?config.presentation:'default'};
  }
  const requested=Array.isArray(input.order)?input.order:[],order=[...new Set(requested.filter(id=>known.has(id)))];for(const item of definitions)if(!order.includes(item.id))order.push(item.id);
  return {version:3,order,blocks};
 }
 export function moveInsightBlock(order,id,targetIndex){const result=order.filter(item=>item!==id);if(result.length===order.length)return [...order];result.splice(Math.max(0,Math.min(result.length,targetIndex)),0,id);return result;}
+import {presentationChoices} from './chart-presentation.js';
