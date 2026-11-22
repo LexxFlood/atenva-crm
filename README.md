@@ -74,7 +74,7 @@ As credenciais salvas pela interface são cifradas antes de serem gravadas no ba
 
 ## Canais e rastreamento de origem
 
-Em **Administração → Preferências da empresa**, configure **Canais de origem** (nomes, ícones, cores e ordem) e **Rastreamento de origem**. Cada empresa mantém seu próprio catálogo, links e histórico. Os negócios permitem escolher o canal e a temperatura diretamente no card ou no formulário de edição; a correção manual do canal é preservada.
+Em **Administração → Preferências da empresa**, configure **Canais de origem** (nomes, ícones, cores e ordem). Consulte o rastreamento em **Insights → Rastreamento de origem**, com a origem e a campanha de cada negócio; o botão **Gerenciar links de rastreamento** permite configurar os links e o SDK. Cada empresa mantém seu próprio catálogo, links e histórico. Os negócios permitem escolher o canal e a temperatura diretamente no card ou no formulário de edição; a correção manual do canal é preservada.
 
 Crie um link informando o canal e o WhatsApp de destino com DDI/DDD. Use **Copiar link** em campanhas ou **Instalar no site** para obter o script dos botões de WhatsApp. O script só modifica botões para o número configurado. Após o consentimento fornecido pelo site, preserva UTMs e identificadores em uma sessão no backend, com cookie e armazenamento first-party opcionais. Sites com CSP precisam permitir o domínio da Atenva em `script-src` e `connect-src`.
 

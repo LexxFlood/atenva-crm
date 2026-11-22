@@ -1,6 +1,7 @@
 import {storeAttributionSession,resolveAttributionSession,bindAttributionSession,trackingStoredParameters} from './revenue-tracking.js';
 import {sealRevenue} from './revenue-privacy.js';
 import {revenueMetric} from './revenue-ledger.js';
+import {originEvidenceSql} from './deal-attribution.js';
 import {metaMarketingConfig} from './integrations.js';
 import {randomBytes} from 'node:crypto';import {all,get,run,now,asJson,transaction} from './db.js';import {sourceByCode,leadSources} from './lead-sources.js';import {recordAttribution} from './relationships.js';
 const fail=(message,statusCode=400)=>Object.assign(new Error(message),{statusCode});
@@ -28,6 +29,10 @@ export function trackingDestination(token,input={}, {record=true}={}){
  const text=link.message+(record?`\n\n[ATV:${nonce}]`:'');return {url:`https://wa.me/${link.phone}?text=${encodeURIComponent(text)}`};
 }
 export function captureLeadEvidence({companyId,contactId,dealId=null,content='',referral=null,messageId=null}){
+ if(!get('SELECT 1 FROM contacts WHERE id=? AND company_id=?',[contactId,companyId]))return null;
+ const deal=dealId?get('SELECT d.id FROM deals d JOIN contacts c ON c.id=d.contact_id WHERE d.id=? AND d.contact_id=? AND c.company_id=?',[dealId,contactId,companyId]):get("SELECT id FROM deals WHERE contact_id=? AND status='open' ORDER BY id DESC LIMIT 1",[contactId]);
+ if(dealId&&!deal)throw fail('Negócio não encontrado nesta empresa.',404);
+ dealId=deal?.id||null;
  const prior=messageId&&get("SELECT id FROM contact_attribution_events WHERE company_id=? AND contact_id=? AND json_extract(metadata,'$.provider_message_id')=?",[companyId,contactId,String(messageId)]);if(prior)return null;
  let source=null,params={},evidence=null,trackingToken=null,campaign=null,ad=null;
  const marker=String(content).match(/\[ATV:([a-f0-9]{24})\]/i);
@@ -43,9 +48,11 @@ export function captureLeadEvidence({companyId,contactId,dealId=null,content='',
 
  return transaction(()=>{if(trackingToken){bindAttributionSession(companyId,trackingToken,contactId,get('SELECT id FROM conversations WHERE contact_id=? ORDER BY id DESC LIMIT 1',[contactId])?.id||null);}
  if(trackingToken)run('UPDATE lead_tracking_clicks SET contact_id=? WHERE token=? AND company_id=? AND(contact_id IS NULL OR contact_id=?)',[contactId,trackingToken,companyId,contactId]);
- const first=!get("SELECT id FROM contact_attribution_events WHERE company_id=? AND contact_id=? AND json_extract(metadata,'$.evidence') IS NOT NULL LIMIT 1",[companyId,contactId]);
+ const first=!get(`SELECT id FROM contact_attribution_events e WHERE company_id=? AND contact_id=? AND ${originEvidenceSql('e')} LIMIT 1`,[companyId,contactId]);
+ const firstDeal=dealId&&!get(`SELECT id FROM contact_attribution_events e WHERE company_id=? AND deal_id=? AND ${originEvidenceSql('e')} LIMIT 1`,[companyId,dealId]);
  const id=recordAttribution({companyId,contactId,dealId,eventType:first?'first_touch':'touch',source:source.code,medium:params.utm_medium|| (evidence==='whatsapp_referral'?'paid_social':'tracked_link'),campaign,content:params.utm_content||ad,referrer:params.referrer||params.source_url||null,destination:'WhatsApp',metadata:{...params,evidence,source_id:source.id,provider_message_id:messageId?clean(messageId):null}});
- if(first){run("UPDATE contacts SET source=? WHERE id=? AND company_id=? AND source IN('whatsapp','manual','outro')",[source.code,contactId,companyId]);run("UPDATE deals SET lead_source_id=? WHERE contact_id IN(SELECT id FROM contacts WHERE id=? AND company_id=?) AND lead_source_manual=0 AND(lead_source_id IS NULL OR lead_source_id IN(SELECT id FROM company_lead_sources WHERE company_id=? AND code IN('whatsapp','manual','outro')))",[source.id,contactId,companyId,companyId]);}
+ if(first)run("UPDATE contacts SET source=? WHERE id=? AND company_id=? AND source IN('whatsapp','manual','outro')",[source.code,contactId,companyId]);
+ if(firstDeal)run("UPDATE deals SET lead_source_id=? WHERE id=? AND contact_id IN(SELECT id FROM contacts WHERE id=? AND company_id=?) AND lead_source_manual=0",[source.id,dealId,contactId,companyId]);
  return {id,source_id:source.id,evidence};});
 }
 export function editTrackingLink(companyId,token,input){const prior=get('SELECT * FROM lead_tracking_links WHERE token=? AND company_id=? AND is_active=1',[token,companyId]);if(!prior)throw fail('Link não encontrado.',404);const merged={...prior,...input},name=clean(merged.name).trim().slice(0,80),phone=String(merged.phone||'').replace(/\D/g,''),source=leadSources(companyId).find(item=>item.id===Number(merged.source_id)),slug=merged.slug?String(merged.slug).trim().toLowerCase():null;if(!source||!name||!/^\d{10,15}$/.test(phone)||slug&&!/^[a-z0-9][a-z0-9-]{1,59}$/.test(slug))throw fail('Informe nome, canal, WhatsApp e endereço válidos.');if(slug&&get('SELECT 1 FROM lead_tracking_links WHERE company_id=? AND slug=? AND token<>?',[companyId,slug,token]))throw fail('Este endereço já está em uso.',409);let host=null;if(merged.allowed_host){try{host=new URL(merged.allowed_host.includes('://')?merged.allowed_host:'https://'+merged.allowed_host).hostname;if(!host.includes('.')||host==='localhost')throw Error();}catch{throw fail('Informe um domínio válido.');}}run('UPDATE lead_tracking_links SET name=?,source_id=?,phone=?,message=?,campaign=?,allowed_host=?,slug=?,updated_at=? WHERE company_id=? AND token=?',[name,source.id,phone,clean(merged.message)||'Olá! Gostaria de mais informações.',clean(merged.campaign)||null,host,slug,now(),companyId,token]);return trackingLinks(companyId).find(item=>item.token===token);}

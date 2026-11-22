@@ -1849,3 +1849,12 @@ html[data-theme="dark"] .message-bubble a.message-link{color:#7dcfff}
 .revenue-workspace .link-button{border:0;background:transparent;color:var(--green-700);font:inherit;font-weight:600;padding:0;text-align:left;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
 .revenue-workspace input:focus-visible,.revenue-dialog :is(input,select,textarea):focus-visible{outline:2px solid var(--green-600);outline-offset:2px}
 .revenue-dialog :is(input,select,textarea){box-sizing:border-box}.revenue-workspace [aria-busy=true]{cursor:progress}
+
+/* A business and Insights show the same recorded acquisition evidence. */
+.deal-origin-details{margin:18px 0;padding:18px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.deal-origin-details h3{margin:0 0 14px;font-size:16px}.deal-origin-details .detail-summary-grid{margin:0}.deal-origin-details p{margin:12px 0 0;color:var(--muted);font-size:12px;line-height:1.55}.deal-origin-details strong{overflow-wrap:anywhere}
+.insights-origin-toolbar{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-top:20px}.insights-origin-toolbar p{flex:1;min-width:180px;font-size:12px;color:var(--muted);line-height:1.5}.insights-origin-toolbar button{font-size:12px}
+.insights-origin-records{max-height:380px;overflow:auto;margin-top:12px;border-top:1px solid var(--line)}.insights-origin-records .insights-table-scroll{margin:0}.insights-origin-records th{position:sticky;top:0;background:var(--surface-soft);z-index:1}.insights-origin-records small{display:block;margin-top:5px;color:var(--muted);font-size:11px}.insights-origin-link{border:0;background:transparent;color:var(--green-700);padding:6px 0;font:inherit;font-weight:600;text-align:left;cursor:pointer;text-decoration:underline;text-underline-offset:3px}.insights-origin-link:focus-visible{outline:2px solid var(--green-600);outline-offset:3px}
+@media(max-width:680px){.deal-origin-details{padding:14px 0}.insights-origin-toolbar{gap:8px}.insights-origin-toolbar .ghost-button{width:100%;justify-content:center}.insights-origin-records{max-height:340px}}
+
+.deal-origin-disclosure{padding:12px 14px;margin:0 0 18px;border:1px solid var(--line);border-radius:12px;background:var(--surface-soft)}.deal-origin-disclosure>summary{font-size:13px;font-weight:600;color:var(--green-700);cursor:pointer}.deal-origin-disclosure .deal-origin-details{margin:10px 0 0;padding:12px 0 0;border-bottom:0}.deal-origin-disclosure .deal-origin-details h3{display:none}

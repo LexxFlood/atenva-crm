@@ -71,4 +71,18 @@ export function applyRevenueSchema(database) {
  for(const [name,type] of [['consecutive_failures','INTEGER NOT NULL DEFAULT 0'],['poll_attempts','INTEGER NOT NULL DEFAULT 0'],['first_submitted_at','TEXT']])if(!database.prepare('PRAGMA table_info(revenue_conversion_exports)').all().some(c=>c.name===name))database.exec(`ALTER TABLE revenue_conversion_exports ADD COLUMN ${name} ${type}`);
  for(const [name,type] of [['slug','TEXT'],['updated_at','TEXT']])if(!database.prepare('PRAGMA table_info(lead_tracking_links)').all().some(c=>c.name===name))database.exec(`ALTER TABLE lead_tracking_links ADD COLUMN ${name} ${type}`);
  database.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_tracking_link_slug ON lead_tracking_links(company_id,slug) WHERE slug IS NOT NULL');
+ database.exec('CREATE INDEX IF NOT EXISTS idx_attribution_deal ON contact_attribution_events(company_id,deal_id,id)');
+ if(!database.prepare("SELECT 1 FROM settings WHERE key='deal-origin-projection:v1'").get()){
+  database.exec('SAVEPOINT deal_origin_projection');
+  try{database.exec(`WITH evidence AS(SELECT d.id AS deal_id,s.id AS source_id,ROW_NUMBER() OVER(PARTITION BY d.id ORDER BY e.id) AS priority
+    FROM deals d JOIN contacts c ON c.id=d.contact_id
+    JOIN contact_attribution_events e ON e.deal_id=d.id AND e.contact_id=c.id AND e.company_id=c.company_id
+    JOIN company_lead_sources s ON s.company_id=c.company_id AND s.code=e.source
+    WHERE json_extract(CASE WHEN json_valid(e.metadata) THEN e.metadata ELSE '{}' END,'$.evidence') IN('tracked_link','whatsapp_referral','meta_lead_form','google_lead_form'))
+   UPDATE deals SET lead_source_id=(SELECT source_id FROM evidence WHERE deal_id=deals.id AND priority=1)
+   WHERE lead_source_manual=0 AND EXISTS(SELECT 1 FROM evidence WHERE deal_id=deals.id AND priority=1);
+   INSERT INTO settings(key,value) VALUES('deal-origin-projection:v1','1');
+   `);database.exec('RELEASE SAVEPOINT deal_origin_projection');
+  }catch(error){database.exec('ROLLBACK TO SAVEPOINT deal_origin_projection; RELEASE SAVEPOINT deal_origin_projection');throw error;}
+ }
 }

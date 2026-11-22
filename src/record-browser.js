@@ -1,4 +1,5 @@
 import {taskSourceSql} from './task-origin.js';
+import {decorateDealSources} from './lead-sources.js';
 import { all, get } from './db.js';
 
 const acquisitionChannel="CASE ct.source WHEN 'whatsapp' THEN 'WhatsApp' WHEN 'instagram' THEN 'Instagram' WHEN 'facebook' THEN 'Facebook' WHEN 'meta_ads' THEN 'Meta Ads' WHEN 'google_ads' THEN 'Google Ads' WHEN 'indicacao' THEN 'Indicação' WHEN 'organico' THEN 'Orgânico' WHEN 'outro' THEN 'Outro' ELSE 'Cadastro manual' END";
@@ -65,7 +66,7 @@ export function searchRecords(companyId, query) {
 }
 
 export function dealRecord(companyId,id) {
- const record=get(`SELECT d.*,ct.name AS contact_name,COALESCE(o.name,ct.company) AS company,ct.phone,ct.email,ct.source,ct.segment,ct.notes AS sdr_notes,ct.organization_id,
+ const record=get(`SELECT d.*,ct.name AS contact_name,ct.whatsapp_profile_name,COALESCE(o.name,ct.company) AS company,ct.phone,ct.email,ct.source,ct.segment,ct.notes AS sdr_notes,ct.organization_id,
    COALESCE(s.display_name,s.name) AS stage_name,s.pipeline_id,
    cv.id AS conversation_id,cv.summary AS ai_summary,cv.next_action
    FROM deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id
@@ -73,7 +74,7 @@ export function dealRecord(companyId,id) {
    LEFT JOIN conversations cv ON cv.id=(SELECT id FROM conversations WHERE contact_id=ct.id ORDER BY id DESC LIMIT 1)
    WHERE ct.company_id=? AND d.id=?`,[companyId,id]);
  if(!record)throw Object.assign(Error('Negócio não encontrado.'),{statusCode:404});
- return record;
+ return decorateDealSources(companyId,[record])[0];
 }
 export function taskRecord(companyId,id) {
  const record=get(`SELECT t.*,${taskSourceSql()} AS source

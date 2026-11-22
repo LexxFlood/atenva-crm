@@ -641,7 +641,7 @@ function persistInbound({ phone, name, content, whatsappId, externalId, timestam
       recalculateContactQualification(contact.id);
     }
   }
-  const latestDeal=get('SELECT id,lead_source_id FROM deals WHERE contact_id=? ORDER BY id DESC LIMIT 1',[contact.id]);if(latestDeal&&!latestDeal.lead_source_id&&!get('SELECT lead_source_manual FROM deals WHERE id=?',[latestDeal.id]).lead_source_manual){const source=sourceByCode(companyId,'whatsapp');if(source)run('UPDATE deals SET lead_source_id=? WHERE id=?',[source.id,latestDeal.id]);}
+  const latestDeal=get("SELECT id,lead_source_id FROM deals WHERE contact_id=? AND status='open' ORDER BY id DESC LIMIT 1",[contact.id]);if(latestDeal&&!latestDeal.lead_source_id&&!get('SELECT lead_source_manual FROM deals WHERE id=?',[latestDeal.id]).lead_source_manual){const source=sourceByCode(companyId,'whatsapp');if(source)run('UPDATE deals SET lead_source_id=? WHERE id=?',[source.id,latestDeal.id]);}
   captureLeadEvidence({companyId,contactId:contact.id,dealId:latestDeal?.id||null,content,referral,messageId:externalId||null});
   recordRevenueConversation(companyId,contact.id,conversation.id);
   const delay=Math.max(0,(Date.now()-Date.parse(timestamp))/1000);if(externalId)run('INSERT OR IGNORE INTO revenue_webhook_receipts(company_id,provider_message_id,phone_number_id,contact_id,delay_seconds) VALUES(?,?,?,?,?)',[companyId,externalId,phoneNumberId,contact.id,delay]);revenueMetric(companyId,'provider_webhook_delay',delay);

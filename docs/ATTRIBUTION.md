@@ -5,7 +5,7 @@ O módulo relaciona origem, conversa, etapas comerciais, venda e exportação de
 ## Onde configurar e consultar
 
 - **Administração → Preferências da empresa → Canais de origem**: catálogo editável de canais.
-- **Administração → Preferências da empresa → Rastreamento de origem**: links, slug, número, mensagem e domínio autorizado para o SDK.
+- **Insights → Rastreamento de origem**: canais, campanhas, evidências e negócios do período e responsável selecionados (America/Sao_Paulo). **Gerenciar links de rastreamento** mantém links, slug, número, mensagem e domínio autorizado para o SDK, conforme a permissão `tracking.manage`. O cadastro de canais continua em Preferências da empresa.
 - **Administração → Preferências da empresa → Inteligência de receita**: retenção, base legal/finalidade, modelo da venda, associação das etapas, credenciais e webhooks externos.
 - **Insights → Inteligência de receita → Abrir relatórios**: visão geral, aquisição, comercial, rastreabilidade e conversões. O workspace possui seu próprio filtro de data e moeda.
 
@@ -20,6 +20,8 @@ Etapas e motivos de perda continuam sendo administrados nos locais existentes. O
 3. A associação ao telefone e à conversa acontece somente quando a mensagem é recebida pelo webhook oficial. Abrir o WhatsApp sem enviar a mensagem não comprova uma conversa.
 4. O token válido tem prioridade sobre o referral. Sem token, o referral/`ctwa_clid` oficial e formulários nativos integrados também registram evidências.
 5. A origem fica registrada em histórico. Sem evidência suficiente, a origem é `UNTRACKED`, com confiança zero e `NO_TRACKABLE_IDENTIFIER`.
+
+O detalhe do negócio mostra o mesmo canal de origem, a primeira evidência vinculada àquele negócio, campanha, método e data. Cada nova oportunidade pode ter sua própria origem; ajustes manuais do canal são preservados. Negócios antigos com evidência registrada e canal automático são reconciliados na atualização.
 
 Os links amigáveis usam o domínio já publicado: `https://atenva.com.br/r/{slug-da-empresa}/{slug-do-link}`. O endereço técnico `/api/public/lead-tracking/{token}` continua compatível. Um domínio adicional `go.atenva.ai` não foi provisionado.
 
