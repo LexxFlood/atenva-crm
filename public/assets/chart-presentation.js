@@ -4,35 +4,78 @@ const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&
 const colors=['#286b50','#8fcf55','#57a993','#c78554','#7265ad','#b45157'];
 const color=(value,index)=>/^#[a-f\d]{6}$/i.test(value||'')?value:colors[index%colors.length];
 const numeric=value=>value!==null&&value!==undefined&&value!==''&&Number.isFinite(Number(value));
+
 export function presentationValue(value,format='number',currency='BRL'){
  if(value===null||value===undefined||value==='')return '—';if(!numeric(value)||format==='text')return String(value);
  const n=Number(value);return format==='money'?new Intl.NumberFormat('pt-BR',{style:'currency',currency}).format(n/100):n.toLocaleString('pt-BR',{maximumFractionDigits:format==='percent'?1:2})+({percent:'%',minutes:' min',days:' dias'}[format]||'');
 }
-export function renderPresentation(model,type){
- const rows=model?.rows||[],series=model?.series||[{label:'Valor'}],graphSeries=series.map((s,index)=>({...s,index})).filter(s=>s.chart!==false),format=(value,index,row)=>presentationValue(value,row?.format||series[index]?.format,model?.currency||'BRL');
- const table=()=>`<div class="presentation-table"><table><thead><tr><th>${escape(model?.labelTitle||'Indicador')}</th>${series.map(s=>`<th>${escape(s.label)}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr><th scope="row">${escape(row.label)}</th>${series.map((_,index)=>`<td>${escape(format(row.values?.[index],index,row))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+
+// Shared zero baseline and rounded ticks; unknown observations remain unknown.
+export function presentationScale(values){
+ const numbers=values.filter(numeric).map(Number),low=Math.min(0,...numbers),high=Math.max(0,...numbers);
+ if(low===high)return {low:0,high:1,ticks:[0,1]};
+ const raw=(high-low)/4,power=10**Math.floor(Math.log10(raw)),fraction=raw/power;
+ const step=([1,2,2.5,5,10].find(value=>value>=fraction)||10)*power;
+ const minimum=Math.floor(low/step)*step,maximum=Math.ceil(high/step)*step,ticks=[];
+ for(let i=0;i<=Math.round((maximum-minimum)/step);i++)ticks.push(Number((minimum+i*step).toPrecision(12)));
+ return {low:minimum,high:maximum,ticks};
+}
+const axisValue=(value,format,currency)=>{
+ const n=format==='money'?value/100:value;
+ const label=new Intl.NumberFormat('pt-BR',{notation:Math.abs(n)>=10000?'compact':'standard',maximumFractionDigits:Math.abs(n)>0&&Math.abs(n)<1?2:1}).format(n);
+ if(format==='money'){const unit=new Intl.NumberFormat('pt-BR',{style:'currency',currency}).formatToParts(0).find(part=>part.type==='currency')?.value||currency;return `${unit} ${label}`;}
+ return label+({percent:'%',minutes:' min',days:' dias'}[format]||'');
+};
+const shortLabel=value=>/^\d{4}-\d{2}-\d{2}$/.test(String(value))?new Date(value+'T12:00:00Z').toLocaleDateString('pt-BR',{day:'numeric',month:'short',timeZone:'America/Sao_Paulo'}):String(value??'');
+const unitLabel=(series,currency)=>series.label+({money:` (${currency})`,percent:' (%)',minutes:' (min)',days:' (dias)'}[series.format]||'');
+
+export function renderPresentation(model,type,{width=720}={}){
+ const rows=model?.rows||[],series=model?.series||[{label:'Valor'}],currency=model?.currency||'BRL';
+ const graphSeries=series.map((s,index)=>({...s,index})).filter(s=>s.chart!==false);
+ const format=(value,index,row)=>presentationValue(value,row?.format||series[index]?.format,currency);
+ const table=()=>`<div class="presentation-table"><table><caption class="presentation-sr-only">${escape(model?.title||'Valores do relatório')}</caption><thead><tr><th scope="col">${escape(model?.labelTitle||'Indicador')}</th>${series.map(s=>`<th scope="col">${escape(s.label)}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr><th scope="row">${escape(row.label)}</th>${series.map((_,index)=>`<td class="${numeric(row.values?.[index])?'presentation-numeric':''}">${escape(format(row.values?.[index],index,row))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+ const values=rows.flatMap(row=>graphSeries.map(s=>row.values?.[s.index]).filter(numeric).map(Number));
+ const legend=()=>`<div class="presentation-legend">${graphSeries.map(s=>`<span><i style="background:${color(s.color,s.index)}"></i>${escape(unitLabel(s,currency))}</span>`).join('')}</div>`;
+ const extraValues=()=>`<details class="presentation-values"><summary>${graphSeries.length<series.length?'Ver todos os indicadores':'Ver valores em tabela'}</summary>${table()}</details>`;
  if(!rows.length)return `<div class="block-presentation" data-presentation="${escape(type)}"><p class="presentation-empty" ${model?.error?'role="alert"':''}>${escape(model?.error||model?.emptyMessage||'Nenhum dado no período selecionado.')}</p>${model?.error?'<button type="button" class="ghost-button" data-presentation-retry>Tentar novamente</button>':''}</div>`;
  let html='';
  if(type==='table')html=table();
  else if(['indicator','list','cards'].includes(type))html=`<div class="presentation-${type}">${rows.map(row=>`<article><strong>${escape(row.label)}</strong>${series.map((s,index)=>`<span><small>${escape(s.label)}</small><b>${escape(format(row.values?.[index],index,row))}</b></span>`).join('')}</article>`).join('')}</div>`;
+ else if(['bars','line'].includes(type)&&(!values.length||new Set(graphSeries.map(s=>s.format||'number')).size>1))html=`<p class="presentation-empty">${values.length?'Indicadores com unidades diferentes são apresentados em tabela.':'Sem valores numéricos para desenhar o gráfico.'}</p>${table()}`;
  else if(type==='bars'){
-  const values=rows.flatMap(row=>graphSeries.map(s=>row.values?.[s.index]).filter(numeric).map(Number)),low=Math.min(0,...values),high=Math.max(0,...values),span=high-low||1,zero=-low/span*100;
-  html=`<div class="presentation-legend">${graphSeries.map(s=>`<span><i style="background:${color(s.color,s.index)}"></i>${escape(s.label)}</span>`).join('')}</div><div class="presentation-bars">${rows.map(row=>`<div><strong>${escape(row.label)}</strong><section>${graphSeries.map(s=>{const index=s.index,value=row.values?.[index],n=numeric(value)?Number(value):null,start=n===null?zero:(Math.min(0,n)-low)/span*100,width=n===null?0:Math.abs(n)/span*100;return `<div class="presentation-bar-row"><span class="presentation-bar-track"><i style="left:${start}%;width:${width}%;background:${color(s.color,index)}"></i></span><b>${escape(format(value,index,row))}</b></div>`;}).join('')}</section></div>`).join('')}</div>${graphSeries.length<series.length?`<details class="presentation-values"><summary>Ver todos os indicadores</summary>${table()}</details>`:''}`;
+  const scale=presentationScale(values),span=scale.high-scale.low,position=value=>(value-scale.low)/span*100,zero=position(0);
+  const ticks=`<div class="presentation-bar-axis" aria-hidden="true">${scale.ticks.map(value=>`<span style="--tick:${position(value)}%">${escape(axisValue(value,graphSeries[0]?.format,currency))}</span>`).join('')}</div>`;
+  html=`${legend()}<div class="presentation-bars" role="list">${rows.map(row=>`<div class="presentation-bar-group" role="listitem"><strong title="${escape(row.label)}">${escape(shortLabel(row.label))}</strong><section>${graphSeries.map(s=>{const index=s.index,value=row.values?.[index],n=numeric(value)?Number(value):null,start=n===null?zero:position(Math.min(0,n)),size=n===null?0:Math.abs(n)/span*100,fill=color(graphSeries.length===1?row.color||s.color:s.color,index);return `<div class="presentation-bar-row"><span class="presentation-bar-track" role="img" aria-label="${escape(`${row.label} · ${s.label}: ${format(value,index,row)}`)}">${scale.ticks.map(tick=>`<span class="presentation-bar-grid${tick===0?' is-zero':''}" style="left:${position(tick)}%"></span>`).join('')}<i style="left:${start}%;width:${size}%;background:${fill}"></i></span><b>${escape(format(value,index,row))}</b></div>`;}).join('')}</section></div>`).join('')}<div class="presentation-bar-axis-row"><span></span><section>${ticks}</section></div></div>${graphSeries.length<series.length?extraValues():''}`;
  }else if(type==='line'){
-  const width=640,height=230,left=58,bottom=190,top=18,right=600,values=rows.flatMap(row=>graphSeries.map(s=>row.values?.[s.index]).filter(numeric).map(Number)),low=Math.min(0,...values),high=Math.max(0,...values),range=high-low||1,x=index=>left+index/Math.max(1,rows.length-1)*(right-left),y=value=>bottom-(Number(value)-low)/range*(bottom-top);
-  const paths=graphSeries.map(s=>{const index=s.index;let d='',gap=true;const dots=[];rows.forEach((row,r)=>{const value=row.values?.[index];if(!numeric(value)){gap=true;return;}d+=`${gap?'M':'L'}${x(r).toFixed(2)},${y(value).toFixed(2)} `;gap=false;dots.push(`<circle cx="${x(r)}" cy="${y(value)}" r="3" fill="${color(s.color,index)}"><title>${escape(row.label)} · ${escape(s.label)}: ${escape(format(value,index,row))}</title></circle>`);});return `<path d="${d}" fill="none" stroke="${color(s.color,index)}" stroke-width="2.5"/>${dots.join('')}`;}).join('');
-  const axis=n=>new Intl.NumberFormat('pt-BR',{notation:'compact',maximumFractionDigits:1}).format(graphSeries[0]?.format==='money'?n/100:n);
-  html=`<div class="presentation-legend">${graphSeries.map(s=>`<span><i style="background:${color(s.color,s.index)}"></i>${escape(s.label)}</span>`).join('')}</div><svg class="presentation-line" role="img" aria-label="${escape(model?.title||'Evolução dos indicadores')}" viewBox="0 0 ${width} ${height}"><line x1="${left}" y1="${bottom}" x2="${right}" y2="${bottom}" stroke="var(--line)"/>${[low,high].map(n=>`<text x="${left-6}" y="${y(n)+4}" text-anchor="end">${escape(axis(n))}</text>`).join('')}${paths}${rows.filter((_,i)=>i===0||i===rows.length-1||i===Math.floor(rows.length/2)).map(row=>`<text x="${x(rows.indexOf(row))}" y="${bottom+24}" text-anchor="middle">${escape(row.label)}</text>`).join('')}</svg><details class="presentation-values"><summary>Ver valores</summary>${table()}</details>`;
+  const graphWidth=Math.max(260,Math.min(1200,Number(width)||720)),height=260,scale=presentationScale(values);
+  const left=Math.max(58,Math.min(120,Math.ceil(Math.max(...scale.ticks.map(value=>axisValue(value,graphSeries[0]?.format,currency).length))*6.8+16))),right=graphWidth-18,top=18,bottom=210;
+  const span=scale.high-scale.low,x=index=>rows.length===1?(left+right)/2:left+index/(rows.length-1)*(right-left),y=value=>bottom-(Number(value)-scale.low)/span*(bottom-top);
+  const paths=graphSeries.map(s=>{const index=s.index;let d='',gap=true;const dots=[];rows.forEach((row,r)=>{const value=row.values?.[index];if(!numeric(value)){gap=true;return;}d+=`${gap?'M':'L'}${x(r).toFixed(2)},${y(value).toFixed(2)} `;gap=false;dots.push(`<circle cx="${x(r).toFixed(2)}" cy="${y(value).toFixed(2)}" r="${rows.length>60?2.5:3.5}" fill="${color(s.color,index)}" stroke="var(--surface)" stroke-width="1.5"><title>${escape(row.label)} · ${escape(s.label)}: ${escape(format(value,index,row))}</title></circle>`);});return `<path d="${d.trim()}" fill="none" stroke="${color(s.color,index)}" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>${dots.join('')}`;}).join('');
+  const labelCount=graphWidth<400?3:Math.min(5,Math.floor((right-left)/100)+1),indices=[...new Set(Array.from({length:Math.min(labelCount,rows.length)},(_,i)=>Math.round(i*(rows.length-1)/Math.max(1,Math.min(labelCount,rows.length)-1))))];
+  html=`${legend()}<svg class="presentation-line" role="img" aria-label="${escape(model?.title||'Evolução dos indicadores')}. ${escape(graphSeries.map(s=>unitLabel(s,currency)).join(', '))}. ${rows.length} ${rows.length===1?'período':'períodos'}." viewBox="0 0 ${graphWidth} ${height}">${scale.ticks.map(value=>`<g class="presentation-line-tick${value===0?' is-zero':''}"><line x1="${left}" y1="${y(value)}" x2="${right}" y2="${y(value)}"/><text x="${left-10}" y="${y(value)+4}" text-anchor="end">${escape(axisValue(value,graphSeries[0]?.format,currency))}</text></g>`).join('')}${paths}${indices.map(index=>`<text class="presentation-line-label" x="${x(index)}" y="${bottom+26}" text-anchor="${indices.length===1?'middle':index===0?'start':index===rows.length-1?'end':'middle'}">${escape(shortLabel(rows[index].label))}</text>`).join('')}</svg>${extraValues()}`;
  }else if(type==='pie'){
-  const slices=model?.pieRows||rows,values=slices.map(row=>row.values?.[0]),total=values.filter(numeric).reduce((sum,n)=>sum+Number(n),0);
-  if(values.some(value=>numeric(value)&&Number(value)<0)||!total)html=`<p class="presentation-empty">${total?'Valores negativos são exibidos em tabela.':'Sem valores positivos para distribuir no gráfico circular.'}</p>${table()}`;
-  else{let offset=0;const segments=slices.map((row,index)=>{const value=numeric(row.values?.[0])?Number(row.values[0]):0,part=value/total*100;const segment=`<circle cx="64" cy="64" r="48" fill="none" stroke="${color(row.color,index)}" stroke-width="24" pathLength="100" stroke-dasharray="${part} ${100-part}" stroke-dashoffset="${-offset}" transform="rotate(-90 64 64)"><title>${escape(row.label)}: ${escape(format(value,0,row))} · ${presentationValue(part,'percent')}</title></circle>`;offset+=part;return segment;}).join('');html=`<div class="presentation-pie"><svg viewBox="0 0 128 128" role="img" aria-label="${escape(model?.title||'Distribuição dos indicadores')}">${segments}</svg><ul>${slices.map((row,i)=>`<li><i style="background:${color(row.color,i)}"></i><span>${escape(row.label)}</span><strong>${escape(format(row.values?.[0],0,row))}</strong><small>${numeric(row.values?.[0])?presentationValue(Number(row.values[0])/total*100,'percent'):'—'}</small></li>`).join('')}</ul></div>${series.length>1?`<details class="presentation-values"><summary>Ver todos os indicadores</summary>${table()}</details>`:''}`;}
+  const slices=model?.pieRows||rows,pieValues=slices.map(row=>row.values?.[0]),total=pieValues.filter(numeric).reduce((sum,n)=>sum+Number(n),0),hasNegative=pieValues.some(value=>numeric(value)&&Number(value)<0);
+  if(hasNegative||!total)html=`<p class="presentation-empty">${hasNegative?'Valores negativos são exibidos em tabela.':'Sem valores positivos para distribuir no gráfico circular.'}</p>${table()}`;
+  else{
+   let offset=0;const segments=slices.map((row,index)=>{const value=numeric(row.values?.[0])?Number(row.values[0]):0,part=value/total*100,segment=`<circle cx="80" cy="80" r="60" fill="none" stroke="${color(row.color,index)}" stroke-width="20" pathLength="100" stroke-dasharray="${part} ${100-part}" stroke-dashoffset="${-offset}" transform="rotate(-90 80 80)"><title>${escape(row.label)}: ${escape(format(value,0,row))} · ${presentationValue(part,'percent')}</title></circle>`;offset+=part;return segment;}).join('');
+   html=`<div class="presentation-pie"><div class="presentation-donut"><svg viewBox="0 0 160 160" role="img" aria-label="${escape(model?.title||'Distribuição dos indicadores')} · Total: ${escape(format(total,0))}">${segments}</svg><div class="presentation-donut-total" aria-hidden="true"><small>Total</small><strong title="${escape(format(total,0))}">${escape(axisValue(total,series[0]?.format,currency))}</strong></div></div><ul>${slices.map((row,i)=>`<li><i style="background:${color(row.color,i)}"></i><span>${escape(row.label)}</span><strong>${escape(format(row.values?.[0],0,row))}</strong><small>${numeric(row.values?.[0])?presentationValue(Number(row.values[0])/total*100,'percent'):'—'}</small></li>`).join('')}</ul></div>${series.length>1?extraValues():''}`;
+  }
  }else html=table();
  return `<div class="block-presentation" data-presentation="${escape(type)}">${model?.caption?`<p class="presentation-note">${escape(model.caption)}</p>`:''}${html}</div>`;
 }
-export function ensurePresentationStyles(){if(document.querySelector('link[data-presentation-style]'))return;const link=document.createElement('link');link.rel='stylesheet';link.href='/assets/chart-presentation.css';link.dataset.presentationStyle='';document.head.append(link);}
+
+export function ensurePresentationStyles(){if(document.querySelector('link[data-presentation-style]'))return;const link=document.createElement('link');link.rel='stylesheet';link.href='/assets/chart-presentation.css?v=20261122.3';link.dataset.presentationStyle='';document.head.append(link);}
 export function mountPresentation(node,getModel){
- ensurePresentationStyles();const native=[...node.children].filter(el=>!el.matches('.panel-header,.metric-label,.metric-icon,.insight-chart-title,.insights-block-tools,.insights-block-display,.overview-block-tools,.overview-block-size,.insights-custom-description,.overview-resize-handle')),
-  original=new Map(native.map(el=>[el,el.style.display])),host=document.createElement('div');host.className='block-presentation-host';host.hidden=true;node.append(host);let previous='',model=null;
- return {apply(type='default'){const next=getModel();for(const el of native)el.style.display=type==='default'?original.get(el):'none';host.hidden=type==='default';node.dataset.presentation=type;if(type!=='default'&&(previous!==type||model!==next)){host.innerHTML=renderPresentation(next,type);previous=type;model=next;}},choices:()=>presentationChoices(getModel()?.kind)};
+ ensurePresentationStyles();
+ const persistent='.panel-header,.metric-label,.metric-icon,.insight-chart-title,.insights-block-tools,.insights-block-display,.overview-block-tools,.overview-block-size,.insights-custom-description,.overview-resize-handle,.insights-funnel-summary,.insights-funnel-explanation,[data-presentation-persist]';
+ const native=[...node.children].filter(el=>!el.matches(persistent)),original=new Map(native.map(el=>[el,el.style.display]));
+ const host=document.createElement('div');host.className='block-presentation-host';host.hidden=true;node.append(host);
+ let previous='',model=null,lastWidth=0,currentType='default',disposed=false;
+ const measure=()=>Math.max(260,Math.round(host.getBoundingClientRect().width||node.clientWidth||752)-32);
+ const apply=(type='default')=>{
+  if(disposed)return;currentType=type;const next=getModel();for(const el of native)el.style.display=type==='default'?original.get(el):'none';host.hidden=type==='default';node.dataset.presentation=type;
+  const width=type==='default'?0:measure();if(type!=='default'&&(previous!==type||model!==next||Math.abs(lastWidth-width)>=4)){const bodyModel=next?.caption&&node.querySelector(':scope>.insights-funnel-explanation')?{...next,caption:''}:next;host.innerHTML=renderPresentation(bodyModel,type,{width});previous=type;model=next;lastWidth=width;}
+ };
+ const observer=globalThis.ResizeObserver?new ResizeObserver(()=>{if(!node.isConnected){observer.disconnect();return;}if(currentType!=='default'&&!host.hidden)apply(currentType);}):null;observer?.observe(host);
+ return {apply,choices:()=>presentationChoices(getModel()?.kind),destroy(){if(disposed)return;disposed=true;observer?.disconnect();for(const el of native)el.style.display=original.get(el);host.remove();delete node.dataset.presentation;}};
 }

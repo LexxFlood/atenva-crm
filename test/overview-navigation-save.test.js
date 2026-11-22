@@ -1,0 +1,59 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+
+const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+const begin=app.indexOf('async function navigate('),end=app.indexOf('\nfunction bindViewLinks()',begin);
+assert.ok(begin>=0&&end>begin,'The real navigate function must be available to this regression harness.');
+const navigateSource=app.slice(begin,end);
+function deferred(){let resolve;const promise=new Promise(done=>resolve=done);return {promise,resolve};}
+function subject({dirty=true}={}){
+ let scope='company-a:user-a';const flushes=[],rendered=[],headings=[],loads=[],historyChanges=[],cleanups=[];
+ const controller={isDirty:()=>dirty,flush:()=>{const pending=deferred();flushes.push(pending);return pending.promise;}};
+ const state={view:'overview',user:{companySlug:'company-a'},activeDealId:null};
+ const classList=()=>({toggle(){},add(){},remove(){}}),viewNames=['overview','pipeline','contacts','tasks','qualification'],nodes=Object.fromEntries(viewNames.map(view=>[view,{children:[],classList:classList(),querySelector:()=>null}]));
+ const context={state,overviewLayoutController:controller,dealWorkspaceController:null,formsWorkspace:null,padockWorkspace:null,CONTENT_APPROVAL_COMPANY_SLUG:'approval-company',
+  scopedPreference:key=>scope+':'+key,renderers:Object.fromEntries(viewNames.map(view=>[view,async()=>{rendered.push({view,scope});}])),
+  workspaceRoutes:{overview:'visao-geral',pipeline:'funis',contacts:'contatos',tasks:'tarefas',qualification:'relatorios'},dealIdFromHash:()=>null,dealHash:id=>'#negocio/'+id,
+  location:{pathname:'/crm',search:'?workspace=fixture',hash:'#visao-geral'},history:{replaceState:(_state,_title,url)=>historyChanges.push({kind:'replace',url}),pushState:(_state,_title,url)=>historyChanges.push({kind:'push',url})},localStorage:{setItem(){}},
+  document:{querySelector:selector=>selector.startsWith('#view-')?nodes[selector.slice(6)]||null:null,querySelectorAll:selector=>selector==='.view'?Object.values(nodes):selector==='.nav-item'?viewNames.map(view=>({dataset:{view},classList:classList()})):[]},
+  recentViews:new Map(),viewLoads:{run:(_key,load)=>load()},requestAnimationFrame:callback=>callback(),cancelWorkspaceCodeWarmup:()=>cleanups.push('warmup'),scheduleWorkspaceCodeWarmup(){},stopInboxLive(){},scheduleInboxLive(){},setPageHeading:view=>headings.push(view),closeMobileSidebar(){},setLoading:selector=>loads.push(selector),bindViewLinks(){},animateChannelMetrics(){},toast(){},icon:()=>'',escapeHtml:String,closeInboxTagPopover(){},
+  conversationPreviewCleanup:null,messageActionsCleanup:null,chatToolsCleanup:null,chatMediaCleanup:null,voiceRecorderCleanup:null,voicePlayersCleanup:null
+ };
+ runInNewContext('let navigationToken=0,navigationIntent=0;\n'+navigateSource+'\nthis.go=navigate;',context);
+ return {state,controller,flushes,rendered,headings,loads,historyChanges,cleanups,go:context.go,setScope:value=>scope=value,setController:value=>context.overviewLayoutController=value};
+}
+
+test('leaving Overview waits for its pending layout save before switching the active view or painting its destination',async()=>{
+ const page=subject(),pending=page.go('pipeline');assert.equal(page.flushes.length,1);assert.equal(page.state.view,'overview');assert.deepEqual(page.rendered,[]);assert.deepEqual(page.headings,[]);assert.deepEqual(page.cleanups,[]);
+ page.flushes[0].resolve(true);await pending;
+ assert.equal(page.state.view,'pipeline');assert.deepEqual(page.rendered,[{view:'pipeline',scope:'company-a:user-a'}]);assert.deepEqual(page.headings,['pipeline']);assert.deepEqual(page.loads,['#view-pipeline']);
+});
+
+test('a failed layout flush keeps Overview visible and restores its history route without painting the requested destination',async()=>{
+ const page=subject(),pending=page.go('contacts',undefined,{fromHistory:true});page.flushes[0].resolve(false);await pending;
+ assert.equal(page.state.view,'overview');assert.deepEqual(page.rendered,[]);assert.deepEqual(page.headings,[]);assert.deepEqual(page.loads,[]);assert.deepEqual(page.cleanups,[]);
+ assert.deepEqual(page.historyChanges,[{kind:'replace',url:'/crm?workspace=fixture#visao-geral'}]);
+});
+
+test('a company or layout-controller change invalidates navigation waiting for a previous Overview save',async()=>{
+ for(const invalidate of [page=>page.setScope('company-b:user-a'),page=>page.setController({isDirty:()=>false,flush:()=>Promise.resolve(true)})]){
+  const page=subject(),pending=page.go('qualification');invalidate(page);page.flushes[0].resolve(true);await pending;
+  assert.equal(page.state.view,'overview');assert.deepEqual(page.rendered,[]);assert.deepEqual(page.headings,[]);assert.deepEqual(page.cleanups,[]);assert.deepEqual(page.historyChanges,[]);
+ }
+});
+
+test('two quick destination clicks during a flush obey the latest navigation intent in either completion order',async()=>{
+ for(const latestFinishesFirst of [false,true]){
+  const page=subject(),first=page.go('pipeline'),latest=page.go('contacts');assert.equal(page.flushes.length,2);assert.equal(page.state.view,'overview');
+  if(latestFinishesFirst){page.flushes[1].resolve(true);await latest;page.flushes[0].resolve(true);await first;}
+  else{page.flushes[0].resolve(true);await first;assert.equal(page.state.view,'overview');assert.deepEqual(page.rendered,[]);page.flushes[1].resolve(true);await latest;}
+  assert.equal(page.state.view,'contacts');assert.deepEqual(page.rendered,[{view:'contacts',scope:'company-a:user-a'}]);assert.deepEqual(page.headings,['contacts']);assert.deepEqual(page.loads,['#view-contacts']);
+ }
+});
+
+test('a clean Overview takes the normal navigation path without calling or awaiting flush',async()=>{
+ const page=subject({dirty:false}),pending=page.go('tasks');assert.equal(page.flushes.length,0);assert.equal(page.state.view,'tasks');assert.deepEqual(page.rendered,[{view:'tasks',scope:'company-a:user-a'}]);await pending;
+ assert.deepEqual(page.headings,['tasks']);assert.deepEqual(page.loads,[]);
+});

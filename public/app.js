@@ -25,6 +25,7 @@ import {openTaskTypes} from './assets/task-types-ui.js';
 import {contactTypes,contactType} from './assets/contact-type-policy.js';
 import {pipelinePeriod} from './assets/pipeline-tools.js';
 import {bindOverviewLayout} from './assets/overview-layout.js';
+import {overviewMetricSelection,overviewMetrics} from './assets/overview-layout-model.js';
 import {overviewPresentationModels,insightPresentationModels} from './assets/dashboard-presentations.js';
 import {insightFunnelOrientation} from './assets/insights-layout-model.js';
 import {reportFunnelMarkup} from './assets/report-funnel.js';
@@ -247,6 +248,8 @@ window.addEventListener('online',()=>{inboxPolling.activity();scheduleInboxLive(
 for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=>{if(state.view==='inbox'){inboxPolling.activity();if(!inboxLivePending)scheduleInboxLive();}},{passive:true});
 
 function resetCompanyScopedState() {
+  overviewLayoutController?.dispose?.();overviewLayoutController=null;overviewRenderVersion++;
+  qualificationLayoutController?.destroy?.();qualificationLayoutController=null;qualificationRevenueController?.destroy?.();qualificationRevenueController=null;qualificationRequestVersion++;
   dealWorkspaceController?.close();dealWorkspaceController=null;state.activeDealId=null;if(state.view==='deal')state.view='pipeline';
   conversationPreviewCleanup?.();conversationPreviewCleanup=null;
   closeInboxTagPopover();sidebarOrderController?.close();
@@ -855,10 +858,12 @@ function overviewQuery(){
   return new URLSearchParams({...state.dashboardRange,include:'preferences'});
 }
 async function renderOverview() {
-  setLoading('#view-overview');
   const version=++overviewRenderVersion,scope=scopedPreference('overview-layout');
+  const previous=overviewLayoutController,hadEdits=previous?.isDirty();
+  if(previous){const ok=await previous.flush();if(version!==overviewRenderVersion||scope!==scopedPreference('overview-layout')||state.view!=='overview')return;if(!ok){if(state.dashboard?.range){state.dashboardRange={...state.dashboard.range};state.dashboardPeriod=selectedReportPeriod(state.dashboardRange,overviewReportPeriods,'custom');for(const [id,value]of [['dashboard-start',state.dashboardRange.start],['dashboard-end',state.dashboardRange.end],['dashboard-period',state.dashboardPeriod]]){const field=document.getElementById(id);if(field)field.value=value;}}return;}previous.dispose();if(overviewLayoutController===previous)overviewLayoutController=null;}
+  setLoading('#view-overview');
   const query = overviewQuery();
-  const dashboard=await api(`/api/dashboard?${query}`);
+  const dashboard=await api(`/api/dashboard?${query}`,hadEdits?{dedupe:false}:{});
   if(version!==overviewRenderVersion||scope!==scopedPreference('overview-layout')||state.view!=='overview')return;
   state.dashboard=dashboard;state.dashboardPreferences=dashboard.preferences;
   const { metrics, stages, recentActivities, tasks, conversations } = state.dashboard;
@@ -867,30 +872,23 @@ async function renderOverview() {
     new_contacts: ['users', 'Novos leads', metrics.new_contacts, 'no período selecionado'],
     open_conversations: ['message', 'Conversas em andamento', metrics.open_conversations, `${metrics.handoffs} com atendimento humano`],
     unanswered_conversations: ['clock', 'Não respondidas', metrics.unanswered_conversations, 'aguardando sua equipe'],
-    response_minutes: ['trend', 'Tempo de resposta', responseDuration(metrics.response_minutes), 'média por atendimento respondido'],
-    pipeline_value: ['money', 'Funis', money(metrics.pipeline_value, true), `${metrics.won_deals} negócios ganhos`],
-    won_deals: ['check', 'Negócios ganhos', metrics.won_deals, 'conversões acumuladas'],
-    active_leads: ['users', 'Leads ativos', metrics.active_leads, 'em acompanhamento'],
-    handoffs: ['spark', 'Transferências', metrics.handoffs, 'IA para humano']
-    ,mqls: ['trend', 'MQLs', metrics.mqls, 'leads qualificados por marketing']
-    ,sqls: ['check', 'SQLs', metrics.sqls, 'prontos para abordagem comercial']
+    response_minutes: ['clock', 'Tempo médio de resposta', responseDuration(metrics.response_minutes), 'média por atendimento respondido'],
+    pipeline_value: ['money', 'Valor dos funis', money(metrics.pipeline_value, true), 'negócios em acompanhamento']
   };
-  const visibleCards = state.dashboardPreferences.cards?.length ? state.dashboardPreferences.cards : Object.keys(cardDefinitions).slice(0, 5);
-  const allCards=[...visibleCards.filter(key=>cardDefinitions[key]),...Object.keys(cardDefinitions).filter(key=>!visibleCards.includes(key))];
+  const visibleCards=overviewMetricSelection(state.dashboardPreferences.cards),allCards=[...visibleCards,...overviewMetrics.filter(key=>!visibleCards.includes(key))];
   const maxTrend = Math.max(1, ...state.dashboard.trend.flatMap(item => [item.inbound, item.outbound]));
   document.querySelector('#view-overview').innerHTML = `
-    <div class="section-head dashboard-head"><div><h2>Bom trabalho, ${escapeHtml((state.user?.name || 'Ana').split(' ')[0])}.</h2><p>Acompanhe conversas, vendas e desempenho em um só lugar.</p></div><div class="dashboard-actions"><label>Período<select id="dashboard-period">${overviewReportPeriods.map(([value,label])=>`<option value="${value}" ${value===selectedReportPeriod(state.dashboardRange,overviewReportPeriods,state.dashboardPeriod)?'selected':''}>${label}</option>`).join('')}</select></label><label>De <input id="dashboard-start" type="date" value="${state.dashboardRange.start}"></label><label>Até <input id="dashboard-end" type="date" value="${state.dashboardRange.end}"></label><button class="ghost-button" id="customize-dashboard">${icon('sliders')} Personalizar</button></div></div>
+    <div class="section-head dashboard-head"><div><h2>Bom trabalho, ${escapeHtml((state.user?.name || 'Ana').split(' ')[0])}.</h2><p>Acompanhe o atendimento e os próximos passos da equipe.</p></div><div class="dashboard-actions"><label>Período<select id="dashboard-period">${overviewReportPeriods.map(([value,label])=>`<option value="${value}" ${value===selectedReportPeriod(state.dashboardRange,overviewReportPeriods,state.dashboardPeriod)?'selected':''}>${label}</option>`).join('')}</select></label><label>De <input id="dashboard-start" type="date" value="${state.dashboardRange.start}"></label><label>Até <input id="dashboard-end" type="date" value="${state.dashboardRange.end}"></label><button class="ghost-button" id="customize-dashboard">${icon('sliders')} Personalizar</button></div></div>
     <div class="metric-grid">
       ${allCards.map(key=>metricCard(key,...cardDefinitions[key],key===visibleCards.at(-1)).replace('data-metric=',`data-default-hidden="${!visibleCards.includes(key)}" data-metric=`)).join('')}
     </div>
     <div class="chart-grid">
-      <div class="panel interactive-chart" data-chart-panel><div class="panel-header"><div><h3>Volume de conversas</h3><span>Escala visual equilibrada; passe o mouse para ver os valores reais</span></div><div class="chart-tools"><div class="chart-legend"><i class="received"></i>Recebidas <i class="sent"></i>Enviadas</div><button class="icon-button" id="toggle-traffic-chart" title="Alternar gráfico">${icon(state.trafficChart === 'bars' ? 'pie' : 'chart')}</button><button class="icon-button" id="expand-traffic-chart" title="Visualizar gráfico maior">${icon('arrow')}</button></div></div>${state.trafficChart === 'bars' ? `<div class="bar-chart">${state.dashboard.trend.map(item => { const label=new Date(`${item.day}T12:00:00`).toLocaleDateString('pt-BR',{day:'2-digit',month:'short'}); const peak=Math.max(Number(item.inbound||0),Number(item.outbound||0))===maxTrend&&maxTrend>4; return `<div class="bar-group chart-hover-target ${peak?'is-peak':''}" tabindex="0" data-chart-tip="${label} · ${item.inbound} recebidas · ${item.outbound} enviadas" ${peak?`data-peak-label="Pico ${maxTrend}"`:''}><div class="bars"><i class="received" style="height:${robustBarHeight(item.inbound,maxTrend)}%"></i><i class="sent" style="height:${robustBarHeight(item.outbound,maxTrend)}%"></i></div><span>${label}</span></div>`;}).join('')}</div>` : trafficPie(state.dashboard.trend)}</div>
-      <div class="panel"><div class="panel-header"><div><h3>Funil de vendas</h3><span>Resumo das oportunidades que entraram nos funis</span></div><button class="link-button" data-view-link="pipeline">Ver funis completos →</button></div><div class="funnel visual-funnel">${stages.map(stage => `<div class="funnel-row chart-hover-target" tabindex="0" data-chart-tip="${escapeHtml(stage.name)} · ${stage.deal_count} negócio${stage.deal_count===1?'':'s'} · ${money(stage.value_cents)}"><label>${escapeHtml(stage.name)}</label><div class="funnel-track"><div class="funnel-fill" style="width:${Math.max(8, stages[0]?.deal_count ? stage.deal_count / stages[0].deal_count * 100 : 8)}%;background:${stage.color}"></div></div><b>${stage.deal_count}</b></div>`).join('')}</div></div>
+      <div class="panel interactive-chart" data-chart-panel data-overview-section="traffic"><div class="panel-header"><div><h3>Volume de conversas</h3><span>Escala visual equilibrada; passe o mouse para ver os valores reais</span></div><div class="chart-tools"><div class="chart-legend"><i class="received"></i>Recebidas <i class="sent"></i>Enviadas</div><button class="icon-button" id="toggle-traffic-chart" title="Alternar gráfico">${icon(state.trafficChart === 'bars' ? 'pie' : 'chart')}</button><button class="icon-button" id="expand-traffic-chart" title="Visualizar gráfico maior">${icon('arrow')}</button></div></div>${state.trafficChart === 'bars' ? `<div class="bar-chart">${state.dashboard.trend.map(item => { const label=new Date(`${item.day}T12:00:00`).toLocaleDateString('pt-BR',{day:'2-digit',month:'short'}); const peak=Math.max(Number(item.inbound||0),Number(item.outbound||0))===maxTrend&&maxTrend>4; return `<div class="bar-group chart-hover-target ${peak?'is-peak':''}" tabindex="0" data-chart-tip="${label} · ${item.inbound} recebidas · ${item.outbound} enviadas" ${peak?`data-peak-label="Pico ${maxTrend}"`:''}><div class="bars"><i class="received" style="height:${robustBarHeight(item.inbound,maxTrend)}%"></i><i class="sent" style="height:${robustBarHeight(item.outbound,maxTrend)}%"></i></div><span>${label}</span></div>`;}).join('')}</div>` : trafficPie(state.dashboard.trend)}</div>
+      <div class="panel" data-overview-section="funnel"><div class="panel-header"><div><h3>Funil de vendas</h3><span>Resumo das oportunidades que entraram nos funis</span></div><button class="link-button" data-view-link="pipeline">Ver funis completos →</button></div><div class="funnel visual-funnel">${stages.map(stage => `<div class="funnel-row chart-hover-target" tabindex="0" data-chart-tip="${escapeHtml(stage.name)} · ${stage.deal_count} negócio${stage.deal_count===1?'':'s'} · ${money(stage.value_cents)}"><label>${escapeHtml(stage.name)}</label><div class="funnel-track"><div class="funnel-fill" style="width:${Math.max(8, stages[0]?.deal_count ? stage.deal_count / stages[0].deal_count * 100 : 8)}%;background:${stage.color}"></div></div><b>${stage.deal_count}</b></div>`).join('')}</div></div>
     </div>
-    <section class="panel loss-reasons-panel" data-loss-reasons-panel><div class="panel-header"><div><h3>Motivos de perda</h3><span>Quantidade, participação e valor no período selecionado</span></div><button type="button" class="link-button" data-open-loss-insights>Ver Relatórios ${icon('arrow')}</button></div>${lossReasonReport(state.dashboard.loss_reasons||[],{escapeHtml,money})}</section>
     <div class="overview-grid">
       <div>
-        <div class="panel" style="margin-bottom:17px">
+        <div class="panel" data-overview-section="conversations" style="margin-bottom:17px">
           <div class="panel-header"><div><h3>Conversas em destaque</h3><span>Prioridade calculada pelo agente</span></div><button class="link-button" data-view-link="inbox">Abrir caixa de entrada</button></div>
           <div class="conversation-preview-list">
             ${conversations.map(c => `<button class="conversation-preview conversation-row" data-open-conversation="${c.id}">
@@ -900,22 +898,21 @@ async function renderOverview() {
             </button>`).join('')}
           </div>
         </div>
-        <div class="panel"><div class="panel-header"><div><h3>Automação do funil</h3><span>Status atualizado pelo ${escapeHtml(agentLabel())}</span></div><div class="agent-live compact"><span></span>Ativa</div></div><div class="automation-summary">A IA interpreta intenção e avanço comercial para mover leads entre <strong>Novo lead</strong>, <strong>Qualificado</strong> e <strong>Demonstração</strong>. Alterações ficam registradas no histórico.</div></div>
+        <div class="panel" data-overview-section="automation"><div class="panel-header"><div><h3>Automações</h3><span>Avanço por etapas e acompanhamento da equipe</span></div><button class="link-button" data-view-link="automations">Abrir automações</button></div><div class="automation-summary">Configure o avanço dos negócios, as tarefas e os próximos contatos da equipe. Confira as regras e o histórico antes de alterar o fluxo.</div></div>
       </div>
       <div>
-        <div class="panel" style="margin-bottom:17px">
+        <div class="panel" data-overview-section="tasks" style="margin-bottom:17px">
           <div class="panel-header"><div><h3>Próximas tarefas</h3><span>Criadas pela equipe e pela IA</span></div></div>
           <div class="task-list">${tasks.length ? tasks.map(task => `<div class="task-item"><button class="task-check" data-complete-task="${task.id}" aria-label="Concluir"></button><div><button type="button" class="link-button" data-overview-task="${task.id}">${escapeHtml(task.title)}</button><span>${escapeHtml(task.contact_name || 'Tarefa interna')} · ${escapeHtml(task.company || '')}</span></div><time>${relativeTime(task.due_at)}</time></div>`).join('') : '<div class="empty-state"><p>Nenhuma tarefa pendente.</p></div>'}</div>
         </div>
-        <div class="panel">
+        <div class="panel" data-overview-section="activity">
           <div class="panel-header"><div><h3>Atividade recente</h3><span>Decisões e alterações</span></div></div>
           <div class="activity-list">${recentActivities.slice(0, 6).map(item => `<div class="activity-item">${item.contact_id ? contactAvatar({name:item.contact_name,phone:item.phone,profile_picture_url:item.profile_picture_url},'conversation-avatar activity-contact-avatar') : `<span class="activity-icon">${icon(item.actor_type === 'ai' ? 'spark' : 'check')}</span>`}<div><strong>${escapeHtml(item.contact_name ? contactDisplayName({name:item.contact_name,phone:item.phone}) : 'Sistema')}</strong><span>${escapeHtml(item.description)}</span></div><time>${relativeTime(item.created_at)}</time></div>`).join('')}</div>
         </div>
       </div>
     </div>`;
-  document.querySelector('[data-open-loss-insights]').onclick=()=>navigate('qualification');
   const overviewScope=scopedPreference('overview-layout'),overviewHeaders={...companyRequestHeaders(),'X-CSRF-Token':csrfToken};
-  overviewLayoutController=bindOverviewLayout({root:document.querySelector('#view-overview'),layout:state.dashboardPreferences.layout||{},models:overviewPresentationModels(state.dashboard),isCurrent:()=>overviewScope===scopedPreference('overview-layout')&&state.view==='overview',onSave:async layout=>{await api('/api/dashboard/preferences',{method:'PUT',body:{layout},headers:overviewHeaders});if(overviewScope===scopedPreference('overview-layout'))state.dashboardPreferences.layout=layout;},onError:message=>toast('Não foi possível salvar a personalização',message,'error')});
+  overviewLayoutController=bindOverviewLayout({root:document.querySelector('#view-overview'),layout:state.dashboardPreferences.layout||{},models:overviewPresentationModels(state.dashboard),isCurrent:()=>overviewScope===scopedPreference('overview-layout')&&state.view==='overview',onSave:async layout=>{await api('/api/dashboard/preferences',{method:'PUT',body:{layout},headers:overviewHeaders});if(overviewScope===scopedPreference('overview-layout')&&version===overviewRenderVersion&&state.dashboardPreferences)state.dashboardPreferences.layout=layout;},onError:message=>toast('Não foi possível salvar a personalização',message,'error')});
   bindViewLinks();
   bindPieTooltips(document.querySelector('#view-overview'));
 
@@ -940,14 +937,9 @@ function updateDashboardRange() {
 }
 
 function openDashboardPreferences() {
-  if(overviewLayoutController){overviewLayoutController.setEditing(true);overviewLayoutController.showCatalog();return;}
-  const labels = { new_contacts: 'Novos leads', open_conversations: 'Conversas em andamento', unanswered_conversations: 'Não respondidas', response_minutes: 'Tempo de resposta', pipeline_value: 'Valor dos funis', won_deals: 'Negócios ganhos', active_leads: 'Leads ativos', mqls: 'MQLs', sqls: 'SQLs', handoffs: 'Transferências para humano' };
-  const selected = state.dashboardPreferences.cards?.length ? state.dashboardPreferences.cards : Object.keys(labels).slice(0,5);
-  const ordered = [...selected, ...Object.keys(labels).filter(key => !selected.includes(key))];
-  document.querySelector('#dashboard-card-options').innerHTML = ordered.map(key => `<div class="dashboard-order-item" draggable="true" data-card-option="${key}"><button type="button" class="drag-handle" data-drag-handle aria-label="Arrastar ${escapeHtml(labels[key])}" title="Arraste para reordenar">⠿</button><label><input type="checkbox" name="cards" value="${key}" ${selected.includes(key) ? 'checked' : ''}><span>${escapeHtml(labels[key])}</span></label><span class="dashboard-order-controls"><button type="button" data-card-up="${key}" aria-label="Subir ${escapeHtml(labels[key])}" title="Subir">↑</button><button type="button" data-card-down="${key}" aria-label="Descer ${escapeHtml(labels[key])}" title="Descer">↓</button></span></div>`).join('');
-  bindDashboardOrdering();
-  document.querySelector('#resize-overview-blocks').onclick=()=>{closeModals();setSidebarExpanded(false);overviewLayoutController?.setEditing(true);document.querySelector('.overview-layout-toolbar')?.scrollIntoView({block:'nearest',behavior:'smooth'});};
-  openModal('dashboard-modal');
+  if(!overviewLayoutController)return;
+  setSidebarExpanded(false);overviewLayoutController.setEditing(true);
+  document.querySelector('.overview-layout-toolbar')?.scrollIntoView({block:'nearest',behavior:'smooth'});
 }
 
 function bindDashboardOrdering() {
@@ -2610,40 +2602,44 @@ function qualificationPlaybook({config, stages}) {
 }
 
 let qualificationRequestVersion=0;
+let qualificationLayoutController=null;
+let qualificationRevenueController=null;
 async function renderQualification() {
   const requestVersion=++qualificationRequestVersion,filterScope=scopedPreference('insights-report-filters');
+  qualificationLayoutController?.destroy();qualificationLayoutController=null;
+  qualificationRevenueController?.destroy();qualificationRevenueController=null;
   setLoading('#view-qualification');
   let reportFilters={};try{reportFilters=JSON.parse(localStorage.getItem(scopedPreference('insights-report-filters'))||'{}')||{};}catch{}
   reportFilters=normalizeReportFilter(reportFilters);
   const reportQuery=new URLSearchParams(Object.entries(reportFilters).filter(([key,value])=>['start','end','owner','pipeline'].includes(key)&&value));
   const [{insightsReports,bindInsightsReportFilters},{bindInsightsLayout},{revenueInsightCards,bindRevenueInsightBlocks},qualification,report]=await Promise.all([import('./assets/insights-dashboard.js?v=20261111.2'),import('./assets/insights-layout.js?v=20261111.4'),import('./assets/insights-revenue.js'),api('/api/qualification/config'),api(`/api/insights/dashboard?${reportQuery}`).catch(error=>({error:error.message,range:reportFilters}))]);
-  if(requestVersion!==qualificationRequestVersion||filterScope!==scopedPreference('insights-report-filters'))return;
+  if(requestVersion!==qualificationRequestVersion||filterScope!==scopedPreference('insights-report-filters')||state.view!=='qualification')return;
   state.qualification=qualification;
   state.insights=report.overview||{stages:[],loss_reasons:[],recovery:[],win_rate:{won:0,total:0,percentage:0}};
   const totals=report.overview?.totals||{lead:0,mql:0,sql:0,customer:0};
   const funnelOrientationKey=scopedPreference('reports-funnel-orientation'),funnelOrientation=insightFunnelOrientation(localStorage,funnelOrientationKey);
   const winRate=state.insights.win_rate||{won:0,total:0,percentage:0};
   const businessWinRate=report.overview?.stage_basis==='current_business_stage';
-  const funnel=state.insights.stages.length?state.insights.stages:[{label:'Novos Leads',value:0,color:'#176b50'}];
-  document.querySelector('#view-qualification').innerHTML = `<div class="section-head"><div><h2>Funil de leads</h2><p>Etapas e indicadores conforme o período e o responsável selecionados.</p></div><div class="funnel-head-actions"><div class="segmented"><button data-funnel-orientation="vertical" aria-pressed="${funnelOrientation==='vertical'}" class="${funnelOrientation==='vertical'?'active':''}">Vertical</button><button data-funnel-orientation="horizontal" aria-pressed="${funnelOrientation==='horizontal'}" class="${funnelOrientation==='horizontal'?'active':''}">Horizontal</button></div></div></div><section class="funnel-win-rate" aria-label="Taxa de ganho"><span class="funnel-win-icon">${icon('trend')}</span><div><span>Taxa de ganho</span><strong>${Number(winRate.percentage).toLocaleString('pt-BR',{maximumFractionDigits:1})}%</strong></div><p>${Number(winRate.won).toLocaleString('pt-BR')} de ${Number(winRate.total).toLocaleString('pt-BR')} ${businessWinRate?'negócios do período marcados como ganhos':'contatos do período convertidos em clientes'}<small>${winRate.total?(businessWinRate?'Ganhos ÷ negócios do funil no período':'Ganhos ÷ contatos que entraram no período'):(businessWinRate?'Sem negócios para calcular a taxa':'Sem contatos para calcular a taxa')}</small></p></section>${reportFunnelMarkup(funnel,funnelOrientation,report.overview?.stage_basis==='current_business_stage',icon,escapeHtml)}<div class="qualification-summary"><article class="lead"><span>Lead</span><strong>${totals.lead}</strong><p>Contato capturado, ainda em descoberta.</p></article><article class="mql"><span>MQL</span><strong>${totals.mql}</strong><p>Atende aos critérios mínimos de marketing.</p></article><article class="sql"><span>SQL</span><strong>${totals.sql}</strong><p>Pronto para abordagem comercial.</p></article><article class="customer"><span>Cliente</span><strong>${totals.customer}</strong><p>Oportunidade marcada como ganha.</p></article></div>`;
+  const funnel=state.insights.stages.length?state.insights.stages.map(stage=>({...stage,value:businessWinRate?stage.value:stage.current_value||0})):[{label:'Novos Leads',value:0,color:'#176b50'}];
+  document.querySelector('#view-qualification').innerHTML = `<div class="section-head"><div><h2>Relatórios</h2><p>Indicadores do seu negócio, organizados do seu jeito.</p></div><div class="funnel-head-actions"><div class="segmented funnel-orientation-controls" role="group" aria-label="Orientação do funil"><button type="button" title="Funil vertical" aria-label="Funil vertical" data-funnel-orientation="vertical" aria-pressed="${funnelOrientation==='vertical'}" class="${funnelOrientation==='vertical'?'active':''}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 4h16M6 10h12M9 16h6M12 19v3"/></svg></button><button type="button" title="Funil horizontal" aria-label="Funil horizontal" data-funnel-orientation="horizontal" aria-pressed="${funnelOrientation==='horizontal'}" class="${funnelOrientation==='horizontal'?'active':''}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 4v16M10 6v12M16 9v6M19 12h3"/></svg></button></div></div></div><section class="funnel-win-rate" aria-label="Taxa de ganho"><span class="funnel-win-icon">${icon('trend')}</span><div><span>Taxa de ganho</span><strong>${Number(winRate.percentage).toLocaleString('pt-BR',{maximumFractionDigits:1})}%</strong></div><p>${Number(winRate.won).toLocaleString('pt-BR')} de ${Number(winRate.total).toLocaleString('pt-BR')} ${businessWinRate?'negócios do período marcados como ganhos':'contatos do período convertidos em clientes'}<small>${winRate.total?(businessWinRate?'Ganhos ÷ negócios do funil no período':'Ganhos ÷ contatos que entraram no período'):(businessWinRate?'Sem negócios para calcular a taxa':'Sem contatos para calcular a taxa')}</small></p></section>${reportFunnelMarkup(funnel,funnelOrientation,report.overview?.stage_basis==='current_business_stage',icon,escapeHtml)}<div class="qualification-summary"><article class="lead"><span>Lead</span><strong>${totals.lead}</strong><p>Contato capturado, ainda em descoberta.</p></article><article class="mql"><span>MQL</span><strong>${totals.mql}</strong><p>Atende aos critérios mínimos de marketing.</p></article><article class="sql"><span>SQL</span><strong>${totals.sql}</strong><p>Pronto para abordagem comercial.</p></article><article class="customer"><span>Cliente</span><strong>${totals.customer}</strong><p>Oportunidade marcada como ganha.</p></article></div>`;
   document.querySelectorAll('#view-qualification .dynamic-funnel article').forEach((element,index)=>{const shape=funnelStageShape(index,funnel.length);element.style.setProperty('--funnel-bar-height',`${funnelBarPercent(funnel[index].value,funnel.map(stage=>stage.value))*1.6}px`);element.style.setProperty('--funnel-bar-percent',`${funnelBarPercent(funnel[index].value,funnel.map(stage=>stage.value))}%`);element.style.setProperty('--funnel-shape-width',`${shape.width}%`);element.style.setProperty('--funnel-mobile-width',`${shape.mobileWidth}%`);element.style.setProperty('--funnel-green',shape.color);element.style.setProperty('--funnel-text',shape.text);});
   const insightHost=document.querySelector('#view-qualification');
   insightHost.insertAdjacentHTML('beforeend',`<div class="insights-grid"><section class="panel loss-reasons-panel"><div class="panel-header"><div><h3>Motivos de perda</h3><span>Perdas encerradas no período e responsável selecionados</span></div>${canManageLossReasons()?'<button type="button" class="ghost-button" data-manage-loss-reasons>Gerenciar motivos</button>':''}</div>${lossReasonReport(state.insights.loss_reasons,{escapeHtml,money})}</section><section class="panel"><div class="panel-header"><div><h3>Retomada x remarketing</h3><span>Tratamento dado aos não clientes</span></div></div><div class="recovery-stats">${state.insights.recovery.map(item=>`<article><strong>${item.value}</strong><span>${escapeHtml(({retomada:'Retomada comercial',remarketing:'Remarketing',arquivar:'Arquivados'})[item.label]||item.label)}</span></article>`).join('')||'<p class="empty-inline">Nenhum histórico ainda.</p>'}</div></section></div>`);
   insightHost.insertAdjacentHTML('beforeend',insightsReports(report,escapeHtml,{period:reportFilters.period}));
   let revenueBlocks=null;
-  if(canUse(state.user,'revenue.view')){insightHost.insertAdjacentHTML('beforeend',revenueInsightCards());const scope=scopedPreference('revenue'),headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken},scopedApi=(path,options={})=>{if(scope!==scopedPreference('revenue'))throw new Error('A empresa ativa mudou. Reabra o relatório.');return api(path,{...options,headers:{...headers,...options.headers}});};revenueBlocks=bindRevenueInsightBlocks({root:insightHost,api:scopedApi,permissions:Object.fromEntries(['view','record','correct','manage','privacy'].map(action=>[action,canUse(state.user,`revenue.${action}`)])),isCurrent:()=>scope===scopedPreference('revenue')&&state.view==='qualification',initialRange:{start:report.range?.start||'',end:report.range?.end||'',...(report.range?.pipeline?{pipeline:report.range.pipeline}:{})}});}
+  if(canUse(state.user,'revenue.view')){insightHost.insertAdjacentHTML('beforeend',revenueInsightCards());const scope=scopedPreference('revenue'),headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken},scopedApi=(path,options={})=>{if(scope!==scopedPreference('revenue'))throw new Error('A empresa ativa mudou. Reabra o relatório.');return api(path,{...options,headers:{...headers,...options.headers}});};revenueBlocks=qualificationRevenueController=bindRevenueInsightBlocks({root:insightHost,api:scopedApi,permissions:Object.fromEntries(['view','record','correct','manage','privacy'].map(action=>[action,canUse(state.user,`revenue.${action}`)])),isCurrent:()=>requestVersion===qualificationRequestVersion&&scope===scopedPreference('revenue')&&state.view==='qualification',initialRange:{start:report.range?.start||'',end:report.range?.end||'',...(report.range?.pipeline?{pipeline:report.range.pipeline}:{})}});}
   const trackingControl=insightHost.querySelector('[data-manage-lead-tracking]');
   if(trackingControl){trackingControl.hidden=!canUse(state.user,'tracking.manage');trackingControl.onclick=()=>void manageLeadTracking();}
   insightHost.querySelectorAll('[data-insights-open-deal]').forEach(button=>button.onclick=async()=>{
     button.disabled=true;
     try{
       const record=await api(`/api/deals/${button.dataset.insightsOpenDeal}`);
-      if(filterScope!==scopedPreference('insights-report-filters')||state.view!=='qualification')return;
+      if(requestVersion!==qualificationRequestVersion||filterScope!==scopedPreference('insights-report-filters')||state.view!=='qualification')return;
       state.selectedPipelineId=record.pipeline_id;await openDealDetail(record.id,record);
     }catch(error){toast('Não foi possível abrir o negócio',error.message,'error');}finally{button.disabled=false;}
   });
   bindInsightsReportFilters({root:insightHost,onApply:filters=>{try{localStorage.setItem(scopedPreference('insights-report-filters'),JSON.stringify(filters));}catch{}renderQualification();}});
-  const insightLayout=bindInsightsLayout({root:insightHost,key:scopedPreference('insights-layout'),models:insightPresentationModels(report),isCurrent:()=>filterScope===scopedPreference('insights-report-filters')&&state.view==='qualification',onVisibilityChange:()=>revenueBlocks?.onVisibilityChange()});
+  const insightLayout=qualificationLayoutController=bindInsightsLayout({root:insightHost,key:scopedPreference('insights-layout'),models:insightPresentationModels(report),isCurrent:()=>requestVersion===qualificationRequestVersion&&filterScope===scopedPreference('insights-report-filters')&&state.view==='qualification',onVisibilityChange:()=>revenueBlocks?.onVisibilityChange()});
   decorateInsights(insightHost,icon);
   bindLossReasonControls(insightHost);
   document.querySelectorAll('[data-funnel-orientation]').forEach(button=>button.addEventListener('click',()=>{const orientation=button.dataset.funnelOrientation;localStorage.setItem(funnelOrientationKey,orientation);insightLayout.showFunnel();morphFunnel(document.querySelector('#view-qualification .dynamic-funnel'),orientation);document.querySelectorAll('[data-funnel-orientation]').forEach(control=>{control.classList.toggle('active',control===button);control.setAttribute('aria-pressed',String(control===button));});}));
@@ -3099,12 +3095,19 @@ function rememberedWorkspaceView(){
  const canAdmin=state.user?.isMaster||state.user?.role==='admin'||['owner','admin'].includes(state.user?.companyRole);
  return restoredWorkspaceView(location.hash,saved,canAdmin);
 }
-let navigationToken = 0;
+let navigationToken = 0,navigationIntent=0;
 
 async function navigate(view, payload, {force=false,fromHistory=false}={}) {
   const previousView=state.view;
   if(view==='relationships'||view==='campaigns'){state.automationTab=view;view='automations';}
   if (!renderers[view]) return;
+  const intent=++navigationIntent;
+  if(state.view==='overview'&&view!=='overview'&&overviewLayoutController?.isDirty?.()){
+    const controller=overviewLayoutController,scope=scopedPreference('overview-layout');
+    const saved=await controller.flush();
+    if(intent!==navigationIntent||scope!==scopedPreference('overview-layout')||controller!==overviewLayoutController||state.view!=='overview')return;
+    if(!saved){if(fromHistory)history.replaceState({},'',location.pathname+location.search+'#'+workspaceRoutes.overview);return;}
+  }
   const targetDeal=view==='deal'?Number(payload?.dealId||dealIdFromHash(location.hash)||state.activeDealId):null;
   if(state.view==='deal'&&dealWorkspaceController){if(!dealWorkspaceController.canLeave()){if(fromHistory)history.pushState({},'',location.pathname+location.search+dealHash(state.activeDealId));return;}dealWorkspaceController.close();dealWorkspaceController=null;}
   if(view==='deal'){state.activeDealId=targetDeal;payload={...(payload||{}),dealId:targetDeal};}

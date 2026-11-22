@@ -50,3 +50,69 @@
 #view-qualification .funnel-distribution.horizontal article b{bottom:calc(104px + var(--funnel-bar-height))}
 @media(max-width:720px){#view-qualification .funnel-distribution.vertical .funnel-share{grid-column:2/-1;grid-row:2;border:0;padding:0;display:flex;gap:5px;align-items:baseline}#view-qualification .funnel-distribution.vertical .funnel-share small{margin:0}}
 #view-qualification .insights-funnel-explanation{font-size:.75rem;line-height:1.6;color:var(--muted);margin:8px 0 16px}
+
+/* Report cards share one compact header; formats remain an icon control. */
+#view-qualification .insights-block-grid{gap:16px;margin-inline:0;align-items:start}
+#view-qualification .insights-size-block{width:100%;max-width:100%;margin:0;padding:0;display:flex;flex-direction:column;border:1px solid var(--line);border-radius:16px;background:var(--surface);box-shadow:0 2px 7px #183a2010;overflow:hidden;min-height:0}
+#view-qualification .insights-size-block:hover{box-shadow:0 4px 14px #183a2015}
+#view-qualification .insights-card-header{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:10px;padding:16px 18px 10px;border:0;flex:0 0 auto;min-width:0;background:transparent}
+#view-qualification .insights-card-heading{min-width:80px;flex:1 1 110px}
+#view-qualification .insights-card-header h3{display:flex;align-items:center;gap:0;font-size:.875rem;font-weight:750;line-height:1.45;margin:0;color:var(--text)}
+#view-qualification .insights-card-header h3 .insight-symbol{width:25px;height:25px;margin-right:8px;border-radius:7px}
+#view-qualification .insights-card-header h3 .insight-symbol svg{width:15px;height:15px}
+#view-qualification .insights-card-header [data-insight-subtitle]{margin:6px 0 0;color:var(--muted);font-size:.68rem;font-weight:400;line-height:1.5;white-space:normal}
+#view-qualification .insights-card-actions{display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:6px;flex:0 0 auto;max-width:100%}
+#view-qualification .insights-format-trigger,#view-qualification .insights-block-tools button{display:grid;place-items:center;width:29px;height:29px;min-width:29px;min-height:29px;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--muted);padding:5px;cursor:pointer}
+#view-qualification .insights-format-trigger svg,#view-qualification .insights-block-tools svg{width:17px;height:17px;display:block}
+#view-qualification .insights-format-trigger:hover,#view-qualification .insights-format-trigger[aria-expanded=true],#view-qualification .insights-block-tools button:hover{background:var(--surface-soft);border-color:var(--line);color:var(--green-700)}
+#view-qualification .insights-block-tools{position:static;padding:0;border:0;background:none;gap:2px;flex-wrap:nowrap;align-items:center}
+#view-qualification .insights-block-tools [data-drag-insight]{margin:0;cursor:grab;touch-action:none}
+#view-qualification .insights-block-tools [data-hide-insight]:hover{color:#c74444;background:#c7444410}
+#view-qualification .is-sizing .insights-size-block{overflow:visible;outline:1px dashed var(--green-600);outline-offset:-1px}
+#view-qualification .is-sizing .insights-card-actions{flex-wrap:nowrap}
+#view-qualification .is-sizing :is(.insights-format-trigger,.funnel-orientation-controls){display:none}
+#view-qualification .insights-report-body{padding:10px 18px 18px;max-height:420px;min-height:0;overflow:auto;flex:1 1 auto}
+#view-qualification .insights-size-block>.block-presentation-host{min-height:0;overflow:auto;flex:1 1 auto}
+#view-qualification .insights-size-block>.recovery-stats{padding:10px 18px 20px;min-height:80px}
+#view-qualification .insights-content-actions{display:flex;justify-content:flex-end;padding:8px 18px 14px}
+#view-qualification .insights-content-actions button{min-height:30px;font-size:.7rem;padding:5px 9px}
+#view-qualification .insights-report-value{font-size:1.75rem;line-height:1.25;letter-spacing:-.5px}
+#view-qualification :is([data-insights-block=report-negocios-iniciados],[data-insights-block=report-receita-ganha-por-mes])>.insights-report-body{display:flex;flex-direction:column}
+#view-qualification :is([data-insights-block=report-negocios-iniciados],[data-insights-block=report-receita-ganha-por-mes]) .insights-monthly{flex:1;min-height:150px;align-items:stretch;padding-top:4px}
+#view-qualification :is([data-insights-block=report-negocios-iniciados],[data-insights-block=report-receita-ganha-por-mes]) .insights-month{grid-template-rows:auto minmax(0,1fr) auto}
+#view-qualification :is([data-insights-block=report-negocios-iniciados],[data-insights-block=report-receita-ganha-por-mes]) .insights-month-track{height:100%;min-height:110px;max-width:54px}
+#view-qualification [data-presentation-kind=metric] .insights-card-header{padding-bottom:6px}
+#view-qualification [data-presentation-kind=metric] .insights-card-header h3{font-size:.75rem}
+#view-qualification [data-presentation-kind=metric] .insights-card-heading{min-width:60px;flex-basis:75px}
+#view-qualification .insights-qualification-card>article{padding:4px 18px 16px;border:0;border-radius:0;background:transparent;min-height:0;height:auto}
+#view-qualification .insights-qualification-card>article>strong{font-size:1.9rem;line-height:1.2;font-variant-numeric:tabular-nums;margin:0;color:var(--text)}
+#view-qualification .insights-no-data,#view-qualification .empty-inline{min-height:56px;padding:16px 0;margin:0;font-size:.75rem;color:var(--muted)}
+#view-qualification .insights-stat-grid{gap:16px 22px}
+#view-qualification .insights-stat-grid strong{font-size:1.5rem}
+#view-qualification .insights-layout-toolbar{margin:0 0 16px;padding:14px 16px;border:1px dashed var(--green-600);border-radius:12px;background:var(--surface)}
+#view-qualification .insights-layout-toolbar strong{font-size:.85rem}
+#view-qualification .insights-layout-toolbar span{font-size:.72rem}
+#view-qualification .insights-layout-toolbar>button{min-height:36px;font-size:.75rem;padding:8px 12px}
+#view-qualification .insights-layout-toolbar[hidden]{display:none}
+#view-qualification .insights-funnel-summary{display:flex;flex-wrap:wrap;gap:14px;align-items:center;width:auto;max-width:none;min-height:0;margin:2px 18px 0;padding:8px 0 10px;border:0;border-radius:0;background:transparent;box-shadow:none}
+#view-qualification .insights-funnel-summary .funnel-win-icon{width:32px;height:32px;border-radius:9px;background:var(--lime-soft)}
+#view-qualification .insights-funnel-summary .funnel-win-icon svg{width:18px}
+#view-qualification .insights-funnel-summary>div{display:flex;flex-direction:column-reverse;gap:1px}
+#view-qualification .insights-funnel-summary>div>span{font-size:.65rem;font-weight:500}
+#view-qualification .insights-funnel-summary strong{font-size:1.85rem;line-height:1.15;letter-spacing:-.5px}
+#view-qualification .insights-funnel-summary>p{font-size:.72rem;line-height:1.5;margin:0 0 0 auto;max-width:460px}
+#view-qualification .insights-funnel-summary small{font-size:.64rem;margin-top:3px}
+#view-qualification .insights-funnel-explanation{margin:0 18px 12px;font-size:.67rem;line-height:1.55}
+#view-qualification .insights-chart-panel>.dynamic-funnel{padding:0 18px 18px;margin:0;min-height:0;box-sizing:border-box;overflow:auto;flex:1 1 auto}
+#view-qualification .funnel-orientation-controls{padding:2px;gap:2px;border-radius:8px;background:var(--surface-soft);border:1px solid var(--line)}
+#view-qualification .funnel-orientation-controls>button{width:27px;height:27px;min-height:27px;padding:5px;border-radius:6px;display:grid;place-items:center}
+#view-qualification .funnel-orientation-controls svg{width:17px;height:17px}
+.insights-format-menu{position:fixed;inset:auto;margin:0;padding:5px;border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 28px #142f2730;background:var(--surface);color:var(--text);max-width:calc(100vw - 24px)}
+.insights-format-menu:popover-open{display:flex;gap:4px}
+.insights-format-menu[data-fallback-popover]{display:flex;gap:4px;z-index:10000}
+.insights-format-menu button{width:35px;height:35px;display:grid;place-items:center;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--muted);padding:7px;cursor:pointer}
+.insights-format-menu button:hover{background:var(--surface-soft);color:var(--text)}
+.insights-format-menu button[aria-checked=true]{background:var(--lime-soft);color:var(--green-800);border-color:var(--green-600)}
+.insights-format-menu svg{width:20px;height:20px;display:block}
+.insights-format-menu button:focus-visible,#view-qualification .insights-card-actions button:focus-visible{outline:2px solid var(--green-600);outline-offset:2px}
+@media(max-width:760px){#view-qualification .insights-block-grid{gap:12px}#view-qualification .insights-size-block{grid-column:1/-1}#view-qualification .insights-card-header{padding:14px 14px 8px}#view-qualification .insights-report-body{padding:8px 14px 16px}#view-qualification .insights-chart-panel>.dynamic-funnel{padding:0 14px 16px}#view-qualification .insights-funnel-summary{margin-inline:14px}#view-qualification .insights-funnel-summary>p{margin:0;max-width:none;flex:1 1 180px}#view-qualification .insights-funnel-explanation{margin-inline:14px}#view-qualification .insights-layout-toolbar>button{flex:1 1 140px}#view-qualification .is-sizing .insights-card-actions{flex-wrap:wrap}}

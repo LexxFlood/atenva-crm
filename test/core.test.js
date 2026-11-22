@@ -1206,8 +1206,8 @@ test('Insights usa etapas editáveis do funil e mostra conversão acumulada entr
   assert.deepEqual(wonInsights.win_rate,{won:1,total:2,percentage:50});
   assert.equal(insights.stages[0].value,2);assert.equal(insights.stages[1].value,1);assert.equal(insights.stages[0].label,stages[0].name);
   const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');const css=readFileSync(new URL('../public/styles.css',import.meta.url),'utf8');
-  const {reportFunnelMarkup}=await import('../public/assets/report-funnel.js');const visual=reportFunnelMarkup(insights.stages,'vertical',false,()=>'',String);
-  assert.doesNotMatch(app,/\[\['Impressões',totals\.lead/);assert.doesNotMatch(app,/id="edit-insights-funnel"/);assert.match(app,/reportFunnelMarkup/);assert.match(visual,/funnel-conversion/);assert.match(visual,/1 de 2/);assert.match(visual,/<em>50%<\/em>/);assert.match(css,/\.funnel-conversion/);
+  const {reportFunnelMarkup}=await import('../public/assets/report-funnel.js');const visual=reportFunnelMarkup(insights.stages.map(stage=>({...stage,value:stage.current_value})),'vertical',false,()=>'',String);
+  assert.doesNotMatch(app,/\[\['Impressões',totals\.lead/);assert.doesNotMatch(app,/id="edit-insights-funnel"/);assert.match(app,/reportFunnelMarkup/);assert.match(visual,/funnel-share/);assert.match(visual,/data-funnel-total="2"/);assert.match(visual,/<em>50%<\/em>/);assert.doesNotMatch(visual,/Conversão de|funnel-conversion/);assert.match(css,/\.funnel-conversion/);
 });
 
 test('troca de empresa limpa dados de funis e OAuth mantém sessão no retorno',()=>{
