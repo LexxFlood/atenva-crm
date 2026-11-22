@@ -1,0 +1,8 @@
+export function reportFunnelFacts(stages,distribution=false){
+ const counts=stages.map(stage=>Number.isFinite(Number(stage.value))?Math.max(0,Number(stage.value)):0),total=counts.reduce((sum,value)=>sum+value,0);
+ return stages.map((stage,index)=>{const denominator=distribution?total:index?counts[index-1]:counts[index],percentage=denominator?counts[index]/denominator*100:0;return {count:counts[index],denominator,percentage,distribution,index};});
+}
+export function reportFunnelMarkup(stages,orientation,distribution,icon,escape){
+ const facts=reportFunnelFacts(stages,distribution);
+ return `<div class="dynamic-funnel ${orientation}${distribution?' funnel-distribution':''}" data-funnel-basis="${distribution?'current-business-stage':'progression'}" style="--funnel-columns:${Math.max(1,stages.length)}">${stages.map((stage,index)=>{const fact=facts[index],percentage=fact.percentage.toLocaleString('pt-BR',{maximumFractionDigits:1}),label=distribution?`${percentage}% dos negócios atuais`:(index?`Conversão de ${stages[index-1].label} para ${stage.label}: ${percentage}%`:'Entrada do funil');return `<article style="--funnel-width:${Math.max(35,100-index*13)}%;--stage-color:${escape(stage.color||'#246044')}"><span class="animated-data-icon">${icon(['users','trend','calendar','check','money'][index%5])}</span><strong>${escape(stage.label)}</strong><span class="funnel-bar" aria-hidden="true"><i></i></span><span class="${distribution?'funnel-share':'funnel-conversion'}" aria-label="${escape(label)}"><em>${percentage}%</em><small>${distribution?'do total':index?`${fact.count.toLocaleString('pt-BR')} de ${fact.denominator.toLocaleString('pt-BR')}`:'Entrada do funil'}</small></span><b>${fact.count.toLocaleString('pt-BR')}</b></article>`;}).join('')}</div>`;
+}

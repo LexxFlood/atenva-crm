@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inboxBusinessPill,contactBusinessFields,inboxBusinessPayload,inboxBusinessName} from '../public/assets/inbox-business.js';
+import {inboxBusinessPill,contactBusinessFields,inboxBusinessPayload,inboxBusinessName,inboxBusinessStageOptions} from '../public/assets/inbox-business.js';
 
 test('conversation-only rows keep three shared edit buttons while business markers remain neutral',()=>{
  for(const [type,label] of [['staff','Colaborador'],['employee','Colaborador'],['partner','Parceiro'],['other','Outros'],['supplier','Outros']]){
@@ -51,4 +51,21 @@ test('a contact without an eligible business can save its preferred name without
  const payload=inboxBusinessPayload(context,{commercial_type:'other',deal_title:'  Nome personalizado  '});
  assert.deepEqual(payload,{commercial_type:'other',expected_contact_type:'other',deal_title:'Nome personalizado',expected_contact_updated_at:'2026-11-23T10:00:00.000Z'});for(const key of ['deal_id','expected_deal_uuid','expected_deal_updated_at','lead_source_id','lead_temperature','stage_id','pipeline_id'])assert.equal(payload[key],undefined);
  for(const deal_title of ['', ' ', 'A'.repeat(181)])assert.throws(()=>inboxBusinessPayload(context,{commercial_type:'other',deal_title}),/180 caracteres/);
+});
+
+test('stage changes target the explicit business and retain its workflow and stale-edit guards',()=>{
+ const context={contact:{commercial_type:'lead'},deals:[{id:9,stage_id:3,pipeline_id:1,workflow_uuid:'first',workflow_version:4,updated_at:'2026-11-23T12:00:00.000Z'},{id:10,stage_id:5,pipeline_id:2,workflow_uuid:'second',workflow_version:2}],stages:[{id:3,pipeline_id:1},{id:5,pipeline_id:1},{id:6,pipeline_id:2}]};
+ const values={commercial_type:'lead',deal_id:'9',deal_title:'Nome atualizado',stage_id:'5',lead_source_id:'2',lead_temperature:'warm'},payload=inboxBusinessPayload(context,values);
+ assert.deepEqual(payload,{commercial_type:'lead',expected_contact_type:'lead',deal_title:'Nome atualizado',deal_id:9,expected_deal_uuid:'first',expected_deal_updated_at:'2026-11-23T12:00:00.000Z',lead_source_id:2,lead_temperature:'warm',stage_id:5,expected_version:'first:4'});assert.equal(context.deals[1].stage_id,5);assert.equal(payload.pipeline_id,undefined);
+ const unchanged=inboxBusinessPayload(context,{...values,stage_id:'3'});assert.equal(unchanged.stage_id,undefined);assert.equal(unchanged.expected_version,undefined);
+ for(const stage_id of ['', '0', '5.5', '6', '99'])assert.throws(()=>inboxBusinessPayload(context,{...values,stage_id}),/etapa disponível/);
+ assert.throws(()=>inboxBusinessPayload(context,{...values,commercial_type:'prospect'}),/Salve o tipo do contato/);
+ assert.throws(()=>inboxBusinessPayload({...context,deals:[]},{commercial_type:'lead',stage_id:'5'}),/Selecione um negócio/);
+ assert.throws(()=>inboxBusinessPayload({...context,deals:[{...context.deals[0],workflow_version:undefined}]},values),/Atualize os dados/);
+});
+
+test('stage choices keep pipeline grouping, actual labels and current placement without inventing options',()=>{
+ const deal={stage_id:3,pipeline_id:1,pipeline_name:'Comercial',stage_name:'Entrada'},stages=[{id:3,pipeline_id:1,pipeline_name:'Comercial',name:'Entrada'},{id:4,pipeline_id:1,pipeline_name:'Comercial',name:'Proposta <nova>'},{id:5,pipeline_id:2,pipeline_name:'Renovação & Suporte',name:'Análise'}];
+ const markup=inboxBusinessStageOptions(stages,deal);assert.equal((markup.match(/<optgroup/g)||[]).length,1);assert.equal((markup.match(/<option /g)||[]).length,2);assert.match(markup,/<option value="3" selected>Comercial — Entrada/);assert.doesNotMatch(markup,/Renovação|value="5"/);assert.match(markup,/Proposta &lt;nova&gt;/);assert.doesNotMatch(markup,/value="99"/);
+ assert.match(inboxBusinessStageOptions(stages.slice(2),deal),/<option value="3" selected>Comercial — Entrada/);assert.equal(inboxBusinessStageOptions([],null),'');assert.equal(stages.length,3);
 });

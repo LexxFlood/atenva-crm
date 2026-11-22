@@ -32,7 +32,7 @@ export function renderPresentation(model,type){
 }
 export function ensurePresentationStyles(){if(document.querySelector('link[data-presentation-style]'))return;const link=document.createElement('link');link.rel='stylesheet';link.href='/assets/chart-presentation.css';link.dataset.presentationStyle='';document.head.append(link);}
 export function mountPresentation(node,getModel){
- ensurePresentationStyles();const native=[...node.children].filter(el=>!el.matches('.panel-header,.metric-label,.metric-icon,.insight-chart-title,.insights-block-tools,.overview-block-tools,.overview-block-size,.insights-custom-description,.overview-resize-handle')),
+ ensurePresentationStyles();const native=[...node.children].filter(el=>!el.matches('.panel-header,.metric-label,.metric-icon,.insight-chart-title,.insights-block-tools,.insights-block-display,.overview-block-tools,.overview-block-size,.insights-custom-description,.overview-resize-handle')),
   original=new Map(native.map(el=>[el,el.style.display])),host=document.createElement('div');host.className='block-presentation-host';host.hidden=true;node.append(host);let previous='',model=null;
  return {apply(type='default'){const next=getModel();for(const el of native)el.style.display=type==='default'?original.get(el):'none';host.hidden=type==='default';node.dataset.presentation=type;if(type!=='default'&&(previous!==type||model!==next)){host.innerHTML=renderPresentation(next,type);previous=type;model=next;}},choices:()=>presentationChoices(getModel()?.kind)};
 }

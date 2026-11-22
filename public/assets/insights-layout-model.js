@@ -10,4 +10,5 @@ export function normalizeInsightsLayout(raw,definitions){
  return {version:3,order,blocks};
 }
 export function moveInsightBlock(order,id,targetIndex){const result=order.filter(item=>item!==id);if(result.length===order.length)return [...order];result.splice(Math.max(0,Math.min(result.length,targetIndex)),0,id);return result;}
+export function insightFunnelOrientation(storage,key){try{const saved=storage.getItem(key);if(['horizontal','vertical'].includes(saved))return saved;const legacy=storage.getItem('atenva-funnel-orientation'),value=legacy==='horizontal'?'horizontal':'vertical';storage.setItem(key,value);return value;}catch{return 'vertical';}}
 import {presentationChoices} from './chart-presentation.js';

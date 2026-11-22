@@ -3,17 +3,26 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
-
-test('Contacts uses one header selector, retains its view after navigation and keeps the selector outside the heading',()=>{
- let selector=null,renders=0;
- const title={innerHTML:'',insertAdjacentElement(position,node){assert.equal(position,'afterend');selector=node;}};
- const state={user:{},contactView:'people'};
- const document={querySelector(query){if(query==='#page-title')return title;if(query==='#contact-view-selector')return selector;return null;},createElement(tag){assert.equal(tag,'select');return {attributes:{},setAttribute(key,value){this.attributes[key]=value;},remove(){selector=null;}};}};
- const context={state,document,titles:{contacts:'Contatos',tasks:'Tarefas'},icon:()=>'',escapeHtml:String,renderContacts:()=>{renders++;}};
+test('Contacts heading has no selector and preserves the selected lower view while navigating',()=>{
+ const title={innerHTML:''},state={user:{},contactView:'companies'};
+ const document={querySelector:query=>query==='#page-title'?title:null,createElement(){assert.fail('Heading must not create a selector');}};
+ const context={state,document,titles:{contacts:'Contatos',tasks:'Tarefas'},icon:()=>'',escapeHtml:String};
  runInNewContext(app.slice(app.indexOf('function setPageHeading('),app.indexOf('async function loadTaskWindow('))+';this.heading=setPageHeading;',context);
- context.heading('contacts');const first=selector;assert.equal(selector.attributes['aria-label'],'Exibir pessoas ou empresas');assert.equal(selector.value,'people');assert.doesNotMatch(title.innerHTML,/<select/);
- context.heading('contacts');assert.equal(selector,first,'Rerender reuses the only selector');selector.value='companies';selector.onchange();assert.equal(state.contactView,'companies');assert.equal(renders,1);
- context.heading('tasks');assert.equal(selector,null);context.heading('contacts');assert.equal(selector.value,'companies');
+ context.heading('contacts');assert.match(title.innerHTML,/Contatos/);assert.doesNotMatch(title.innerHTML,/<select/);
+ context.heading('tasks');context.heading('contacts');assert.equal(state.contactView,'companies');assert.doesNotMatch(title.innerHTML,/<select/);
+});
+
+test('the single lower view selector defaults to a placeholder, preserves search scopes and ignores a stale tenant',()=>{
+ const saved=new Map([['tenant:a',JSON.stringify({q:'Ana',scope:'name',page:2,companyQuery:'Atenva'})]]);
+ const select={value:''},state={contactView:'people',contactViewChoice:false};let scope='tenant:a',renders=0;
+ const context={state,document:{querySelector:query=>query==='#view-contacts #contact-view-selector'?select:null},localStorage:{getItem:key=>saved.get(key),setItem:(key,value)=>saved.set(key,value)},scopedPreference:()=>scope,renderContacts:()=>renders++};
+ runInNewContext(app.slice(app.indexOf('function contactViewSelectorHtml('),app.indexOf('async function renderContacts('))+';this.markup=contactViewSelectorHtml;this.bind=bindContactViewSelector;',context);
+ assert.match(context.markup(),/<option value="" selected>- Selecione -<\/option>/);assert.match(context.markup(),/>Pessoas<\/option>/);assert.match(context.markup(),/>Empresas<\/option>/);
+ context.bind(scope);select.value='companies';select.onchange();assert.equal(state.contactView,'companies');assert.equal(renders,1);assert.match(context.markup(),/<option value="companies" selected>/);
+ assert.deepEqual(JSON.parse(saved.get(scope)),{q:'Ana',scope:'name',page:2,companyQuery:'Atenva',view:'companies'});
+ select.value='people';select.onchange();assert.equal(state.contactView,'people');assert.equal(renders,2);
+ select.value='';select.onchange();assert.equal(state.contactView,'people');assert.equal(state.contactViewChoice,false);
+ scope='tenant:b';select.value='companies';select.onchange();assert.equal(renders,3);assert.equal(saved.has(scope),false);
 });
 
 test('contact export stays available with no selection while bulk actions reflect the whole cross-page selection',()=>{

@@ -1,6 +1,5 @@
 /* Contacts keep navigation, file transfers and selected-row actions separate. */
-.topbar-title:has(>.contact-view-selector){display:flex;align-items:center;gap:14px;flex-wrap:wrap}
-.contact-view-selector{width:auto;max-width:145px;min-height:34px;padding:5px 28px 5px 10px;border:1px solid var(--line-strong);border-radius:9px;background:var(--surface);color:var(--text);font:inherit;font-size:.8125rem;cursor:pointer}
+#view-contacts .organization-card[hidden]{display:none}
 #view-contacts .contact-section-head{align-items:center;gap:16px}
 #view-contacts .contact-section-head>div:first-child{flex:1 1 260px;min-width:0}
 #view-contacts .contact-section-head p{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0}
@@ -21,7 +20,6 @@
 #view-contacts .contact-table-scroll:focus-visible{outline:2px solid var(--green-600);outline-offset:-2px}
 @media(max-width:1100px){#view-contacts .contact-section-head{align-items:flex-start;flex-wrap:wrap}#view-contacts .contact-transfer-actions{margin-left:auto}#view-contacts .contact-search-group{max-width:none}}
 @media(max-width:700px){
- .topbar-title:has(>.contact-view-selector){gap:4px 10px}.contact-view-selector{min-height:32px;font-size:12px;padding-block:4px;max-width:128px}
  #view-contacts .contact-section-head>div:first-child{flex-basis:100%}
  #view-contacts .contact-transfer-actions{width:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
  #view-contacts .contact-transfer-actions>button{min-height:44px;height:auto;min-width:0;padding:10px 8px;font-size:13px}
