@@ -1,4 +1,5 @@
 import {canProspectContact,canCreateInboundDeal} from './contact-classification.js';
+import {defaultDealTitle} from './deal-title.js';
 import {resolveWorkflowDeal,bindWorkflowDeal,workflowAgentPolicy,workflowEtag,recordWorkflowAnalysis} from './pipeline-workflow.js';
 import {workflowEnabled,workflowStage} from './pipeline-workflow-policy.js';
 import { all, asJson, db, databasePath, get, now, run } from './db.js';
@@ -123,12 +124,12 @@ function ensureDeal(contactId, ownerId, intent,conversationId=null) {
     WHERE d.contact_id = ? AND d.id=?`, [contactId,selected?.id||0]);
   if (deal) return deal;
   if(!canCreateInboundDeal(contactId,companyId))return null;
-  const contact = get('SELECT name, company, company_id FROM contacts WHERE id = ?', [contactId]);
+  const contact = get('SELECT name, company, company_id, whatsapp_profile_name, custom_fields, phone FROM contacts WHERE id=? AND company_id=?', [contactId,companyId]);
   const stage = get(`SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id
     WHERE p.company_id=? AND p.kind='sales' ORDER BY p.is_default DESC, s.local_position LIMIT 1`, [contact.company_id]);
   if (!stage) throw new Error('Pipeline comercial não configurado para esta empresa.');
   const result = run(`INSERT INTO deals (contact_id, stage_id, owner_id, title, score)
-    VALUES (?, ?, ?, ?, ?)`, [contactId, stage.id, null, contact.name, intent === 'preco' ? 55 : 35]);
+    VALUES (?, ?, ?, ?, ?)`, [contactId, stage.id, null, defaultDealTitle(contact), intent === 'preco' ? 55 : 35]);
   if(conversationId)bindWorkflowDeal(companyId,conversationId,Number(result.lastInsertRowid));
   return get(`SELECT d.*, COALESCE(ps.display_name,s.display_name,s.name) AS stage_name,s.pipeline_id,
     COALESCE(ps.local_position,s.local_position,s.position) AS stage_position FROM deals d

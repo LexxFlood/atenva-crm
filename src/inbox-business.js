@@ -5,6 +5,7 @@ import {requirePermission} from './role-permissions.js';
 import {classifyContact,contactType} from './contact-classification.js';
 import {contactTypes} from '../public/assets/contact-type-policy.js';
 import {withInboxFunnelPositions} from './inbox-funnel.js';
+import {preferredDealTitle} from './deal-title.js';
 const fail=(message,statusCode=400)=>Object.assign(new Error(message),{statusCode});
 // Historical assignment is shown only when the owner belongs to this company;
 // visiting another active workspace never changes the assigned person's name.
@@ -20,11 +21,11 @@ export function attachConversationBusinesses(companyId,conversations){
  return conversations.map(c=>{const choices=byContact.get(c.contact_id)||[],open=choices.filter(d=>d.status==='open'),bound=byId.get(bindings.get(c.id)),business=bound?.contact_id===c.contact_id?bound:open.length===1?open[0]:choices.length===1?choices[0]:null;return {...c,business_deal_id:business?.id||null,business_deal_uuid:business?.workflow_uuid||null,business_count:choices.length,business,lead_source_id:business?.lead_source_id||null,lead_temperature:business?.lead_temperature||null,lead_source:sources.get(business?.lead_source_id)||null};});
 }
 function conversationContact(companyId,conversationId){
- const row=get('SELECT c.id,c.contact_id,ct.name,ct.commercial_type,ct.lifecycle,ct.qualification FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.company_id=?',[conversationId,companyId]);
+ const row=get('SELECT c.id,c.contact_id,ct.name,ct.whatsapp_profile_name,ct.phone,ct.custom_fields,ct.updated_at AS contact_updated_at,ct.commercial_type,ct.lifecycle,ct.qualification FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.company_id=?',[conversationId,companyId]);
  if(!row)throw fail('Conversa não encontrada.',404);return row;
 }
 function conversationBusinessFields(companyId,conversationId){
- const row=conversationContact(companyId,conversationId);row.commercial_type=contactType(row);
+ const contact=conversationContact(companyId,conversationId),{custom_fields,...row}=contact;row.commercial_type=contactType(row);row.preferred_deal_title=preferredDealTitle(contact);
  return attachConversationBusinesses(companyId,withInboxFunnelPositions(companyId,[row]))[0];
 }
 export function conversationBusinessContext(companyId,conversationId){
@@ -34,7 +35,7 @@ export function conversationBusinessContext(companyId,conversationId){
  FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id AND s.company_id=ct.company_id
  JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=ct.company_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=ct.company_id ${ownerJoin}
  WHERE d.contact_id=? AND ct.company_id=? ORDER BY d.id DESC`,[row.contact_id,companyId]);
- return {selected_deal_id:row.business_deal_id,deals,contact:{id:row.contact_id,name:row.name,commercial_type:row.commercial_type,lifecycle:row.lifecycle,qualification:row.qualification}};
+ return {selected_deal_id:row.business_deal_id,deals,contact:{id:row.contact_id,name:row.name,whatsapp_profile_name:row.whatsapp_profile_name,phone:row.phone,preferred_deal_title:row.preferred_deal_title,updated_at:row.contact_updated_at,commercial_type:row.commercial_type,lifecycle:row.lifecycle,qualification:row.qualification}};
 }
 const positiveId=(value,label)=>{if(!['number','string'].includes(typeof value)||!/^\d+$/.test(String(value))||!Number.isSafeInteger(Number(value))||Number(value)<1)throw fail(`${label} inválido.`);return Number(value);};
 export function updateConversationBusiness(context,conversationId,input){return transaction(()=>{
@@ -44,7 +45,9 @@ export function updateConversationBusiness(context,conversationId,input){return 
  if(hasTitle&&(typeof input.deal_title!=='string'||!input.deal_title.trim()||input.deal_title.trim().length>180))throw fail('Informe um nome de negócio com até 180 caracteres.');
  if(hasType&&!contactTypes.some(([type])=>type===input.commercial_type))throw fail('Selecione um tipo de contato válido.');
  if(input.expected_contact_type!==undefined){if(!contactTypes.some(([type])=>type===input.expected_contact_type))throw fail('Tipo de contato anterior inválido.');if(input.expected_contact_type!==contactType(conversation))throw fail('O tipo de contato mudou. Reabra os dados antes de salvar.',409);}
- if(!hasDeal&&(hasFields||hasTitle||!hasType))throw fail('Escolha um negócio para atualizar os dados.');
+ if(input.expected_contact_updated_at!==undefined&&(typeof input.expected_contact_updated_at!=='string'||input.expected_contact_updated_at!==conversation.contact_updated_at))throw fail('Os dados do contato mudaram. Reabra o formulário antes de salvar.',409);
+ if(!hasDeal&&(hasFields||!hasType&&!hasTitle))throw fail('Escolha um negócio para atualizar os dados.');
+ if(!hasDeal&&hasTitle&&get('SELECT 1 FROM approved_deals WHERE contact_id=? LIMIT 1',[conversation.contact_id]))throw fail('Selecione um negócio deste contato antes de alterar o nome.',409);
  let deal=null,fields=null;
  if(hasDeal){
   deal=workflowDeal(companyId,positiveId(input.deal_id,'Negócio'));if(deal.contact_id!==conversation.contact_id)throw fail('Escolha um negócio deste contato.');
@@ -61,6 +64,11 @@ export function updateConversationBusiness(context,conversationId,input){return 
   if(hasFields)setDealLeadFields(companyId,deal.id,{...fields,attribution_actor_id:context.user.id});
   if(hasTitle)run('UPDATE deals SET title=? WHERE id=?',[input.deal_title.trim(),deal.id]);
   if(hasFields||hasTitle)run('UPDATE deals SET updated_at=? WHERE id=?',[now(),deal.id]);
+ }
+ if(!deal&&hasTitle){
+  const stamp=String(conversation.contact_updated_at||'').replace(' ','T'),previous=Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/i.test(stamp)?stamp:stamp+'Z')||0;
+  const timestamp=new Date(Math.max(Date.now(),previous+1)).toISOString();
+  run("UPDATE contacts SET custom_fields=json_set(CASE WHEN json_valid(custom_fields) AND json_type(custom_fields)='object' THEN custom_fields ELSE '{}' END,'$.preferred_deal_title',?),updated_at=? WHERE id=? AND company_id=?",[input.deal_title.trim(),timestamp,conversation.contact_id,companyId]);
  }
  if(hasType&&input.commercial_type!==contactType(conversation))classifyContact(companyId,context.user.id,conversation.contact_id,input.commercial_type,{sourceDealId:deal?.id||null});
  return conversationBusinessFields(companyId,conversationId);

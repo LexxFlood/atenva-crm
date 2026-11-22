@@ -21,6 +21,7 @@ import {taskRelationFilter,relatedTasks,attachDealTaskActivity} from './task-rel
 import {refreshConversationSummary,contactSummaryFields} from './conversation-summary.js';
 import {taskTypes,validTaskType,editTaskType} from './task-types.js';
 import {canProspectContact,canCreateInboundDeal,classifyContact,reconcileContactLifecycle,assertContactPipeline,contactType} from './contact-classification.js';
+import {defaultDealTitle} from './deal-title.js';
 import {handleDealNotes} from './deal-notes.js';
 import {contactTypeSql,commercialContactSql,inboundLeadSql} from './contact-lifecycle-policy.js';
 import {commercialDealSql,historicalSalesSql} from './contact-reporting-policy.js';
@@ -629,8 +630,9 @@ function persistInbound({ phone, name, content, whatsappId, externalId, timestam
       WHERE p.company_id=? AND s.company_id=? AND p.kind='sales' AND COALESCE(s.is_closed,0)=0
         AND COALESCE(ps.is_visible,1)=1 ORDER BY p.is_default DESC,COALESCE(ps.local_position,s.local_position,s.position) LIMIT 1`,[companyId,companyId]);
     if(stage){
+      const freshContact=get('SELECT * FROM contacts WHERE id=? AND company_id=?',[contact.id,companyId]);
       const dealId=Number(run('INSERT INTO deals(contact_id,stage_id,owner_id,title,score) VALUES (?,?,?,?,0)',
-        [contact.id,stage.id,null,contact.name]).lastInsertRowid);
+        [contact.id,stage.id,null,defaultDealTitle(freshContact)]).lastInsertRowid);
       run(`INSERT INTO activities(contact_id,deal_id,actor_type,action,description)
         VALUES (?,?,'system','whatsapp_lead_received','Lead recebido pelo WhatsApp e adicionado ao funil.')`,[contact.id,dealId]);
       recordAttribution({companyId,contactId:contact.id,dealId,eventType:'first_touch',source:'whatsapp',medium:'messaging',destination:'Funil de vendas · entrada'});

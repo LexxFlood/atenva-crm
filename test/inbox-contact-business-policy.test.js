@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inboxBusinessPill,contactBusinessFields,inboxBusinessPayload} from '../public/assets/inbox-business.js';
+import {inboxBusinessPill,contactBusinessFields,inboxBusinessPayload,inboxBusinessName} from '../public/assets/inbox-business.js';
 
 test('conversation-only rows keep three shared edit buttons while business markers remain neutral',()=>{
  for(const [type,label] of [['staff','Colaborador'],['employee','Colaborador'],['partner','Parceiro'],['other','Outros'],['supplier','Outros']]){
@@ -37,4 +37,18 @@ test('business names update only the explicit business, with no funnel or stage 
 test('business summary uses the actual business owner and the shared intention labels',()=>{
  const item={id:7,commercial_type:'lead',lead_temperature:'hot',business:{id:9,title:'Negócio',pipeline_name:'Comercial',stage_name:'Entrada',owner_name:'Ana <Equipe>'}};
  assert.match(contactBusinessFields(item),/Responsável pelo negócio/);assert.match(contactBusinessFields(item),/Ana &lt;Equipe&gt;/);assert.match(contactBusinessFields(item),/>Alta</);assert.match(contactBusinessFields({...item,business:{...item.business,owner_name:null}}),/Sem responsável/);
+});
+
+test('names default to WhatsApp without overriding a customized business title or using an archived business',()=>{
+ const contact={name:'Nome antigo',whatsapp_profile_name:'Nome atual do WhatsApp',phone:'+5511999990000',preferred_deal_title:null};
+ assert.equal(inboxBusinessName(contact),'Nome atual do WhatsApp');assert.equal(inboxBusinessName({...contact,preferred_deal_title:'Minha personalização'}),'Minha personalização');assert.equal(inboxBusinessName({...contact,whatsapp_profile_name:'~'}),'Nome antigo');assert.equal(inboxBusinessName({...contact,whatsapp_profile_name:'~',name:'~'}),'+5511999990000');assert.equal(inboxBusinessName({name:'~',phone:'manual:fixture-123'}),'Contato sem nome');
+ assert.equal(inboxBusinessName({...contact,preferred_deal_title:'Outro rascunho'},{title:'Projeto personalizado'}),'Projeto personalizado');assert.equal(inboxBusinessName(contact,{title:'Nome antigo · WhatsApp'}),'Nome atual do WhatsApp');
+ assert.equal(inboxBusinessName({whatsapp_profile_name:'Novo contato',name:'Contato sem nome',phone:'google-lead:1:123'}),'Contato sem nome');assert.equal(inboxBusinessName({name:'Novo contato',phone:'+5511999990000'}),'+5511999990000');
+});
+
+test('a contact without an eligible business can save its preferred name without creating or choosing a business',()=>{
+ const context={contact:{commercial_type:'other',updated_at:'2026-11-23T10:00:00.000Z'},deals:[]};
+ const payload=inboxBusinessPayload(context,{commercial_type:'other',deal_title:'  Nome personalizado  '});
+ assert.deepEqual(payload,{commercial_type:'other',expected_contact_type:'other',deal_title:'Nome personalizado',expected_contact_updated_at:'2026-11-23T10:00:00.000Z'});for(const key of ['deal_id','expected_deal_uuid','expected_deal_updated_at','lead_source_id','lead_temperature','stage_id','pipeline_id'])assert.equal(payload[key],undefined);
+ for(const deal_title of ['', ' ', 'A'.repeat(181)])assert.throws(()=>inboxBusinessPayload(context,{commercial_type:'other',deal_title}),/180 caracteres/);
 });

@@ -41,7 +41,7 @@ test('business name is distinct from the person and is shared by the exact selec
  assert.equal(detail.title,name);assert.equal(context.deals.find(d=>d.id===detail.id).title,name);
  const updated=await api('PATCH',f.path,{deal_id:detail.id,expected_deal_uuid:detail.workflow_uuid,deal_title:'A'.repeat(180)});assert.equal(updated.business.title.length,180);
  for(const title of ['', '   ', null, 12, true, [], {}, 'A'.repeat(181)]){const before=snapshot(f);await assert.rejects(()=>api('PATCH',f.path,body(f,{deal_title:title,commercial_type:'staff'})),e=>e.statusCode===400);assert.deepEqual(snapshot(f),before);}
- const empty=await fixture(0),before=snapshot(empty);await assert.rejects(()=>api('PATCH',empty.path,{deal_title:'Sem negócio',commercial_type:'partner'}),e=>e.statusCode===400);assert.deepEqual(snapshot(empty),before);
+ const empty=await fixture(0),saved=await api('PATCH',empty.path,{deal_title:'Nome para este contato',commercial_type:'partner'});assert.equal(saved.preferred_deal_title,'Nome para este contato');assert.equal(saved.business,null);assert.equal(get('SELECT COUNT(*) AS n FROM deals WHERE contact_id=?',[empty.contactId]).n,0);
 });
 test('business owner names follow actual tenant assignment including historical members, never the logged-in user or another tenant',async()=>{
  const f=await fixture(),owner=Number(run("INSERT INTO users(name,email,password_hash,role,is_active) VALUES('Responsável real','actual-owner@fixture.test','fixture','agent',1)").lastInsertRowid);
