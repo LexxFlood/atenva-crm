@@ -1266,18 +1266,34 @@ export async function routeApi(request, response, url, body, context) {
     const requestedStatus=url.searchParams.get('status');if(requestedStatus&&!['open','won','lost','all','deleted'].includes(requestedStatus))throw Object.assign(new Error('Status inválido.'),{statusCode:400});
     const periodStart=url.searchParams.get('start'),periodEnd=url.searchParams.get('end');if((periodStart||periodEnd)&&(!/^\d{4}-\d{2}-\d{2}$/.test(periodStart||'')||!/^\d{4}-\d{2}-\d{2}$/.test(periodEnd||'')||periodStart>periodEnd))throw Object.assign(new Error('Período inválido.'),{statusCode:400});
     const statusClause = requestedStatus==='all'||requestedStatus==='deleted'?'':requestedStatus?`AND d.status='${requestedStatus}'`:pipeline.kind === 'customers' ? "AND d.status IN ('open','won')" : "AND d.status='open'";
-    let deals = all(`SELECT d.*, ct.name AS contact_name,ct.whatsapp_profile_name, COALESCE(o.name,ct.company) AS company, ct.phone,ct.email,ct.commercial_type,ct.lifecycle,ct.source,ct.segment,ct.notes AS sdr_notes,ct.organization_id, u.name AS owner_name, u.avatar AS owner_avatar,
-      cv.id AS conversation_id, cv.summary AS ai_summary, cv.next_action
-      FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id LEFT JOIN organizations o ON o.id=ct.organization_id LEFT JOIN users u ON u.id=d.owner_id
-      LEFT JOIN conversations cv ON cv.id=(SELECT id FROM conversations WHERE contact_id=d.contact_id ORDER BY id DESC LIMIT 1)
-      JOIN pipeline_stages s ON s.id=d.stage_id WHERE s.pipeline_id=? AND ct.company_id=? ${statusClause} ORDER BY d.updated_at DESC`, [pipeline.id, context.user.companyId]);
-    deals=decorateDealSources(context.user.companyId,deals);
-    if(requestedStatus==='deleted')deals=all('SELECT payload,deleted_at FROM deleted_deals WHERE company_id=? AND pipeline_id=? ORDER BY deleted_at DESC',[context.user.companyId,pipeline.id]).map(row=>({...JSON.parse(row.payload),deleted_at:row.deleted_at,status:'deleted'}));
-    if(periodStart)deals=deals.filter(deal=>{const day=String(deal.deleted_at||(deal.status==='open'?(deal.admitted_at||deal.created_at):deal.closed_at)||'').slice(0,10);return day>=periodStart&&day<=periodEnd;});
+    const companyId = context.user.companyId;
+    const includeWorkspace = url.searchParams.get('include') === 'workspace';
+    const sources = includeWorkspace || requestedStatus !== 'deleted'
+      ? leadSources(companyId,{includeInactive:true})
+      : null;
+    let deals;
+    if (requestedStatus === 'deleted') {
+      const rows = all('SELECT payload,deleted_at FROM deleted_deals WHERE company_id=? AND pipeline_id=? ORDER BY deleted_at DESC',[companyId,pipeline.id]);
+      deals = rows.map(row=>({...JSON.parse(row.payload),deleted_at:row.deleted_at,status:'deleted'}));
+      if (periodStart) deals = deals.filter(deal => {
+        const day = String(deal.deleted_at || deal.closed_at || '').slice(0,10);
+        return day >= periodStart && day <= periodEnd;
+      });
+    } else {
+      const periodClause = periodStart ? `AND substr(CASE WHEN d.status='open'
+        THEN COALESCE(NULLIF(d.admitted_at,''),d.created_at) ELSE d.closed_at END,1,10) BETWEEN ? AND ?` : '';
+      deals = all(`SELECT d.*, ct.name AS contact_name,ct.whatsapp_profile_name, COALESCE(o.name,ct.company) AS company, ct.phone,ct.email,ct.commercial_type,ct.lifecycle,ct.source,ct.segment,ct.notes AS sdr_notes,ct.organization_id, u.name AS owner_name, u.avatar AS owner_avatar,
+        cv.id AS conversation_id, cv.summary AS ai_summary, cv.next_action
+        FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id LEFT JOIN organizations o ON o.id=ct.organization_id LEFT JOIN users u ON u.id=d.owner_id
+        LEFT JOIN conversations cv ON cv.id=(SELECT id FROM conversations WHERE contact_id=d.contact_id ORDER BY id DESC LIMIT 1)
+        JOIN pipeline_stages s ON s.id=d.stage_id WHERE s.pipeline_id=? AND ct.company_id=? ${statusClause} ${periodClause} ORDER BY d.updated_at DESC`,
+        [pipeline.id,companyId,...(periodStart ? [periodStart,periodEnd] : [])]);
+      deals = decorateDealSources(companyId,deals,sources);
+    }
     const closed = get(`SELECT SUM(CASE WHEN d.status='won' THEN 1 ELSE 0 END) AS won, SUM(CASE WHEN d.status='lost' THEN 1 ELSE 0 END) AS lost
       FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE s.pipeline_id=? AND ct.company_id=?`, [pipeline.id, context.user.companyId]);
     const result={ pipeline, stages, deals:attachDealTaskActivity(context.user.companyId,deals), closed: { won: Number(closed?.won || 0), lost: Number(closed?.lost || 0) } };
-    if(url.searchParams.get('include')==='workspace'){result.pipelines=companyPipelines(context.user.companyId);result.users=companyTeam(context.user.companyId,canAdminCompany(context));result.lead_sources=leadSources(context.user.companyId,{includeInactive:true});}
+    if(includeWorkspace){result.pipelines=companyPipelines(companyId);result.users=companyTeam(companyId,canAdminCompany(context));result.lead_sources=sources;}
     return result;
   }
 

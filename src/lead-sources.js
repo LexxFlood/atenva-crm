@@ -36,4 +36,4 @@ export function setDealLeadFields(companyId,dealId,input,{manual=true}={}){
  if(Object.hasOwn(fields,'lead_temperature'))run('UPDATE deals SET lead_temperature=? WHERE id=?',[fields.lead_temperature,dealId]);
  return get('SELECT lead_source_id,lead_temperature FROM deals WHERE id=?',[dealId]);
 }
-export function decorateDealSources(companyId,deals){const sources=leadSources(companyId,{includeInactive:true}),byId=new Map(sources.map(source=>[source.id,source]));return deals.map(deal=>({...deal,lead_source:byId.get(deal.lead_source_id)||null}));}
+export function decorateDealSources(companyId,deals,sources=leadSources(companyId,{includeInactive:true})){const byId=new Map(sources.map(source=>[source.id,source]));return deals.map(deal=>({...deal,lead_source:byId.get(deal.lead_source_id)||null}));}
