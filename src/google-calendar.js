@@ -1,3 +1,4 @@
+import {isRevenueGoogleState,completeRevenueGoogleAuthorization} from './revenue-google.js';
 import { createReadCache } from '../public/assets/read-cache.js';
 import { mapLimited } from './limited-map.js';
 import { gmailContent, gmailListParameters } from './gmail-message.js';
@@ -108,6 +109,7 @@ export function googleAuthorizationUrl(user, redirectUriOverride = '') {
 }
 
 export async function completeGoogleAuthorization({ code, state, user }) {
+  if(isRevenueGoogleState(state))return completeRevenueGoogleAuthorization({code,state,user});
   if(isGoogleAdsState(state))return completeGoogleAdsAuthorization({code,state,user});
   const parsed = readState(state);
   if (Number(parsed.userId) !== Number(user.id) || Number(parsed.companyId) !== Number(user.companyId)) throw Object.assign(new Error('Esta autorização pertence a outro perfil.'), { statusCode: 403 });

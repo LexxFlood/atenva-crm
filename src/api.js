@@ -1,4 +1,6 @@
-import {captureLeadEvidence,trackingLinks,saveTrackingLink,archiveTrackingLink} from './lead-tracking.js';
+import {revenueApi} from './revenue-api.js';
+import {recordRevenueConversation,flushRevenueDomainEvents,revenueMetric} from './revenue-ledger.js';
+import {captureLeadEvidence,trackingLinks,saveTrackingLink,archiveTrackingLink,editTrackingLink} from './lead-tracking.js';
 import {leadSources,sourceByCode,editLeadSources,setDealLeadFields,validateDealLeadFields,decorateDealSources} from './lead-sources.js';
 import { contentApprovalApi } from './content-approval.js';
 import {createManualConversation} from './manual-conversations.js';
@@ -576,7 +578,7 @@ function automationStatus(companyId) {
 }
 
 function createInbound(input) {
-  return transaction(() => persistInbound(input));
+  const started=performance.now();return transaction(()=>{const result=persistInbound(input);revenueMetric(input.companyId||1,'webhook_ingestion_latency',performance.now()-started);return result;});
 }
 
 function persistInbound({ phone, name, content, whatsappId, externalId, timestamp = now(), type = 'text', profilePictureUrl = null, audioData = null, audioMetadata = null, companyId = 1, phoneNumberId = '', referral = null }) {
@@ -610,6 +612,7 @@ function persistInbound({ phone, name, content, whatsappId, externalId, timestam
 
   const duplicate = externalId ? get('SELECT id,conversation_id FROM messages WHERE whatsapp_message_id=?', [externalId]) : null;
   if (duplicate) {
+    revenueMetric(companyId,'duplicate_events');
     if(duplicate.conversation_id!==conversation.id)throw Object.assign(new Error('Identificador de mensagem já associado a outra conversa.'),{statusCode:409});
     queueInboundMessage(conversation.id,duplicate.id);
     return { conversation, contact, messageId: duplicate.id, duplicate: true };
@@ -640,6 +643,8 @@ function persistInbound({ phone, name, content, whatsappId, externalId, timestam
   }
   const latestDeal=get('SELECT id,lead_source_id FROM deals WHERE contact_id=? ORDER BY id DESC LIMIT 1',[contact.id]);if(latestDeal&&!latestDeal.lead_source_id&&!get('SELECT lead_source_manual FROM deals WHERE id=?',[latestDeal.id]).lead_source_manual){const source=sourceByCode(companyId,'whatsapp');if(source)run('UPDATE deals SET lead_source_id=? WHERE id=?',[source.id,latestDeal.id]);}
   captureLeadEvidence({companyId,contactId:contact.id,dealId:latestDeal?.id||null,content,referral,messageId:externalId||null});
+  recordRevenueConversation(companyId,contact.id,conversation.id);
+  const delay=Math.max(0,(Date.now()-Date.parse(timestamp))/1000);if(externalId)run('INSERT OR IGNORE INTO revenue_webhook_receipts(company_id,provider_message_id,phone_number_id,contact_id,delay_seconds) VALUES(?,?,?,?,?)',[companyId,externalId,phoneNumberId,contact.id,delay]);revenueMetric(companyId,'provider_webhook_delay',delay);
   stopCadencesForContact(companyId,contact.id,'reply_received',true);
   run("UPDATE scheduled_messages SET status='cancelled' WHERE conversation_id=? AND status='scheduled' AND claimed_at IS NULL AND json_extract(payload,'$.automatic')=1",[conversation.id]);
   return { conversation, contact, messageId: Number(result.lastInsertRowid), duplicate: false };
@@ -687,7 +692,7 @@ async function processWebhook(payload, {resolveCompany = companyForMetaIdentifie
       continue;
     }
     if(event.type==='reaction'){outcomes.push(persistWhatsAppReaction(event,companyId));continue;}
-    if(previouslyReceived(event,companyId)){outcomes.push({kind:'duplicate',id:event.externalId});continue;}
+    if(previouslyReceived(event,companyId)){revenueMetric(companyId,'duplicate_events');outcomes.push({kind:'duplicate',id:event.externalId});continue;}
     // O recebimento HTTP apenas persiste os dados necessários à transcrição.
     // Downloads e Whisper são executados pelo job, sem bloquear o banco.
     let media=null;if(!deferAgent&&event.type==='audio'&&event.mediaId)try{media=await downloadWhatsAppMedia(event.mediaId,companyId,event.phoneNumberId);}catch{}
@@ -897,7 +902,7 @@ function mutateDealTransaction(method,id,body,context){
     if(ownedDeal?.admission_status==='pending'&&(body.stage_id!==undefined||body.status!==undefined))throw Object.assign(new Error('Aprove a entrada do negócio antes de avançar ou encerrar.'),{statusCode:409});
     if (!ownedDeal) throw Object.assign(new Error('Oportunidade não encontrada.'), { statusCode: 404 });
     const selectedLossReason=body.status==='lost'?resolveLossReason(context.user.companyId,body):null;
-    setDealLeadFields(context.user.companyId,id,body);
+    setDealLeadFields(context.user.companyId,id,{...body,attribution_actor_id:context.user.id});
     if (body.title !== undefined) {
       const title=String(body.title||'').trim().slice(0,160);if(!title)throw Object.assign(new Error('Informe o nome do negócio.'),{statusCode:400});
       run('UPDATE deals SET title=?,updated_at=? WHERE id=?',[title,now(),id]);
@@ -973,11 +978,12 @@ function mutateDealTransaction(method,id,body,context){
 
 }
 
-export async function routeApi(request, response, url, body, context) {
+async function routeApiHandler(request, response, url, body, context) {
   const method = request.method;
   const path = url.pathname;
   guardPrivateRoute(method,path,body,context);
   enforceActionPermissions(method,path,body,context);
+  if(path.startsWith('/api/revenue/'))return revenueApi(method,path,body,context,url,request);
   if(path.startsWith('/api/padock/'))return padockApi(method,path,body,context,url);
   if(path==='/api/content-approval'||path.startsWith('/api/content-approval/'))return contentApprovalApi(method,path,body,context?.user);
   if(path==='/api/forms'||path.startsWith('/api/forms/'))return formsApi(method,path,body,context,url.searchParams);
@@ -1560,7 +1566,7 @@ export async function routeApi(request, response, url, body, context) {
   }
 
   if(path==='/api/lead-tracking/links'){requirePermission(context,'tracking.manage');if(method==='GET')return {links:trackingLinks(context.user.companyId),sources:leadSources(context.user.companyId)};if(method==='POST')return saveTrackingLink(context.user.companyId,body);}
-  const trackingDelete=path.match(/^\/api\/lead-tracking\/links\/([A-Za-z0-9_-]{32})$/);if(method==='DELETE'&&trackingDelete)return archiveTrackingLink(context.user.companyId,trackingDelete[1]);
+  const trackingDelete=path.match(/^\/api\/lead-tracking\/links\/([A-Za-z0-9_-]{32})$/);if(method==='PATCH'&&trackingDelete)return editTrackingLink(context.user.companyId,trackingDelete[1],body);if(method==='DELETE'&&trackingDelete)return archiveTrackingLink(context.user.companyId,trackingDelete[1]);
   if(method==='GET'&&path==='/api/lead-sources')return leadSources(context.user.companyId,{includeInactive:url.searchParams.get('include_inactive')==='1'});
   if(method==='POST'&&path==='/api/lead-sources')return editLeadSources(context.user.companyId,method,null,body);
   if(method==='PUT'&&path==='/api/lead-sources/order')return editLeadSources(context.user.companyId,method,'order',body);
@@ -2306,3 +2312,5 @@ export { processMetaLeadWebhook, processWebhook };
 
 
 
+
+export async function routeApi(...args){const result=await routeApiHandler(...args);if(['POST','PATCH','PUT','DELETE'].includes(args[0].method))flushRevenueDomainEvents({companyId:args[4]?.user?.companyId||null});return result;}

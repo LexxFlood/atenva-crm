@@ -1,3 +1,4 @@
+import {correctRevenueAttribution} from './revenue-ledger.js';
 import {randomBytes} from 'node:crypto';
 import {db,all,get,run,transaction} from './db.js';import {ensureLeadSources} from './lead-source-schema.js';import {taskIconPaths} from '../public/assets/task-policy.js';
 const fail=(message,statusCode=400)=>Object.assign(new Error(message),{statusCode});const normalize=value=>String(value||'').normalize('NFKC').trim().replace(/\s+/g,' ');
@@ -30,8 +31,9 @@ export function validateDealLeadFields(companyId,input={}, {existingSourceId=nul
 }
 export function setDealLeadFields(companyId,dealId,input,{manual=true}={}){
  if(input.lead_source_id===undefined&&input.lead_temperature===undefined)return {};
- const deal=get('SELECT d.id,d.lead_source_id FROM deals d JOIN contacts c ON c.id=d.contact_id WHERE d.id=? AND c.company_id=?',[dealId,companyId]);if(!deal)throw fail('Negócio não encontrado.',404);
+ const deal=get('SELECT d.id,d.contact_id,d.lead_source_id FROM deals d JOIN contacts c ON c.id=d.contact_id WHERE d.id=? AND c.company_id=?',[dealId,companyId]);if(!deal)throw fail('Negócio não encontrado.',404);
  const fields=validateDealLeadFields(companyId,input,{existingSourceId:deal.lead_source_id});
+ if(manual&&Object.hasOwn(fields,'lead_source_id')&&fields.lead_source_id!==deal.lead_source_id)correctRevenueAttribution(companyId,deal.contact_id,input.attribution_actor_id||null,{source_id:fields.lead_source_id,reason:input.attribution_reason||'Canal atualizado manualmente no negócio.'});
  if(Object.hasOwn(fields,'lead_source_id'))run('UPDATE deals SET lead_source_id=?,lead_source_manual=? WHERE id=?',[fields.lead_source_id,manual?1:0,dealId]);
  if(Object.hasOwn(fields,'lead_temperature'))run('UPDATE deals SET lead_temperature=? WHERE id=?',[fields.lead_temperature,dealId]);
  return get('SELECT lead_source_id,lead_temperature FROM deals WHERE id=?',[dealId]);

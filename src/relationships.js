@@ -1,3 +1,5 @@
+import {compactRevenueMetadata} from './revenue-privacy.js';
+import {ingestLegacyAttribution} from './revenue-ledger.js';
 import { all, asJson, db, databasePath, get, now, run, transaction } from './db.js';
 import { persistDatabaseSnapshot } from './remote-snapshot.js';
 import { sendWhatsAppTemplate, sendWhatsAppText } from './whatsapp.js';
@@ -7,8 +9,8 @@ const sourceLabels={manual:'Cadastro manual',whatsapp:'WhatsApp',instagram:'Inst
 export function recordAttribution({companyId,contactId,dealId=null,eventType='touch',source=null,medium=null,campaign=null,content=null,referrer=null,destination=null,metadata={}}){
   if(!companyId||!contactId)return null;
   const result=run(`INSERT INTO contact_attribution_events(company_id,contact_id,deal_id,event_type,source,medium,campaign,content,referrer,destination,metadata,occurred_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,[companyId,contactId,dealId,eventType,source||null,medium||null,campaign||null,content||null,referrer||null,destination||null,JSON.stringify(metadata||{}),now()]);
-  return Number(result.lastInsertRowid);
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,[companyId,contactId,dealId,eventType,source||null,medium||null,campaign||null,content||null,referrer||null,destination||null,JSON.stringify(compactRevenueMetadata(companyId,metadata||{})),now()]);
+  const id=Number(result.lastInsertRowid);ingestLegacyAttribution({id,companyId,contactId,dealId,source,campaign,referrer,metadata,occurredAt:now()});return id;
 }
 
 export function ensureAttributionHistory(companyId,contactId=null){

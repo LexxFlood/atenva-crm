@@ -76,11 +76,17 @@ As credenciais salvas pela interface são cifradas antes de serem gravadas no ba
 
 Em **Administração → Preferências da empresa**, configure **Canais de origem** (nomes, ícones, cores e ordem) e **Rastreamento de origem**. Cada empresa mantém seu próprio catálogo, links e histórico. Os negócios permitem escolher o canal e a temperatura diretamente no card ou no formulário de edição; a correção manual do canal é preservada.
 
-Crie um link informando o canal e o WhatsApp de destino com DDI/DDD. Use **Copiar link** em campanhas ou **Instalar no site** para obter o script dos botões de WhatsApp. O script só modifica botões para o número configurado e preserva UTMs e identificadores de anúncios durante a navegação da mesma sessão, sem cookies ou identificação do dispositivo. Sites com CSP precisam permitir o domínio da Atenva em `script-src`.
+Crie um link informando o canal e o WhatsApp de destino com DDI/DDD. Use **Copiar link** em campanhas ou **Instalar no site** para obter o script dos botões de WhatsApp. O script só modifica botões para o número configurado. Após o consentimento fornecido pelo site, preserva UTMs e identificadores em uma sessão no backend, com cookie e armazenamento first-party opcionais. Sites com CSP precisam permitir o domínio da Atenva em `script-src` e `connect-src`.
 
 A associação ao contato acontece quando ele envia a mensagem com o código `[ATV:…]`. Remover esse código impede a associação daquele clique. Referências de anúncios recebidas no webhook oficial do WhatsApp também identificam a origem; formulários integrados do Google/Meta continuam registrando suas campanhas. A jornada do contato mantém as evidências e campanhas, e o Insights usa o canal configurado no negócio. Sem referência ou link rastreado, não é possível descobrir retroativamente a origem de uma mensagem comum.
 
 Novos negócios e conversas ficam sem atendente escolhido. A seleção no card ou em **Assinatura do atendente** usa apenas integrantes ativos da empresa. A assinatura configurada em uma conversa não define o atendente de outras conversas.
+
+## Inteligência de receita no WhatsApp
+
+O workspace **Insights → Inteligência de receita → Abrir relatórios** reúne atribuição, jornada comercial, vendas, relatórios de aquisição e diagnóstico das conversões. Configure retenção, consentimento, etapas e destinos em **Administração → Preferências da empresa → Inteligência de receita**. Meta CAPI e Google Data Manager começam desativados e exigem autorização e configuração próprias de cada empresa.
+
+Consulte o [guia técnico e operacional de atribuição](docs/ATTRIBUTION.md), incluindo instalação do SDK, APIs assinadas, correções de venda e limites das plataformas.
 
 ## Ligar a um modelo de IA
 

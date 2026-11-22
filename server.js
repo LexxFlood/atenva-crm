@@ -1,3 +1,8 @@
+import {enrichRevenueAds} from './src/revenue-enrichment.js';
+import {publicTrackingConfig,verifyTrackingOrigin,storeAttributionSession,trackingLinkForSlug,revokeAttributionSession} from './src/revenue-tracking.js';
+import {trackingParameters} from './src/lead-tracking.js';
+import {revenueIntegrationRequest,pruneRevenueData} from './src/revenue-api.js';
+import {processRevenueExports} from './src/revenue-conversions.js';
 import {trackingDestination} from './src/lead-tracking.js';
 import { authorizeContentUpload, issueContentUpload, signedContentMedia, verifyContentPreview } from './src/content-media.js';
 import { processApprovedContent } from './src/content-publishing.js';
@@ -148,6 +153,10 @@ async function handleRequest(request, response) {
       return response.end(challenge);
     }
 
+    const sdkMatch=url.pathname.match(/^\/api\/public\/(attribution-config|attribution-sessions|attribution-revoke)\/([A-Za-z0-9_-]{32})$/);
+    if(sdkMatch){const origin=String(request.headers.origin||'');verifyTrackingOrigin(sdkMatch[2],origin);const cors={'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Methods':'GET,POST,OPTIONS','Access-Control-Allow-Headers':'Content-Type','Access-Control-Max-Age':'600','Vary':'Origin','Cache-Control':'no-store'};if(request.method==='OPTIONS'){response.writeHead(204,cors);return response.end();}if(!allowRate(`revenue-sdk:${ip}`,60,60_000))return sendJson(response,429,{error:'Aguarde um minuto.'},cors);if(sdkMatch[1]==='attribution-config'&&request.method==='GET')return sendJson(response,200,publicTrackingConfig(sdkMatch[2],origin),cors);if(sdkMatch[1]==='attribution-revoke'&&request.method==='POST'){const input=JSON.parse((await readBody(request,{maxBytes:2000})).toString());const result=revokeAttributionSession(sdkMatch[2],input.token,origin);await persistDatabaseSnapshot(databasePath,db);return sendJson(response,200,result,cors);}if(sdkMatch[1]==='attribution-sessions'&&request.method==='POST'){let input;try{input=JSON.parse((await readBody(request,{maxBytes:16000})).toString());}catch{return sendJson(response,400,{error:'Dados da sessão inválidos.'},cors);}if(!input||typeof input!=='object'||Array.isArray(input)||!input.consent||typeof input.consent!=='object'||Array.isArray(input.consent))return sendJson(response,400,{error:'Dados da sessão inválidos.'},cors);const result=storeAttributionSession(sdkMatch[2],trackingParameters(input.parameters&&typeof input.parameters==='object'?input.parameters:{}),input.consent,{origin,requireConsent:true});await persistDatabaseSnapshot(databasePath,db);return sendJson(response,200,result,cors);}return sendJson(response,405,{error:'Método não permitido.'},cors);}
+    const integrationMatch=url.pathname.match(/^\/api\/revenue\/inbound\/(\d+)$/);if(integrationMatch&&request.method==='POST'){const raw=await readBody(request,{maxBytes:16000}),result=revenueIntegrationRequest(request,integrationMatch[1],raw);await persistDatabaseSnapshot(databasePath,db);return sendJson(response,200,result);}
+    const friendlyLink=url.pathname.match(/^\/r\/([a-z0-9-]{2,80})\/([a-z0-9-]{2,60})$/);if(friendlyLink&&request.method==='GET'){const token=trackingLinkForSlug(friendlyLink[1],friendlyLink[2]);if(!token)return sendJson(response,404,{error:'Link indisponível.'});let result=trackingDestination(token,Object.fromEntries(url.searchParams));try{await persistDatabaseSnapshot(databasePath,db);}catch(error){console.error('[lead-tracking] origem não persistida:',error.code||'STORAGE_FAILED');result=trackingDestination(token,Object.fromEntries(url.searchParams),{record:false});}response.writeHead(302,{Location:result.url,'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow'});return response.end();}
     const trackingMatch=url.pathname.match(/^\/api\/public\/lead-tracking\/([A-Za-z0-9_-]{32})$/);
     if(request.method==='GET'&&trackingMatch){let target=trackingDestination(trackingMatch[1],Object.fromEntries(url.searchParams));try{await persistDatabaseSnapshot(databasePath,db);}catch(error){console.error('[lead-tracking] origem não persistida:',error.code||'STORAGE_FAILED');target=trackingDestination(trackingMatch[1],Object.fromEntries(url.searchParams),{record:false});}response.writeHead(302,{Location:target.url,'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow'});return response.end();}
     if (url.pathname.startsWith('/api/')) {
@@ -605,6 +614,7 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
           result.content={error:true};
         }
       }
+      if(Date.now()+25_000<deadline){const read=callback=>withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},callback);try{result.revenue=await processRevenueExports({read,write:withDatabase,deadline:Math.min(deadline-5000,Date.now()+35000)});if(Date.now()+15000<deadline)result.revenue.enrichment=await enrichRevenueAds({read,write:withDatabase,deadline:deadline-5000});await withDatabase(()=>{const day=new Date().toISOString().slice(0,10);if(get('SELECT value FROM settings WHERE key=?',['revenue-retention-last-run'])?.value!==day){pruneRevenueData();run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',['revenue-retention-last-run',day]);}});}catch(error){console.error('[revenue] falha no executor:',error.code||'REVENUE_PROCESSING_FAILED');result.revenue={error:true};}}
       if(Date.now()+25_000<deadline){const inbound=await processPendingInboundMessagesWithDatabase(null,null,deadline,withDatabase);result.processed+=inbound.processed;result.failed+=inbound.failed;result.inbound=inbound;}
       await withDatabase(()=>run('UPDATE automation_health SET last_run_at=?,result=? WHERE id=1',[now(),JSON.stringify({processed:result.processed,failed:result.failed})]));
       return sendJson(response,200,result);
@@ -622,7 +632,7 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
     const challenge=managedWhatsAppChallenge(Object.fromEntries(url.searchParams));
     if(challenge!==null){response.writeHead(200,securityHeaders('text/plain; charset=utf-8'));return response.end(challenge);}
   }
-  const writesDatabase = /^\/api\/public\/lead-tracking\/[A-Za-z0-9_-]{32}$/.test(url.pathname) || (unsafeMethods.has(request.method) && url.pathname !== '/api/scheduled-messages/process')
+  const writesDatabase = /^\/r\/[a-z0-9-]+\/[a-z0-9-]+$/.test(url.pathname) || /^\/api\/public\/lead-tracking\/[A-Za-z0-9_-]{32}$/.test(url.pathname) || (unsafeMethods.has(request.method) && url.pathname !== '/api/scheduled-messages/process')
     || url.pathname === '/api/cron/google-ads'
     || url.pathname === '/api/cron/scheduled-messages'
     || url.pathname === '/api/integrations/google/callback'

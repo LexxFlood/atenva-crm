@@ -1,3 +1,4 @@
+import {beforeSnapshot} from './persistence-hooks.js';
 import { LEGACY_SNAPSHOT_BYTES, ORACLE_SNAPSHOT_BYTES, SNAPSHOT_CAPACITY_HEADER, SNAPSHOT_UPLOAD_ENCODING_HEADER } from './snapshot-capacity.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -112,6 +113,7 @@ export async function hydrateDatabaseFile(databasePath, leaseToken = '', {before
 }
 
 export async function persistDatabaseSnapshot(databasePath, database) {
+  beforeSnapshot();
   const config = configuration();
   if (!config || !existsSync(databasePath)) return false;
   downloadedVersions.clear();
