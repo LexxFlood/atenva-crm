@@ -1,3 +1,4 @@
+import {applyLeadSourceSchema} from './lead-source-schema.js';
 import {applyCommercialContactSchema} from './commercial-contact-schema.js';
 import {applyLossReasonSchema} from './loss-reason-schema.js';
 import { DatabaseSync } from 'node:sqlite';
@@ -289,6 +290,7 @@ for (const reason of ['Preço', 'Sem retorno', 'Concorrente', 'Sem prioridade', 
   db.prepare('INSERT OR IGNORE INTO loss_reasons (name) VALUES (?)').run(reason);
 }
 applyLossReasonSchema(db);
+applyLeadSourceSchema(db);
 db.exec(`INSERT OR IGNORE INTO tag_definitions (name, category, campaign_name)
   SELECT DISTINCT tag, CASE WHEN lower(tag) IN ('inbound','google ads','meta ads') THEN 'campaign' ELSE 'manual' END,
     CASE WHEN lower(tag) IN ('inbound','google ads','meta ads') THEN tag ELSE NULL END
@@ -412,6 +414,7 @@ export async function reloadDatabaseFromSnapshot(leaseToken = '') {
     normalizeCanonicalCompanySlugs(db);
     applyCommercialContactSchema(db);
     applyLossReasonSchema(db);
+    applyLeadSourceSchema(db);
     ensurePerformanceIndexes();
     return true;
   } catch (error) {

@@ -10,7 +10,7 @@ export function createManualConversation(companyId,userId,input={}){return trans
   if(!contact){const id=Number(run("INSERT INTO contacts(company_id,name,phone,source) VALUES(?,?,?,'manual')",[companyId,name,'+'+phone]).lastInsertRowid);contact={id,phone};}
  }
  let conversation=get('SELECT id FROM conversations WHERE contact_id=? ORDER BY id DESC LIMIT 1',[contact.id]);
- if(!conversation){conversation={id:Number(run("INSERT INTO conversations(contact_id,assigned_to,mode) VALUES(?,?,'human')",[contact.id,userId]).lastInsertRowid)};run("INSERT INTO activities(contact_id,conversation_id,actor_type,actor_id,action,description) VALUES(?,?,'human',?,'conversation_created','Conversa iniciada manualmente.')",[contact.id,conversation.id,userId]);}
+ if(!conversation){conversation={id:Number(run("INSERT INTO conversations(contact_id,assigned_to,mode) VALUES(?,NULL,'human')",[contact.id]).lastInsertRowid)};run("INSERT INTO activities(contact_id,conversation_id,actor_type,actor_id,action,description) VALUES(?,?,'human',?,'conversation_created','Conversa iniciada manualmente.')",[contact.id,conversation.id,userId]);}
  const preferenceKey=`inbox:${companyId}:${userId}:${conversation.id}`,record=get('SELECT value FROM settings WHERE key=?',[preferenceKey]);if(record){const preferences=asJson(record.value,{});if(preferences.deleted_before){delete preferences.deleted_before;run('UPDATE settings SET value=?,updated_at=? WHERE key=?',[JSON.stringify(preferences),now(),preferenceKey]);}}
  return {id:conversation.id,contact_id:contact.id};
 });}

@@ -1,3 +1,4 @@
+import {companyTeam} from './platform-administration.js';
 import { all, asJson, get, now, run, transaction } from './db.js';
 
 function eligibleOwners(companyId) {
@@ -32,25 +33,28 @@ export function existingLeadOwner(contactId, companyId) {
     ORDER BY d.created_at,d.id LIMIT 1`, [contactId, companyId]);
 }
 
-export function messageSignature(companyId,userId){
- if(!userId)return {enabled:false,name:''};
- const company=get('SELECT slug,name FROM company_profiles WHERE id=?',[companyId]);
- const user=get(`SELECT u.name FROM users u WHERE u.id=? AND u.is_active=1 AND (u.is_master=1 OR EXISTS(SELECT 1 FROM user_company_memberships m WHERE m.user_id=u.id AND m.company_id=? AND m.is_active=1))`,[userId,companyId]);
- if(!user)return {enabled:false,name:''};
- const saved=asJson(get('SELECT value FROM settings WHERE key=?',[`message-signature:${companyId}:${userId}`])?.value,null);
- const normalize=value=>String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
- const generic=normalize(user.name)===normalize(company?.name)||/^(parceiros|equipe|atendimento|comercial|administrador|admin|contato)\b/i.test(normalize(user.name));
- return {enabled:saved?Boolean(saved.enabled):company?.slug==='produtora-mais-tracao',name:saved?String(saved.name||''):generic?'':String(user.name||'').trim()};
+export const availableAttendants=companyId=>companyTeam(companyId).filter(user=>user.is_active===1).map(({id,name,role})=>({id,name,role}));
+function signatureKey(companyId,userId,conversationId){return `message-signature:${companyId}:${userId}${conversationId?':conversation:'+conversationId:''}`;}
+export function messageSignature(companyId,userId,conversationId=null){
+ const saved=asJson(get('SELECT value FROM settings WHERE key=?',[signatureKey(companyId,userId,conversationId)])?.value,{}),people=availableAttendants(companyId);
+ let assigned=null;
+ if(conversationId){const conversation=get('SELECT c.assigned_to FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.company_id=?',[conversationId,companyId]);if(!conversation)throw Object.assign(new Error('Conversa não encontrada nesta empresa.'),{statusCode:404});assigned=conversation.assigned_to;}
+ const selected=conversationId?people.find(person=>Number(person.id)===Number(assigned)):people.find(person=>Number(person.id)===Number(saved.attendant_id))||(!saved.attendant_id&&saved.name?people.find(person=>person.name===saved.name):null);
+ return {enabled:Boolean(saved.enabled&&selected),name:selected?.name||'',attendant_id:selected?.id||null};
 }
-export function saveMessageSignature(companyId,userId,input){
- const name=typeof input.name==='string'?input.name.trim():'';
- if(typeof input.enabled!=='boolean'||name.length>100||/[\r\n<>]/.test(name)||(input.enabled&&name.length<2))throw Object.assign(new Error('Informe seu nome de atendente, com 2 a 100 caracteres.'),{statusCode:400});
- run(`INSERT INTO settings(key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,[`message-signature:${companyId}:${userId}`,JSON.stringify({enabled:input.enabled,name}),now()]);
- return messageSignature(companyId,userId);
+export function saveMessageSignature(companyId,userId,input,{syncDeals=true}={}){
+ const people=availableAttendants(companyId),selected=input.attendant_id?people.find(p=>p.id===Number(input.attendant_id)):input.name?people.find(p=>p.name===String(input.name).trim()):null;
+ if(typeof input.enabled!=='boolean'||(input.enabled&&!selected)||input.attendant_id&&!selected)throw Object.assign(new Error('Selecione um atendente ativo desta empresa.'),{statusCode:400});
+ return transaction(()=>{
+  let conversation=null;if(input.conversation_id){conversation=get('SELECT c.id,c.contact_id,c.assigned_to FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.company_id=?',[Number(input.conversation_id),companyId]);if(!conversation)throw Object.assign(new Error('Conversa não encontrada nesta empresa.'),{statusCode:404});}
+  run(`INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,[signatureKey(companyId,userId,conversation?.id),JSON.stringify({enabled:input.enabled,attendant_id:selected?.id||null}),now()]);
+  if(conversation){run('UPDATE conversations SET assigned_to=?,updated_at=? WHERE id=?',[selected?.id||null,now(),conversation.id]);if(syncDeals)run("UPDATE deals SET owner_id=?,updated_at=? WHERE contact_id=? AND status='open' AND (owner_id IS NULL OR owner_id=?)",[selected?.id||null,now(),conversation.contact_id,conversation.assigned_to]);}
+  return messageSignature(companyId,userId,conversation?.id);
+ });
 }
-export function appendHumanSignature(companyId,userId,content){
+export function appendHumanSignature(companyId,userId,content,conversationId=null){
  const text=String(content||'').trim();
- const {enabled,name}=messageSignature(companyId,userId);
+ const {enabled,name}=messageSignature(companyId,userId,conversationId);
  if(!enabled||!name)return text.slice(0,4000);
  const displayName=name.replace(/\*/g,'').replace(/:+$/,'').trim();
  if(!displayName)return text.slice(0,4000);

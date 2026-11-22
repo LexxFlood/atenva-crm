@@ -45,6 +45,10 @@ export function enforceActionPermissions(method,path,body,context){
  if(path==='/api/loss-reasons'&&method==='POST')needed=['loss_reasons.create'];
  if(path==='/api/loss-reasons/order'&&method==='PUT')needed=['loss_reasons.reorder'];
  if(/^\/api\/loss-reasons\/\d+$/.test(path))needed=[method==='DELETE'?'loss_reasons.delete':'loss_reasons.edit'];
+ if(path==='/api/lead-sources'&&method==='POST')needed=['lead_sources.create'];
+ if(path==='/api/lead-sources/order'&&method==='PUT')needed=['lead_sources.reorder'];
+ if(/^\/api\/lead-sources\/\d+$/.test(path))needed=[method==='DELETE'?'lead_sources.delete':'lead_sources.edit'];
+ if(path.startsWith('/api/lead-tracking'))needed=['tracking.manage'];
  if(path==='/api/task-types')needed=[`task_types.${({POST:'create',PATCH:'edit',DELETE:'delete',PUT:'reorder'})[method]}`];
  for(const name of needed)requirePermission(context,name);
  // Contact deletion cascades to these records; it cannot bypass their permissions.

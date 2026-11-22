@@ -1,3 +1,4 @@
+import {trackingDestination} from './src/lead-tracking.js';
 import { authorizeContentUpload, issueContentUpload, signedContentMedia, verifyContentPreview } from './src/content-media.js';
 import { processApprovedContent } from './src/content-publishing.js';
 import { publicContentApproval } from './src/content-approval.js';
@@ -147,6 +148,8 @@ async function handleRequest(request, response) {
       return response.end(challenge);
     }
 
+    const trackingMatch=url.pathname.match(/^\/api\/public\/lead-tracking\/([A-Za-z0-9_-]{32})$/);
+    if(request.method==='GET'&&trackingMatch){let target=trackingDestination(trackingMatch[1],Object.fromEntries(url.searchParams));try{await persistDatabaseSnapshot(databasePath,db);}catch(error){console.error('[lead-tracking] origem não persistida:',error.code||'STORAGE_FAILED');target=trackingDestination(trackingMatch[1],Object.fromEntries(url.searchParams),{record:false});}response.writeHead(302,{Location:target.url,'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow'});return response.end();}
     if (url.pathname.startsWith('/api/')) {
       const rawBody = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method) ? await readBody(request,{maxBytes:request.method==='POST'&&/^\/api\/conversations\/\d+\/(?:attachments|audio)$/.test(url.pathname)?MAX_CHAT_UPLOAD_REQUEST_BYTES:3_000_000}) : Buffer.alloc(0);
       if(url.pathname==='/api/webhooks/instagram'&&request.method==='POST'&&!verifyInstagramSignature(rawBody,request.headers['x-hub-signature-256']))return sendJson(response,401,{error:'Assinatura do Instagram inválida.'});
@@ -619,7 +622,7 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
     const challenge=managedWhatsAppChallenge(Object.fromEntries(url.searchParams));
     if(challenge!==null){response.writeHead(200,securityHeaders('text/plain; charset=utf-8'));return response.end(challenge);}
   }
-  const writesDatabase = (unsafeMethods.has(request.method) && url.pathname !== '/api/scheduled-messages/process')
+  const writesDatabase = /^\/api\/public\/lead-tracking\/[A-Za-z0-9_-]{32}$/.test(url.pathname) || (unsafeMethods.has(request.method) && url.pathname !== '/api/scheduled-messages/process')
     || url.pathname === '/api/cron/google-ads'
     || url.pathname === '/api/cron/scheduled-messages'
     || url.pathname === '/api/integrations/google/callback'
@@ -634,6 +637,7 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
       }
     );
   } catch (error) {
+    if(request.method==='GET'&&/^\/api\/public\/lead-tracking\/[A-Za-z0-9_-]{32}$/.test(url.pathname)&&['SNAPSHOT_BUSY','SNAPSHOT_QUOTA'].includes(error.code)){try{const target=trackingDestination(url.pathname.split('/').pop(),Object.fromEntries(url.searchParams),{record:false});response.writeHead(302,{Location:target.url,'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow'});return response.end();}catch{}}
     if (url.pathname === '/api/cron/scheduled-messages' && error.code === 'SNAPSHOT_BUSY') {
       return sendJson(response, 200, { processed: 0, sent: 0, failed: 0, skipped: 'database_busy' });
     }

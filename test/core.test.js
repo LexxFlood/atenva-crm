@@ -14,7 +14,7 @@ for (const suffix of ['', '-shm', '-wal']) {
 process.env.DATABASE_PATH = testDatabase;
 process.env.WHATSAPP_SIMULATE = 'true';
 
-const { db, get, run } = await import('../src/db.js');
+const { db, get, run, ensureCompanyPipelines } = await import('../src/db.js');
 const { seed } = await import('../src/seed.js');
 const { agentModelStatus, classifyIntent, searchKnowledge, processInboundMessage, completeAgentCommand } = await import('../src/agent.js');
 const { runWithRequestContext } = await import('../src/request-context.js');
@@ -54,6 +54,8 @@ test('Produtora Mais Tração assina mensagens humanas com o nome do atendente',
   const companyId=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Produtora Mais Tração','produtora-mais-tracao','active')").lastInsertRowid);
   const userId=Number(run("INSERT INTO users(name,email,role,status,is_active) VALUES ('Thiago Fernandes','thiago.assinatura@atenva.test','agent','online',1)").lastInsertRowid);
   run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES (?,?,'agent',1)",[companyId,userId]);
+  assert.equal(messageSignature(companyId,userId).attendant_id,null);
+  saveMessageSignature(companyId,userId,{attendant_id:userId,enabled:true});
   assert.equal(appendHumanSignature(companyId,userId,'Olá! Como posso ajudar?'),'*Thiago Fernandes:*\n\nOlá! Como posso ajudar?');
   assert.equal(appendHumanSignature(companyId,userId,'*Thiago Fernandes:*\n\nOlá!'),'*Thiago Fernandes:*\n\nOlá!');
   assert.equal(appendHumanSignature(companyId,userId,'Olá!\n\n— Thiago Fernandes'),'*Thiago Fernandes:*\n\nOlá!');
@@ -67,15 +69,16 @@ test('assinatura usa nome pessoal configurado e não reaproveita o nome genéric
  run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES (?,?,'agent',1)",[companyId,userId]);
  assert.equal(appendHumanSignature(companyId,userId,'Olá'),'Olá');
  const ctx={user:{id:userId,role:'agent',companyId}};
- await routeApi({method:'PUT'},null,new URL('http://local/api/preferences/message-signature'),{name:'Atendente Teste',enabled:true,user_id:1},ctx);
+ const selectedId=Number(run("INSERT INTO users(name,email,role,is_active) VALUES('Atendente Teste','selected.attendant@atenva.test','agent',1)").lastInsertRowid);run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES(?,?,'agent',1)",[companyId,selectedId]);
+ await routeApi({method:'PUT'},null,new URL('http://local/api/preferences/message-signature'),{attendant_id:selectedId,enabled:true,user_id:1},ctx);
  assert.equal(appendHumanSignature(companyId,userId,'Olá'),'*Atendente Teste:*\n\nOlá');
  assert.equal(appendHumanSignature(companyId,userId,'*Atendente Teste:*\n\nOlá'),'*Atendente Teste:*\n\nOlá');
  assert.equal(appendHumanSignature(1,userId,'Olá'),'Olá');
  assert.equal(appendHumanSignature(companyId,1,'Olá'),'Olá');
- assert.throws(()=>saveMessageSignature(companyId,userId,{name:'Nome\nEmpresa',enabled:true}),/nome de atendente/);
- assert.throws(()=>saveMessageSignature(companyId,userId,{name:'',enabled:true}),/nome de atendente/);
+ assert.throws(()=>saveMessageSignature(companyId,userId,{name:'Nome\nEmpresa',enabled:true}),/atendente ativo/);
+ assert.throws(()=>saveMessageSignature(companyId,userId,{name:'',enabled:true}),/atendente ativo/);
  saveMessageSignature(companyId,userId,{name:'',enabled:false});assert.equal(appendHumanSignature(companyId,userId,'Olá'),'Olá');
- assert.deepEqual(messageSignature(companyId,userId),{name:'',enabled:false});
+ assert.deepEqual(messageSignature(companyId,userId),{name:'',enabled:false,attendant_id:null});
 });
 
 test('classifica preço sem confundir quantidade de pessoas com handoff', () => {
@@ -822,9 +825,9 @@ test('pipeline oferece ação principal para criar negócio sem card na coluna',
   assert.match(html, /id="deal-modal"/);
   assert.match(html, /id="deal-form"/);
   assert.match(html, /id="new-deal-contact-fields"/);
-  assert.match(html, /name="contact_source"/);
+  assert.match(app, /name="deal_lead_source_id"/);
   assert.match(html, /name="contact_tags"/);
-  assert.match(html, /name="lead_temperature"/);
+  assert.match(app, /name="deal_lead_temperature"/);
   assert.match(html, /name="company_socials"/);
   assert.match(html, /name="company_website"/);
   assert.match(app, /id="new-deal"/);
@@ -854,8 +857,8 @@ test('pipeline oferece editor para renomear, ordenar, adicionar e remover etapas
   assert.match(app, /\/stages`,\{method:'PUT'/);
   assert.match(html, /id="won-outcome-stage"/);
   assert.match(html, /id="lost-outcome-stage"/);
-  assert.match(app, /pipeline-outcome-rules/);
-  assert.match(app,/data-stage-triggers/);assert.match(app,/pipeline-conversation-rules/);assert.match(html,/sinais da conversa/);
+  assert.match(app, /pipelines\/\$\{pipelineId\}\/editor/);
+  assert.match(app,/data-stage-triggers/);assert.match(app,/conversation_rules/);assert.match(html,/sinais da conversa/);
 });
 
 test('pipeline mostra destinos de arraste para excluir, perder e ganhar', () => {
@@ -1671,8 +1674,8 @@ test('editor salva nome, etapas novas, gatilhos e resultados em uma única trans
   const api=(method,path,body={})=>routeApi({method},null,new URL(`http://local${path}`),body,context);
   const pipeline=await api('POST','/api/pipelines',{name:'Editor atômico',stages:['Entrada']});
   const board=await api('GET',`/api/pipeline?pipeline_id=${pipeline.id}`);
-  const first=board.stages[0];
-  const saved=await api('PUT',`/api/pipelines/${pipeline.id}/stages`,{name:'Editor completo',stages:[{id:first.id,name:'Contato',trigger_phrases:['Olá','Olá']},{name:'Proposta',trigger_phrases:['quero proposta']}],automations:{won_stage_id:first.id,lost_stage_id:first.id}});
+  const first=board.stages[0],target=ensureCompanyPipelines(1).find(p=>p.id!==pipeline.id),targetStage=get('SELECT id FROM pipeline_stages WHERE pipeline_id=? LIMIT 1',[target.id]);
+  const saved=await api('PUT',`/api/pipelines/${pipeline.id}/stages`,{name:'Editor completo',stages:[{id:first.id,name:'Contato',trigger_phrases:['Olá','Olá']},{id:null,name:'Proposta',trigger_phrases:['quero proposta']}],automations:{won_stage_id:targetStage.id,lost_stage_id:targetStage.id}});
   assert.equal(saved.stages.length,2);
   const rules=await api('GET',`/api/pipeline-conversation-rules?pipeline_id=${pipeline.id}`);
   assert.equal(rules.length,2);assert.deepEqual(rules.find(rule=>rule.stage_id===saved.stages[1].id).trigger_phrases,['quero proposta']);
