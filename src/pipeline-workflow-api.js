@@ -1,6 +1,7 @@
 import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {all,get,run,asJson,now} from './db.js';
 import {requirePermission} from './role-permissions.js';
+import {conversationBusinessContext} from './inbox-business.js';
 import {workflowPipeline,saveWorkflowPolicy,workflowFail} from './pipeline-workflow-policy.js';
 import {workflowEventLabels} from '../public/assets/pipeline-workflow-policy.js';
 import {workflowDeal,workflowEtag,checkWorkflowVersion,workflowIdempotent,recordWorkflowEvent,flushWorkflowEvents,moveWorkflowDeal,workflowDetail,reviewWorkflowSuggestion,setWorkflowControl,bindWorkflowDeal,workflowAnalytics,retryWorkflowAction} from './pipeline-workflow.js';
@@ -27,7 +28,7 @@ export function pipelineWorkflowApi(method,path,body,context,url,request){
  }
  const conversationPath=path.match(/^\/api\/conversations\/(\d+)\/business-context$/);
  if(conversationPath){const id=Number(conversationPath[1]),conversation=get('SELECT c.id,c.contact_id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.company_id=?',[id,companyId]);if(!conversation)throw fail('Conversa não encontrada.',404);
-  if(method==='GET')return {selected_deal_id:get('SELECT deal_id FROM workflow_conversation_deals WHERE company_id=? AND conversation_id=? AND is_primary=1',[companyId,id])?.deal_id||null,deals:all('SELECT d.id,d.title,d.status,d.workflow_uuid,d.workflow_version,d.lead_source_id,d.lead_temperature,COALESCE(ps.display_name,s.display_name,s.name) AS stage_name,p.name AS pipeline_name FROM deals d JOIN pipeline_stages s ON s.id=d.stage_id JOIN pipelines p ON p.id=s.pipeline_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=s.company_id WHERE d.contact_id=? AND s.company_id=? ORDER BY d.id DESC',[conversation.contact_id,companyId])};
+  if(method==='GET')return conversationBusinessContext(companyId,id);
   if(method==='PUT'){requirePermission(context,'conversations.edit');requirePermission(context,'deals.edit');return workflowIdempotent(companyId,path,key,body,conversation.contact_id,()=>({deal:bindWorkflowDeal(companyId,id,Number(body.deal_id),actorId)}));}
  }
  const review=path.match(/^\/api\/pipeline-workflow\/suggestions\/(\d+)$/);

@@ -27,6 +27,8 @@ A exportação permite escolher apenas os campos desejados e exportar os contato
 
 O botão usa o símbolo de uma ficha de contato. O painel oferece Agendar mensagem, Ver tarefas do contato e Criar tarefa, com o mesmo vínculo utilizado no menu Tarefas. Assumir conversa e Devolver para Atenva continuam respeitando o modo e as permissões do atendimento.
 
+Na lista de conversas, Origem (marcador quadrado), Intenção (bolinha) e Tipo de contato ficam lado a lado. Clicar em qualquer um abre o mesmo painel, que salva os três campos em uma única transação. A origem e a intenção pertencem ao negócio escolhido; o tipo vale para o contato. Contatos sem negócio elegível continuam com o tipo editável, sem expor campos de negócios antigos excluídos. A mudança para Cliente herda os dados do negócio explicitamente escolhido e editar um Cliente não cria outro registro no funil de clientes.
+
 O resumo exibido usa mensagens efetivamente recebidas ou enviadas, o negócio elegível da conversa e as tarefas pendentes do contato. Mensagens internas, reações e envios que falharam ou ainda estão na fila não são evidência de uma ação realizada. A recomendação do resumo não sobrescreve o estado operacional de falha ou transferência da conversa. Atualizar o resumo preserva o rascunho, a posição de rolagem e a conversa aberta.
 
 Os fluxos de importação e a abertura dos painéis não enviam mensagens. Um envio agendado depende da confirmação explícita do agendamento e das regras de entrega já existentes.

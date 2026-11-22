@@ -148,7 +148,30 @@ function syncInboxFunnelStages(stages){if(!Array.isArray(stages))return;const ch
 function inboxTagApi(){const headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken};return(path,options={})=>api(path,{...options,headers:{...headers,...options.headers}});}
 function bindInboxTagFilter(){const field=document.querySelector('#inbox-origin-filter');if(!field)return;field.onfocus=()=>void initOriginCatalog();field.onchange=()=>{state.inboxOrigin=field.value;refreshInboxTags();const list=document.querySelector('#conversation-list');if(list)updateInboxList(list,filteredInboxRows(),state.selectedConversation?.id);};}
 window.addEventListener('lead-sources-updated',()=>{inboxOriginCatalog.invalidate(scopedPreference('inbox-origin-catalog'));if(state.view==='inbox')void initOriginCatalog({fresh:true});});
-async function editInboxBusiness(item){const scope=scopedPreference('inbox-business'),businessApi=inboxTagApi();await openInboxBusiness({api:businessApi,item,isCurrent:()=>scope===scopedPreference('inbox-business')&&state.view==='inbox',canEdit:canUse(state.user,'deals.edit'),onSaved:async updated=>{if(scope!==scopedPreference('inbox-business'))return;state.conversations=state.conversations.map(c=>c.id===item.id?{...c,...updated}:c);state.inboxListVersion='';if(state.selectedConversation?.id===item.id){Object.assign(state.selectedConversation,updated);const fields=document.querySelector('#contact-business-fields');if(fields)fields.innerHTML=contactBusinessFields(state.selectedConversation);}const list=document.querySelector('#conversation-list');if(list)updateInboxList(list,filteredInboxRows(),state.selectedConversation?.id);refreshInboxTags();void refreshInboxLive();}});}
+async function editInboxBusiness(item){
+ const scope=scopedPreference('inbox-business'),businessApi=inboxTagApi();
+ await openInboxBusiness({api:businessApi,item,isCurrent:()=>scope===scopedPreference('inbox-business')&&state.view==='inbox',canEdit:canUse(state.user,'deals.edit'),canChooseBusiness:canUse(state.user,'conversations.edit'),onSaved:async updated=>{
+  if(scope!==scopedPreference('inbox-business')||state.view!=='inbox')return;
+  const previous=state.conversations.find(c=>c.id===item.id)||item,typeChanged=contactType(previous)!==contactType(updated),commercialPair=['lead','prospect'].includes(contactType(previous))&&['lead','prospect'].includes(contactType(updated));
+  const typeFields={commercial_type:updated.commercial_type,lifecycle:updated.lifecycle,qualification:updated.qualification};
+  state.conversations=state.conversations.map(c=>{
+   if(c.id===item.id||c.contact_id===updated.contact_id&&(typeChanged&&!commercialPair||updated.business_deal_uuid&&c.business_deal_uuid===updated.business_deal_uuid))return {...c,...updated,id:c.id};
+   return typeChanged&&c.contact_id===updated.contact_id?{...c,...typeFields}:c;
+  });
+  state.inboxListVersion='';
+  const selected=state.selectedConversation;
+  if(selected?.contact_id===updated.contact_id){
+   const priorType=contactType(selected),priorBusiness=selected.business_deal_uuid,metadata=state.conversations.find(c=>c.id===selected.id);
+   if(metadata)Object.assign(selected,metadata);
+   syncContactSummary(selected);
+   const typeSelect=document.querySelector('#contact-commercial-type');if(typeSelect)typeSelect.value=contactType(selected);
+   const fields=document.querySelector('#contact-business-fields');if(fields)fields.innerHTML=contactBusinessFields(selected);
+   if(priorType!==contactType(selected)||priorBusiness!==selected.business_deal_uuid){const context=document.querySelector('#conversation-business-context');if(context){context.innerHTML='';delete context.dataset.loading;void mountBusinessContext();}}
+  }
+  const list=document.querySelector('#conversation-list');if(list)updateInboxList(list,filteredInboxRows(),state.selectedConversation?.id);
+  refreshInboxTags();void refreshInboxLive();
+ }});
+}
 
 window.addEventListener('inbox-tag-colors-updated',event=>{if(state.view==='inbox'&&event.detail.scope===scopedPreference('inbox-tags'))void refreshInboxTagData({catalog:true});});
 async function refreshInboxTagData(change={}){

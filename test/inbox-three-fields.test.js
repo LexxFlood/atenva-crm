@@ -1,0 +1,79 @@
+import test,{after} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+const folder=mkdtempSync(join(tmpdir(),'inbox-three-fields-'));
+process.env.DATABASE_PATH=join(folder,'db');process.env.WHATSAPP_SIMULATE='true';
+for(const key of ['ORACLE_SNAPSHOT_URL','ORACLE_SNAPSHOT_KEY','SUPABASE_SNAPSHOT_URL'])delete process.env[key];
+const {db,get,run,all,ensureCompanyPipelines}=await import('../src/db.js');
+const {seed}=await import('../src/seed.js');seed();
+const {routeApi}=await import('../src/api.js');
+const {classifyContact}=await import('../src/contact-classification.js');
+const {bindWorkflowDeal}=await import('../src/pipeline-workflow.js');
+const {sourceByCode}=await import('../src/lead-sources.js');
+const context={user:{id:1,companyId:1,role:'admin',isMaster:true}};
+const api=(method,path,body={},ctx=context)=>routeApi({method,headers:{}},null,new URL('http://fixture'+path),body,ctx);
+const stage=get("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=1 AND s.company_id=1 AND p.kind='sales' AND s.is_closed=0 ORDER BY s.id LIMIT 1").id;
+const source=sourceByCode(1,'site');let sequence=0;
+async function fixture(count=1){
+ const contactId=Number(run("INSERT INTO contacts(company_id,name,phone,commercial_type) VALUES(1,?,?,'lead')",[`Pessoa ${++sequence}`,`manual:three-fields-${sequence}`]).lastInsertRowid);
+ const conversationId=Number(run("INSERT INTO conversations(contact_id,mode,status) VALUES(?,'human','open')",[contactId]).lastInsertRowid),deals=[];
+ for(let i=0;i<count;i++)deals.push(await api('POST','/api/deals',{title:`Negócio ${sequence}-${i}`,contact_id:contactId,stage_id:stage}));
+ return {contactId,conversationId,deals,path:`/api/conversations/${conversationId}/business-fields`};
+}
+const body=(f,extra={})=>({deal_id:f.deals[0].id,expected_deal_uuid:f.deals[0].workflow_uuid,lead_source_id:source.id,lead_temperature:'hot',commercial_type:'prospect',...extra});
+const snapshot=f=>({contact:get('SELECT commercial_type,lifecycle,qualification FROM contacts WHERE id=?',[f.contactId]),deals:all('SELECT id,lead_source_id,lead_temperature,commercial_excluded FROM deals WHERE contact_id=? ORDER BY id',[f.contactId]),binding:all('SELECT deal_id,is_primary FROM workflow_conversation_deals WHERE conversation_id=?',[f.conversationId]),audit:get('SELECT COUNT(*) AS n FROM activities WHERE contact_id=?',[f.contactId]).n,attribution:get('SELECT COUNT(*) AS n FROM revenue_attributions WHERE contact_id=?',[f.contactId]).n});
+after(()=>{db.close();rmSync(folder,{recursive:true,force:true});});
+
+test('one save updates origin, intent and type on exactly the selected business',async()=>{
+ const f=await fixture(2),result=await api('PATCH',f.path,body(f));
+ assert.equal(result.commercial_type,'prospect');assert.equal(result.lifecycle,'lead');assert.equal(result.business_deal_id,f.deals[0].id);assert.equal(result.lead_source_id,source.id);assert.equal(result.lead_temperature,'hot');
+ assert.equal(get('SELECT lead_temperature FROM deals WHERE id=?',[f.deals[1].id]).lead_temperature,null);
+ const current=await api('GET',`/api/conversations/${f.conversationId}/business-context`);assert.equal(current.contact.commercial_type,'prospect');assert.equal(current.selected_deal_id,f.deals[0].id);
+});
+test('customer conversion inherits edited fields from the selected business and same-type edits never replace its portfolio',async()=>{
+ const f=await fixture(2),result=await api('PATCH',f.path,body(f,{commercial_type:'customer'}));
+ assert.equal(result.commercial_type,'customer');assert.equal(result.lifecycle,'customer');assert.notEqual(result.business_deal_id,f.deals[0].id);assert.equal(result.business.value_cents,0);assert.equal(result.lead_source_id,source.id);assert.equal(result.lead_temperature,'hot');
+ assert.equal(get('SELECT source_deal_id FROM deals WHERE id=?',[result.business_deal_id]).source_deal_id,f.deals[0].id);
+ const count=get('SELECT COUNT(*) AS n FROM deals WHERE contact_id=?',[f.contactId]).n;
+ const repeat=await api('PATCH',f.path,{deal_id:result.business_deal_id,expected_deal_uuid:result.business_deal_uuid,lead_source_id:source.id,lead_temperature:'cold',commercial_type:'customer',expected_contact_type:'customer'});
+ assert.equal(repeat.business_deal_id,result.business_deal_id);assert.equal(repeat.lead_temperature,'cold');assert.equal(get('SELECT COUNT(*) AS n FROM deals WHERE contact_id=?',[f.contactId]).n,count);
+ assert.equal(get('SELECT COUNT(*) AS n FROM approved_deals WHERE contact_id=?',[f.contactId]).n,1);
+});
+test('invalid fields, types and identities roll back classification, metadata, selection and audit together',async()=>{
+ const f=await fixture(2),other=await fixture(),foreignCompany=Number(run("INSERT INTO company_profiles(name,slug) VALUES('Other three fields','other-three-fields')").lastInsertRowid);ensureCompanyPipelines(foreignCompany);
+ const foreignSource=sourceByCode(foreignCompany,'site'),foreignContact=Number(run("INSERT INTO contacts(company_id,name,phone,commercial_type) VALUES(?,'Foreign','manual:foreign-three','lead')",[foreignCompany]).lastInsertRowid),foreignStage=get("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE s.company_id=? AND p.company_id=? AND p.kind='sales' AND s.is_closed=0 LIMIT 1",[foreignCompany,foreignCompany]).id;
+ const foreignId=Number(run("INSERT INTO deals(contact_id,stage_id,title) VALUES(?,?,'Foreign')",[foreignContact,foreignStage]).lastInsertRowid),foreignDeal=get('SELECT workflow_uuid FROM deals WHERE id=?',[foreignId]);
+ for(const [extra,status] of [[{commercial_type:'invalid'},400],[{deal_id:true},400],[{lead_source_id:[source.id]},400],[{lead_temperature:'invalid'},400],[{expected_deal_uuid:'stale'},409],[{lead_source_id:foreignSource.id},400],[{deal_id:other.deals[0].id,expected_deal_uuid:other.deals[0].workflow_uuid},400],[{deal_id:foreignId,expected_deal_uuid:foreignDeal.workflow_uuid},404]]){
+  const before=snapshot(f);await assert.rejects(()=>api('PATCH',f.path,body(f,extra)),error=>error.statusCode===status);assert.deepEqual(snapshot(f),before);
+ }
+});
+test('conversation-only types clear all current business fields and remain editable without creating a sales business',async()=>{
+ const f=await fixture(),staff=await api('PATCH',f.path,body(f,{commercial_type:'staff'}));
+ assert.equal(staff.commercial_type,'staff');assert.equal(staff.business,null);assert.equal(staff.stage_id,null);assert.deepEqual(staff.funnel_positions,[]);
+ const current=await api('GET',`/api/conversations/${f.conversationId}/business-context`);assert.equal(current.contact.commercial_type,'staff');assert.equal(current.selected_deal_id,null);assert.deepEqual(current.deals,[]);
+ const restored=await api('PATCH',f.path,{commercial_type:'prospect',expected_contact_type:'staff'});assert.equal(restored.business_deal_id,f.deals[0].id);assert.equal(get('SELECT COUNT(*) AS n FROM deals WHERE contact_id=?',[f.contactId]).n,1);
+ const empty=await fixture(0);await api('PATCH',empty.path,{commercial_type:'partner'});await api('PATCH',empty.path,{commercial_type:'prospect'});assert.equal(get('SELECT COUNT(*) AS n FROM deals WHERE contact_id=?',[empty.contactId]).n,0);
+});
+test('automatic selection is authoritative and does not require conversation-edit permission for unchanged business',async()=>{
+ const f=await fixture(),ambiguous=await fixture(2),key='company-role-permissions:1',prior=get('SELECT value FROM settings WHERE key=?',[key]);
+ run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',[key,JSON.stringify({roles:{agent:{'deals.edit':true,'conversations.edit':false}}})]);
+ const agent={user:{id:2,companyId:1,role:'agent'}};
+ try{
+  const current=await api('GET',`/api/conversations/${f.conversationId}/business-context`);assert.equal(current.selected_deal_id,f.deals[0].id);
+  const result=await api('PATCH',f.path,body(f),agent);assert.equal(result.commercial_type,'prospect');assert.equal(get('SELECT COUNT(*) AS n FROM workflow_conversation_deals WHERE conversation_id=?',[f.conversationId]).n,0);
+  const before=snapshot(ambiguous);await assert.rejects(()=>api('PATCH',ambiguous.path,body(ambiguous),agent),error=>error.statusCode===403);assert.deepEqual(snapshot(ambiguous),before);
+ }finally{if(prior)run('UPDATE settings SET value=? WHERE key=?',[prior.value,key]);else run('DELETE FROM settings WHERE key=?',[key]);}
+});
+test('stale classification and excluded bound businesses cannot overwrite current contact data',async()=>{
+ const f=await fixture();bindWorkflowDeal(1,f.conversationId,f.deals[0].id,1);classifyContact(1,1,f.contactId,'prospect');
+ let before=snapshot(f);await assert.rejects(()=>api('PATCH',f.path,body(f,{expected_contact_type:'lead'})),error=>error.statusCode===409);assert.deepEqual(snapshot(f),before);
+ classifyContact(1,1,f.contactId,'staff');run('UPDATE workflow_conversation_deals SET is_primary=1 WHERE conversation_id=?',[f.conversationId]);
+ before=snapshot(f);await assert.rejects(()=>api('PATCH',f.path,body(f,{commercial_type:'lead'})),error=>error.statusCode===409);assert.deepEqual(snapshot(f),before);
+});
+test('ambiguous customer conversions require explicit business choice and foreign type-only edits are rejected',async()=>{
+ const f=await fixture(2),before=snapshot(f);await assert.rejects(()=>api('PATCH',f.path,{commercial_type:'customer'}),error=>error.statusCode===409);assert.deepEqual(snapshot(f),before);
+ const foreign=Number(run("INSERT INTO company_profiles(name,slug) VALUES('Other type only','other-type-only')").lastInsertRowid);ensureCompanyPipelines(foreign);
+ await assert.rejects(()=>api('PATCH',f.path,{commercial_type:'staff'},{user:{...context.user,companyId:foreign}}),error=>error.statusCode===404);assert.deepEqual(snapshot(f),before);
+});
