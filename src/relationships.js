@@ -133,10 +133,10 @@ export function enrollContacts(companyId,userId,cadenceId,contactIds){
   return {enrolled,skipped};
 }
 
-export function stopCadencesForContact(companyId,contactId,reason='reply_received',onlyReply=true){
+export function stopCadencesForContact(companyId,contactId,reason='reply_received',onlyReply=true,dealId=null){
   const filter=onlyReply?'AND c.stop_on_reply=1':'AND c.stop_on_outcome=1';
   return run(`UPDATE relationship_cadence_enrollments SET status='stopped',stop_reason=?,updated_at=? WHERE id IN
-    (SELECT e.id FROM relationship_cadence_enrollments e JOIN relationship_cadences c ON c.id=e.cadence_id WHERE e.company_id=? AND e.contact_id=? AND e.status='active' ${filter})`,[reason,now(),companyId,contactId]).changes;
+    (SELECT e.id FROM relationship_cadence_enrollments e JOIN relationship_cadences c ON c.id=e.cadence_id WHERE e.company_id=? AND e.contact_id=? AND e.status='active' ${filter} AND(? IS NULL OR e.deal_id=? OR(e.deal_id IS NULL AND NOT EXISTS(SELECT 1 FROM deals other WHERE other.contact_id=e.contact_id AND other.status='open' AND other.id!=?))))`,[reason,now(),companyId,contactId,dealId,dealId,dealId]).changes;
 }
 
 function fillMessage(text,contact){return String(text||'').replace(/{{\s*nome\s*}}/gi,contact.name||'').replace(/{{\s*empresa\s*}}/gi,contact.company||'').replace(/{{\s*telefone\s*}}/gi,contact.phone||'');}

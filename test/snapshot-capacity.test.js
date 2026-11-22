@@ -44,9 +44,12 @@ test('creating and editing access survives compaction, confirmed Oracle persiste
  await withCommittedSnapshot(verified=>assert.equal(verified.prepare('SELECT name FROM users WHERE id=?').get(created.id).name,'Equipe Editada'));
 });
 test('page repacking preserves records and WAL when fragmentation compaction alone does not fit',async()=>{
+ // Leave room for the workflow audit schema while still exceeding the 15 MB
+ // provider limit with 4096-byte pages and fitting after a 2048-byte repack.
+ const fixtureBytes=14_300_000;
  const principalBefore=data.get('SELECT name,email,password_hash FROM users WHERE id=?',[principal]);
  await write(()=>{
-  data.db.exec('INSERT INTO transient_capacity_fixture VALUES (zeroblob(14400000))');
+  data.db.exec(`INSERT INTO transient_capacity_fixture VALUES (zeroblob(${fixtureBytes}))`);
   data.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
   assert.ok(statSync(data.databasePath).size>15_000_000);
  });
@@ -54,7 +57,7 @@ test('page repacking preserves records and WAL when fragmentation compaction alo
  await withCommittedSnapshot(verified=>{
   assert.equal(verified.prepare('PRAGMA page_size').get().page_size,2048);
   assert.equal(verified.prepare('PRAGMA quick_check').get().quick_check,'ok');
-  assert.equal(verified.prepare('SELECT length(value) AS bytes FROM transient_capacity_fixture').get().bytes,14400000);
+  assert.equal(verified.prepare('SELECT length(value) AS bytes FROM transient_capacity_fixture').get().bytes,fixtureBytes);
   assert.deepEqual({...verified.prepare('SELECT name,email,password_hash FROM users WHERE id=?').get(principal)},{...principalBefore});
  });
  assert.ok(store.read().body.length<15_000_000);

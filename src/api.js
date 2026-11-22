@@ -1,3 +1,6 @@
+import {pipelineWorkflowApi,isWorkflowPath} from './pipeline-workflow-api.js';
+import {workflowEnabled,workflowReplyAllowed,snapshotWorkflowVersion,bumpWorkflowStructure,workflowPipeline} from './pipeline-workflow-policy.js';
+import {flushWorkflowEvents,moveWorkflowDeal,workflowEtag,resolveWorkflowDeal,bindWorkflowDeal,registerWorkflowOutcomeHandler,workflowIdempotent} from './pipeline-workflow.js';
 import {revenueApi} from './revenue-api.js';
 import {recordRevenueConversation,flushRevenueDomainEvents,revenueMetric} from './revenue-ledger.js';
 import {captureLeadEvidence,trackingLinks,saveTrackingLink,archiveTrackingLink,editTrackingLink} from './lead-tracking.js';
@@ -450,6 +453,7 @@ export function messageForClient(message){
 function getConversation(id, companyId, window = null) {
   const conversation = conversationList(companyId, { id, limit: 1 })[0];
   if (!conversation) throw Object.assign(new Error('Conversa não encontrada'), { statusCode: 404 });
+  const business=resolveWorkflowDeal(companyId,conversation.contact_id,id);conversation.workflow_deal_id=business?.id||null;if(business){const position=get('SELECT p.name AS pipeline_name,COALESCE(ps.display_name,s.display_name,s.name) AS stage_name FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=? WHERE s.id=?',[companyId,business.stage_id]);Object.assign(conversation,position,{deal_id:business.id,value_cents:business.value_cents,score:business.score});}
   const select=`SELECT m.*,u.name AS sender_name,u.avatar AS sender_avatar FROM messages m LEFT JOIN users u ON u.id=m.sender_id WHERE m.conversation_id=? AND COALESCE(m.type,'text')<>'reaction'`;
   const params=[id];if(window?.before){params.push(window.before);}
   const query=window?`SELECT * FROM (${select}${window.before?' AND m.id<?':''} ORDER BY m.id DESC LIMIT ?) ORDER BY datetime(created_at),id`:`${select} ORDER BY datetime(m.created_at),m.id`;
@@ -520,10 +524,11 @@ export async function processScheduledMessages(companyId = null, { inboundResult
     if(Date.now()+25_000>deadline)break;
     const payload=asJson(item.payload,{});const content=String(payload.content||'').trim();
     const prepared=await phase(()=>{
-      if(payload.automatic && (companyAgentConfig(item.company_id).enabled===0||get('SELECT mode FROM conversations WHERE id=?',[item.conversation_id])?.mode!=='autopilot')){
+      if(payload.automatic && (companyAgentConfig(item.company_id).enabled===0||get('SELECT mode FROM conversations WHERE id=?',[item.conversation_id])?.mode!=='autopilot'||!workflowReplyAllowed(item.company_id,item.conversation_id))){
         run("UPDATE scheduled_messages SET status='cancelled' WHERE id=? AND status='scheduled' AND claimed_at IS NULL",[item.id]);
         return null;
       }
+      if(payload.kind==='workflow'&&(!get('SELECT 1 FROM deals d JOIN workflow_stage_policies sp ON sp.stage_id=d.stage_id JOIN workflow_pipeline_policies w ON w.pipeline_id=(SELECT pipeline_id FROM pipeline_stages WHERE id=d.stage_id) WHERE d.id=? AND d.workflow_version=? AND w.enabled=1 AND json_extract(sp.config,\'$.ai_enabled\')=1 AND json_extract(sp.config,\'$.ai_can_reply\')=1',[Number(payload.deal_id),Number(payload.deal_version)]))){run("UPDATE scheduled_messages SET status='cancelled',last_error='O negócio ou a permissão da etapa mudou.' WHERE id=? AND status='scheduled' AND claimed_at IS NULL",[item.id]);return null;}
       if(!content){run("UPDATE scheduled_messages SET status='failed' WHERE id=? AND status='scheduled'",[item.id]);return {invalid:true};}
       const claim=run("UPDATE scheduled_messages SET claimed_at=?,attempts=attempts+1 WHERE id=? AND status='scheduled' AND claimed_at IS NULL",[now(),item.id]);
       if(!claim.changes)return null;
@@ -641,7 +646,7 @@ function persistInbound({ phone, name, content, whatsappId, externalId, timestam
       recalculateContactQualification(contact.id);
     }
   }
-  const latestDeal=get("SELECT id,lead_source_id FROM deals WHERE contact_id=? AND status='open' ORDER BY id DESC LIMIT 1",[contact.id]);if(latestDeal&&!latestDeal.lead_source_id&&!get('SELECT lead_source_manual FROM deals WHERE id=?',[latestDeal.id]).lead_source_manual){const source=sourceByCode(companyId,'whatsapp');if(source)run('UPDATE deals SET lead_source_id=? WHERE id=?',[source.id,latestDeal.id]);}
+  const latestDeal=resolveWorkflowDeal(companyId,contact.id,conversation.id);if(latestDeal&&!get('SELECT 1 FROM workflow_conversation_deals WHERE company_id=? AND conversation_id=? AND is_primary=1',[companyId,conversation.id]))bindWorkflowDeal(companyId,conversation.id,latestDeal.id);if(latestDeal&&!latestDeal.lead_source_id&&!get('SELECT lead_source_manual FROM deals WHERE id=?',[latestDeal.id]).lead_source_manual){const source=sourceByCode(companyId,'whatsapp');if(source)run('UPDATE deals SET lead_source_id=? WHERE id=?',[source.id,latestDeal.id]);}
   captureLeadEvidence({companyId,contactId:contact.id,dealId:latestDeal?.id||null,content,referral,messageId:externalId||null});
   recordRevenueConversation(companyId,contact.id,conversation.id);
   const delay=Math.max(0,(Date.now()-Date.parse(timestamp))/1000);if(externalId)run('INSERT OR IGNORE INTO revenue_webhook_receipts(company_id,provider_message_id,phone_number_id,contact_id,delay_seconds) VALUES(?,?,?,?,?)',[companyId,externalId,phoneNumberId,contact.id,delay]);revenueMetric(companyId,'provider_webhook_delay',delay);
@@ -888,7 +893,7 @@ export function saveConversationTranscription(companyId,conversationId,messageId
  return {transcript};
 }
 
-function mutateDeal(method,id,body,context){return transaction(()=>mutateDealTransaction(method,id,body,context));}
+function mutateDeal(method,id,body,context){const execute=()=>transaction(()=>mutateDealTransaction(method,id,body,context));return context.workflowIdempotencyKey?workflowIdempotent(context.user.companyId,`${method}:/api/deals/${id}`,context.workflowIdempotencyKey,body,get('SELECT contact_id FROM deals WHERE id=?',[id])?.contact_id||null,execute):execute();}
 function mutateDealTransaction(method,id,body,context){
   requirePermission(context,method==='DELETE'?'deals.delete':'deals.edit');
   if (method === 'DELETE') {
@@ -901,6 +906,7 @@ function mutateDealTransaction(method,id,body,context){
     const ownedDeal=get('SELECT d.*,ct.id AS contact_id FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE d.id=? AND ct.company_id=?', [id, context.user.companyId]);
     if(ownedDeal?.admission_status==='pending'&&(body.stage_id!==undefined||body.status!==undefined))throw Object.assign(new Error('Aprove a entrada do negócio antes de avançar ou encerrar.'),{statusCode:409});
     if (!ownedDeal) throw Object.assign(new Error('Oportunidade não encontrada.'), { statusCode: 404 });
+    if((body.stage_id&&Number(body.stage_id)!==ownedDeal.stage_id)||(body.status&&body.status!==ownedDeal.status))run('UPDATE deals SET transition_context=? WHERE id=?',[JSON.stringify({initiated_by_type:'human',actor_id:context.user.id,reason:String(body.workflow_reason||'Movimentação manual pela equipe.').slice(0,1000)}),id]);
     const selectedLossReason=body.status==='lost'?resolveLossReason(context.user.companyId,body):null;
     setDealLeadFields(context.user.companyId,id,{...body,attribution_actor_id:context.user.id});
     if (body.title !== undefined) {
@@ -917,7 +923,7 @@ function mutateDealTransaction(method,id,body,context){
       const membership=availableAttendants(context.user.companyId).some(person=>person.id===ownerId);
       if(ownerId&&!membership)throw Object.assign(new Error('O responsável não pertence a esta empresa.'),{statusCode:400});
       run('UPDATE deals SET owner_id=?,updated_at=? WHERE id=?',[ownerId,now(),id]);
-      if(effectivePermissions(context.user)['conversations.edit'])run("UPDATE conversations SET assigned_to=?,updated_at=? WHERE contact_id=? AND status!='closed'",[ownerId,now(),ownedDeal.contact_id]);
+      if(effectivePermissions(context.user)['conversations.edit'])run("UPDATE conversations SET assigned_to=?,updated_at=? WHERE contact_id=? AND status!='closed' AND(id IN(SELECT conversation_id FROM workflow_conversation_deals WHERE company_id=? AND deal_id=? AND is_primary=1) OR(NOT EXISTS(SELECT 1 FROM workflow_conversation_deals b WHERE b.conversation_id=conversations.id AND b.is_primary=1) AND(SELECT COUNT(*) FROM deals WHERE contact_id=? AND status='open')=1))",[ownerId,now(),ownedDeal.contact_id,context.user.companyId,id,ownedDeal.contact_id]);
     }
     if (body.contact && typeof body.contact==='object') {
       const input=body.contact;const updates=[];const params=[];
@@ -929,6 +935,12 @@ function mutateDealTransaction(method,id,body,context){
       if(input.notes!==undefined){updates.push('notes=?');params.push(String(input.notes||'').trim().slice(0,1000)||null);}
       if(input.company!==undefined){const company=String(input.company||'').trim().slice(0,120)||null;let organizationId=null;if(company){run('INSERT OR IGNORE INTO organizations(company_id,name) VALUES (?,?)',[context.user.companyId,company]);organizationId=get('SELECT id FROM organizations WHERE company_id=? AND lower(name)=lower(?)',[context.user.companyId,company])?.id||null;}updates.push('company=?','organization_id=?');params.push(company,organizationId);}
       if(updates.length)run(`UPDATE contacts SET ${updates.join(',')},updated_at=? WHERE id=? AND company_id=?`,[...params,now(),ownedDeal.contact_id,context.user.companyId]);
+    }
+    if(workflowEnabled(context.user.companyId,ownedDeal.stage_id)&&((body.stage_id&&Number(body.stage_id)!==Number(ownedDeal.stage_id))||(body.status&&body.status!==ownedDeal.status))){
+      if(body.workflow_expected_version&&!context.workflowIdempotencyKey)throw Object.assign(new Error('Esta movimentação precisa de uma chave de operação única.'),{statusCode:400});
+      const policy=workflowPipeline(context.user.companyId,get('SELECT pipeline_id FROM pipeline_stages WHERE id=?',[ownedDeal.stage_id]).pipeline_id);const target=body.stage_id?Number(body.stage_id):policy.stages.find(stage=>stage.policy.stage_type===(body.status==='won'?'WON':'LOST'))?.id;
+      if(!target)throw Object.assign(new Error('Configure uma etapa de resultado no avanço por eventos deste funil.'),{statusCode:409});if(body.workflow_override)requirePermission(context,'pipelines.override');
+      moveWorkflowDeal(context.user.companyId,id,context.user.id,{...body,to_stage_id:target,expected_version:body.workflow_expected_version,reason:body.workflow_reason,reopen:body.reopen===true},{override:body.workflow_override===true});body={...body,stage_id:undefined,status:undefined};
     }
     if (body.stage_id&&Number(body.stage_id)!==Number(ownedDeal.stage_id)) {
       const stage = get(`SELECT s.*, COALESCE(ps.display_name,s.display_name,s.name) AS label, p.kind AS pipeline_kind
@@ -954,7 +966,7 @@ function mutateDealTransaction(method,id,body,context){
       run("UPDATE contacts SET lifecycle='customer', updated_at=? WHERE id=?", [now(), deal.contact_id]);
       run(`INSERT INTO activities (contact_id,deal_id,actor_type,actor_id,action,description) VALUES (?,?,'human',?,'deal_won','Oportunidade marcada como ganha e enviada ao pipeline de clientes.')`, [deal.contact_id, id, context.user.id]);
       recordAttribution({companyId:context.user.companyId,contactId:deal.contact_id,dealId:id,eventType:'outcome',medium:'crm',destination:'Ganho · Base de clientes',metadata:{status:'won',value_cents:deal.value_cents}});
-      stopCadencesForContact(context.user.companyId,deal.contact_id,'deal_won',false);
+      stopCadencesForContact(context.user.companyId,deal.contact_id,'deal_won',false,id);
     }
     if (body.status === 'lost' && ownedDeal.status!=='lost') {
       const lossReason=selectedLossReason;
@@ -963,13 +975,13 @@ function mutateDealTransaction(method,id,body,context){
       if (!strategy) throw Object.assign(new Error('Escolha se o contato vai para retomada, remarketing ou arquivo'), { statusCode: 400 });
       const deal = get('SELECT d.*,s.pipeline_id FROM deals d JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.id=?', [id]);
       run("UPDATE deals SET status='lost', lost_reason=?,loss_reason_id=?, recovery_strategy=?, closed_at=?, updated_at=? WHERE id=?", [reason,lossReason.id, strategy, now(), now(), id]);
-      run("UPDATE contacts SET lifecycle='inactive',updated_at=? WHERE id=?", [now(),deal.contact_id]);
+      run("UPDATE contacts SET lifecycle='inactive',updated_at=? WHERE id=? AND NOT EXISTS(SELECT 1 FROM deals d WHERE d.contact_id=contacts.id AND d.status='won')", [now(),deal.contact_id]);
       run('INSERT OR IGNORE INTO contact_tags(contact_id,tag) VALUES (?,?)', [deal.contact_id,strategy === 'retomada' ? 'Retomada' : strategy === 'remarketing' ? 'Remarketing' : 'Arquivado']);
       const configuredTarget=configuredOutcomeTarget(context.user.companyId,deal.pipeline_id,'lost');
       const recoveryDealId = configuredTarget ? createOutcomeFollowup(deal,configuredTarget,'lost',context.user.id) : createRecoveryDeal(deal,strategy,reason,context.user.id,context.user.companyId);
       run(`INSERT INTO activities (contact_id,deal_id,actor_type,actor_id,action,description,metadata) VALUES (?,?,'human',?,'deal_lost',?,?)`, [deal.contact_id, id, context.user.id, `Oportunidade perdida: ${reason}.`,JSON.stringify({recovery_strategy:strategy,recovery_deal_id:recoveryDealId})]);
       recordAttribution({companyId:context.user.companyId,contactId:deal.contact_id,dealId:id,eventType:'outcome',medium:'crm',destination:`Perda · ${strategy}`,metadata:{status:'lost',reason,recovery_strategy:strategy}});
-      stopCadencesForContact(context.user.companyId,deal.contact_id,'deal_lost',false);
+      stopCadencesForContact(context.user.companyId,deal.contact_id,'deal_lost',false,id);
     }
     const updatedDeal = get('SELECT contact_id FROM deals WHERE id=?', [id]);
     if (updatedDeal) recalculateContactQualification(updatedDeal.contact_id);
@@ -983,6 +995,7 @@ async function routeApiHandler(request, response, url, body, context) {
   const path = url.pathname;
   guardPrivateRoute(method,path,body,context);
   enforceActionPermissions(method,path,body,context);
+  if(isWorkflowPath(path))return pipelineWorkflowApi(method,path,body,context,url,request);
   if(path.startsWith('/api/revenue/'))return revenueApi(method,path,body,context,url,request);
   if(path.startsWith('/api/padock/'))return padockApi(method,path,body,context,url);
   if(path==='/api/content-approval'||path.startsWith('/api/content-approval/'))return contentApprovalApi(method,path,body,context?.user);
@@ -1298,7 +1311,7 @@ async function routeApiHandler(request, response, url, body, context) {
     }
     const closed = get(`SELECT SUM(CASE WHEN d.status='won' THEN 1 ELSE 0 END) AS won, SUM(CASE WHEN d.status='lost' THEN 1 ELSE 0 END) AS lost
       FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE s.pipeline_id=? AND ct.company_id=?`, [pipeline.id, context.user.companyId]);
-    const result={ pipeline, stages, deals:attachDealTaskActivity(context.user.companyId,deals), closed: { won: Number(closed?.won || 0), lost: Number(closed?.lost || 0) } };
+    const result={ pipeline, stages, workflow_enabled:workflowEnabled(companyId,stages[0]?.id||0), deals:attachDealTaskActivity(context.user.companyId,deals), closed: { won: Number(closed?.won || 0), lost: Number(closed?.lost || 0) } };
     if(includeWorkspace){result.pipelines=companyPipelines(companyId);result.users=companyTeam(companyId,canAdminCompany(context));result.lead_sources=sources;}
     return result;
   }
@@ -1329,6 +1342,7 @@ async function routeApiHandler(request, response, url, body, context) {
       if (used.count) throw Object.assign(new Error('Mova os negócios da etapa antes de removê-la.'), { statusCode: 409 });
     }
     transaction(() => {
+      snapshotWorkflowVersion(context.user.companyId,pipelineId,context.user.id);
       if (pipeline.name.toLowerCase()==='retomada') run('INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)',[`company:${context.user.companyId}:recovery_pipeline_id`,String(pipelineId)]);
       run('UPDATE pipelines SET name=? WHERE id=? AND company_id=?',[name,pipelineId,context.user.companyId]);
       for (const stage of existing.filter(item => !requestedIds.has(item.id))) run(`INSERT INTO pipeline_stage_settings(company_id,stage_id,display_name,local_position,is_visible) VALUES (?,?,?,?,0)
@@ -1355,6 +1369,7 @@ async function routeApiHandler(request, response, url, body, context) {
           if(phrases.length)run('INSERT INTO conversation_stage_rules(company_id,stage_id,trigger_phrases,is_active,updated_at) VALUES (?,?,?,1,?)',[context.user.companyId,stageId,JSON.stringify(phrases),now()]);
         }
       });
+      bumpWorkflowStructure(context.user.companyId,pipelineId,context.user.id);
     });
     const stages=all(`SELECT s.id,COALESCE(ps.display_name,s.display_name,s.name) AS name,COALESCE(ps.local_position,s.local_position,s.position) AS local_position
       FROM pipeline_stages s LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=?
@@ -1411,6 +1426,7 @@ async function routeApiHandler(request, response, url, body, context) {
       (contact_id,stage_id,owner_id,title,value_cents,currency,score,expected_close_at,status,is_manual)
       VALUES (?,?,?,?,?,'BRL',?,?,'open',1)`, [contact.id,stage.id,null,title,valueCents,score,expectedCloseAt]);
     const dealId = Number(result.lastInsertRowid);
+    if(body.conversation_id)bindWorkflowDeal(context.user.companyId,parseId(body.conversation_id),dealId,context.user.id);
     setDealLeadFields(context.user.companyId,dealId,{lead_source_id:body.lead_source_id??sourceByCode(context.user.companyId,contactInput.source||get('SELECT source FROM contacts WHERE id=?',[contact.id])?.source||'manual')?.id??null,lead_temperature:Object.hasOwn(body,'lead_temperature')?body.lead_temperature:contactInput.temperature??null},{manual:body.lead_source_id!==undefined});
     run(`INSERT INTO activities(contact_id,deal_id,actor_type,actor_id,action,description)
       VALUES (?,?,'human',?,'deal_created',?)`, [contact.id,dealId,context.user.id,`Negócio criado manualmente: ${title}.`]);
@@ -1424,6 +1440,7 @@ async function routeApiHandler(request, response, url, body, context) {
   }
 
   if(method==='POST'&&path==='/api/deals/bulk'){
+    const executeBulk=()=>{
     const input=body?.ids;if(!Array.isArray(input)||!input.length||input.length>500||input.some(id=>!Number.isSafeInteger(id)||id<1))throw Object.assign(new Error('Selecione de 1 a 500 negócios.'),{statusCode:400});
     const ids=[...new Set(input)],action=body.action;if(!['stage','owner','won','lost','delete','classify'].includes(action))throw Object.assign(new Error('Ação inválida.'),{statusCode:400});
     const pipelineId=parseId(body.pipeline_id);if(!get('SELECT id FROM pipelines WHERE id=? AND company_id=?',[pipelineId,context.user.companyId]))throw Object.assign(new Error('Funil não encontrado.'),{statusCode:404});
@@ -1431,10 +1448,10 @@ async function routeApiHandler(request, response, url, body, context) {
     if(rows.length!==ids.length)throw Object.assign(new Error('Há negócios indisponíveis neste funil. Atualize a lista.'),{statusCode:409});
     if(rows.some(row=>row.admission_status!=='approved'||(['stage','won','lost'].includes(action)&&row.status!=='open')))throw Object.assign(new Error('Esta ação exige negócios aprovados e em aberto.'),{statusCode:409});
     const change=action==='stage'?{stage_id:parseId(body.stage_id)}:action==='owner'?{owner_id:body.owner_id===null?null:parseId(body.owner_id)}:action==='lost'?{status:'lost',lost_reason:body.lost_reason,lost_reason_id:body.lost_reason_id,recovery_strategy:body.recovery_strategy}:action==='won'?{status:'won'}:{};
-    return transaction(()=>{if(action==='classify'){for(const id of new Set(rows.map(row=>row.contact_id)))classifyContact(context.user.companyId,context.user.id,id,body.commercial_type);}else for(const id of ids)mutateDeal(action==='delete'?'DELETE':'PATCH',id,{...change},context);return {updated:ids.length,ids};});
+    const execute=()=>transaction(()=>{if(action==='classify'){for(const id of new Set(rows.map(row=>row.contact_id)))classifyContact(context.user.companyId,context.user.id,id,body.commercial_type);}else for(const id of ids)mutateDealTransaction(action==='delete'?'DELETE':'PATCH',id,{...change,workflow_expected_version:body.workflow_versions?.[id],workflow_reason:body.workflow_reason,workflow_override:body.workflow_override},{...context,workflowIdempotencyKey:request.headers?.['idempotency-key']});return {updated:ids.length,ids};});return execute();};return request.headers?.['idempotency-key']?workflowIdempotent(context.user.companyId,path,request.headers['idempotency-key'],body,null,executeBulk):executeBulk();
   }
   match = path.match(/^\/api\/deals\/(\d+)$/);
-  if(match&&['PATCH','DELETE'].includes(method))return mutateDeal(method,parseId(match[1]),body,context);
+  if(match&&['PATCH','DELETE'].includes(method))return mutateDeal(method,parseId(match[1]),body,{...context,workflowIdempotencyKey:request.headers?.['idempotency-key']});
 
   const classification=path.match(/^\/api\/contacts\/(\d+)\/commercial-type$/);
   if(method==='PATCH'&&classification)return classifyContact(context.user.companyId,context.user.id,parseId(classification[1]),body?.commercial_type);
@@ -1737,12 +1754,17 @@ async function routeApiHandler(request, response, url, body, context) {
   }
   if (method === 'GET' && path === '/api/integrations/google/editor') return googleCalendarEditor(context.user.companyId);
   if (['POST','PATCH'].includes(method) && path === '/api/integrations/google/events') {
+    const linkedDeal=body.deal_id?get('SELECT d.id,d.contact_id FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE d.id=? AND ct.company_id=?',[parseId(body.deal_id),context.user.companyId]):null;
+    if(body.deal_id&&!linkedDeal)throw Object.assign(new Error('Negócio não encontrado nesta empresa.'),{statusCode:404});
+    const linkedConversation=body.conversation_id?get('SELECT c.id,c.contact_id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.company_id=?',[parseId(body.conversation_id),context.user.companyId]):null;
+    if(body.conversation_id&&(!linkedConversation||linkedDeal&&linkedDeal.contact_id!==linkedConversation.contact_id))throw Object.assign(new Error('Conversa não corresponde ao negócio.'),{statusCode:400});
     const eventId=method==='PATCH'?String(body.event_id||''):'';
     if(method==='PATCH'&&!eventId)throw Object.assign(new Error('Informe o evento a editar.'),{statusCode:400});
     const event=await saveGoogleCalendarEvent(context.user.companyId,body,eventId);
     const old=get('SELECT id FROM tasks WHERE company_id=? AND google_calendar_id=? AND google_event_id=?',[context.user.companyId,event.google_calendar_id,event.google_event_id]);
     if(old)run('UPDATE tasks SET title=?,description=?,due_at=? WHERE id=? AND company_id=?',[event.title,event.description,event.due_at,old.id,context.user.companyId]);
     else run("INSERT INTO tasks(company_id,assigned_to,title,description,due_at,type,priority,status,created_by,google_event_id,google_calendar_id) VALUES (?,?,?,?,?,'meeting','normal','pending','system',?,?)",[context.user.companyId,context.user.id,event.title,event.description,event.due_at,event.google_event_id,event.google_calendar_id]);
+    if(linkedDeal||linkedConversation)run('UPDATE tasks SET contact_id=?,deal_id=COALESCE(?,deal_id),conversation_id=COALESCE(?,conversation_id) WHERE company_id=? AND google_calendar_id=? AND google_event_id=?',[linkedDeal?.contact_id||linkedConversation.contact_id,linkedDeal?.id||null,linkedConversation?.id||null,context.user.companyId,event.google_calendar_id,event.google_event_id]);
     return event;
   }
   if (method === 'GET' && path === '/api/integrations/google/calendars') return googleCalendars(context.user.companyId);
@@ -2313,4 +2335,5 @@ export { processMetaLeadWebhook, processWebhook };
 
 
 
-export async function routeApi(...args){const result=await routeApiHandler(...args);if(['POST','PATCH','PUT','DELETE'].includes(args[0].method))flushRevenueDomainEvents({companyId:args[4]?.user?.companyId||null});return result;}
+registerWorkflowOutcomeHandler(({companyId,deal,outcome,actorId})=>{const target=configuredOutcomeTarget(companyId,deal.pipeline_id,outcome);if(target)createOutcomeFollowup(deal,target,outcome,actorId);});
+export async function routeApi(...args){const result=await routeApiHandler(...args);if(['POST','PATCH','PUT','DELETE'].includes(args[0].method)){const companyId=args[4]?.user?.companyId||null;flushWorkflowEvents({companyId});flushRevenueDomainEvents({companyId});if(result?.workflow_uuid){const current=get('SELECT d.*,s.pipeline_id,COALESCE(ps.display_name,s.display_name,s.name) AS stage_name FROM deals d JOIN pipeline_stages s ON s.id=d.stage_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=? WHERE d.id=?',[companyId,result.id]);if(current&&current.workflow_uuid===result.workflow_uuid&&current.workflow_version!==result.workflow_version)Object.assign(result,current);}}return result;}

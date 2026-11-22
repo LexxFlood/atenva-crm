@@ -4,6 +4,7 @@ import {all,get} from './db.js';
 import {companyTeam} from './platform-administration.js';
 import {decorateDealSources} from './lead-sources.js';
 import {originEvidenceSql} from './deal-attribution.js';
+import {workflowAnalytics} from './pipeline-workflow.js';
 const fail=message=>Object.assign(new Error(message),{statusCode:400});
 const createdDate=column=>`CASE WHEN length(${column})=10 THEN date(${column}) ELSE date(${column},'-3 hours') END`;
 export function insightsDashboard(companyId,url){
@@ -58,7 +59,8 @@ export function insightsDashboard(companyId,url){
  SUM(c.mode='human') AS human FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=? AND (? IS NULL OR c.assigned_to=?) AND c.status IN ('open','waiting') AND ${createdDate('c.created_at')} BETWEEN ? AND ?`,range);
  const months=[];let cursor=new Date(`${start.slice(0,7)}-01T12:00:00Z`);while(cursor.toISOString().slice(0,7)<=end.slice(0,7)){months.push(cursor.toISOString().slice(0,7));cursor.setUTCMonth(cursor.getUTCMonth()+1);}
  const overview=filteredOverview(companyId,{start,end,owner});
- return {overview,range:{start,end,owner},members,currency:'BRL',closed:{...closed,win_rate:closed.total?Number(closed.won||0)/closed.total*100:0},portfolio,tasks,service,team,sources,stages,tracking,
+ const workflowUrl=new URL(url);workflowUrl.searchParams.set('start',start);workflowUrl.searchParams.set('end',end);
+ return {workflow:workflowAnalytics(companyId,workflowUrl),overview,range:{start,end,owner},members,currency:'BRL',closed:{...closed,win_rate:closed.total?Number(closed.won||0)/closed.total*100:0},portfolio,tasks,service,team,sources,stages,tracking,
  monthly_started:months.map(month=>({month,total:0,open:0,won:0,lost:0,...monthlyStarted.find(row=>row.month===month)})),
  monthly_revenue:months.map(month=>({month,value:0,count:0,...monthlyRevenue.find(row=>row.month===month)})),forecast};
 }

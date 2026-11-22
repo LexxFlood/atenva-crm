@@ -1,4 +1,5 @@
 import { asJson, get, run } from './db.js';
+import {workflowAgentPolicy} from './pipeline-workflow.js';
 
 // Persisted in the existing tenant settings so no destructive schema migration
 // is needed. A frequent worker is still required to honor sub-minute timings.
@@ -38,12 +39,14 @@ export function queueAgentInbound(conversationId, messageId) {
   return true;
 }
 
-export function generationBlockReason(conversationId, triggerMessageId, { allowHandoff = false, expectedMode = null } = {}) {
+export function generationBlockReason(conversationId, triggerMessageId, { allowHandoff = false, expectedMode = null,analysisOnly=false } = {}) {
   const current = get(`SELECT c.mode,c.status,ct.consent_status,a.autonomy_level,a.enabled FROM conversations c
     JOIN contacts ct ON ct.id=c.contact_id LEFT JOIN company_agent_config a ON a.company_id=ct.company_id WHERE c.id=?`, [conversationId]);
   if (!current || current.status === 'closed') return 'conversation_closed';
   if (current.enabled === 0) return 'agent_disabled';
   if (current.consent_status === 'revoked') return 'opted_out';
+  const contact=get('SELECT c.contact_id,ct.company_id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=?',[conversationId]),workflow=workflowAgentPolicy(contact.company_id,contact.contact_id,conversationId);
+  if(workflow.enabled&&(!workflow.policy.ai_enabled||(!analysisOnly&&!allowHandoff&&!workflow.policy.ai_can_reply)))return 'stage_ai_disabled';
   if (current.mode === 'human' && !allowHandoff) return 'human_takeover';
   if (expectedMode && current.autonomy_level === 0) return 'agent_disabled';
   if (expectedMode && current.mode !== expectedMode && !(allowHandoff && current.mode === 'human')) return 'mode_changed';
