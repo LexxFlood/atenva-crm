@@ -1,13 +1,15 @@
 import {originMethodLabel} from './deal-origin.js';
 import {dealPersonName} from './deal-lead-fields.js';
+import {insightReportPeriods,reportPresetRange,selectedReportPeriod,validReportRange} from './report-periods.js';
 const number=value=>Number(value||0).toLocaleString('pt-BR');
 const cash=value=>Number(value||0)/100;
 const money=value=>cash(value).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
 const pct=value=>`${Number(value||0).toLocaleString('pt-BR',{maximumFractionDigits:1})}%`;
 const month=value=>new Date(`${value}-01T12:00:00Z`).toLocaleDateString('pt-BR',{month:'short',year:'2-digit'});
-export function insightsReports(report,escape){
+export function insightsReports(report,escape,{period=''}={}){
  const range=report.range||{};
- const filters=`<header class="insights-report-heading"><div><h2>Filtros de Insights</h2><p>Período dos blocos de análise. O responsável filtra os indicadores da equipe; os blocos de receita mostram toda a empresa.</p></div><form id="insights-report-filters"><label>De<input type="date" name="start" value="${escape(range.start||'')}" required></label><label>Até<input type="date" name="end" value="${escape(range.end||'')}" required></label><label>Responsável<select name="owner"><option value="">Toda a equipe</option>${(report.members||[]).map(user=>`<option value="${user.id}" ${Number(range.owner)===user.id?'selected':''}>${escape(user.name)}</option>`).join('')}</select></label><button class="primary-button">Aplicar filtros</button></form><small>Contatos e conversas: data de entrada. Carteira e gargalos: criação do negócio. Ganhos e perdas: fechamento. Previsão: fechamento previsto. Tarefas: conclusão ou prazo; sem prazo, criação. Valores em BRL.</small></header>`;
+ const selectedPeriod=selectedReportPeriod(range,insightReportPeriods,period);
+ const filters=`<header class="insights-report-heading"><div class="insights-filter-title"><h2>Filtros de Insights</h2><p>Defina o período e a equipe.</p></div><form id="insights-report-filters"><label class="insights-period-field">Período<select name="period">${insightReportPeriods.map(([value,label])=>`<option value="${value}" ${value===selectedPeriod?'selected':''}>${label}</option>`).join('')}</select></label><label>De<input type="date" name="start" value="${escape(range.start||'')}" required></label><label>Até<input type="date" name="end" value="${escape(range.end||'')}" required></label><label class="insights-owner-field">Responsável<select name="owner"><option value="">Toda a equipe</option>${(report.members||[]).map(user=>`<option value="${user.id}" ${Number(range.owner)===user.id?'selected':''}>${escape(user.name)}</option>`).join('')}</select></label><button class="primary-button" type="submit">Aplicar</button></form><details class="insights-filter-help"><summary>Como os filtros são aplicados</summary><p>O responsável filtra os indicadores da equipe; os blocos de receita mostram toda a empresa. Contatos e conversas: data de entrada. Carteira e gargalos: criação do negócio. Ganhos e perdas: fechamento. Previsão: fechamento previsto. Tarefas: conclusão ou prazo; sem prazo, criação. Valores em BRL.</p></details></header>`;
  if(report.error)return `<div class="insights-extra">${filters}<section class="panel insights-report" data-insight-name="Relatórios" data-insight-span="12"><p role="alert">${escape(report.error)}</p></section></div>`;
  const panel=(title,subtitle,content,span=6)=>`<section class="panel insights-report" data-insight-name="${title}" data-insight-span="${span}"><header class="panel-header"><div><h3>${title}</h3><span>${subtitle}</span></div></header><div class="insights-report-body">${content}</div></section>`;
  const empty=text=>`<p class="insights-no-data">${text}</p>`;
@@ -41,6 +43,7 @@ export function insightsReports(report,escape){
 }
 export function bindInsightsReportFilters({root,onApply}){
  const form=root.querySelector('#insights-report-filters');if(!form)return;
- form.addEventListener('submit',event=>{event.preventDefault();const data=Object.fromEntries(new FormData(form));if(data.start>data.end){form.elements.end.setCustomValidity('O fim deve ser igual ou posterior ao início.');form.elements.end.reportValidity();return;}form.elements.end.setCustomValidity('');onApply(data);});
- form.elements.end.addEventListener('input',()=>form.elements.end.setCustomValidity(''));
+ form.addEventListener('submit',event=>{event.preventDefault();const data=Object.fromEntries(new FormData(form));if(!validReportRange(data.start,data.end)){form.elements.end.setCustomValidity('Escolha um período válido de até 12 meses, com início anterior ao fim.');form.elements.end.reportValidity();return;}form.elements.end.setCustomValidity('');onApply(data);});
+ form.elements.period.addEventListener('change',()=>{const range=reportPresetRange(form.elements.period.value);form.elements.end.setCustomValidity('');if(!range){form.elements.start.focus();return;}form.elements.start.value=range.start;form.elements.end.value=range.end;form.requestSubmit();});
+ for(const field of ['start','end'])form.elements[field].addEventListener('input',()=>{form.elements.period.value='custom';form.elements.end.setCustomValidity('');});
 }

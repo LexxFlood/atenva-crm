@@ -27,11 +27,13 @@ test('legacy combined filters migrate without turning completed tasks into pendi
  assert.equal(normalizeTaskFilters({period:'today'},now).period,'today');assert.equal(normalizeTaskFilters({period:'today'},now).status,'todo');
  assert.deepEqual(normalizeTaskFilters([],now),normalizeTaskFilters({},now));
 });
-test('both lists remain visible and separately selected; custom dates preserve the independent status',()=>{
+test('status and period render as independent collapsed dropdowns; custom dates retain their status',()=>{
  const escape=value=>String(value).replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;');
  const render=filters=>taskWorkspaceControls({filters:normalizeTaskFilters(filters,now),catalog:[{id:'call',name:'Ligação',icon:'phone'}],users:[{id:9,name:'Pessoa <teste>'}],owner:'9',view:'list',icon:()=>'',escape});
  const html=render({status:'completed',period:'month'});
- assert.match(html,/data-task-status="completed" aria-pressed="true"/);assert.match(html,/data-task-period="month" aria-pressed="true"/);
- assert.equal((html.match(/data-task-status=/g)||[]).length,3);assert.equal((html.match(/data-task-period=/g)||[]).length,8);assert.match(html,/Pessoa &lt;teste>/);assert.ok(!html.includes('Filtrar por status e período'));
- const custom=render({status:'overdue',period:'custom',custom:{start:'2026-11-01',end:'2026-11-13'}});assert.match(custom,/data-task-status="overdue" aria-pressed="true"/);assert.match(custom,/id="task-start" type="date" value="2026-11-01"/);
+ const status=html.match(/<select id="task-status-filter"[^>]*>([\s\S]*?)<\/select>/)?.[1],period=html.match(/<select id="task-period-filter"[^>]*>([\s\S]*?)<\/select>/)?.[1];
+ assert.match(status,/<option value="completed" selected>Concluído<\/option>/);assert.match(period,/<option value="month" selected>Este mês<\/option>/);
+ assert.equal((status.match(/<option /g)||[]).length,3);assert.equal((period.match(/<option /g)||[]).length,9);assert.match(period,/<option value="all" >Todas as datas<\/option>/);assert.match(html,/Pessoa &lt;teste>/);assert.ok(!html.includes('data-task-status='));assert.ok(!html.includes('data-task-period='));
+ assert.match(html,/<label for="task-status-filter">Status<\/label>/);assert.match(html,/<label for="task-period-filter">Período<\/label>/);assert.ok(!/<select id="task-(status|period)-filter"[^>]*(?:multiple|size=)/.test(html));
+ const custom=render({status:'overdue',period:'custom',custom:{start:'2026-11-01',end:'2026-11-13'}});assert.match(custom,/<option value="overdue" selected>Vencido<\/option>/);assert.match(custom,/id="task-start" type="date" value="2026-11-01"/);assert.ok(!html.includes('id="task-start"'));
 });

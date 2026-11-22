@@ -35,16 +35,29 @@ test('list previews stay bounded while conversation detail preserves the complet
 
 test('aggregated daily chart matches reference counts across empty days, boundaries and other tenants',async()=>{
   const contact=Number(run("INSERT INTO contacts(company_id,name,phone,created_at) VALUES(1,'Daily total','+550000000333','2024-02-29T12:00:00Z')").lastInsertRowid);
+  run("INSERT INTO contacts(company_id,name,phone,created_at) VALUES(1,'All-day lead','+550000000334','2024-02-29')");
+  run("INSERT INTO contacts(company_id,name,phone,created_at,commercial_type) VALUES(1,'Existing customer','+550000000335','2024-02-29','customer')");
   const conversation=Number(run('INSERT INTO conversations(contact_id) VALUES(?)',[contact]).lastInsertRowid);
-  for(const [direction,date] of [['inbound','2024-02-28T23:59:59Z'],['outbound','2024-02-29T00:00:00Z'],['inbound','2024-03-01T00:00:00Z']]){
+  for(const [direction,date] of [['inbound','2024-02-27T02:59:59Z'],['inbound','2024-02-28T23:59:59Z'],['outbound','2024-02-29T00:00:00Z'],['inbound','2024-03-01T00:00:00Z'],['outbound','2024-03-01 02:59:59'],['outbound','2024-03-01T03:00:00Z'],['inbound','2024-03-02T03:00:00Z']]){
     run("INSERT INTO messages(conversation_id,direction,sender_type,content,created_at) VALUES(?,?,'contact','Boundary',?)",[conversation,direction,date]);
   }
+  run("INSERT INTO company_profiles(id,name,slug,status) VALUES(44,'Chart isolation','chart-isolation-fixture','active')");
+  const otherContact=Number(run("INSERT INTO contacts(company_id,name,phone,created_at) VALUES(44,'Other daily total','+550000000336','2024-02-29')").lastInsertRowid);
+  const otherConversation=Number(run('INSERT INTO conversations(contact_id) VALUES(?)',[otherContact]).lastInsertRowid);
+  run("INSERT INTO messages(conversation_id,direction,sender_type,content,created_at) VALUES(?,'inbound','contact','Hidden boundary','2024-03-01T01:00:00Z')",[otherConversation]);
   const result=await request('/api/dashboard?start=2024-02-27&end=2024-03-01');
-  const expected=all(`WITH RECURSIVE days(day) AS (SELECT date('2024-02-27') UNION ALL SELECT date(day,'+1 day') FROM days WHERE day<'2024-03-01')
-    SELECT day,(SELECT count(*) FROM contacts WHERE company_id=1 AND date(created_at)=day) AS contacts,
-      (SELECT count(*) FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=1 AND date(m.created_at)=day AND m.direction='inbound') AS inbound,
-      (SELECT count(*) FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=1 AND date(m.created_at)=day AND m.direction='outbound') AS outbound FROM days ORDER BY day`);
+  // Independent calendar reference: do not reproduce the report's SQLite date
+  // expression, which could let the same UTC/local-day mistake pass twice.
+  const format=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'});
+  const civilDay=value=>/^\d{4}-\d{2}-\d{2}$/.test(value)?value:format.format(new Date(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(value)?value:value.replace(' ','T')+'Z'));
+  const contacts=all('SELECT company_id,commercial_type,lifecycle,qualification,created_at FROM contacts');
+  const messages=all('SELECT ct.company_id,m.created_at,m.direction FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id');
+  const expected=['2024-02-27','2024-02-28','2024-02-29','2024-03-01'].map(day=>({day,
+    contacts:contacts.filter(row=>row.company_id===1&&(row.commercial_type??(row.lifecycle==='customer'||row.qualification==='customer'?'customer':'lead'))==='lead'&&civilDay(row.created_at)===day).length,
+    inbound:messages.filter(row=>row.company_id===1&&row.direction==='inbound'&&civilDay(row.created_at)===day).length,
+    outbound:messages.filter(row=>row.company_id===1&&row.direction==='outbound'&&civilDay(row.created_at)===day).length}));
   assert.deepEqual(JSON.parse(JSON.stringify(result.trend)),JSON.parse(JSON.stringify(expected)));
+  assert.deepEqual(expected,[{day:'2024-02-27',contacts:0,inbound:0,outbound:0},{day:'2024-02-28',contacts:0,inbound:1,outbound:1},{day:'2024-02-29',contacts:2,inbound:1,outbound:1},{day:'2024-03-01',contacts:0,inbound:0,outbound:1}]);
 });
 
 test('shared last-message lookup preserves chronological previews, reaction exclusions and the full read cursor',async()=>{

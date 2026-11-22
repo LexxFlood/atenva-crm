@@ -1,4 +1,5 @@
 import {pipelineWorkflowApi,isWorkflowPath} from './pipeline-workflow-api.js';
+import {savePipelineOutcomes,configuredOutcomeTarget,createOutcomeFollowup,pipelineOutcomeRules,availableOutcomeStages} from './pipeline-outcomes.js';
 import {attachConversationBusinesses,updateConversationBusiness} from './inbox-business.js';
 import {ensureLeadSources} from './lead-source-schema.js';
 import {workflowEnabled,workflowReplyAllowed,snapshotWorkflowVersion,bumpWorkflowStructure,workflowPipeline} from './pipeline-workflow-policy.js';
@@ -19,7 +20,7 @@ import {internalTaskSql,taskSourceSql} from './task-origin.js';
 import {taskRelationFilter,relatedTasks,attachDealTaskActivity} from './task-relations.js';
 import {taskTypes,validTaskType,editTaskType} from './task-types.js';
 import {canProspectContact,classifyContact} from './contact-classification.js';
-import {overviewLayout,saveOverviewLayout,responseTrend} from './dashboard-customization.js';
+import {overviewLayout,saveOverviewLayout,responseTrend,reportDateSql,reportDateRange} from './dashboard-customization.js';
 import {persistWhatsAppReaction} from './whatsapp-reactions.js';
 import {companyCreationAttempt} from './company-creation.js';
 import {formsApi} from './forms.js';
@@ -273,18 +274,6 @@ function normalizedPhone(value = '') {
   return `+${digits}`;
 }
 
-function savePipelineOutcomes(companyId,pipelineId,input) {
-  const outcomes=['won','lost'].map(outcome=>{
-    const stageId=Number(input?.[`${outcome}_stage_id`])||null;
-    if(stageId&&!get('SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=s.company_id WHERE s.id=? AND s.company_id=? AND p.company_id=? AND s.pipeline_id<>? AND COALESCE(ps.is_visible,1)=1',[stageId,companyId,companyId,pipelineId]))throw Object.assign(new Error('Etapa de destino inválida.'),{statusCode:400});
-    return {outcome,stageId};
-  });
-  for(const {outcome,stageId} of outcomes){
-    if(!stageId){run('DELETE FROM pipeline_outcome_rules WHERE company_id=? AND source_pipeline_id=? AND outcome=?',[companyId,pipelineId,outcome]);continue;}
-    run(`INSERT INTO pipeline_outcome_rules(company_id,source_pipeline_id,outcome,target_stage_id,is_active,updated_at) VALUES (?,?,?,?,1,?) ON CONFLICT(company_id,source_pipeline_id,outcome) DO UPDATE SET target_stage_id=excluded.target_stage_id,is_active=1,updated_at=excluded.updated_at`,[companyId,pipelineId,outcome,stageId,now()]);
-  }
-}
-
 function recoveryPipeline(companyId) {
   const savedId=Number(get('SELECT value FROM settings WHERE key=?',[`company:${companyId}:recovery_pipeline_id`])?.value);
   return get("SELECT p.id AS pipeline_id,s.id AS stage_id FROM pipelines p JOIN pipeline_stages s ON s.pipeline_id=p.id WHERE p.company_id=? AND (p.id=? OR lower(p.name)='retomada') ORDER BY (p.id=?) DESC,s.local_position LIMIT 1", [companyId,savedId||0,savedId||0]);
@@ -303,19 +292,6 @@ function createRecoveryDeal(deal, strategy, reason, userId, companyId) {
   run(`INSERT INTO activities(contact_id,deal_id,actor_type,actor_id,action,description,metadata)
     VALUES (?,?,'human',?,'recovery_created',?,?)`, [deal.contact_id,id,userId,`Retomada criada após perda: ${reason}.`,JSON.stringify({source_deal_id:deal.id})]);
   return id;
-}
-
-function configuredOutcomeTarget(companyId, pipelineId, outcome) {
-  return get(`SELECT r.target_stage_id AS stage_id,s.pipeline_id,p.kind FROM pipeline_outcome_rules r JOIN pipeline_stages s ON s.id=r.target_stage_id JOIN pipelines p ON p.id=s.pipeline_id
-    WHERE r.company_id=? AND r.source_pipeline_id=? AND r.outcome=? AND r.is_active=1 AND s.company_id=r.company_id AND p.company_id=r.company_id AND COALESCE((SELECT is_visible FROM pipeline_stage_settings WHERE company_id=r.company_id AND stage_id=s.id),1)=1`, [companyId,pipelineId,outcome]);
-}
-
-function createOutcomeFollowup(deal, target, outcome, userId) {
-  if (!target?.stage_id) return null;
-  const existing=get("SELECT id FROM deals WHERE source_deal_id=? AND status='open'",[deal.id]);if(existing)return existing.id;
-  const label=outcome==='lost'?'Pós-perda':'Pós-venda';
-  const result=run(`INSERT INTO deals(contact_id,stage_id,owner_id,title,value_cents,currency,score,status,source_deal_id) VALUES (?,?,?,?,?,?,?,'open',?)`,[deal.contact_id,target.stage_id,deal.owner_id,`${label} · ${deal.title}`,deal.value_cents,deal.currency,deal.score,deal.id]);
-  const id=Number(result.lastInsertRowid);run('UPDATE deals SET lead_source_id=?,lead_temperature=?,lead_source_manual=? WHERE id=?',[deal.lead_source_id||null,deal.lead_temperature||null,deal.lead_source_manual||0,id]);runStageAutomations(id,target.stage_id,get('SELECT company_id FROM contacts WHERE id=?',[deal.contact_id]).company_id,userId);run(`INSERT INTO activities(contact_id,deal_id,actor_type,actor_id,action,description) VALUES (?,?,'system',?,'outcome_automation',?)`,[deal.contact_id,id,userId,`Automação de ${outcome==='lost'?'perda':'ganho'} criou uma oportunidade em outro funil.`]);return id;
 }
 
 function dateRange(url) {
@@ -356,10 +332,10 @@ function dashboardPreferences(user){
 }
 
 function dashboard(url, companyId) {
-  const range = dateRange(url);
+  const range = reportDateRange(url);
   const metrics = get(`WITH contact_metrics AS (
     SELECT
-      COUNT(*) FILTER (WHERE commercial_class='lead' AND date(created_at) BETWEEN :start AND :end) AS new_contacts,
+      COUNT(*) FILTER (WHERE commercial_class='lead' AND ${reportDateSql('created_at')} BETWEEN :start AND :end) AS new_contacts,
       COUNT(*) FILTER (WHERE commercial_class='lead' AND lifecycle='lead') AS active_leads,
       COUNT(*) FILTER (WHERE commercial_class='lead' AND qualification='lead') AS leads,
       COUNT(*) FILTER (WHERE commercial_class='lead' AND qualification='mql') AS mqls,
@@ -409,23 +385,23 @@ function dashboard(url, companyId) {
   const trend = all(`WITH RECURSIVE dates(day) AS (
       SELECT date(:start) UNION ALL SELECT date(day,'+1 day') FROM dates WHERE day < date(:end)
     ), contact_totals AS (
-      SELECT date(created_at) AS day, COUNT(*) AS total FROM contacts
-      WHERE company_id=:companyId AND COALESCE(commercial_type,CASE WHEN lifecycle='customer' OR qualification='customer' THEN 'customer' ELSE 'lead' END)='lead' AND date(created_at) BETWEEN :start AND :end
-      GROUP BY date(created_at)
+      SELECT ${reportDateSql('created_at')} AS day, COUNT(*) AS total FROM contacts
+      WHERE company_id=:companyId AND COALESCE(commercial_type,CASE WHEN lifecycle='customer' OR qualification='customer' THEN 'customer' ELSE 'lead' END)='lead' AND ${reportDateSql('created_at')} BETWEEN :start AND :end
+      GROUP BY day
     ), message_totals AS (
-      SELECT date(m.created_at) AS day,
+      SELECT ${reportDateSql('m.created_at')} AS day,
         SUM(CASE WHEN m.direction='inbound' THEN 1 ELSE 0 END) AS inbound,
         SUM(CASE WHEN m.direction='outbound' THEN 1 ELSE 0 END) AS outbound
       FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id
-      WHERE ct.company_id=:companyId AND date(m.created_at) BETWEEN :start AND :end
-      GROUP BY date(m.created_at)
+      WHERE ct.company_id=:companyId AND ${reportDateSql('m.created_at')} BETWEEN :start AND :end
+      GROUP BY day
     ) SELECT dates.day, COALESCE(contact_totals.total,0) AS contacts,
       COALESCE(message_totals.inbound,0) AS inbound, COALESCE(message_totals.outbound,0) AS outbound
     FROM dates LEFT JOIN contact_totals USING(day) LEFT JOIN message_totals USING(day)
     ORDER BY dates.day`, {start:range.start,end:range.end,companyId});
   const metricDetails = {
     new_contacts: all(`SELECT id, name, company, source, created_at FROM contacts
-      WHERE company_id=? AND date(created_at) BETWEEN ? AND ? ORDER BY created_at DESC LIMIT 6`, [companyId, range.start, range.end]),
+      WHERE company_id=? AND COALESCE(commercial_type,CASE WHEN lifecycle='customer' OR qualification='customer' THEN 'customer' ELSE 'lead' END)='lead' AND ${reportDateSql('created_at')} BETWEEN ? AND ? ORDER BY created_at DESC LIMIT 6`, [companyId, range.start, range.end]),
     open_conversations: all(`SELECT c.id, ct.name, ct.company, c.last_message_at,
         (SELECT substr(content,1,300) FROM messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1) AS last_message
       FROM conversations c JOIN contacts ct ON ct.id=c.contact_id
@@ -901,8 +877,11 @@ function mutateDealTransaction(method,id,body,context){
   if (method === 'DELETE') {
     const deal = get('SELECT d.*,s.pipeline_id,ct.name AS contact_name,ct.whatsapp_profile_name,ct.company,(SELECT name FROM users WHERE id=d.owner_id) AS owner_name FROM deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.id=? AND ct.company_id=?', [id,context.user.companyId]);
     if (!deal) throw Object.assign(new Error('Oportunidade não encontrada.'), { statusCode: 404 });
-    transaction(()=>{run('INSERT INTO deleted_deals(company_id,pipeline_id,deleted_at,payload) VALUES(?,?,?,?)',[context.user.companyId,deal.pipeline_id,now(),JSON.stringify(deal)]);run('DELETE FROM deals WHERE id=?', [id]);});
-    return { deleted:true };
+    const archive=run('INSERT INTO deleted_deals(company_id,pipeline_id,deleted_at,payload) VALUES(?,?,?,?)',[context.user.companyId,deal.pipeline_id,now(),JSON.stringify(deal)]),archiveId=Number(archive.lastInsertRowid),target=configuredOutcomeTarget(context.user.companyId,deal.pipeline_id,'deleted'),followupDealId=target?createOutcomeFollowup(deal,target,'deleted',context.user.id,{archiveId}):null;
+    if(followupDealId)run('UPDATE deleted_deals SET payload=? WHERE id=? AND company_id=?',[JSON.stringify({...deal,automation_followup_deal_id:followupDealId}),archiveId,context.user.companyId]);
+    if(context.workflowExpectedVersion&&String(context.workflowExpectedVersion).replace(/^"|"$/g,'')!==workflowEtag(deal))throw Object.assign(new Error('O negócio mudou. Atualize os dados antes de excluir.'),{statusCode:409});
+    run('UPDATE deals SET source_deal_id=NULL WHERE source_deal_id=? AND contact_id IN(SELECT id FROM contacts WHERE company_id=?)',[id,context.user.companyId]);run('DELETE FROM deals WHERE id=?',[id]);
+    return { deleted:true,followup_deal_id:followupDealId };
   }
   if (method === 'PATCH') {
     const ownedDeal=get('SELECT d.*,ct.id AS contact_id FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE d.id=? AND ct.company_id=?', [id, context.user.companyId]);
@@ -1453,7 +1432,7 @@ async function routeApiHandler(request, response, url, body, context) {
     const execute=()=>transaction(()=>{if(action==='classify'){for(const id of new Set(rows.map(row=>row.contact_id)))classifyContact(context.user.companyId,context.user.id,id,body.commercial_type);}else for(const id of ids)mutateDealTransaction(action==='delete'?'DELETE':'PATCH',id,{...change,workflow_expected_version:body.workflow_versions?.[id],workflow_reason:body.workflow_reason,workflow_override:body.workflow_override},{...context,workflowIdempotencyKey:request.headers?.['idempotency-key']});return {updated:ids.length,ids};});return execute();};return request.headers?.['idempotency-key']?workflowIdempotent(context.user.companyId,path,request.headers['idempotency-key'],body,null,executeBulk):executeBulk();
   }
   match = path.match(/^\/api\/deals\/(\d+)$/);
-  if(match&&['PATCH','DELETE'].includes(method))return mutateDeal(method,parseId(match[1]),body,{...context,workflowIdempotencyKey:request.headers?.['idempotency-key']});
+  if(match&&['PATCH','DELETE'].includes(method))return mutateDeal(method,parseId(match[1]),body,{...context,workflowIdempotencyKey:request.headers?.['idempotency-key'],workflowExpectedVersion:request.headers?.['if-match']});
 
   const classification=path.match(/^\/api\/contacts\/(\d+)\/commercial-type$/);
   if(method==='PATCH'&&classification)return classifyContact(context.user.companyId,context.user.id,parseId(classification[1]),body?.commercial_type);
@@ -1563,8 +1542,9 @@ async function routeApiHandler(request, response, url, body, context) {
   if (method === 'GET' && path === '/api/pipeline-outcome-rules') {
     const pipelineId=parseId(url.searchParams.get('pipeline_id'));
     if(!get('SELECT 1 FROM pipelines WHERE id=? AND company_id=?',[pipelineId,context.user.companyId]))throw Object.assign(new Error('Funil não encontrado.'),{statusCode:404});
-    return all('SELECT outcome,target_stage_id,is_active FROM pipeline_outcome_rules WHERE company_id=? AND source_pipeline_id=?',[context.user.companyId,pipelineId]);
+    return pipelineOutcomeRules(context.user.companyId,pipelineId);
   }
+  if(method==='GET'&&path==='/api/pipeline-outcome-stages')return availableOutcomeStages(context.user.companyId);
   if (method === 'PUT' && path === '/api/pipeline-outcome-rules') {
     requirePermission(context,'pipelines.edit');const pipelineId=parseId(body?.pipeline_id);
     if(!get('SELECT 1 FROM pipelines WHERE id=? AND company_id=?',[pipelineId,context.user.companyId]))throw Object.assign(new Error('Funil não encontrado.'),{statusCode:404});

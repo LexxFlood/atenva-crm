@@ -18,7 +18,7 @@ export function attachDealAttribution(companyId,deals){
    COALESCE(a.confidence,1) AS confidence,e.occurred_at AS captured_at
    FROM contact_attribution_events e JOIN deals d ON d.id=e.deal_id AND d.contact_id=e.contact_id
    JOIN contacts c ON c.id=e.contact_id AND c.company_id=e.company_id
-   LEFT JOIN revenue_attributions a ON a.company_id=e.company_id AND a.contact_id=e.contact_id AND a.dedup_key='legacy:'||e.id
+   LEFT JOIN revenue_attributions a ON a.company_id=e.company_id AND a.contact_id=e.contact_id AND a.id=COALESCE(CASE WHEN json_extract(${metadata},'$.inherited')=1 THEN json_extract(${metadata},'$.inherited_attribution_id') END,(SELECT original.id FROM revenue_attributions original WHERE original.company_id=e.company_id AND original.contact_id=e.contact_id AND original.dedup_key='legacy:'||e.id))
    LEFT JOIN company_lead_sources s ON s.company_id=e.company_id AND s.code=e.source
    WHERE e.company_id=? AND e.deal_id IN(${batch.map(()=>'?').join(',')}) AND ${originEvidenceSql('e')}
    ORDER BY e.id`,[companyId,...batch]);

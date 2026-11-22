@@ -857,8 +857,11 @@ test('pipeline oferece editor para renomear, ordenar, adicionar e remover etapas
   assert.match(app, /id="edit-pipeline"/);
   assert.match(app, /data-remove-stage/);
   assert.match(app, /\/stages`,\{method:'PUT'/);
-  assert.match(html, /id="won-outcome-stage"/);
-  assert.match(html, /id="lost-outcome-stage"/);
+  assert.doesNotMatch(html, /id="(?:won|lost)-outcome-stage"/);
+  assert.match(app, /Automação entre Funis/);
+  const outcomes = readFileSync(new URL('../public/assets/pipeline-outcomes.js', import.meta.url), 'utf8');
+  assert.match(outcomes, /\/api\/pipeline-outcome-rules/);
+  for (const outcome of ['won', 'lost', 'deleted']) assert.match(outcomes, new RegExp(`\\['${outcome}',`));
   assert.match(app, /pipelines\/\$\{pipelineId\}\/editor/);
   assert.match(app,/data-stage-triggers/);assert.match(app,/conversation_rules/);assert.match(html,/sinais da conversa/);
 });

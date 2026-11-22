@@ -1,10 +1,10 @@
 # Avanço automático por etapas
 
-Disponível em todas as empresas, com dados, configurações, credenciais e permissões isolados por empresa. O administrador configura e habilita cada funil em **Automações → Avanço automático por etapas → Configurar etapas**. O editor de funil permanece dedicado às colunas e aos resultados entre funis.
+Disponível em todas as empresas, com dados, configurações, credenciais e permissões isolados por empresa. O administrador configura e habilita cada funil em **Automações → Avanço Automático → Configurar etapas**. O editor de funil permanece dedicado às colunas e aos sinais da conversa.
 
 ## Configuração e operação
 
-1. Escolha o funil em **Automações → Avanço automático por etapas** e abra **Configurar etapas**. Comece por uma regra pronta (qualificação, reunião, proposta ou pagamento) ou clique em **Nova regra**.
+1. Escolha o funil em **Automações → Avanço Automático** e abra **Configurar etapas**. Comece por uma regra pronta (qualificação, reunião, proposta ou pagamento) ou clique em **Nova regra**.
 2. Confira quando a regra acontece, como avançar, a etapa atual e o destino. Critérios adicionais, saltos, reaberturas e exceções à pausa ficam em **Condições e opções avançadas** e precisam de autorização explícita. As permissões da IA, responsáveis e prazos ficam em uma área opcional por etapa.
 3. Configure, quando necessário, responsável fixo ou distribuição, equipe/squad, motivo da espera, próxima ação, SLA e escalonamento. As ações de entrada podem criar tarefas, avisos, resumo factual, score, atribuição ou mensagens com modelo aprovado.
 4. Habilite o avanço por eventos e salve. O padrão de confiança é: abaixo de 70%, ignorar; de 70% a 84%, sugerir; a partir de 85%, permitir somente transições intermediárias autorizadas. Os limites são configuráveis por etapa.
@@ -21,7 +21,15 @@ Cada negócio tem identidade própria (`workflow_uuid`), versão e histórico. O
 
 Tarefas e reuniões com `deal_id` afetam somente esse negócio. Eventos Google mantêm seus identificadores de calendário; criar ou editar um compromisso pela API com `deal_id` e/ou `conversation_id` valida essas relações antes de chamar o provedor. Reuniões importadas sem vínculo não são associadas por suposição a um negócio.
 
-A atribuição de responsável de um negócio só atualiza conversas vinculadas a ele (ou a conversa de um contato com uma única oportunidade aberta). O resultado de uma oportunidade não fecha as outras. Automações de resultado já configuradas podem criar uma oportunidade independente em outro funil, preservando o resultado e a origem da original.
+A atribuição de responsável de um negócio só atualiza conversas vinculadas a ele (ou a conversa de um contato com uma única oportunidade aberta). O resultado de uma oportunidade não fecha as outras.
+
+## Automação entre funis
+
+**Automações** reúne **Ativações da Base**, **Disparos**, **Avanço Automático** e **Automação entre Funis**. Na última opção, escolha o funil de origem e um funil e uma etapa de destino para cada resultado: ganho, perdido ou excluído. Um campo de destino vazio desativa aquele encaminhamento. A exclusão começa desativada; regras anteriores de ganho e perda continuam disponíveis.
+
+O resultado original, o contato e seu histórico são preservados. Um negócio excluído fica no arquivo de exclusões. A automação cria um acompanhamento aberto em uma etapa ativa de outro funil, com o mesmo responsável, valor, Origem e Intenção. A evidência de origem conserva a data e a atribuição originais, sem registrar uma nova aquisição.
+
+Cada resultado da identidade original do negócio só gera um acompanhamento, mesmo em uma repetição, reabertura ou após excluir o destino. Regras que voltam a um funil anterior são recusadas; a validação também acompanha a cadeia histórica e os movimentos automáticos legados. Exclusão, arquivo e criação do acompanhamento são atômicos, inclusive em ações em lote: uma falha preserva todos os negócios originais.
 
 ## IA e fatos comerciais
 

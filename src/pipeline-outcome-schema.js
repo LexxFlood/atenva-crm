@@ -1,0 +1,8 @@
+export function applyPipelineOutcomeSchema(database){
+ const version='pipeline-outcomes-schema:v1';if(database.prepare('SELECT 1 FROM settings WHERE key=?').get(version))return false;
+ database.exec(`CREATE TABLE IF NOT EXISTS pipeline_deleted_outcome_rules(company_id INTEGER NOT NULL REFERENCES company_profiles(id) ON DELETE CASCADE,source_pipeline_id INTEGER NOT NULL REFERENCES pipelines(id) ON DELETE CASCADE,target_stage_id INTEGER NOT NULL REFERENCES pipeline_stages(id) ON DELETE CASCADE,is_active INTEGER NOT NULL DEFAULT 1,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(company_id,source_pipeline_id));
+ CREATE TABLE IF NOT EXISTS pipeline_outcome_runs(id INTEGER PRIMARY KEY,company_id INTEGER NOT NULL REFERENCES company_profiles(id) ON DELETE CASCADE,contact_id INTEGER NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,source_deal_uuid TEXT NOT NULL,source_deal_id INTEGER NOT NULL,source_pipeline_id INTEGER NOT NULL,outcome TEXT NOT NULL CHECK(outcome IN('won','lost','deleted')),target_stage_id INTEGER NOT NULL,target_deal_id INTEGER REFERENCES deals(id) ON DELETE SET NULL,target_deal_uuid TEXT,deleted_archive_id INTEGER REFERENCES deleted_deals(id) ON DELETE SET NULL,actor_id INTEGER REFERENCES users(id) ON DELETE SET NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(company_id,source_deal_uuid,outcome));
+ CREATE INDEX IF NOT EXISTS idx_pipeline_outcome_run_contact ON pipeline_outcome_runs(company_id,contact_id,created_at);
+ CREATE INDEX IF NOT EXISTS idx_pipeline_outcome_run_target ON pipeline_outcome_runs(company_id,target_deal_uuid);`);
+ database.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run(version,'1');return true;
+}

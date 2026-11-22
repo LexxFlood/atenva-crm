@@ -1,5 +1,6 @@
 import test from 'node:test';
 import {filterInboxConversations} from '../public/assets/inbox-filters.js';
+import {createOriginCatalog,originFilterOptions} from '../public/assets/inbox-business.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -36,9 +37,12 @@ test('unchanged inbox polls preserve DOM nodes, scroll and focus targets; change
 
 test('inbox search and funnel selection remain combined with unread state across rerenders',()=>{
  const state={inboxQuery:'daniel',inboxFilter:'unread',inboxTag:'stage:10',conversations:[{id:1,name:'Daniel',stage_id:10,unread_count:1},{id:2,name:'Daniel',stage_id:11,unread_count:0},{id:3,name:'Maria',stage_id:10,unread_count:1}]};
- const context={state,filterInboxConversations};
- runInNewContext(app.slice(app.indexOf('function filteredInboxRows('),app.indexOf('function refreshInboxTags('))+';this.filter=filteredInboxRows;',context);
- assert.deepEqual(Array.from(context.filter(),c=>c.id),[1]);state.inboxFilter='all';assert.deepEqual(Array.from(context.filter(),c=>c.id),[1]);state.inboxTag='';assert.deepEqual(Array.from(context.filter(),c=>c.id),[1,2]);
+ const originField={innerHTML:'',value:'',classList:{toggle:()=>{}}};
+ const context={state,filterInboxConversations,createOriginCatalog,originFilterOptions,scopedPreference:key=>`company-1:user-1:${key}`,document:{querySelector:selector=>selector==='#inbox-origin-filter'?originField:null}};
+ runInNewContext(app.slice(app.indexOf('function filteredInboxRows('),app.indexOf('function syncInboxFunnelStages('))+';this.filter=filteredInboxRows;this.refresh=refreshInboxTags;',context);
+ context.refresh();assert.deepEqual(Array.from(context.filter(),c=>c.id),[1]);assert.equal(state.inboxQuery,'daniel');assert.equal(state.inboxTag,'stage:10');
+ state.inboxFilter='all';context.refresh();assert.deepEqual(Array.from(context.filter(),c=>c.id),[1]);assert.equal(state.inboxTag,'stage:10');
+ state.inboxTag='';context.refresh();assert.deepEqual(Array.from(context.filter(),c=>c.id),[1,2]);assert.equal(state.inboxQuery,'daniel');
 });
 
 test('money and relative-time formatters are reused across repeated rows',()=>{

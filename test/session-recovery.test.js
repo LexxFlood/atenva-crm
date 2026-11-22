@@ -25,7 +25,7 @@ test('manual and online retries share one operation but a later recovery always 
 
 function apiFixture(fetch,refreshSession){
   const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');let logouts=0;
-  const scope={fetch,refreshSession,csrfToken:'verified',companyRequestHeaders:()=>({}),AbortController,AbortSignal,setTimeout,clearTimeout,invalidateViewData:()=>{},showLogin:()=>{logouts++;}};
+  const scope={fetch,refreshSession,csrfToken:'verified',state:{user:null},crypto,companyRequestHeaders:()=>({}),AbortController,AbortSignal,setTimeout,clearTimeout,invalidateViewData:()=>{},showLogin:()=>{logouts++;}};
   runInNewContext(source.slice(source.indexOf('async function apiRequest('),source.indexOf('\nfunction showLogin('))+'\nthis.request=apiRequest;',scope);
   return {request:scope.request,logouts:()=>logouts};
 }
@@ -39,6 +39,15 @@ test('an actual expired session asks for login; HTML service errors preserve HTT
   await assert.rejects(fixture.request('/api/tasks'),error=>error.sessionExpired===true);assert.equal(fixture.logouts(),1);
   const unavailable=apiFixture(async()=>new Response('<html>Unavailable</html>',{status:503,headers:{'Retry-After':'10'}}));
   await assert.rejects(unavailable.request('/api/auth/me'),error=>error.status===503&&error.retryAfterMs===10000);
+});
+
+test('business deletion retains its replay key across session recovery for single and bulk requests',async()=>{
+  for(const [path,options] of [['/api/deals/42',{method:'DELETE'}],['/api/deals/bulk',{method:'POST',body:{action:'delete',ids:[42,43]}}]]){
+    const requests=[];let recoveries=0;
+    const fixture=apiFixture(async(url,request)=>{requests.push(request);return new Response(JSON.stringify(requests.length===1?{error:'Unauthorized'}:{ok:true}),{status:requests.length===1?401:200});},async()=>{recoveries++;return session;});
+    assert.equal((await fixture.request(path,options)).ok,true);assert.equal(recoveries,1);assert.equal(requests.length,2);
+    const key=requests[0].headers['Idempotency-Key'];assert.match(key,/^[\da-f-]{36}$/);assert.equal(requests[1].headers['Idempotency-Key'],key);assert.equal(fixture.logouts(),0);
+  }
 });
 test('opening the already authenticated tenant does not depend on company listing',async()=>{
   const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');const scope={state:{user:session.user},entryProfile:()=>({slug:'tenant-one'}),api:async()=>assert.fail('unnecessary startup dependency')};

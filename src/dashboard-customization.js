@@ -1,6 +1,19 @@
 import {all,get,run,asJson,now} from './db.js';
 import {normalizeOverviewLayout} from '../public/assets/overview-layout-model.js';
 import {responseTurnsCte} from './response-time.js';
+// Report dates are civil days in São Paulo. All-day values already identify a
+// civil day; only timestamps must be converted from their stored UTC instant.
+export const reportDateSql=column=>`CASE WHEN length(${column})=10 THEN date(${column}) ELSE date(${column},'-3 hours') END`;
+export function reportDateRange(url,{days=30,maxSpanDays=365}={}){
+ const today=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+ const valid=value=>/^\d{4}-\d{2}-\d{2}$/.test(value||'')&&Number.isFinite(Date.parse(value))&&new Date(`${value}T12:00:00Z`).toISOString().slice(0,10)===value;
+ const end=url.searchParams.get('end')||today;
+ if(!valid(end))throw Object.assign(new Error('Selecione um período válido.'),{statusCode:400});
+ const fallback=new Date(`${end}T12:00:00Z`);fallback.setUTCDate(fallback.getUTCDate()-days+1);
+ const start=url.searchParams.get('start')||fallback.toISOString().slice(0,10);
+ if(!valid(start)||start>end||Date.parse(end)-Date.parse(start)>maxSpanDays*86400000)throw Object.assign(new Error('Selecione um período válido de até 12 meses.'),{statusCode:400});
+ return {start,end};
+}
 const key=(company,user)=>`dashboard-layout:${company}:${user}`;
 export function overviewLayout(company,user){return asJson(get('SELECT value FROM settings WHERE key=?',[key(company,user)])?.value,{});}
 export function saveOverviewLayout(company,user,value){

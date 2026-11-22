@@ -1,4 +1,5 @@
 import {applyPipelineWorkflowSchema} from './pipeline-workflow-schema.js';
+import {applyPipelineOutcomeSchema} from './pipeline-outcome-schema.js';
 import {applyRevenueSchema} from './revenue-schema.js';
 import {applyLeadSourceSchema} from './lead-source-schema.js';
 import {applyCommercialContactSchema} from './commercial-contact-schema.js';
@@ -295,6 +296,7 @@ applyLossReasonSchema(db);
 applyLeadSourceSchema(db);
 applyRevenueSchema(db);
 applyPipelineWorkflowSchema(db);
+applyPipelineOutcomeSchema(db);
 db.exec(`INSERT OR IGNORE INTO tag_definitions (name, category, campaign_name)
   SELECT DISTINCT tag, CASE WHEN lower(tag) IN ('inbound','google ads','meta ads') THEN 'campaign' ELSE 'manual' END,
     CASE WHEN lower(tag) IN ('inbound','google ads','meta ads') THEN tag ELSE NULL END
@@ -421,6 +423,7 @@ export async function reloadDatabaseFromSnapshot(leaseToken = '') {
     applyLeadSourceSchema(db);
     applyRevenueSchema(db);
     applyPipelineWorkflowSchema(db);
+    applyPipelineOutcomeSchema(db);
     ensurePerformanceIndexes();
     return true;
   } catch (error) {
