@@ -63,7 +63,7 @@ export function createStaticAssetHandler(publicDir, securityHeaders = () => ({})
       info = statSync(filePath);
     }
     const asset = load(filePath, info);
-    const headers = { ...securityHeaders(asset.contentType), 'Cache-Control': /^build\/(?:(?:app|chunk|styles)-[a-zA-Z0-9_-]+\.(?:js|css)|asset-[a-z0-9-]+-[a-f0-9]{12}\.(?:js|png|woff2))$/.test(relative(root,filePath).split(sep).join('/'))?'public, max-age=31536000, immutable':extname(filePath)==='.html'?'no-store':'public, max-age=0, must-revalidate', ETag: asset.etag, Vary: 'Accept-Encoding' };
+    const headers = { ...securityHeaders(asset.contentType), 'Cache-Control': /^build\/(?:(?:app|chunk|styles)-[a-zA-Z0-9_-]+\.(?:js|css)|asset-[a-z0-9-]+-[a-f0-9]{12}\.(?:js|png|webp|woff2))$/.test(relative(root,filePath).split(sep).join('/'))?'public, max-age=31536000, immutable':extname(filePath)==='.html'?'no-store':'public, max-age=0, must-revalidate', ETag: asset.etag, Vary: 'Accept-Encoding' };
     const matches = String(request.headers['if-none-match'] || '').split(',').map(value => value.trim().replace(/^W\//, ''));
     if (matches.includes(asset.etag.replace(/^W\//, '')) || matches.includes('*')) {
       response.writeHead(304, headers); response.end(); return;

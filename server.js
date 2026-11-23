@@ -30,7 +30,7 @@ import {instagramChallenge,verifyInstagramSignature} from './src/instagram.js';
 import { createServer } from 'node:http';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { beginAgentCommandMessage, finishAgentCommandMessage, prepareConversationTextDelivery, finishConversationTextDelivery, processScheduledMessages, prepareConversationMedia, prepareConversationTranscription, saveConversationTranscription, routeApi } from './src/api.js';
+import { beginAgentCommandMessage, finishAgentCommandMessage, prepareConversationTextDelivery, finishConversationTextDelivery, prepareConversationAttachmentDelivery, finishConversationAttachmentDelivery, processScheduledMessages, prepareConversationMedia, prepareConversationTranscription, saveConversationTranscription, routeApi } from './src/api.js';
 import { seed } from './src/seed.js';
 import { verifyChallenge, verifySignature, whatsappDeliveryStatus } from './src/whatsapp.js';
 import { authenticate, clearCookie, ensureAdminCredentials, login, logout, promoteConfiguredMasters, refreshCookie } from './src/auth.js';
@@ -366,6 +366,16 @@ async function orderedTextSend(key,callback){
  const next=previous.catch(()=>{}).then(callback);textSendQueues.set(key,next);
  try{return await next;}finally{if(textSendQueues.get(key)===next)textSendQueues.delete(key);}
 }
+function keepConversationSendAlive(operation){
+ registerBackgroundTask(()=>operation);
+ return operation;
+}
+function authenticateConversationSend(request,expected=null){
+ const auth=authenticate(request);if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});
+ if(request.headers['x-csrf-token']!==auth.csrfToken)throw Object.assign(new Error('Proteção de sessão inválida. Atualize a página.'),{statusCode:403});
+ if(expected&&(auth.user.id!==expected.user.id||auth.user.companyId!==expected.user.companyId||auth.csrfToken!==expected.csrfToken))throw Object.assign(new Error('Sessão alterada antes do envio.'),{statusCode:403});
+ return auth;
+}
 
 async function handleConversationTextRequest(request,response,url){
  try{
@@ -374,15 +384,17 @@ async function handleConversationTextRequest(request,response,url){
   const raw=await readBody(request);let body;try{body=JSON.parse(raw.toString('utf8'));}catch{return sendJson(response,400,{error:'Mensagem inválida.'});}
   const id=Number(url.pathname.match(/^\/api\/conversations\/(\d+)\/messages$/)[1]);
   const initial=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot,onTiming:(name,duration)=>recordDatabaseTiming(response,name,duration)},()=>{
-   const auth=authenticate(request);if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});
-   if(request.headers['x-csrf-token']!==auth.csrfToken)throw Object.assign(new Error('Proteção de sessão inválida. Atualize a página.'),{statusCode:403});
-   return {auth,input:prepareConversationTextDelivery(auth.user.companyId,auth.user,id,body)};
+   return {auth:authenticateConversationSend(request)};
   });
   await orderedTextSend(`${initial.auth.user.companyId}:${id}`,async()=>{
+   const input=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot,onTiming:(name,duration)=>recordDatabaseTiming(response,name,duration)},()=>{
+    const auth=authenticateConversationSend(request,initial.auth);
+    return prepareConversationTextDelivery(auth.user.companyId,auth.user,id,body);
+   });
    const providerStart=performance.now();
-   const sent=await initial.input.send().finally(()=>recordDatabaseTiming(response,'message_provider',performance.now()-providerStart));
+   const sent=await input.send().finally(()=>recordDatabaseTiming(response,'message_provider',performance.now()-providerStart));
    return withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot,onTiming:(name,duration)=>recordDatabaseTiming(response,name,duration)},async()=>{
-    const payload=finishConversationTextDelivery(initial.input,sent);
+    const payload=finishConversationTextDelivery(input,sent);
     const persistStart=performance.now();
     await persistDatabaseSnapshot(databasePath,db).finally(()=>recordDatabaseTiming(response,'message_commit',performance.now()-persistStart));
     // The message is durable now. Keep the request alive for lease cleanup
@@ -396,6 +408,36 @@ async function handleConversationTextRequest(request,response,url){
  }
 }
 
+async function handleConversationAttachmentRequest(request,response,url){
+ try{
+  if(!sameOrigin(request))return sendJson(response,403,{error:'Origem da solicitação recusada.'});
+  if(!allowRate(`global:${clientIp(request)}`,240,60_000))return sendJson(response,429,{error:'Aguarde um momento antes de enviar outro arquivo.'});
+  const raw=await readBody(request,{maxBytes:MAX_CHAT_UPLOAD_REQUEST_BYTES});let body;
+  try{body=JSON.parse(raw.toString('utf8'));}catch{return sendJson(response,400,{error:'JSON inválido.'});}
+  const id=Number(url.pathname.match(/^\/api\/conversations\/(\d+)\/attachments$/)[1]);
+  const timing=(name,duration)=>recordDatabaseTiming(response,name,duration);
+  const initial=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot,onTiming:timing},()=>{
+   return {auth:authenticateConversationSend(request)};
+  });
+  await orderedTextSend(`${initial.auth.user.companyId}:${id}`,async()=>{
+   const input=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot,onTiming:timing},()=>{
+    const auth=authenticateConversationSend(request,initial.auth);
+    return prepareConversationAttachmentDelivery(auth.user.companyId,auth.user,id,body);
+   });
+   const providerStart=performance.now();
+   const sent=await input.send().finally(()=>timing('message_provider',performance.now()-providerStart));
+   return withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot,onTiming:timing},async()=>{
+    const payload=finishConversationAttachmentDelivery(input,sent),persistStart=performance.now();
+    await persistDatabaseSnapshot(databasePath,db).finally(()=>timing('message_commit',performance.now()-persistStart));
+    return sendJson(response,200,payload);
+   });
+  });
+ }catch(error){
+  console.error('[attachment-send]',JSON.stringify({code:error.code||'ATTACHMENT_SEND_ERROR',status:error.statusCode||503}));
+  if(!response.headersSent)return sendJson(response,error.statusCode||503,{error:error.message||'Não foi possível confirmar o envio do arquivo. Confira o histórico antes de reenviar.',code:error.code||'ATTACHMENT_SEND_ERROR'});
+ }
+}
+
 async function handleConversationAudioRequest(request,response,url){
  try{
   if(!sameOrigin(request))return sendJson(response,403,{error:'Origem da solicitação recusada.'});
@@ -403,13 +445,24 @@ async function handleConversationAudioRequest(request,response,url){
   const raw=await readBody(request,{maxBytes:MAX_CHAT_UPLOAD_REQUEST_BYTES});let body;try{body=JSON.parse(raw.toString('utf8'));}catch{return sendJson(response,400,{error:'Arquivo de áudio inválido.'});}
   const conversationId=Number(url.pathname.match(/^\/api\/conversations\/(\d+)\/audio$/)[1]);
   const initial=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{
-   const auth=authenticate(request);if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});
-   if(request.headers['x-csrf-token']!==auth.csrfToken)throw Object.assign(new Error('Proteção de sessão inválida. Atualize a página.'),{statusCode:403});
-   return {auth,input:prepareConversationAudioInput(auth.user.companyId,auth.user.id,conversationId,body)};
+   return {auth:authenticateConversationSend(request)};
   });
-  const write=callback=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{const result=await callback();await persistDatabaseSnapshot(databasePath,db);return result;});
-  const authorize=()=>{const current=authenticate(request);if(!current||current.user.id!==initial.auth.user.id||current.user.companyId!==initial.auth.user.companyId||current.csrfToken!==initial.auth.csrfToken)throw Object.assign(new Error('Sessão alterada antes do envio do áudio.'),{statusCode:403});};
-  const result=await deliverConversationAudio(initial.input,{write,authorize});return sendJson(response,200,result);
+  await orderedTextSend(`${initial.auth.user.companyId}:${conversationId}`,async()=>{
+   const input=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{
+    const auth=authenticateConversationSend(request,initial.auth);
+    return prepareConversationAudioInput(auth.user.companyId,auth.user.id,conversationId,body);
+   });
+   const write=callback=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{
+    const result=await callback();await persistDatabaseSnapshot(databasePath,db);
+    // Final acceptance is durable; lease cleanup continues before this queued
+    // operation resolves, without adding its network latency to the HTTP ACK.
+    if(result?.message&&result.delivery_pending===false)sendJson(response,200,result);
+    return result;
+   });
+   const authorize=()=>authenticateConversationSend(request,initial.auth);
+   const result=await deliverConversationAudio(input,{write,authorize});
+   if(!response.headersSent)return sendJson(response,200,result);
+  });
  }catch(error){
   console.error('[audio-send]',JSON.stringify({code:error.code||'AUDIO_SEND_ERROR',status:error.statusCode||503}));
   if(!response.headersSent)return sendJson(response,error.statusCode||503,{error:error.message||'Não foi possível enviar o áudio. Confira o histórico antes de reenviar.',code:error.code||'AUDIO_SEND_ERROR'});
@@ -547,8 +600,9 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
       return response.end();
     } catch { return sendJson(response,502,{error:'Mídia temporariamente indisponível.'}); }
   }
-  if(request.method==='POST'&&/^\/api\/conversations\/\d+\/messages$/.test(url.pathname))return handleConversationTextRequest(request,response,url);
-  if(request.method==='POST'&&/^\/api\/conversations\/\d+\/audio$/.test(url.pathname))return handleConversationAudioRequest(request,response,url);
+  if(request.method==='POST'&&/^\/api\/conversations\/\d+\/messages$/.test(url.pathname))return keepConversationSendAlive(handleConversationTextRequest(request,response,url));
+  if(request.method==='POST'&&/^\/api\/conversations\/\d+\/attachments$/.test(url.pathname))return keepConversationSendAlive(handleConversationAttachmentRequest(request,response,url));
+  if(request.method==='POST'&&/^\/api\/conversations\/\d+\/audio$/.test(url.pathname))return keepConversationSendAlive(handleConversationAudioRequest(request,response,url));
   if(request.method==='POST'&&/^\/api\/conversations\/\d+\/messages\/\d+\/transcription$/.test(url.pathname))return handleConversationTranscriptionRequest(request,response,url);
   if(['GET','HEAD'].includes(request.method)&&/^\/api\/conversations\/\d+\/messages\/\d+\/media$/.test(url.pathname))return handleConversationMediaRequest(request,response,url);
   if(request.method==='GET'&&metaReadPaths.has(url.pathname))return handleMetaReadRequest(request,response,url);

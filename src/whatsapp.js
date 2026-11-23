@@ -151,15 +151,20 @@ export async function sendWhatsAppReaction(to,messageId,emoji,companyId,options=
  return providerRequest(`https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/messages`,{method:'POST',headers:{Authorization:`Bearer ${cfg.token}`,'Content-Type':'application/json'},body:JSON.stringify({messaging_product:'whatsapp',recipient_type:'individual',to:metaTestRecipient(to,cfg),type:'reaction',reaction:{message_id:messageId,emoji}})});
 }
 
-export async function sendWhatsAppMedia(to,media,companyId,options={}){
+export function prepareWhatsAppMediaDelivery(to,media,companyId,options={}){
  if(String(to||'').startsWith('instagram:'))throw Object.assign(new Error('Anexos disponíveis em conversas do WhatsApp.'),{statusCode:409});
- validateRecipient(to,companyId,options);const cfg=config(companyId,options);if(!cfg.connected)return simulationOrThrow(companyId);
+ validateRecipient(to,companyId,options);const cfg=config(companyId,options),recipient=metaTestRecipient(to,cfg);
+ if(!cfg.connected){const result=simulationOrThrow(companyId);return async()=>result;}
+ // Everything needed by the provider is copied while SQLite is reserved.
+ return async()=>{
  const form=new FormData();form.set('messaging_product','whatsapp');form.set('type',media.mime);form.set('file',new Blob([media.bytes],{type:media.mime}),media.filename);
  const upload=await fetch(`https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/media`,{method:'POST',headers:{Authorization:`Bearer ${cfg.token}`},body:form,signal:AbortSignal.timeout(20000)});
  const uploaded=await upload.json();if(!upload.ok||!uploaded.id)throw new Error(uploaded?.error?.message||'O WhatsApp não confirmou o arquivo.');
  const payload={id:uploaded.id,...(media.caption?{caption:media.caption}:{}),...(media.type==='document'?{filename:media.filename}:{})};
- return providerRequest(`https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/messages`,{method:'POST',headers:{Authorization:`Bearer ${cfg.token}`,'Content-Type':'application/json'},body:JSON.stringify({messaging_product:'whatsapp',recipient_type:'individual',to:metaTestRecipient(to,cfg),type:media.type,[media.type]:payload})});
+ return providerRequest(`https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/messages`,{method:'POST',headers:{Authorization:`Bearer ${cfg.token}`,'Content-Type':'application/json'},body:JSON.stringify({messaging_product:'whatsapp',recipient_type:'individual',to:recipient,type:media.type,[media.type]:payload})});
+ };
 }
+export async function sendWhatsAppMedia(to,media,companyId,options={}){return prepareWhatsAppMediaDelivery(to,media,companyId,options)();}
 
 export function prepareWhatsAppAudioDelivery(to,companyId=1,options={}){
   if(String(to||'').startsWith('instagram:'))throw Object.assign(new Error('Este destinatário pertence ao Instagram; use a conversa do Direct.'),{statusCode:409});

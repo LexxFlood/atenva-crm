@@ -41,6 +41,8 @@ import {bufferAudioReceipt} from './audio-receipts.js';
 import {bufferTextReceipt,takeTextReceipt} from './text-receipts.js';
 import {messagePreferences,messageAction,ownedMessage,replyContext} from './message-actions.js';
 import {validateChatAttachment} from './chat-attachments.js';
+import {messageForClient} from './message-for-client.js';
+export {messageForClient} from './message-for-client.js';
 import {mediaLimits,mediaError} from './media-stream.js';
 import {prepareMetaMediaStream} from './whatsapp.js';
 import {normalizeVoiceAudio} from './voice-audio.js';
@@ -59,7 +61,7 @@ import {instagramStatus,instagramAccounts,connectInstagram,disconnectInstagram,i
 import { createHash, randomBytes } from 'node:crypto';
 import { all, asJson, db, databasePath, ensureCompanyPipelines, get, now, run, transaction } from './db.js';
 import { agentModelStatus, companyAgentConfig, ensureCompanyAgentConfig, prepareAgentCommand, completeAgentCommand, planAgentCommand, previewAgentResponse, processInboundMessage, processPendingInboundMessages, queueInboundMessage } from './agent.js';
-import { customerWindowIsOpen, downloadWhatsAppMedia, extractWebhookEvents, prepareMetaMedia, sendWhatsAppMedia, sendWhatsAppAudio, sendWhatsAppTemplate, sendWhatsAppText, prepareWhatsAppTextDelivery, whatsappDeliveryStatus } from './whatsapp.js';
+import { customerWindowIsOpen, downloadWhatsAppMedia, extractWebhookEvents, prepareMetaMedia, sendWhatsAppAudio, sendWhatsAppTemplate, sendWhatsAppText, prepareWhatsAppTextDelivery, prepareWhatsAppMediaDelivery, whatsappDeliveryStatus } from './whatsapp.js';
 import { inboundAudioText, transcribeAudio } from './audio-transcription.js';
 import { persistDatabaseSnapshot } from './remote-snapshot.js';
 import { validateAgentConfig } from './automation-policy.js';
@@ -434,12 +436,6 @@ function dashboard(url, companyId) {
 
 function conversationAgentAvailable(companyId){const config=get('SELECT enabled,autonomy_level FROM company_agent_config WHERE company_id=?',[companyId]);return Boolean(config&&config.enabled!==0&&config.autonomy_level>0);}
 
-export function messageForClient(message){
- const metadata={...asJson(message.metadata,{})};
- if(metadata.audio_data){metadata.media_available=true;delete metadata.audio_data;}
- if(metadata.attachment){const {data,...attachment}=metadata.attachment;metadata.attachment=attachment;if(data)metadata.media_available=true;metadata.media||={type:attachment.type,mime_type:attachment.mime_type,filename:attachment.filename,caption:attachment.caption};}
- return {...message,metadata};
-}
 function getConversation(id, companyId, window = null) {
   const conversation = conversationList(companyId, { id, limit: 1 })[0];
   if (!conversation) throw Object.assign(new Error('Conversa não encontrada'), { statusCode: 404 });
@@ -487,6 +483,29 @@ export function finishConversationTextDelivery(input,sent){
     else id=Number(run(`INSERT INTO messages(conversation_id,whatsapp_message_id,direction,sender_type,sender_id,content,status,metadata) VALUES (?,?,'outbound','human',?,?,?,?)`,[input.conversationId,sent.id,input.userId,input.content,status,JSON.stringify(metadata)]).lastInsertRowid);
     run("UPDATE conversations SET mode='human',unread_count=0,last_message_at=?,updated_at=? WHERE id=?",[now(),now(),input.conversationId]);
     return {...sent,status,provider_message_id:sent.id,id,message:{...get('SELECT * FROM messages WHERE id=?',[id]),sender_avatar:input.senderAvatar,metadata}};
+  });
+}
+
+export function prepareConversationAttachmentDelivery(companyId,user,conversationId,body){
+  guardPrivateRoute('POST',`/api/conversations/${conversationId}/attachments`,body,{user});
+  enforceActionPermissions('POST',`/api/conversations/${conversationId}/attachments`,body,{user});
+  const conversation=get('SELECT c.id,ct.phone,ct.whatsapp_id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.company_id=?',[conversationId,companyId]);
+  if(!conversation)throw Object.assign(new Error('Conversa não encontrada'),{statusCode:404});
+  const media=validateChatAttachment(body);
+  return {companyId,userId:user.id,conversationId,media,send:prepareWhatsAppMediaDelivery(whatsappRecipient(conversation),media,companyId,{conversationId})};
+}
+export function finishConversationAttachmentDelivery(input,sent){
+  return transaction(()=>{
+    if(!get('SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.company_id=?',[input.conversationId,input.companyId]))throw Object.assign(new Error('Envio aceito; a conversa não está mais disponível. Confira o WhatsApp antes de reenviar.'),{statusCode:409});
+    const previous=get('SELECT * FROM messages WHERE whatsapp_message_id=?',[sent.id]);
+    if(previous&&previous.conversation_id!==input.conversationId)throw Object.assign(new Error('Identificador de mensagem associado a outra conversa.'),{statusCode:409});
+    const media=input.media,receipt=takeTextReceipt(input.companyId,sent.id),metadata={...asJson(previous?.metadata,{}),simulated:sent.simulated,attachment:{type:media.type,mime_type:media.mime,filename:media.filename,caption:media.caption,data:`data:${media.mime};base64,${media.base64}`},...(receipt?.times?{delivery_times:receipt.times}:{}),...(receipt?.error?{delivery_error:receipt.error}:{})};
+    const rank={queued:0,sent:1,delivered:2,read:3,failed:4},status=[sent.status,previous?.status,receipt?.status].filter(Boolean).sort((a,b)=>(rank[b]||0)-(rank[a]||0))[0];
+    let id=previous?.id;
+    if(id)run("UPDATE messages SET sender_type='human',sender_id=?,type=?,content=?,status=?,metadata=? WHERE id=?",[input.userId,media.type,media.caption||media.filename,status,JSON.stringify(metadata),id]);
+    else id=Number(run("INSERT INTO messages(conversation_id,whatsapp_message_id,direction,sender_type,sender_id,type,content,status,metadata) VALUES (?,?,'outbound','human',?,?,?,?,?)",[input.conversationId,sent.id,input.userId,media.type,media.caption||media.filename,status,JSON.stringify(metadata)]).lastInsertRowid);
+    run("UPDATE conversations SET mode='human',unread_count=0,last_message_at=?,updated_at=? WHERE id=?",[now(),now(),input.conversationId]);
+    return {...sent,status,provider_message_id:sent.id,id,message:messageForClient(get('SELECT m.*,u.name AS sender_name,u.avatar AS sender_avatar FROM messages m LEFT JOIN users u ON u.id=m.sender_id WHERE m.id=?',[id]))};
   });
 }
 
@@ -1257,12 +1276,8 @@ async function routeApiHandler(request, response, url, body, context) {
 
   match=path.match(/^\/api\/conversations\/(\d+)\/attachments$/);
   if(method==='POST'&&match){
-    const id=parseId(match[1]),conversation=getConversation(id,context.user.companyId);
-    const media=validateChatAttachment(body);
-    const sent=await sendWhatsAppMedia(whatsappRecipient(conversation),media,context.user.companyId,{conversationId:id});
-    const result=run(`INSERT INTO messages (conversation_id,whatsapp_message_id,direction,sender_type,sender_id,type,content,status,metadata) VALUES (?,?,'outbound','human',?,?,?,?,?)`,[id,sent.id,context.user.id,media.type,media.caption||media.filename,sent.status,JSON.stringify({simulated:sent.simulated,attachment:{type:media.type,mime_type:media.mime,filename:media.filename,caption:media.caption,data:`data:${media.mime};base64,${media.base64}`}})]);
-    run("UPDATE conversations SET mode='human',unread_count=0,last_message_at=?,updated_at=? WHERE id=?",[now(),now(),id]);
-    return {...sent,provider_message_id:sent.id,id:Number(result.lastInsertRowid)};
+    const input=prepareConversationAttachmentDelivery(context.user.companyId,context.user,parseId(match[1]),body);
+    return finishConversationAttachmentDelivery(input,await input.send());
   }
 
   match = path.match(/^\/api\/conversations\/(\d+)\/audio$/);

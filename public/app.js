@@ -21,7 +21,7 @@ import {bindTaskCellEditors} from './assets/task-cell-editor.js';
 import {taskTable} from './assets/task-table.js';
 import {defaultTaskTypes,taskDefinition,taskIcon,taskDeadlineRange,taskMatchesStatus,taskMatchesPeriod,normalizeTaskFilters} from './assets/task-policy.js';
 import {taskWorkspaceControls,taskOwnerControl} from './assets/task-filters.js';
-import {openTaskTypes} from './assets/task-types-ui.js';
+const loadTaskTypesEditor=()=>import('./assets/task-types-ui.js');
 import {contactTypes,contactType} from './assets/contact-type-policy.js';
 import {pipelinePeriod} from './assets/pipeline-tools.js';
 import {bindOverviewLayout} from './assets/overview-layout.js';
@@ -656,8 +656,8 @@ function updateAgentNavigation(config) {
 function applyCompanyBrand(user=state.user){
   const root=document.documentElement;const primary=user?.companyPrimaryColor||'#103923';const accent=user?.companyAccentColor||'#a8ee32';
   root.style.setProperty('--green-950',primary);root.style.setProperty('--lime',accent);
-  const defaultBrandSrc=document.querySelector('link[rel="icon"]')?.getAttribute?.('href')||'/assets/atenva-mark-green.png';
-  const src=!user?.companyLogoUrl||user.companyLogoUrl==='/assets/atenva-mark-green.png'?defaultBrandSrc:user.companyLogoUrl;
+  const defaultBrandSrc=(document.querySelector('link[data-default-brand]')||document.querySelector('link[rel="icon"]'))?.getAttribute?.('href')||'/assets/atenva-mark-green.png';
+  const src=!user?.companyLogoUrl||['/assets/atenva-mark-green.png','/assets/atenva-mark-green.webp'].includes(user.companyLogoUrl)?defaultBrandSrc:user.companyLogoUrl;
   document.querySelectorAll('.brand-mark-image').forEach(image=>{if(image.getAttribute('src')!==src)image.src=src;});
   const preference=readThemePreference(themeStorage,user?.id);
   const mode=preferredTheme(user,preference,matchMedia('(prefers-color-scheme: dark)').matches);applyTheme(mode);
@@ -1369,11 +1369,11 @@ function bindInbox({bindList=true}={}) {
   {const id=state.selectedConversation?.id,scope=scopedPreference('message-actions');messageActionsCleanup=bindMessageActions({root:document.querySelector('#view-inbox'),api,getConversation:()=>state.selectedConversation,getConversations:()=>state.conversations,isCurrent:()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scope===scopedPreference('message-actions'),onChange:refresh=>{if(refresh){scheduleInboxLive(0);return;}redrawMessageHistory();},onReply:message=>{replyTargets.set(draftKey(id),message);updateReplyPreview();document.querySelector('#message-form textarea')?.focus();},onError:(message,type)=>toast(type==='success'?'Concluído':'Ação da mensagem',message,type||'error')});}
 
   voicePlayersCleanup=bindVoicePlayers(document.querySelector('#view-inbox'));
-  if(state.selectedConversation?.channel!=='instagram'){const id=state.selectedConversation?.id,scope=scopedPreference('voice-recorder');voiceRecorderCleanup=bindVoiceRecorder({root:document.querySelector('#view-inbox'),conversationId:id,api,isCurrent:()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scope===scopedPreference('voice-recorder'),onSent:delivery=>{state.conversations=[];renderInbox(id);toast(delivery?.status==='failed'?'Áudio recusado pelo WhatsApp':delivery?.delivery_pending?'Envio em andamento':'Áudio encaminhado',delivery?.status==='failed'?'Confira os dados da mensagem para ver o motivo.':'Acompanhe a confirmação de entrega na conversa.',delivery?.status==='failed'?'error':'success');},onError:message=>toast('Não foi possível enviar o áudio',message,'error')});}
+  if(state.selectedConversation?.channel!=='instagram'){const id=state.selectedConversation?.id,scope=scopedPreference('voice-recorder'),session=csrfToken,isCurrent=()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scope===scopedPreference('voice-recorder')&&session===csrfToken;voiceRecorderCleanup=bindVoiceRecorder({root:document.querySelector('#view-inbox'),conversationId:id,api,isCurrent,onSent:delivery=>{const message=applyMediaDelivery(delivery,id,isCurrent),status=message?.status||delivery?.status;if(!isCurrent())return;toast(status==='failed'?'Áudio recusado pelo WhatsApp':status==='queued'?'Envio em andamento':'Áudio encaminhado',status==='failed'?'Confira os dados da mensagem para ver o motivo.':'Acompanhe a confirmação de entrega na conversa.',status==='failed'?'error':'success');},onError:message=>toast('Não foi possível enviar o áudio',message,'error')});}
   document.querySelector('#message-form textarea')?.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.currentTarget.form.requestSubmit(); }
   });
-  {const id=state.selectedConversation?.id,scope=scopedPreference('chat-tools');chatToolsCleanup=bindChatTools({root:document.querySelector('#view-inbox'),api,conversationId:id,whatsapp:state.selectedConversation?.channel!=='instagram',isCurrent:()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scope===scopedPreference('chat-tools'),onSent:delivery=>{state.conversations=[];renderInbox(id);toast(delivery?.delivery_pending?'Envio em andamento':'Anexo encaminhado','Acompanhe a entrega na conversa.');},onError:message=>toast('Não foi possível anexar',message,'error')});}
+  {const id=state.selectedConversation?.id,scope=scopedPreference('chat-tools'),session=csrfToken,isCurrent=()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scope===scopedPreference('chat-tools')&&session===csrfToken;chatToolsCleanup=bindChatTools({root:document.querySelector('#view-inbox'),api,conversationId:id,whatsapp:state.selectedConversation?.channel!=='instagram',isCurrent,onSent:delivery=>{const message=applyMediaDelivery(delivery,id,isCurrent),status=message?.status||delivery?.status;if(!isCurrent())return;toast(status==='failed'?'Anexo recusado pelo WhatsApp':status==='queued'?'Envio em andamento':'Anexo encaminhado',status==='failed'?'Confira os dados da mensagem para ver o motivo.':'Acompanhe a entrega na conversa.',status==='failed'?'error':'success');},onError:message=>toast('Não foi possível anexar',message,'error')});}
   document.querySelector('#toggle-mode')?.addEventListener('click', toggleConversationMode);
   document.querySelector('#conversation-ai-switch')?.addEventListener('click',toggleConversationMode);
   document.querySelector('.chat-header-actions button[title="Ligar para o contato"]')?.addEventListener('click',()=>{const phone=String(state.selectedConversation?.phone||'').replace(/[^+\d]/g,'');if(phone)window.location.href=`tel:${phone}`;});
@@ -1471,6 +1471,61 @@ function syncConversationMode(){
  const heading=document.querySelector('.chat-header-copy>span');if(heading)heading.textContent=active?(c.agent_available===false?'Agente pausado na empresa':`${agentLabel()} está atendendo`):c.mode==='copilot'?'IA em modo copiloto':'Atendimento humano';
  const side=document.querySelector('#toggle-mode');if(side){side.disabled=!canUse(state.user,'conversations.edit');side.innerHTML=active?`${icon('users')} Assumir conversa`:`${icon('spark')} Devolver para o ${escapeHtml(agentLabel())}`;}if(button)button.disabled=!canUse(state.user,'conversations.edit');
 }
+function applyMediaDelivery(delivery,conversationId,isCurrent){
+ const conversation=state.selectedConversation;
+ if(!isCurrent()||state.view!=='inbox'||conversation?.id!==conversationId)return null;
+ const message=delivery?.message;
+ if(!Number.isSafeInteger(message?.id)||message.id<=0||message.conversation_id!==conversationId||message.direction!=='outbound'){
+  // Older servers can still be reconciled through the incremental live feed.
+  scheduleInboxLive(0);return null;
+ }
+ const messages=conversation.messages,existing=messages.find(item=>item.id===message.id),previous=existing?{...existing}:null;
+ const rank={pending:0,queued:1,sent:2,delivered:3,read:4,failed:5};
+ const metadata={...existing?.metadata,...message.metadata};
+ if(existing){
+  for(const field of ['reaction','reaction_received','transcript'])if(existing.metadata?.[field]!==undefined)metadata[field]=existing.metadata[field];
+  if(existing.metadata?.transcribed)metadata.transcribed=true;
+  if(existing.metadata?.delivery_times)metadata.delivery_times={...metadata.delivery_times,...existing.metadata.delivery_times};
+  if(existing.status==='failed'&&existing.metadata?.delivery_error)metadata.delivery_error=existing.metadata.delivery_error;
+ }
+ const confirmed=existing?{...existing,...message,metadata,status:(rank[existing.status]??0)>(rank[message.status]??0)?existing.status:message.status}:message;
+ if(existing)Object.assign(existing,confirmed);else messages.push(confirmed);
+ const chronological=(a,b)=>dateFromUtc(a.created_at)-dateFromUtc(b.created_at)||Number(a.id)-Number(b.id);
+ messages.sort(chronological);conversation.mode='human';
+ const row=state.conversations.find(item=>item.id===conversationId),list=document.querySelector('#conversation-list');
+ if(row&&Number(row.last_message_id||0)<=message.id){
+  Object.assign(row,{last_message_id:message.id,last_message:message.content,last_message_at:message.created_at,last_sender:'human',mode:'human'});
+  const preview=list?.querySelector(`[data-inbox-row="${conversationId}"] .inbox-row-preview p`);
+  if(preview)preview.textContent=messageSummary(confirmed);
+ }
+ const scroll=document.querySelector('#message-scroll'),node=scroll?.querySelector(`[data-message-id="${message.id}"]`);
+ if(node){
+  const avatar=node.querySelector('.avatar');if(avatar&&confirmed.sender_avatar)avatar.textContent=confirmed.sender_avatar;
+  const media=confirmed.metadata?.media,mediaNode=node.querySelector('[data-chat-media]');
+  if(conversation.rich_media_enabled&&['image','sticker','video','document'].includes(confirmed.type)&&media){
+   if(!mediaNode){
+    // An early echo can contain just "[document]". Enrich only this bubble.
+    node.outerHTML=renderMessage(confirmed,conversation);voicePlayersCleanup=bindVoicePlayers(document.querySelector('#view-inbox'));
+   }else{
+    mediaNode.dataset.filename=media.filename||'arquivo';
+    const link=mediaNode.querySelector('.chat-file-link');if(link){link.download=media.filename||'arquivo';link.textContent=`Baixar ${media.filename||'arquivo'}`;}
+    if((previous?.metadata?.media?.caption||'')!==(media.caption||'')){
+     const caption=mediaNode.nextElementSibling?.matches('p')?mediaNode.nextElementSibling:null;
+     if(caption){if(media.caption)caption.innerHTML=linkifyMessageText(media.caption);else caption.remove();}
+     else if(media.caption)mediaNode.insertAdjacentHTML('afterend',`<p>${linkifyMessageText(media.caption)}</p>`);
+    }
+   }
+  }
+  // A webhook/poll may already have supplied a more advanced delivery status.
+  const info=node.querySelector('.message-info');if(info){info.querySelectorAll('.message-delivery,.message-status').forEach(item=>item.remove());info.insertAdjacentHTML('beforeend',messageDeliveryStatus(confirmed));}
+ }else if(scroll&&!conversation.message_filter&&message.id>(conversation.inbox_preferences?.clear_before||0)&&!(conversation.message_preferences?.hidden||[]).includes(message.id)){
+  const atBottom=scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<100;
+  const next=messages.slice(messages.findIndex(item=>item.id===message.id)+1).map(item=>scroll.querySelector(`[data-message-id="${item.id}"]`)).find(Boolean);
+  if(next)next.insertAdjacentHTML('beforebegin',renderMessage(confirmed,conversation));else scroll.insertAdjacentHTML('beforeend',renderMessage(confirmed,conversation));
+  voicePlayersCleanup=bindVoicePlayers(document.querySelector('#view-inbox'));if(atBottom)scroll.scrollTop=scroll.scrollHeight;
+ }
+ syncConversationMode();return confirmed;
+}
 async function sendMessage(event) {
  event.preventDefault();
  const textarea=event.currentTarget.elements.content,content=textarea.value.trim(),conversation=state.selectedConversation;
@@ -1499,7 +1554,7 @@ async function sendMessage(event) {
    Object.assign(row,{last_message_id:message.id,last_message:message.content,last_message_at:message.created_at,last_sender:'human',mode:'human'});
    const list=document.querySelector('#conversation-list');
    const preview=list?.querySelector(`[data-inbox-row="${id}"] .inbox-row-preview p`);
-   if(preview){preview.textContent=message.content.replace(/^\*([^*\r\n]{1,101}:)\*\n\n/,'$1 ');inboxListMarkup.delete(list);}
+   if(preview)preview.textContent=message.content.replace(/^\*([^*\r\n]{1,101}:)\*\n\n/,'$1 ');
   }
   if(!current)return;
   const placeholder=document.querySelector(`[data-message-id="${temporary.id}"]`),confirmed=document.querySelector(`[data-message-id="${message.id}"]`);
@@ -2004,7 +2059,7 @@ let taskCatalog={scope:'',items:defaultTaskTypes,at:0,pending:null};
 let taskFilters={scope:'',...normalizeTaskFilters()};let taskCalendarView='week';let taskListQuery='',taskListSort='due',taskListLimit=50,taskListBatchKey='';
 function saveTaskFilters(){try{localStorage.setItem(taskFilters.scope,JSON.stringify({status:taskFilters.status,period:taskFilters.period,type:taskFilters.type,custom:taskFilters.custom}));}catch{}}
 function resetTaskPeriod(){taskFilters.period='all';saveTaskFilters();}
-async function manageCompanyTaskTypes(){const scope=scopedPreference('task-types'),headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken};await openTaskTypes({permissions:Object.fromEntries(['create','edit','delete','reorder'].map(action=>[action,canUse(state.user,`task_types.${action}`)])),api:(path,options={})=>api(path,{...options,headers}),isCurrent:()=>scope===scopedPreference('task-types'),onChange:async items=>{taskCatalog.at=0;await ensureTaskTypes();if(!items.some(type=>type.id===taskFilters.type))taskFilters.type='all';if(state.view==='tasks')paintTasks();}});}
+async function manageCompanyTaskTypes(){const scope=scopedPreference('task-types'),token=navigationToken,headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken};const editor=await loadTaskTypesEditor().catch(()=>{if(scope===scopedPreference('task-types')&&token===navigationToken)toast('Não foi possível abrir os tipos de tarefa','Confira a conexão e tente novamente.','error');return null;});if(!editor||scope!==scopedPreference('task-types')||token!==navigationToken)return;await editor.openTaskTypes({permissions:Object.fromEntries(['create','edit','delete','reorder'].map(action=>[action,canUse(state.user,`task_types.${action}`)])),api:(path,options={})=>api(path,{...options,headers}),isCurrent:()=>scope===scopedPreference('task-types'),onChange:async items=>{taskCatalog.at=0;await ensureTaskTypes();if(!items.some(type=>type.id===taskFilters.type))taskFilters.type='all';if(state.view==='tasks')paintTasks();}});}
 async function ensureTaskTypes(){const scope=scopedPreference('task-types');if(taskCatalog.scope!==scope)taskCatalog={scope,items:defaultTaskTypes,at:0,pending:null};if(Date.now()-taskCatalog.at<30000)return taskCatalog.items;if(taskCatalog.pending)return taskCatalog.pending;const record=taskCatalog;record.pending=api('/api/task-types?include_inactive=1').then(items=>{if(taskCatalog===record){record.items=items;record.at=Date.now();if(state.view==='tasks')scheduleTaskPaint();}return items;}).finally(()=>{record.pending=null;});return record.pending;}
 function taskTypeOptions(selected='followup',includeInactive=false){return taskCatalog.items.filter(type=>type.is_active!==false||(includeInactive&&type.id===selected)).map(type=>`<option value="${escapeHtml(type.id)}" ${selected===type.id?'selected':''}>${escapeHtml(type.name)}</option>`).join('');}
 function taskWorkspaceHeader(){return taskWorkspaceControls({filters:taskFilters,catalog:taskCatalog.items,users:state.users,owner:state.taskOwnerFilter,usersLoading:state.taskTeamLoading,usersError:state.taskTeamError,view:state.taskView,icon,escape:escapeHtml});}

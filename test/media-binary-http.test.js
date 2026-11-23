@@ -49,6 +49,18 @@ test('history excludes inline bytes and unchanged inbox lists do not repeat thei
  const boot=await routeApi({method:'GET',headers:{}},null,new URL('https://test/api/inbox/bootstrap?open_first=1'),{},ctx);assert.ok(JSON.stringify(boot).length<20000);assert.equal(boot.conversation.messages.at(-1).metadata.media_available,true);
  const result=await routeApi({method:'GET',headers:{}},null,new URL(`https://test/api/inbox/updates?list_version=${boot.list_version}&conversation_id=${conversation}&after_id=99999`),{},ctx);assert.equal(result.conversations,null);assert.equal(result.messages.length,0);
 });
+test('already parsed media metadata is sanitized without parsing again or mutating its source',()=>{
+ const metadata=Object.freeze({audio_data:'data:audio/ogg;base64,T2dnUw==',attachment:Object.freeze({type:'document',mime_type:'application/pdf',filename:'fixture.pdf',caption:'Documento',data:'data:application/pdf;base64,JVBERi0='}),media:Object.freeze({id:'provider-media-id',filename:'provider-filename.pdf'}),audio_delivery:Object.freeze({state:'accepted'})});
+ const source=Object.freeze({id:987,type:'audio',metadata}),before=JSON.stringify(source),parse=JSON.parse;
+ let compact;
+ JSON.parse=()=>assert.fail('object metadata must not be parsed again');
+ try{compact=messageForClient(source);}finally{JSON.parse=parse;}
+ assert.equal(JSON.stringify(source),before);
+ assert.notEqual(compact.metadata,metadata);assert.notEqual(compact.metadata.attachment,metadata.attachment);assert.notEqual(compact.metadata.media,metadata.media);
+ assert.equal(compact.metadata.audio_data,undefined);assert.equal(compact.metadata.attachment.data,undefined);assert.equal(compact.metadata.media_available,true);
+ assert.equal(compact.metadata.media.id,'provider-media-id');assert.equal(compact.metadata.media.filename,'provider-filename.pdf');assert.equal(compact.metadata.media.caption,'Documento');
+ assert.deepEqual(compact,messageForClient({...source,metadata:JSON.stringify(metadata)}));
+});
 after(()=>{db.close();rmSync(folder,{recursive:true,force:true});});
 
 test('HTTP attachment upload above the old body limit succeeds with tenant and CSRF checks',async()=>{

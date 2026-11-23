@@ -4,12 +4,13 @@ import {get,run,asJson,now,transaction} from './db.js';
 import {normalizeVoiceAudio} from './voice-audio.js';
 import {prepareWhatsAppAudioDelivery} from './whatsapp.js';
 import {takeAudioReceipt} from './audio-receipts.js';
+import {messageForClient} from './message-for-client.js';
 const fail=(message,statusCode=400,code='INVALID_AUDIO')=>Object.assign(new Error(message),{statusCode,code});
 function ownedConversation(companyId,id){
  const item=get(`SELECT c.id,c.contact_id,ct.phone,ct.whatsapp_id,EXISTS(SELECT 1 FROM instagram_bindings ib WHERE ib.conversation_id=c.id AND ib.company_id=ct.company_id) AS instagram FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.company_id=?`,[id,companyId]);
  if(!item)throw fail('Conversa não encontrada.',404);if(item.instagram)throw fail('Mensagens de voz disponíveis em conversas do WhatsApp.',409);return item;
 }
-function resultFor(row){const metadata=asJson(row.metadata,{});return {id:row.id,provider_message_id:row.whatsapp_message_id||null,simulated:Boolean(metadata.simulated),status:row.status,delivery_pending:metadata.audio_delivery?.state==='sending'};}
+function resultFor(row){const metadata=asJson(row.metadata,{}),sender=get('SELECT name,avatar FROM users WHERE id=?',[row.sender_id]);return {id:row.id,provider_message_id:row.whatsapp_message_id||null,simulated:Boolean(metadata.simulated),status:row.status,delivery_pending:metadata.audio_delivery?.state==='sending',message:messageForClient({...row,metadata,sender_name:sender?.name||null,sender_avatar:sender?.avatar||null})};}
 function existing(input){
  const saved=asJson(get('SELECT value FROM settings WHERE key=?',[input.key])?.value,null);if(!saved)return null;
  if(saved.hash!==input.hash)throw fail('Esta solicitação já pertence a outro arquivo de áudio.',409,'AUDIO_REQUEST_CONFLICT');
