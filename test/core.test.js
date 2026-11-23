@@ -635,12 +635,12 @@ test('regressão 2/4: modelo real só informa regras pertinentes e IDs aprovados
 
 test('regressão 3/4: WhatsApp usa exclusivamente a integração oficial da Meta',()=>{
   const app=readFileSync(join(root,'public','app.js'),'utf8');
-  const integrationView=app.slice(app.indexOf('async function renderMeta('),app.indexOf('let facebookSdkPromise'));
+  const integrations=readFileSync(join(root,'public','assets','integrations-workspace.js'),'utf8'),integrationView=integrations.slice(integrations.indexOf('async function renderMeta('),integrations.indexOf('let facebookSdkPromise'));
   const server=readFileSync(join(root,'server.js'),'utf8');
   const api=readFileSync(join(root,'src','api.js'),'utf8');
   const whatsapp=readFileSync(join(root,'src','whatsapp.js'),'utf8');
   assert.match(integrationView,/official-meta-details/);assert.match(integrationView,/installOfficialWhatsAppConnect\(status\)/);assert.match(integrationView,/\/api\/meta\/businesses/);
-  assert.doesNotMatch([app,server,api,whatsapp].join('\n'),/evolution/i);
+  assert.doesNotMatch([app,integrations,server,api,whatsapp].join('\n'),/evolution/i);
 });
 
 test('regressão 4/4: OAuth Google e Meta pertence exclusivamente ao perfil que iniciou a conexão',async()=>{
@@ -814,8 +814,10 @@ test('conhecimento exibe estado vazio e nunca deixa a navegação em branco', ()
 
 test('agente possui laboratório e correção viva dentro das conversas',()=>{
   const app=readFileSync(join(root,'public','app.js'),'utf8');const html=readFileSync(join(root,'public','index.html'),'utf8');const css=readFileSync(join(root,'public','styles.css'),'utf8');
-  assert.match(app,/Laboratório do agente/);assert.match(app,/Playbook vivo/);assert.match(app,/data-correct-ai/);assert.match(app,/Autoevolução supervisionada/);assert.match(app,/\/api\/agent\/preview/);assert.match(app,/\/api\/agent\/learning/);
-  assert.match(app,/Modelo pronto/);assert.match(app,/Regras realmente aplicadas/);assert.match(app,/Nenhuma regra evolutiva foi aplicada nesta resposta/);
+  const agentWorkspace=readFileSync(join(root,'public/assets/agent-workspace.js'),'utf8');
+  assert.match(app,/import\('\.\/assets\/agent-workspace\.js'\)/);
+  assert.match(agentWorkspace,/Laboratório do agente/);assert.match(agentWorkspace,/Playbook vivo/);assert.match(app,/data-correct-ai/);assert.match(app,/Autoevolução supervisionada/);assert.match(agentWorkspace,/\/api\/agent\/preview/);assert.match(agentWorkspace,/\/api\/agent\/learning/);
+  assert.match(agentWorkspace,/Modelo pronto/);assert.match(agentWorkspace,/Regras realmente aplicadas/);assert.match(agentWorkspace,/Nenhuma regra evolutiva foi aplicada nesta resposta/);
   assert.match(html,/id="knowledge-form"[\s\S]*Contexto livre/);assert.match(html,/não há categorias obrigatórias/);assert.doesNotMatch(html,/id="knowledge-form"[\s\S]{0,1200}<label>Categoria<select name="category">/);
   assert.match(readFileSync(join(root,'public/assets/product-tour.js'),'utf8'),/selector:'\[data-add-knowledge\]'/);
   assert.match(css,/\.agent-learning-lab/);assert.match(css,/\.ai-correction-button/);
@@ -901,10 +903,12 @@ test('cliente comum não provisiona tenants e suspensão bloqueia a troca de amb
 
 test('interface aceita URLs dinâmicas para qualquer cliente e só o Master vê o provisionamento', () => {
   const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+  const administrationWorkspace=readFileSync(new URL('../public/assets/administration-workspace.js',import.meta.url),'utf8');
   const server=readFileSync(new URL('../server.js',import.meta.url),'utf8');
   assert.match(app,/const cleanDynamic = path\.match/);
   assert.match(app,/const legacyDynamic = path\.match/);
-  assert.match(app,/\/api\/clients/);
+  assert.match(app,/import\('\.\/assets\/administration-workspace\.js'\)/);
+  assert.match(administrationWorkspace,/\/api\/clients/);
   assert.match(app,/new-company-button'\)\.hidden = !user\.isMaster/);
   assert.ok(server.includes('api\\/public\\/companies'));
 });
@@ -969,7 +973,7 @@ test('tarefas deixam a seleção em lote explícita e acessível', () => {
 });
 
 test('administração usa um único menu expansível e oferece ajuste de texto', () => {
-  const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+  const app=readFileSync(new URL('../public/assets/administration-workspace.js',import.meta.url),'utf8');
   const css=readFileSync(new URL('../public/styles.css',import.meta.url),'utf8');
   assert.match(app,/class="admin-menu"/);
   assert.match(app,/class="admin-section/);
@@ -1011,9 +1015,10 @@ test('laboratório do agente usa sessões e aplica comandos auditáveis ao Whats
   assert.equal(detail.messages.length,2);
   assert.equal(detail.actions[0].status,'applied');
   const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
-  assert.match(app,/id="new-agent-session"/);
-  assert.match(app,/class="agent-command-shell"/);
-  assert.match(app,/data-agent-action-apply/);
+  const agentWorkspace=readFileSync(new URL('../public/assets/agent-workspace.js',import.meta.url),'utf8');
+  assert.match(agentWorkspace,/id="new-agent-session"/);
+  assert.match(agentWorkspace,/class="agent-command-shell"/);
+  assert.match(agentWorkspace,/data-agent-action-apply/);
 });
 
 test('Agente Atenva consulta o CRM, sugere perguntas e cria tarefa vinculada com confirmação', async () => {
@@ -1034,9 +1039,9 @@ test('Agente Atenva consulta o CRM, sugere perguntas e cria tarefa vinculada com
     const task=get("SELECT * FROM tasks WHERE company_id=? AND contact_id=? AND created_by='ai' ORDER BY id DESC LIMIT 1",[company.id,contact.id]);
     assert.ok(task);
     assert.equal(task.assigned_to,admin.user.id);
-    const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
-    assert.match(app,/agent-followup-questions/);
-    assert.match(app,/metadata\?\.questions/);
+    const agentWorkspace=readFileSync(new URL('../public/assets/agent-workspace.js',import.meta.url),'utf8');
+    assert.match(agentWorkspace,/agent-followup-questions/);
+    assert.match(agentWorkspace,/metadata\?\.questions/);
   } finally { for(const key of keys){if(previous[key]===undefined)delete process.env[key];else process.env[key]=previous[key];} }
 });
 
@@ -1229,10 +1234,10 @@ test('navegação e integrações continuam utilizáveis durante falhas parciais
   const css=readFileSync(new URL('../public/styles.css',import.meta.url),'utf8');
   assert.match(app,/function refreshSession\(\)/);
   assert.match(app,/credentials:'same-origin'/);
-  assert.match(app,/readIntegrationSummary\(api/);
+  const integrations=readFileSync(new URL('../public/assets/integrations-workspace.js',import.meta.url),'utf8');assert.match(integrations,/readIntegrationSummary\(readSummary/);
   const providerStatus=readFileSync(new URL('../public/assets/provider-status.js',import.meta.url),'utf8');assert.match(providerStatus,/api\('\/api\/integrations\/status'/);
   const summary=readFileSync(new URL('../src/integration-summary.js',import.meta.url),'utf8');assert.match(summary,/catch\(error\)/);
-  assert.match(app,/id="retry-integrations"/);
+  assert.match(integrations,/id="retry-integrations"/);
   assert.match(app,/if \(token !== navigationToken\) return;/);
   assert.match(css,/\.integration-load-warning/);
 });
@@ -1287,21 +1292,23 @@ test('Marketing e WhatsApp usam configurações Meta separadas',()=>{
 
 test('interface oferece coexistência oficial do WhatsApp Business',()=>{
   const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+  const integrationsWorkspace=readFileSync(new URL('../public/assets/integrations-workspace.js',import.meta.url),'utf8');
   const css=readFileSync(new URL('../public/whatsapp-onboarding.css',import.meta.url),'utf8');
-  assert.match(app,/FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING/);
-  assert.match(app,/featureType:'whatsapp_business_app_onboarding'/);
-  assert.match(app,/Aplicativo WhatsApp Business/);
-  assert.match(app,/onboarding_type/);
+  assert.match(app,/import\('\.\/assets\/integrations-workspace\.js'\)/);
+  assert.match(integrationsWorkspace,/FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING/);
+  assert.match(integrationsWorkspace,/featureType:'whatsapp_business_app_onboarding'/);
+  assert.match(integrationsWorkspace,/Aplicativo WhatsApp Business/);
+  assert.match(integrationsWorkspace,/onboarding_type/);
   assert.match(css,/\.whatsapp-onboarding-overlay/);
   assert.match(css,/@media \(max-width: 620px\)/);
 });
 
 test('interface reserva o formulário interno de suporte ao Master',()=>{
-  const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
-  assert.match(app,/const isMaster=Boolean\(state\.user\?\.isMaster\)/);
-  assert.match(app,/if\(form&&isMaster\)/);
-  assert.match(app,/Configuração manual · suporte Atenva/);
-  assert.match(app,/else form\?\.remove\(\)/);
+  const integrationsWorkspace=readFileSync(new URL('../public/assets/integrations-workspace.js',import.meta.url),'utf8');
+  assert.match(integrationsWorkspace,/const isMaster=Boolean\(state\.user\?\.isMaster\)/);
+  assert.match(integrationsWorkspace,/if\(form&&isMaster\)/);
+  assert.match(integrationsWorkspace,/Configuração manual · suporte Atenva/);
+  assert.match(integrationsWorkspace,/else form\?\.remove\(\)/);
 });
 
 test('servidor permite o SDK e o popup oficiais da Meta sem relaxar o restante da CSP',()=>{

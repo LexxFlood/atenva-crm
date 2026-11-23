@@ -506,7 +506,9 @@ export function finishConversationAttachmentDelivery(input,sent){
     if(id)run("UPDATE messages SET sender_type='human',sender_id=?,type=?,content=?,status=?,metadata=? WHERE id=?",[input.userId,media.type,media.caption||media.filename,status,JSON.stringify(metadata),id]);
     else id=Number(run("INSERT INTO messages(conversation_id,whatsapp_message_id,direction,sender_type,sender_id,type,content,status,metadata) VALUES (?,?,'outbound','human',?,?,?,?,?)",[input.conversationId,sent.id,input.userId,media.type,media.caption||media.filename,status,JSON.stringify(metadata)]).lastInsertRowid);
     run("UPDATE conversations SET mode='human',unread_count=0,last_message_at=?,updated_at=? WHERE id=?",[now(),now(),input.conversationId]);
-    return {...sent,status,provider_message_id:sent.id,id,message:messageForClient(get('SELECT m.*,u.name AS sender_name,u.avatar AS sender_avatar FROM messages m LEFT JOIN users u ON u.id=m.sender_id WHERE m.id=?',[id]))};
+    const message=get('SELECT m.id,m.conversation_id,m.whatsapp_message_id,m.direction,m.sender_type,m.sender_id,m.type,m.content,m.status,m.created_at,u.name AS sender_name,u.avatar AS sender_avatar FROM messages m LEFT JOIN users u ON u.id=m.sender_id WHERE m.id=?',[id]);
+    message.metadata=metadata;
+    return {...sent,status,provider_message_id:sent.id,id,message:messageForClient(message)};
   });
 }
 

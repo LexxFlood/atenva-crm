@@ -395,6 +395,14 @@ async function withConversationSend(request,conversationId,prepare,callback,onTi
   textSendQueues.set(key,done);
   return {auth,key,previous,input,done,complete};
  });
+ let ticketComplete=false;
+ // Once accepted durably, the next provider call can overlap lease cleanup.
+ // The HTTP operation and global writer queue still await that cleanup.
+ const completeTicket=()=>{
+  if(ticketComplete)return;
+  ticketComplete=true;slot.complete();
+  if(textSendQueues.get(slot.key)===slot.done)textSendQueues.delete(slot.key);
+ };
  try{
   if(slot.previous){
    await slot.previous;
@@ -403,10 +411,9 @@ async function withConversationSend(request,conversationId,prepare,callback,onTi
     return prepare(auth);
    });
   }
-  return await callback(slot.input,slot.auth);
+  return await callback(slot.input,slot.auth,completeTicket);
  }finally{
-  slot.complete();
-  if(textSendQueues.get(slot.key)===slot.done)textSendQueues.delete(slot.key);
+  completeTicket();
  }
 }
 function keepConversationSendAlive(operation){
@@ -427,13 +434,14 @@ async function handleConversationTextRequest(request,response,url){
   const raw=await readBody(request);let body;try{body=JSON.parse(raw.toString('utf8'));}catch{return sendJson(response,400,{error:'Mensagem inválida.'});}
   const id=Number(url.pathname.match(/^\/api\/conversations\/(\d+)\/messages$/)[1]);
   const timing=(name,duration)=>recordDatabaseTiming(response,name,duration);
-  await withConversationSend(request,id,auth=>prepareConversationTextDelivery(auth.user.companyId,auth.user,id,body),async(input)=>{
+  await withConversationSend(request,id,auth=>prepareConversationTextDelivery(auth.user.companyId,auth.user,id,body),async(input,auth,completeTicket)=>{
    const providerStart=performance.now();
    const sent=await input.send().finally(()=>timing('message_provider',performance.now()-providerStart));
    return withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot,onTiming:timing},async()=>{
     const payload=finishConversationTextDelivery(input,sent);
     const persistStart=performance.now();
     await persistDatabaseSnapshot(databasePath,db).finally(()=>recordDatabaseTiming(response,'message_commit',performance.now()-persistStart));
+    completeTicket();
     // The message is durable now. Keep the request alive for lease cleanup
     // without making the browser wait for that additional network round trip.
     return sendJson(response,200,payload);
@@ -453,12 +461,13 @@ async function handleConversationAttachmentRequest(request,response,url){
   try{body=JSON.parse(raw.toString('utf8'));}catch{return sendJson(response,400,{error:'JSON inválido.'});}
   const id=Number(url.pathname.match(/^\/api\/conversations\/(\d+)\/attachments$/)[1]);
   const timing=(name,duration)=>recordDatabaseTiming(response,name,duration);
-  await withConversationSend(request,id,auth=>prepareConversationAttachmentDelivery(auth.user.companyId,auth.user,id,body),async(input)=>{
+  await withConversationSend(request,id,auth=>prepareConversationAttachmentDelivery(auth.user.companyId,auth.user,id,body),async(input,auth,completeTicket)=>{
    const providerStart=performance.now();
    const sent=await input.send().finally(()=>timing('message_provider',performance.now()-providerStart));
    return withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot,onTiming:timing},async()=>{
     const payload=finishConversationAttachmentDelivery(input,sent),persistStart=performance.now();
     await persistDatabaseSnapshot(databasePath,db).finally(()=>timing('message_commit',performance.now()-persistStart));
+    completeTicket();
     return sendJson(response,200,payload);
    });
   },timing);
@@ -474,17 +483,17 @@ async function handleConversationAudioRequest(request,response,url){
   if(!allowRate(`global:${clientIp(request)}`,240,60_000))return sendJson(response,429,{error:'Aguarde um momento antes de enviar outro áudio.'});
   const raw=await readBody(request,{maxBytes:MAX_CHAT_UPLOAD_REQUEST_BYTES});let body;try{body=JSON.parse(raw.toString('utf8'));}catch{return sendJson(response,400,{error:'Arquivo de áudio inválido.'});}
   const conversationId=Number(url.pathname.match(/^\/api\/conversations\/(\d+)\/audio$/)[1]);
-  await withConversationSend(request,conversationId,auth=>prepareConversationAudioInput(auth.user.companyId,auth.user.id,conversationId,body),async(input,auth)=>{
+  await withConversationSend(request,conversationId,auth=>prepareConversationAudioInput(auth.user.companyId,auth.user.id,conversationId,body),async(input,auth,completeTicket)=>{
    const write=callback=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{
     const result=await callback();await persistDatabaseSnapshot(databasePath,db);
     // Final acceptance is durable; lease cleanup continues before this queued
     // operation resolves, without adding its network latency to the HTTP ACK.
-    if(result?.message&&result.delivery_pending===false)sendJson(response,200,result);
+    if(result?.message&&result.delivery_pending===false){completeTicket();sendJson(response,200,result);}
     return result;
    });
    const authorize=()=>authenticateConversationSend(request,auth);
    const result=await deliverConversationAudio(input,{write,authorize});
-   if(!response.headersSent)return sendJson(response,200,result);
+   if(!response.headersSent){if(result.delivery_pending===false)completeTicket();return sendJson(response,200,result);}
   });
  }catch(error){
   console.error('[audio-send]',JSON.stringify({code:error.code||'AUDIO_SEND_ERROR',status:error.statusCode||503}));

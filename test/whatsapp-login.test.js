@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
-const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+const app=readFileSync(new URL('../public/assets/integrations-workspace.js',import.meta.url),'utf8');
 function runtime(){
   const listeners=new Set(),timers=new Map(),scripts=[];let sequence=0;
   const window={addEventListener:(name,callback)=>listeners.add(callback),removeEventListener:(name,callback)=>listeners.delete(callback)};

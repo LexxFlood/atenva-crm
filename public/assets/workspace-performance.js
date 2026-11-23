@@ -19,11 +19,14 @@ export function mutationAffectedViews(path=''){
 export const workspaceWarmReads={'content-approval':[],'padock-orders':[],'padock-quotes':[],'padock-clients':[],'padock-finance':[],'padock-fiscal':[],'padock-print':[],overview:[],inbox:[],email:[],pipeline:['/api/loss-reasons'],qualification:[],contacts:['/api/organizations'],forms:['/api/forms?summary=1'],automations:['/api/automations/overview?offset=0&segment=all'],tasks:['/api/task-types?include_inactive=1','/api/users?scope=team'],agent:[],knowledge:['/api/knowledge'], 'meta-ads':[],meta:['/api/integrations/status'],administration:['/api/company/profile','/api/companies','/api/invitation-email/status']};
 export function workspaceWarmReadOptions(path){return path==='/api/integrations/status'?{timeoutMs:5000,suppressSessionExpiry:true}:{};}
 const workspaceCodeWarmers={
+ administration:()=>import('./administration-workspace.js'),
+ agent:()=>import('./agent-workspace.js'),
  email:()=>import('../email.js?v=20261110.2'),
  forms:()=>import('./forms.js'),
  qualification:()=>Promise.all([import('./insights-dashboard.js?v=20261111.2'),import('./insights-layout.js?v=20261111.4')]),
  automations:()=>import('../relationships.js?v=20261107.2'),
- meta:()=>Promise.all([import('../meta-own-app.js?v=20261111.1'),import('../whatsapp-onboarding.js?v=20261107.2')])
+ meta:()=>import('./integrations-workspace.js'),
+ 'meta-ads':()=>import('./integrations-workspace.js')
 };
 export function warmWorkspaceCode(view){return workspaceCodeWarmers[view]?.()||Promise.resolve();}
 // Public code only: idle work never fetches CRM records or calls a provider.

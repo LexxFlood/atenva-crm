@@ -148,3 +148,21 @@ test('the actual text sender confirms an HTTP-success acknowledgement with a mou
   assert.equal(f.selected.messages.length,1);assert.equal(f.selected.messages[0],confirmed);assert.equal(f.selected.messages[0].status,status);assert.deepEqual(f.nodes.map(node=>node.id),[20]);assert.equal(f.nodes[0].renderedMessage.status,status);assert.deepEqual(f.calls.replacements,['pending-local-text']);assert.equal(pending.size,0);assert.equal(f.preview.textContent,'Resposta ainda não enviada');assert.equal(f.summary.last_message_id,20);assert.equal(f.calls.toasts.length,0,'a successful send must not be mislabeled Envio não confirmado');assert.equal(f.calls.paint,0);assert.equal(f.context.document.querySelector('#message-form'),form);assert.equal(form.elements.content,composer);assert.equal(f.context.document.activeElement,composer);assert.equal(composer.value,'');assert.equal(focused,1);
  }
 });
+
+test('late text success or failure cannot change a new session for the same user and company',async()=>{
+ for(const failed of [false,true])for(const replaceUser of [false,true]){
+  const f=fixture(),pending=new Map(),drafts=new Map(),gate=Promise.withResolvers();
+  Object.assign(f.context,{crypto:{randomUUID:()=> 'old-session'},pendingTextByConversation:pending,messageDrafts:drafts,replyTargets:new Map(),draftKey:id=>`draft:${id}`,companyRequestHeaders:()=>({'X-Atenva-Company':'company-1'}),updateReplyPreview:()=>{},api:()=>gate.promise});
+  f.composer.focus=()=>{};
+  runInNewContext(`${textSender}\nthis.send=sendMessage;`,f.context);
+  const sending=f.context.send({preventDefault(){},currentTarget:f.form});
+  if(replaceUser)f.state.user={...f.state.user};else f.context.csrfToken='new-session';
+  const currentPending=[{id:'pending-new-session'}];pending.set('draft:7',currentPending);
+  f.composer.value='New session draft';f.preview.textContent='Current preview';
+  if(failed)gate.reject(Error('Old send failed'));else gate.resolve({message:message(20,{type:'text',content:'Old session message'})});
+  await sending;
+  assert.equal(f.selected.messages.length,0);assert.equal(f.summary.last_message_id,10);assert.equal(f.preview.textContent,'Current preview');
+  assert.equal(f.composer.value,'New session draft');assert.equal(pending.get('draft:7'),currentPending);
+  assert.deepEqual(f.calls.replacements,[]);assert.equal(f.calls.toasts.length,0);assert.equal(f.calls.mode,0);
+ }
+});

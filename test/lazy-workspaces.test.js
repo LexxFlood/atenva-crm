@@ -1,0 +1,43 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+import {createAgentWorkspace} from '../public/assets/agent-workspace.js';
+const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+const line=name=>source.split('\n').find(value=>value.startsWith(name));
+const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
+function fixture(view='agent'){
+ const calls=[],notices=[],data=deferred(),code=deferred(),host={innerHTML:''};const context={state:{user:{id:1,companyId:1,role:'admin',companyRole:'owner',permissions:{}},view,agentConfig:null,agentCommandSessionId:null},csrfToken:'session1',navigationToken:1,
+ api:(path,options)=>{calls.push({path,options});return data.promise;},toast:(...args)=>notices.push(args),scopedPreference:()=>`${context.state.user?.companyId}:${context.state.user?.id}`,URLSearchParams};
+ const capture=runInNewContext('('+line('function lazyWorkspaceContext(')+')',context);context.lazyWorkspaceContext=capture;
+ const document={querySelector:selector=>selector==='#view-agent'?host:null,querySelectorAll:()=>[]};
+ const runtime={state:context.state,api:context.api,toast:context.toast,captureContext:capture,document,scopedPreference:context.scopedPreference,setLoading(){},setPageHeading(){},updateAgentNavigation(){},bindViewLinks(){},icon:()=>'',initials:()=>'',relativeTime:()=>'',escapeHtml:value=>String(value??'')};
+ context.getAgentWorkspace=()=>code.promise;context.getAdministrationWorkspace=()=>code.promise;
+ return {context,calls,notices,data,code,host,runtime,capture};
+}
+test('the actual scope transport guards requests, results and notices across identity/session/permission changes',async()=>{
+ for(const invalidate of [c=>c.state.user.companyId=2,c=>c.state.user.id=2,c=>c.csrfToken='session2',c=>c.navigationToken++,c=>c.state.user.role='agent',c=>c.state.user.permissions={read:false},c=>c.state.view='contacts']){
+  const f=fixture(),scope=f.capture('agent'),pending=scope.api('/api/agent/workspace');invalidate(f.context);f.data.resolve({secret:'old'});await assert.rejects(pending,error=>error.staleRequest===true);assert.equal(scope.isCurrent(),false);scope.toast('Old');assert.equal(f.notices.length,0);await assert.rejects(scope.api('/api/agent/workspace'),error=>error.staleRequest===true);assert.equal(f.calls.length,1);
+ }
+});
+test('workspace wrappers overlap exact local reads with imports and never invoke a stale renderer',async()=>{
+ for(const view of ['agent','administration']){const f=fixture(view),render=runInNewContext('('+line('async function '+(view==='agent'?'renderAgent':'renderAdministration')+'()')+')',f.context),pending=render();assert.equal(f.calls.length,view==='agent'?1:3);if(view==='agent')assert.equal(f.calls[0].path,'/api/agent/workspace?');else assert.deepEqual(f.calls.map(c=>c.path),['/api/companies','/api/company/profile','/api/invitation-email/status']);f.context.csrfToken='new-session';let paints=0;f.code.resolve({render:()=>paints++});f.data.reject(new Error('A failed prefetch is observed'));await pending;assert.equal(paints,0);}
+});
+test('workspace wrappers render once after code is ready and preserve explicit Agent session queries',async()=>{
+ const f=fixture();f.context.state.agentCommandSessionId=7;let renders=0;const render=runInNewContext('('+line('async function renderAgent()')+')',f.context),pending=render();assert.equal(f.calls[0].path,'/api/agent/workspace?session_id=7');f.code.resolve({render:()=>{renders++;}});f.data.resolve({});await pending;assert.equal(renders,1);
+});
+test('the actual code loader shares an import and clears failed imports for an explicit retry',async()=>{
+ const f=fixture();let count=0;f.context.agentWorkspace=null;f.context.loadAgentWorkspace=()=>{count++;return count===1?Promise.reject(new Error('Chunk missing')):Promise.resolve({createAgentWorkspace:()=>({render(){}})});};
+ for(const key of ['state','api','document','escapeHtml','icon','initials','relativeTime','scopedPreference','setLoading','setPageHeading','toast','updateAgentNavigation','bindViewLinks'])if(!(key in f.context))f.context[key]=f.runtime[key];
+ const get=runInNewContext('('+line('function getAgentWorkspace()')+')',f.context),a=get(),b=get();assert.equal(a,b);await assert.rejects(a,/Chunk missing/);assert.equal(f.context.agentWorkspace,null);assert.equal(typeof(await get()).render,'function');assert.equal(count,2);
+});
+test('the real Agent factory renders its data without relying on app module globals',async()=>{
+ const f=fixture(),workspace=createAgentWorkspace(f.runtime),pending=workspace.render();assert.equal(f.calls[0].path,'/api/agent/workspace?');f.data.resolve({config:{name:'Agente teste',tone:'Consultivo',objective:'Atender',enabled:0},sessions:[],learning:[],session:null});await pending;assert.match(f.host.innerHTML,/Agente teste/);assert.match(f.host.innerHTML,/agent-command-form/);assert.equal(f.context.state.agentConfig.name,'Agente teste');
+});
+test('a late Agent data result cannot mutate another workspace even after the chunk has loaded',async()=>{
+ const f=fixture(),workspace=createAgentWorkspace(f.runtime),pending=workspace.render();f.context.state.user.companyId=2;f.data.resolve({config:{name:'Old private'},sessions:[],learning:[],session:null});await assert.rejects(pending,error=>error.staleRequest===true);assert.equal(f.host.innerHTML,'');assert.equal(f.context.state.agentConfig,null);
+});
+test('feature modules stay out of the full eager dependency graph and module preloads',()=>{
+ const manifest=JSON.parse(readFileSync(new URL('../public/build/manifest.json',import.meta.url),'utf8')),seen=new Set();function visit(name){if(seen.has(name))return;seen.add(name);for(const dependency of manifest.outputs[name]?.staticImports||[])visit(dependency);}visit(manifest.script);
+ for(const suffix of ['agent-workspace.js','administration-workspace.js','integrations-workspace.js']){const entry=Object.entries(manifest.outputs).find(([,value])=>value.entryPoint?.endsWith(suffix));assert.ok(entry,suffix);assert.equal(seen.has(entry[0]),false,suffix);assert.equal(manifest.preloads.includes(entry[0]),false,suffix);}
+});
