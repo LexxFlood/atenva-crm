@@ -22,3 +22,4 @@ scripts/
 !scripts/
 scripts/*
 !scripts/build-client.mjs
+!scripts/client-public-assets.mjs
