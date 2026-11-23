@@ -251,10 +251,11 @@ test('negócio ganho preserva a venda e cria atendimento independente no pipelin
   assert.equal(get('SELECT historical_commercial_won FROM deals WHERE id=?',[deal.id]).historical_commercial_won,1);const customers=db.prepare("SELECT d.* FROM approved_deals d JOIN pipeline_stages s ON s.id=d.stage_id JOIN pipelines p ON p.id=s.pipeline_id WHERE d.contact_id=? AND p.kind='customers'").all(contact);assert.equal(customers.length,1);assert.equal(customers[0].value_cents,0);
 });
 
-test('negócio perdido exige tratamento e cria retomada separada', async () => {
+test('negócio perdido usa arquivo por padrão e preserva a retomada escolhida explicitamente', async () => {
   const deal=get("SELECT id,contact_id FROM deals WHERE status='open' ORDER BY id LIMIT 1");
   const context={user:{id:1,role:'manager',companyId:1}};
-  await assert.rejects(()=>routeApi({method:'PATCH'},null,new URL(`http://local/api/deals/${deal.id}`),{status:'lost',lost_reason:'Preço'},context),/Escolha/);
+  const contact=Number(run("INSERT INTO contacts(company_id,phone,name) VALUES(1,'core-loss-optional','Perda sem motivo')").lastInsertRowid),stage=get("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=1 AND p.kind='sales' ORDER BY s.id LIMIT 1"),unknown=Number(run("INSERT INTO deals(contact_id,stage_id,title) VALUES(?,?,'Perda opcional')",[contact,stage.id]).lastInsertRowid);
+  await routeApi({method:'PATCH'},null,new URL(`http://local/api/deals/${unknown}`),{status:'lost'},context);const optional=get('SELECT lost_reason,loss_reason_id,recovery_strategy FROM deals WHERE id=?',[unknown]);assert.equal(optional.lost_reason,null);assert.equal(optional.loss_reason_id,null);assert.equal(optional.recovery_strategy,'arquivar');
   await routeApi({method:'PATCH'},null,new URL(`http://local/api/deals/${deal.id}`),{status:'lost',lost_reason:'Preço',recovery_strategy:'retomada'},context);
   assert.equal(get('SELECT recovery_strategy FROM deals WHERE id=?',[deal.id]).recovery_strategy,'retomada');
   const recovery=get("SELECT d.status,p.name FROM deals d JOIN pipeline_stages s ON s.id=d.stage_id JOIN pipelines p ON p.id=s.pipeline_id WHERE d.source_deal_id=?",[deal.id]);

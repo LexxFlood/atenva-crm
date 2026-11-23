@@ -2,7 +2,7 @@ import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {all,get,run,asJson,now} from './db.js';
 import {requirePermission} from './role-permissions.js';
 import {conversationBusinessContext} from './inbox-business.js';
-import {workflowPipeline,saveWorkflowPolicy,workflowFail} from './pipeline-workflow-policy.js';
+import {workflowPipeline,workflowStage,saveWorkflowPolicy,workflowFail} from './pipeline-workflow-policy.js';
 import {workflowEventLabels} from '../public/assets/pipeline-workflow-policy.js';
 import {workflowDeal,workflowEtag,checkWorkflowVersion,workflowIdempotent,recordWorkflowEvent,flushWorkflowEvents,moveWorkflowDeal,workflowDetail,reviewWorkflowSuggestion,setWorkflowControl,bindWorkflowDeal,workflowAnalytics,retryWorkflowAction} from './pipeline-workflow.js';
 const fail=workflowFail,hash=value=>createHash('sha256').update(value).digest('hex');
@@ -16,8 +16,15 @@ export function pipelineWorkflowApi(method,path,body,context,url,request){
  if(dealPath){const id=Number(dealPath[1]),action=dealPath[2],deal=workflowDeal(companyId,id);if(method==='GET'){const detail=workflowDetail(companyId,id);if(action==='history')return detail.history;if(action==='events')return detail.events;return detail;}
   requirePermission(context,'deals.edit');
   if(method==='POST'||method==='PATCH')return workflowIdempotent(companyId,path,key,{...body,expected_version:expected},deal.contact_id,()=>{
-   checkWorkflowVersion(workflowDeal(companyId,id),expected);const input={...body,expected_version:expected};if(input.override)requirePermission(context,'pipelines.override');
-   if(action==='move'||action==='reopen')return moveWorkflowDeal(companyId,id,actorId,{...input,reopen:action==='reopen'},{override:input.override===true});
+   checkWorkflowVersion(workflowDeal(companyId,id),expected);const input={...body,expected_version:expected};
+   if(action==='move'||action==='reopen'){
+    if(action==='reopen'){
+     const target=workflowStage(companyId,Number(input.to_stage_id));if(!target)throw fail('Etapa não encontrada.',404);
+     if(['WON','LOST','ARCHIVED'].includes(target.policy.stage_type))throw fail('Selecione uma etapa aberta para reabrir o negócio.');
+    }
+    return moveWorkflowDeal(companyId,id,actorId,{...input,...(action==='reopen'?{status:'open',reopen:true}:{reopen:false})});
+   }
+   if(input.override)requirePermission(context,'pipelines.override');
    if(action==='workflow')return setWorkflowControl(companyId,id,actorId,input);
    if(action==='events'){
     const reason=String(body.reason||'').trim();if(reason.length<4)throw fail('Explique a confirmação do evento.');
@@ -33,7 +40,7 @@ export function pipelineWorkflowApi(method,path,body,context,url,request){
  }
  const review=path.match(/^\/api\/pipeline-workflow\/suggestions\/(\d+)$/);
  const retryAction=path.match(/^\/api\/pipeline-workflow\/actions\/(\d+)\/retry$/);if(retryAction&&method==='POST'){requirePermission(context,'pipelines.edit');const history=get('SELECT h.contact_id FROM workflow_action_runs a JOIN workflow_stage_history h ON h.id=a.history_id WHERE a.id=? AND a.company_id=?',[Number(retryAction[1]),companyId]);if(!history)throw fail('Ação não encontrada.',404);return workflowIdempotent(companyId,path,key,body,history.contact_id,()=>retryWorkflowAction(companyId,Number(retryAction[1])));}
- if(review&&method==='POST'){requirePermission(context,'deals.edit');if(body.override)requirePermission(context,'pipelines.override');const suggestion=get('SELECT contact_id FROM workflow_suggestions WHERE id=? AND company_id=?',[Number(review[1]),companyId]);if(!suggestion)throw fail('Sugestão não encontrada.',404);return workflowIdempotent(companyId,path,key,{...body,expected_version:expected},suggestion.contact_id,()=>reviewWorkflowSuggestion(companyId,Number(review[1]),actorId,{...body,expected_version:expected},{override:body.override===true}));}
+ if(review&&method==='POST'){requirePermission(context,'deals.edit');const suggestion=get('SELECT contact_id FROM workflow_suggestions WHERE id=? AND company_id=?',[Number(review[1]),companyId]);if(!suggestion)throw fail('Sugestão não encontrada.',404);return workflowIdempotent(companyId,path,key,{...body,expected_version:expected},suggestion.contact_id,()=>reviewWorkflowSuggestion(companyId,Number(review[1]),actorId,{...body,expected_version:expected}));}
  if(path==='/api/pipeline-workflow/analytics'&&method==='GET'){requirePermission(context,'revenue.view');return workflowAnalytics(companyId,url);}
  if(path==='/api/pipeline-workflow/alerts'&&method==='GET')return all("SELECT a.*,d.title AS deal_title FROM workflow_alerts a LEFT JOIN deals d ON d.id=a.deal_id WHERE a.company_id=? AND a.status='open' AND(a.assigned_to=? OR a.assigned_to IS NULL) ORDER BY a.id DESC LIMIT 50",[companyId,actorId]);
  if(path==='/api/pipeline-workflow/integration-keys'){

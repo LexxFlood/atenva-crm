@@ -68,11 +68,9 @@ function updateConversationBusinessTransaction(context,conversationId,input){ret
    if(stageId!==deal.stage_id){
     checkWorkflowVersion(deal,input.expected_version);if(context.workflowExpectedVersion)checkWorkflowVersion(deal,context.workflowExpectedVersion);
     if(hasType&&input.commercial_type!==contactType(conversation))throw fail('Salve o tipo do contato antes de alterar a etapa.');
-    if(deal.status!=='open')throw fail('Reabra o negócio antes de alterar a etapa.',409);
     target=workflowStage(companyId,stageId);
     if(!target||!target.is_visible)throw fail('Selecione uma etapa disponível nesta empresa.',404);
     if(target.pipeline_id!==deal.pipeline_id)throw fail('Selecione uma etapa do mesmo funil.');
-    if(input.workflow_override)requirePermission(context,'pipelines.override');
    }
   }
   const source=input.lead_source_id;
@@ -87,7 +85,7 @@ function updateConversationBusinessTransaction(context,conversationId,input){ret
   if(hasFields||hasTitle)run('UPDATE deals SET updated_at=? WHERE id=?',[now(),deal.id]);
   if(target){
    const enabled=target.workflow.enabled;
-   const moved=moveWorkflowDeal(companyId,deal.id,context.user.id,{to_stage_id:target.id,expected_version:workflowEtag(deal),reason:input.workflow_reason||(enabled?'':'Etapa alterada nos dados da conversa.'),observation:input.observation,lost_reason_id:input.lost_reason_id,recovery_strategy:input.recovery_strategy},{override:input.workflow_override===true});
+   const moved=moveWorkflowDeal(companyId,deal.id,context.user.id,{to_stage_id:target.id,expected_version:workflowEtag(deal),reason:input.workflow_reason,observation:input.observation,lost_reason_id:input.lost_reason_id,recovery_strategy:input.recovery_strategy});
    if(!enabled&&moved.deal.status==='open')runStageAutomations(deal.id,target.id,companyId,context.user.id);
   }
  }

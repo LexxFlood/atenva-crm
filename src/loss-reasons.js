@@ -10,10 +10,11 @@ export function lossReasons(companyId){
  (SELECT count(*) FROM approved_deals d JOIN contacts c ON c.id=d.contact_id WHERE c.company_id=r.company_id AND d.loss_reason_id=r.id AND d.status='lost') AS usage_count
  FROM company_loss_reasons r WHERE r.company_id=? AND r.is_active=1 ORDER BY r.position,r.id`,[companyId]);
 }
-export function resolveLossReason(companyId,input){
+export function resolveLossReason(companyId,input,{optional=false}={}){
+ const id=input?.lost_reason_id,hasId=id!==undefined&&id!==null&&id!=='';
+ if(optional&&!hasId&&!lossReasonKey(input?.lost_reason||''))return null;
  ensureCompanyLossReasons(db,companyId);
- const id=input?.lost_reason_id;
- const reason=id!==undefined&&id!==null&&id!==''
+ const reason=hasId
   ?get('SELECT * FROM company_loss_reasons WHERE company_id=? AND id=? AND is_active=1',[companyId,Number(id)])
   :get('SELECT * FROM company_loss_reasons WHERE company_id=? AND name_key=? AND is_active=1',[companyId,lossReasonKey(input?.lost_reason||'')]);
  if(!reason)throw fail('Selecione um motivo de perda disponível nesta conta.');

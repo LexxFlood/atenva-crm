@@ -1,3 +1,4 @@
+import {workflowMoveFields} from './workflow-move.js';
 const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export async function lossFields(api,isCurrent){
  const reasons=await api('/api/loss-reasons');if(!isCurrent())return null;
@@ -10,9 +11,7 @@ export async function prepareInboxStageChange({api,deal,stageId,payload,isCurren
  const detail=await api(`/api/deals/${deal.id}/workflow`,{fresh:true});if(!isCurrent())return null;
  if(detail.deal.workflow_uuid!==deal.workflow_uuid||detail.etag!==`${deal.workflow_uuid}:${deal.workflow_version}`)throw new Error('O negócio mudou. Reabra os dados antes de alterar a etapa.');
  const target=detail.stages.find(stage=>stage.id===stageId);if(!target)throw new Error('Esta etapa não está disponível no funil do negócio.');
- let result={...payload};
- if(detail.enabled){const {workflowMovePrompt}=await import('./pipeline-workflow.js');const values=await workflowMovePrompt({detail,toStageId:stageId,canOverride,isCurrent});if(!values||!isCurrent())return null;result={...result,...values};}
- else if(target.type==='WON'&&!window.confirm(`Confirmar o ganho do negócio “${deal.title}”?`))return null;
- if(['LOST','ARCHIVED'].includes(target.type)){const values=await lossFields(api,isCurrent);if(!values)return null;result={...result,...values};}
+ const values=workflowMoveFields({detail,toStageId:stageId,isCurrent});if(!values)return null;
+ const result={...payload,...values};
  return isCurrent()?result:null;
 }
