@@ -27,7 +27,7 @@ export function responseTrend(company,range){
  // active conversation. The predecessor preserves a wait that began earlier;
  // the successor lets a later answer complete a turn without scanning future history.
  const days=all(`WITH RECURSIVE dates(day) AS (SELECT date(:start) UNION ALL SELECT date(day,'+1 day') FROM dates WHERE day<date(:end)),
- ${responseTurnsCte()}, daily AS (
+ ${responseTurnsCte({numberTurns:false})}, daily AS (
   SELECT day,AVG(seconds)/60.0 AS minutes,COUNT(*) AS responses FROM response_turns
   WHERE day BETWEEN :start AND :end AND replied_at IS NOT NULL GROUP BY day
  ) SELECT dates.day,daily.minutes,COALESCE(daily.responses,0) AS responses FROM dates LEFT JOIN daily USING(day) ORDER BY dates.day`,{start,end,companyId:company});

@@ -4,7 +4,7 @@ import {commercialContactSql} from './contact-lifecycle-policy.js';
 const incoming = "m.direction='inbound' AND m.sender_type='contact' AND m.status NOT IN('queued','failed')";
 const replies = humanOnly => `m.direction='outbound' AND m.sender_type ${humanOnly ? "='human'" : "IN('human','ai')"} AND m.status IN('sent','delivered','read')`;
 
-export function responseTurnsCte({humanOnly=false,conversationCohort=false,firstTurnOnly=false}={}) {
+export function responseTurnsCte({humanOnly=false,conversationCohort=false,firstTurnOnly=false,numberTurns=true}={}) {
  const reply=replies(humanOnly),eligible=`((${incoming}) OR (${reply})) AND COALESCE(m.type,'text')<>'reaction' AND julianday(m.created_at) IS NOT NULL`;
  const fields="m.id,m.conversation_id,cv.assigned_to,m.direction,julianday(m.created_at) AS received_at";
  const scope=conversationCohort
@@ -25,11 +25,13 @@ export function responseTurnsCte({humanOnly=false,conversationCohort=false,first
      SELECT ${fields} FROM response_conversations cv CROSS JOIN response_bounds b JOIN messages m ON m.id=(SELECT m.id FROM messages m WHERE m.conversation_id=cv.id AND ${eligible} AND julianday(m.created_at)<b.starts_at ORDER BY julianday(m.created_at) DESC,m.id DESC LIMIT 1)
      UNION ALL
      SELECT ${fields} FROM response_conversations cv CROSS JOIN response_bounds b JOIN messages m ON m.id=(SELECT m.id FROM messages m WHERE m.conversation_id=cv.id AND ${reply} AND COALESCE(m.type,'text')<>'reaction' AND julianday(m.created_at)>=b.ends_at ORDER BY julianday(m.created_at),m.id LIMIT 1)`;
+ // Walk newest to oldest so SQLite can carry the nearest reply forward in a
+ // cumulative minimum. LEAD still points to the previous chronological message.
  return `${conversations},
  response_eligible AS(${source}),
- response_ordered AS(SELECT *,LAG(direction) OVER(PARTITION BY conversation_id ORDER BY received_at,id) AS previous_direction,
-  MIN(CASE WHEN direction='outbound' THEN received_at END) OVER(PARTITION BY conversation_id ORDER BY received_at,id ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS replied_at FROM response_eligible),
- response_turns AS(SELECT *,date(received_at,'-3 hours') AS day,ROUND((replied_at-received_at)*86400000)/1000.0 AS seconds,
-  ROW_NUMBER() OVER(PARTITION BY conversation_id ORDER BY received_at,id) AS turn_number
+ response_ordered AS(SELECT *,LEAD(direction) OVER(PARTITION BY conversation_id ORDER BY received_at DESC,id DESC) AS previous_direction,
+  MIN(CASE WHEN direction='outbound' THEN received_at END) OVER(PARTITION BY conversation_id ORDER BY received_at DESC,id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS replied_at FROM response_eligible),
+ response_turns AS(SELECT *,date(received_at,'-3 hours') AS day,ROUND((replied_at-received_at)*86400000)/1000.0 AS seconds
+  ${numberTurns ? ',ROW_NUMBER() OVER(PARTITION BY conversation_id ORDER BY received_at,id) AS turn_number' : ''}
   FROM response_ordered WHERE direction='inbound' AND(previous_direction IS NULL OR previous_direction='outbound'))`;
 }
