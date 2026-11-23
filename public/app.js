@@ -656,7 +656,9 @@ function updateAgentNavigation(config) {
 function applyCompanyBrand(user=state.user){
   const root=document.documentElement;const primary=user?.companyPrimaryColor||'#103923';const accent=user?.companyAccentColor||'#a8ee32';
   root.style.setProperty('--green-950',primary);root.style.setProperty('--lime',accent);
-  document.querySelectorAll('.brand-mark-image').forEach(image=>{image.src=user?.companyLogoUrl||'/assets/atenva-mark-green.png';});
+  const defaultBrandSrc=document.querySelector('link[rel="icon"]')?.getAttribute?.('href')||'/assets/atenva-mark-green.png';
+  const src=!user?.companyLogoUrl||user.companyLogoUrl==='/assets/atenva-mark-green.png'?defaultBrandSrc:user.companyLogoUrl;
+  document.querySelectorAll('.brand-mark-image').forEach(image=>{if(image.getAttribute('src')!==src)image.src=src;});
   const preference=readThemePreference(themeStorage,user?.id);
   const mode=preferredTheme(user,preference,matchMedia('(prefers-color-scheme: dark)').matches);applyTheme(mode);
   if(preference?.pending)saveUserTheme(preference.theme);else if(user?.themePreference)writeThemePreference(themeStorage,user.id,mode,false);
@@ -3812,21 +3814,25 @@ function resumeStartup() {
 addEventListener('online',resumeStartup);
 document.addEventListener('visibilitychange',resumeStartup);
 async function runBootstrap() {
-  if(location.pathname&&location.pathname!=='/'){const response=await fetch('/api/public/forms/resolve?path='+encodeURIComponent(location.pathname),{signal:AbortSignal.timeout(12000)}).catch(()=>null);if(response?.ok){const link=await response.json();const {showPublicForm}=await import('./assets/forms.js');await showPublicForm(link.id);return;}}
+  const formRequest=location.pathname&&location.pathname!=='/'?fetch('/api/public/forms/resolve?path='+encodeURIComponent(location.pathname),{signal:AbortSignal.timeout(12000)}).catch(()=>null):null;
+  const invitationToken = new URLSearchParams(location.search).get('invite');
+  const boot=document.querySelector('#app-boot');const retry=document.querySelector('#retry-bootstrap');const bootMessage=document.querySelector('#app-boot-message');
+  // Resolve the public route and verify the session together. A public form
+  // still takes precedence; its unused session result cannot reject unhandled.
+  const sessionRequest=invitationToken?null:recoverSession(timeoutMs=>api('/api/auth/me',{timeoutMs,headers:{'X-Atenva-Company':''}}),{onRetry:()=>{bootMessage.textContent='Reconectando automaticamente…';retry.hidden=false;}}).then(session=>({session}),error=>({error}));
+  if(formRequest){const response=await formRequest;if(response?.ok){const link=await response.json();const {showPublicForm}=await import('./assets/forms.js');await showPublicForm(link.id);return;}}
   startupRestricted=false;
   document.querySelector('.app-boot-loader')?.removeAttribute('hidden');
   clearTimeout(startupRetryTimer);startupRetryTimer=null;
-  const invitationToken = new URLSearchParams(location.search).get('invite');
   if (invitationToken) {
     await showInvitation(invitationToken);
     return;
   }
-  const boot=document.querySelector('#app-boot');const retry=document.querySelector('#retry-bootstrap');const bootMessage=document.querySelector('#app-boot-message');
   boot.hidden=false;retry.hidden=true;bootMessage.textContent='Abrindo seu ambiente…';
   try {
     let session;
     try {
-      session=await recoverSession(timeoutMs=>api('/api/auth/me',{timeoutMs,headers:{'X-Atenva-Company':''}}),{onRetry:()=>{bootMessage.textContent='Reconectando automaticamente…';retry.hidden=false;}});
+      const result=await sessionRequest;if(result.error)throw result.error;session=result.session;
     } catch(error) {
       if(error.status!==401)throw error;
       showLogin();

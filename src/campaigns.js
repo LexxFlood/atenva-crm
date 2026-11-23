@@ -1,4 +1,3 @@
-import readXlsxFile from 'read-excel-file/node';
 import { all, get, now, run, transaction } from './db.js';
 import { sendWhatsAppTemplate, whatsappDeliveryStatus } from './whatsapp.js';
 import { existingLeadOwner } from './team-routing.js';
@@ -68,7 +67,7 @@ export async function parseCampaignFile({ fileName, dataBase64 }) {
   if (!buffer.length || buffer.length > MAX_FILE_BYTES) throw appError('A planilha deve ter no máximo 1,2 MB.', 413);
   const extension = safeName.toLowerCase().split('.').pop();
   let matrix;
-  if (extension === 'xlsx') matrix = await readXlsxFile(buffer);
+  if (extension === 'xlsx') {const {default:readXlsxFile}=await import('read-excel-file/node');matrix = await readXlsxFile(buffer);}
   else if (extension === 'csv' || extension === 'tsv') {
     const text = buffer.toString('utf8').replace(/^\uFEFF/, '');
     const firstLine = text.split(/\r?\n/, 1)[0] || '';

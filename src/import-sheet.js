@@ -1,4 +1,3 @@
-import readXlsxFile from 'read-excel-file/node';
 import {createHash} from 'node:crypto';
 
 export const importError=(message,statusCode=400)=>Object.assign(new Error(message),{statusCode});
@@ -35,7 +34,7 @@ export async function readImportSheet(input={}){
  if(encoded.length>2_800_000||!/^[-A-Za-z0-9+/=\s]+$/.test(encoded))throw importError('O arquivo deve ter até 2 MB.',413);
  const bytes=Buffer.from(encoded,'base64');if(!bytes.length||bytes.length>2_097_152)throw importError('O arquivo deve ter até 2 MB.',413);
  const extension=fileName.split('.').pop().toLowerCase();let matrix;
- if(extension==='xlsx'){validateXlsxSize(bytes);try{matrix=await readXlsxFile(bytes);}catch(error){if(error.statusCode)throw error;throw importError('Não foi possível ler o XLSX. Exporte novamente a primeira aba da planilha.');}}
+ if(extension==='xlsx'){validateXlsxSize(bytes);try{const {default:readXlsxFile}=await import('read-excel-file/node');matrix=await readXlsxFile(bytes);}catch(error){if(error.statusCode)throw error;throw importError('Não foi possível ler o XLSX. Exporte novamente a primeira aba da planilha.');}}
  else if(['csv','tsv'].includes(extension)){const text=bytes.toString('utf8').replace(/^\uFEFF/,'');if(text.includes('\uFFFD'))throw importError('Salve o CSV com codificação UTF-8.');const first=text.split(/\r?\n/)[0];const delimiter=extension==='tsv'?'\t':(first.match(/;/g)||[]).length>(first.match(/,/g)||[]).length?';':',';matrix=csvRows(text,delimiter);}
  else throw importError('Formato não aceito. Use CSV ou XLSX.');
  if(!matrix||matrix.length<2)throw importError('O arquivo precisa ter um cabeçalho e pelo menos uma linha.');
