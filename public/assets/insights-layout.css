@@ -66,7 +66,12 @@
 #view-qualification .insights-format-trigger svg,#view-qualification .insights-block-tools svg{width:17px;height:17px;display:block}
 #view-qualification .insights-format-trigger:hover,#view-qualification .insights-format-trigger[aria-expanded=true],#view-qualification .insights-block-tools button:hover{background:var(--surface-soft);border-color:var(--line);color:var(--green-700)}
 #view-qualification .insights-block-tools{position:static;padding:0;border:0;background:none;gap:2px;flex-wrap:nowrap;align-items:center}
-#view-qualification .insights-block-tools [data-drag-insight]{margin:0;cursor:grab;touch-action:none}
+#view-qualification .insights-block-drag{position:absolute;top:10px;left:10px;z-index:9;display:grid;place-items:center;width:32px;height:32px;min-width:32px;min-height:32px;margin:0;padding:7px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--green-700);cursor:grab;touch-action:none}
+#view-qualification .insights-block-drag[hidden]{display:none}
+#view-qualification .insights-block-drag svg{width:17px;height:17px;pointer-events:none}
+#view-qualification .insights-block-drag:hover{background:var(--surface-soft);border-color:var(--line-strong)}
+#view-qualification .insights-block-drag:focus-visible{outline:2px solid var(--green-600);outline-offset:2px}
+#view-qualification .is-sizing .insights-block-tools{position:absolute;top:10px;right:10px;z-index:9}
 #view-qualification .insights-block-tools [data-hide-insight]:hover{color:#c74444;background:#c7444410}
 #view-qualification .is-sizing .insights-size-block{overflow:visible;outline:1px dashed var(--green-600);outline-offset:-1px}
 #view-qualification .is-sizing .insights-card-actions{flex-wrap:nowrap}
@@ -150,3 +155,5 @@ html[data-theme=dark] #view-qualification .insights-card-header h3 .insight-symb
 html[data-theme=dark] #view-qualification .insights-qualification-card .insight-symbol{background:var(--report-tone-soft);color:#b2d9bd}
 html[data-theme=dark] #view-qualification .funnel-orientation-controls{background:#14251b}
 html[data-theme=dark] #view-qualification .insights-format-trigger:not([data-selected-format=default]){background:#274733;color:#d5e7d7;border-color:#649773}
+
+#view-qualification .insights-block-grid.is-sizing>.insights-size-block>.insights-card-header{padding-top:54px}
