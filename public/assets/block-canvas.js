@@ -3,14 +3,15 @@ function styles(){if(document.querySelector('#block-canvas-style')||getComputedS
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
 export function bindBlockCanvas({grid,entries,getConfig,onChange,onCommit,onReorder,isEditing=()=>false,isCurrent=()=>grid.isConnected}){
  styles();const abort=new AbortController(),byId=new Map(entries.map(entry=>[entry.id,entry])),byNode=new Map(entries.map(entry=>[entry.node,entry])),originalHeight=new Map();
- let destroyed=false,active=null,frame=null,refreshFrame=null,scrollFrame=null,rects=[],compact=false,lastWidth=-1;
+ let destroyed=false,active=null,frame=null,refreshFrame=null,scrollFrame=null,rects=[],compact=false,lastWidth=-1,layoutUnit=1;
+ const setStyle=(node,name,value)=>{if(node.style.getPropertyValue(name)!==value)node.style.setProperty(name,value);};
  const valid=()=>!destroyed&&grid.isConnected&&isCurrent();
  const live=document.createElement('span');live.className='canvas-live-status';live.setAttribute('role','status');live.setAttribute('aria-live','polite');grid.after(live);grid.classList.add('dashboard-block-canvas');
  for(const entry of entries){entry.node.dataset.dashboardTile=String(entry.id);originalHeight.set(entry.id,entry.node.style.height);}
  const shown=()=>entries.filter(entry=>!entry.node.hidden&&entry.node.isConnected);
- const unit=()=>((grid.clientWidth||1)+blockGap)/blockColumns;
+ const unit=()=>layoutUnit;
  const minimumSpan=entry=>Math.min(blockColumns,Math.max(6,Math.ceil(((entry.minWidth||170)+blockGap)/unit())));
- function orderedEntries(){const index=new Map([...grid.children].map((node,i)=>[node,i]));return shown().sort((a,b)=>(getConfig(a.id)?.order??index.get(a.node)??0)-(getConfig(b.id)?.order??index.get(b.node)??0));}
+ function orderedEntries(){const index=new Map([...grid.children].map((node,i)=>[node,i]));return shown().map(entry=>({entry,order:getConfig(entry.id)?.order??index.get(entry.node)??0})).sort((a,b)=>a.order-b.order).map(item=>item.entry);}
  function alignNodes(ids){
   const focused=grid.contains(document.activeElement)?document.activeElement:null;
   let cursor=grid.firstElementChild;for(const id of ids){const node=byId.get(id).node;if(node!==cursor)grid.insertBefore(node,cursor);cursor=node.nextElementSibling;}
@@ -18,20 +19,24 @@ export function bindBlockCanvas({grid,entries,getConfig,onChange,onCommit,onReor
  }
  function commitOrder(ids){if(onReorder)onReorder(ids);else ids.forEach((id,order)=>onChange(id,{order}));alignNodes(ids);}
  function measure(){
-  const width=grid.clientWidth;compact=width<760;grid.classList.toggle('is-compact',compact);lastWidth=width;
-  return orderedEntries().map((entry,index)=>{
+  const width=grid.clientWidth;layoutUnit=((width||1)+blockGap)/blockColumns;compact=width<760;grid.classList.toggle('is-compact',compact);lastWidth=width;
+  const items=orderedEntries().map((entry,index)=>{
    const config=getConfig(entry.id)||{},span=clamp(Math.round(config.span||entry.span||30),minimumSpan(entry),blockColumns);
-   entry.node.style.setProperty('--block-width',`${Math.max(0,span*unit()-blockGap)}px`);
-   entry.node.style.height=config.height?`${config.height}px`:'';
-   entry.node.style.order=String(config.order??index);
+   setStyle(entry.node,'--block-width',`${Math.max(0,span*layoutUnit-blockGap)}px`);
+   setStyle(entry.node,'height',config.height?`${config.height}px`:'');
+   setStyle(entry.node,'order',String(config.order??index));
+   return {entry,config,span};
+  });
+  // Apply every size before measuring any tile: one layout pass for the canvas.
+  return items.map(({entry,config,span})=>{
    const measured=entry.node.getBoundingClientRect().height,height=clamp(Math.ceil(measured||entry.minHeight||220),100,1000);
    return {id:entry.id,x:config.x,y:config.y,span,height,autoPosition:!Number.isInteger(config.x)||!Number.isInteger(config.y)};
   });
  }
  function paint(next){
   rects=next;
-  for(const rect of next){const node=byId.get(rect.id).node;node.style.setProperty('--block-left',`${rect.x*unit()}px`);node.style.setProperty('--block-top',`${rect.y}px`);node.style.setProperty('--block-width',`${Math.max(0,rect.span*unit()-blockGap)}px`);if(active?.kind==='resize'&&active.id===rect.id)node.style.height=`${rect.height}px`;}
-  if(!compact)grid.style.height=`${Math.max(0,...next.map(rect=>rect.y+rect.height))}px`;else grid.style.height='';
+  for(const rect of next){const node=byId.get(rect.id).node;setStyle(node,'--block-left',`${rect.x*layoutUnit}px`);setStyle(node,'--block-top',`${rect.y}px`);setStyle(node,'--block-width',`${Math.max(0,rect.span*layoutUnit-blockGap)}px`);if(active?.kind==='resize'&&active.id===rect.id)setStyle(node,'height',`${rect.height}px`);}
+  setStyle(grid,'height',compact?'':`${Math.max(0,...next.map(rect=>rect.y+rect.height))}px`);
  }
  function refresh(){if(!valid()||active)return;try{const next=resolveBlockLayout(measure());alignNodes(next.map(item=>item.id));paint(next);}catch(error){live.textContent=error.message;}}
  function queueRefresh(){if(refreshFrame!==null||!valid()||active)return;refreshFrame=requestAnimationFrame(()=>{refreshFrame=null;refresh();});}
@@ -50,8 +55,8 @@ export function bindBlockCanvas({grid,entries,getConfig,onChange,onCommit,onReor
   if(!active)return;if(!valid()||!isEditing()){cancel();return;}
   const subject=active,start=subject.rect;let next;
   if(subject.compact&&subject.kind==='move'){
-   const target=shown().find(entry=>{const box=entry.node.getBoundingClientRect();return subject.clientY>=box.top&&subject.clientY<=box.bottom;});
-   if(!target||target.id===subject.id)return;const order=subject.compactOrder.filter(id=>id!==subject.id),at=order.indexOf(target.id);order.splice(Math.max(0,at+(dy>0?1:0)),0,subject.id);order.forEach((id,index)=>byId.get(id).node.style.order=String(index));subject.nextOrder=order;subject.changed=true;return;
+   const target=shown().find(entry=>{const box=entry.node.getBoundingClientRect();return subject.clientX>=box.left&&subject.clientX<=box.right&&subject.clientY>=box.top&&subject.clientY<=box.bottom;});
+   if(!target||target.id===subject.id)return;const order=subject.compactOrder.filter(id=>id!==subject.id),at=order.indexOf(target.id);order.splice(Math.max(0,at+(subject.compactOrder.indexOf(target.id)>subject.compactOrder.indexOf(subject.id)?1:0)),0,subject.id);order.forEach((id,index)=>byId.get(id).node.style.order=String(index));subject.nextOrder=order;subject.changed=true;return;
   }
   if(subject.kind==='resize'){
    next=resizeBlockRect(start,subject.direction,subject.compact?0:dx,dy,subject.unit,{minSpan:subject.minSpan,minHeight:subject.minHeight});
@@ -90,7 +95,7 @@ export function bindBlockCanvas({grid,entries,getConfig,onChange,onCommit,onReor
   handle.addEventListener('keydown',event=>{
    if(event.key==='Escape'){cancel();return;}if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)||!valid()||!isEditing())return;
    event.preventDefault();event.stopPropagation();const box=handle.getBoundingClientRect();begin({button:0,clientX:box.x,clientY:box.y,pointerId:undefined,preventDefault(){},stopPropagation(){}},entry,kind,direction,handle,limits);if(!active)return;
-   if(compact&&kind==='move'){const ids=orderedEntries().map(item=>item.id),index=ids.indexOf(entry.id),target=clamp(index+(['ArrowLeft','ArrowUp'].includes(event.key)?-1:1),0,ids.length-1);cancel();if(index!==target){ids.splice(index,1);ids.splice(target,0,entry.id);commitOrder(ids);onCommit();refresh();}return;}
+   if(compact&&kind==='move'){const ids=orderedEntries().map(item=>item.id),index=ids.indexOf(entry.id),columns=Math.max(1,parseInt(getComputedStyle(grid).getPropertyValue('--compact-columns'),10)||1),step=event.key==='ArrowUp'?-columns:event.key==='ArrowDown'?columns:event.key==='ArrowLeft'?-1:1,target=clamp(index+step,0,ids.length-1);cancel();if(index!==target){ids.splice(index,1);ids.splice(target,0,entry.id);commitOrder(ids);onCommit();refresh();}return;}
    const horizontal=active.unit*(event.shiftKey?5:1),vertical=event.shiftKey?40:8;update(event.key==='ArrowLeft'?-horizontal:event.key==='ArrowRight'?horizontal:0,event.key==='ArrowUp'?-vertical:event.key==='ArrowDown'?vertical:0);finish();
   },options);
  }

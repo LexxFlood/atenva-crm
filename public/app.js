@@ -746,7 +746,7 @@ async function loadCompanySwitcher() {
         csrfToken = session.csrfToken;
         resetCompanyScopedState();
         showApp(session.user);
-        await loadHealth();
+        void loadHealth();
         await navigate(state.view || 'overview');
         document.querySelector('#profile-popover').hidden = true;
         toast('Perfil trocado', `Você está no perfil ${company?.name || 'selecionado'}.`);
@@ -843,11 +843,13 @@ function setLoading(id) {
 }
 
 async function loadHealth() {
+  const scope=scopedPreference('connection-status');
   try {
     const health = await api('/api/health');
+    if(!state.user||scope!==scopedPreference('connection-status'))return;
     const label = document.querySelector('#connection-label');
     if (label) label.textContent = health.whatsappConnected ? 'Cloud API conectada' : 'WhatsApp desconectado';
-  } catch { const label = document.querySelector('#connection-label'); if (label) label.textContent = 'Servidor indisponível'; }
+  } catch { if(!state.user||scope!==scopedPreference('connection-status'))return;const label = document.querySelector('#connection-label'); if (label) label.textContent = 'Servidor indisponível'; }
 }
 
 let overviewLayoutController=null,overviewRenderVersion=0;
@@ -3175,7 +3177,7 @@ function warmWorkspace(view){
  if(view==='administration')warm(state.user.isMaster?'/api/platform/users':'/api/users');
  if(view==='contacts')warm(`/api/contacts/page?${contactReadQuery().initialQuery}`);
  if(view==='agent'){const params=new URLSearchParams();if(state.agentCommandSessionId)params.set('session_id',state.agentCommandSessionId);warm(`/api/agent/workspace?${params}`);}
- if(view==='qualification'){let filters={};try{filters=JSON.parse(localStorage.getItem(scopedPreference('insights-report-filters'))||'{}')||{};}catch{}warm('/api/insights/dashboard?'+new URLSearchParams(Object.entries(filters).filter(([key,value])=>['start','end','owner','pipeline'].includes(key)&&value)));}
+ if(view==='qualification'){let filters={};try{filters=JSON.parse(localStorage.getItem(scopedPreference('insights-report-filters'))||'{}')||{};}catch{}filters=normalizeReportFilter(filters);warm('/api/insights/dashboard?'+new URLSearchParams(Object.entries(filters).filter(([key,value])=>['start','end','owner','pipeline'].includes(key)&&value)));}
  if(view==='tasks'&&state.taskView==='list'){const params=new URLSearchParams({start:'0001-01-01',end:'9999-12-31',internal_only:'1',include_undated:'1',all_dates:'1'});if(state.taskOwnerFilter)params.set('assigned_to',state.taskOwnerFilter);warm('/api/tasks?'+params);}
  if(view==='overview')jobs.push(api(`/api/dashboard?${overviewQuery()}`).catch(()=>{}));
  jobs.push(warmWorkspaceCode(view));

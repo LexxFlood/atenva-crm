@@ -5,10 +5,10 @@ import {mountPresentation,presentationLabels,presentationChoices} from './chart-
 
 const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const activeLayoutBindings=new WeakMap();
-const paths={default:'M4 4h16l-3 5H7L4 4Zm3 8h10l-3 5h-4l-3-5Zm3 8h4',bars:'M5 20V10m7 10V4m7 16v-7',line:'m3 17 6-7 5 3 7-9M3 21h18',pie:'M12 3v9h9A9 9 0 0 0 12 3ZM8 4a9 9 0 1 0 12 12H8V4Z',table:'M3 4h18v16H3V4Zm0 5h18M9 4v16M3 14h18',indicator:'M4 19h16M6 15V9m6 6V4m6 11v-4',list:'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',cards:'M3 4h7v6H3V4Zm11 0h7v6h-7V4ZM3 14h7v6H3v-6Zm11 0h7v6h-7v-6Z',edit:'m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15Z',close:'m6 6 12 12M6 18 18 6',drag:'M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01'};
+const paths={default:'M4 4h16l-3 5H7L4 4Zm3 8h10l-3 5h-4l-3-5Zm3 8h4',native:'M3 4h18v16H3V4Zm0 5h18M10 9v11',bars:'M5 20V10m7 10V4m7 16v-7',line:'m3 17 6-7 5 3 7-9M3 21h18',pie:'M12 3v9h9A9 9 0 0 0 12 3ZM8 4a9 9 0 1 0 12 12H8V4Z',table:'M3 4h18v16H3V4Zm0 5h18M9 4v16M3 14h18',indicator:'M4 19h16M6 15V9m6 6V4m6 11v-4',list:'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',cards:'M3 4h7v6H3V4Zm11 0h7v6h-7V4ZM3 14h7v6H3v-6Zm11 0h7v6h-7v-6Z',edit:'m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15Z',close:'m6 6 12 12M6 18 18 6',drag:'M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01'};
 const symbol=key=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="'+(key==='drag'?3.3:1.7)+'" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+(paths[key]||paths.bars)+'"/></svg>';
 const modeLabel=(type,definition)=>type==='default'?(definition.kind==='funnel'?'Funil':definition.kind==='metric'?'Indicador':'Visualização padrão'):presentationLabels[type];
-const modeSymbol=(type,definition)=>symbol(type==='default'&&definition.kind!=='funnel'?(definition.kind==='metric'?'indicator':definition.kind==='records'?'list':'bars'):type);
+const modeSymbol=(type,definition)=>symbol(type==='default'&&definition.kind!=='funnel'?(definition.kind==='metric'?'indicator':'native'):type);
 
 export function bindInsightsLayout({root,key,models={},onVisibilityChange=()=>{},isCurrent=()=>true}){
  const updates=new AbortController();activeLayoutBindings.get(root)?.abort();activeLayoutBindings.set(root,updates);
@@ -41,7 +41,7 @@ export function bindInsightsLayout({root,key,models={},onVisibilityChange=()=>{}
    const title=block.querySelector('[data-insight-title]'),badge=title.querySelector(':scope>.insight-symbol')?.cloneNode(true);title.textContent=config.title||definition.name;if(badge)title.prepend(badge);
    const subtitle=block.querySelector('[data-insight-subtitle]');subtitle.textContent=config.subtitle||subtitle.dataset.originalText||'';subtitle.hidden=!subtitle.textContent;
    block.querySelector('[data-edit-insight]').setAttribute('aria-label','Renomear '+(config.title||definition.name));
-   const trigger=block.querySelector('[data-format-trigger]'),label=modeLabel(config.presentation,definition);trigger.innerHTML=modeSymbol(config.presentation,definition);trigger.title='Formato: '+label;trigger.setAttribute('aria-label',(config.title||definition.name)+': '+label+'. Alterar formato');
+   const trigger=block.querySelector('[data-format-trigger]'),label=modeLabel(config.presentation,definition);trigger.innerHTML=modeSymbol(config.presentation,definition);trigger.dataset.selectedFormat=config.presentation;trigger.title='Formato: '+label;trigger.setAttribute('aria-label',(config.title||definition.name)+': '+label+'. Alterar formato');
    block.presentationController?.apply(config.presentation);
   }
   if([...layout.children].some((node,index)=>node.dataset.insightsBlock!==saved.order[index]))for(const id of saved.order)layout.append(blocks[ids.indexOf(id)]);
@@ -71,11 +71,12 @@ export function bindInsightsLayout({root,key,models={},onVisibilityChange=()=>{}
   menu.setAttribute('role','menu');menu.setAttribute('aria-label','Formato de '+(saved.blocks[definition.id].title||definition.name));
   menu.innerHTML=presentationChoices(definition.kind).map(type=>'<button type="button" role="menuitemradio" aria-checked="'+(type===current)+'" data-format-choice="'+type+'" aria-label="'+escape(modeLabel(type,definition))+'" title="'+escape(modeLabel(type,definition))+'">'+modeSymbol(type,definition)+'</button>').join('');document.body.append(menu);
   const close=()=>{if(closed)return;closed=true;events.abort();trigger.setAttribute('aria-expanded','false');menu.remove();};closeFormatMenu=close;
-  const rect=trigger.getBoundingClientRect();menu.style.left=Math.max(12,Math.min(rect.right-250,innerWidth-262))+'px';menu.style.top=Math.min(rect.bottom+7,innerHeight-62)+'px';if(nativePopover)menu.showPopover();trigger.setAttribute('aria-expanded','true');
+  if(nativePopover)menu.showPopover();const rect=trigger.getBoundingClientRect(),size=menu.getBoundingClientRect(),below=rect.bottom+8,top=below+size.height<=innerHeight-12?below:rect.top-size.height-8;menu.style.left=Math.max(12,Math.min(rect.right-size.width,innerWidth-size.width-12))+'px';menu.style.top=Math.max(12,top)+'px';trigger.setAttribute('aria-expanded','true');
   menu.addEventListener('toggle',event=>{if(event.newState==='closed')close();},{signal:events.signal});
   document.addEventListener('pointerdown',event=>{if(!menu.contains(event.target)&&!trigger.contains(event.target))close();},{capture:true,signal:events.signal});
   document.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();close();trigger.focus({preventScroll:true});}},{capture:true,signal:events.signal});
   document.addEventListener('focusin',event=>{if(!menu.contains(event.target)&&!trigger.contains(event.target))close();},{signal:events.signal});
+  window.addEventListener('resize',close,{signal:events.signal});window.addEventListener('scroll',close,{capture:true,passive:true,signal:events.signal});
   menu.querySelectorAll('[data-format-choice]').forEach(button=>button.onclick=()=>{if(isCurrent()){saved.blocks[definition.id].presentation=button.dataset.formatChoice;apply();persist();}close();trigger.focus({preventScroll:true});});
   menu.onkeydown=event=>{const buttons=[...menu.querySelectorAll('button')],active=buttons.indexOf(document.activeElement);if(['ArrowLeft','ArrowRight','Home','End'].includes(event.key)){event.preventDefault();buttons[event.key==='Home'?0:event.key==='End'?buttons.length-1:(active+(event.key==='ArrowLeft'?-1:1)+buttons.length)%buttons.length].focus();}};
   menu.querySelector('[aria-checked="true"]').focus({preventScroll:true});

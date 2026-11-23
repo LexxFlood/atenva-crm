@@ -5,6 +5,7 @@ import {runInNewContext} from 'node:vm';
 import {workspaceReadKey,workspaceReadMaxAge} from '../public/assets/workspace-performance.js';
 import {createRequestPool} from '../public/request-pool.js';
 import {workspaceReadTimeouts,recoverWorkspaceRead} from '../public/assets/workspace-read-recovery.js';
+import {normalizeReportFilter} from '../public/assets/report-periods.js';
 
 const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const appFunction=name=>source.match(new RegExp(`function ${name}\\([^]*?\\n}`))[0];
@@ -39,4 +40,29 @@ test('a late startup agent configuration cannot overwrite the next company or lo
  showApp({id:8,companyId:1,name:'First',role:'admin'});state.user={id:8,companyId:2,name:'Second',role:'admin'};finish({name:'Old company'});await Promise.resolve();assert.equal(painted,0);assert.equal(state.agentConfig,undefined);
  showApp(state.user);finish({name:'Current company'});await Promise.resolve();assert.equal(painted,1);assert.equal(state.agentConfig.name,'Current company');
  showApp(state.user);state.user=null;finish({name:'Logged out'});await Promise.resolve();assert.equal(painted,1);assert.equal(state.agentConfig.name,'Current company');
+});
+
+test('late health successes and failures cannot paint another company or a logged-out account',async()=>{
+ const state={user:{id:8,companyId:1}},label={textContent:'Current status'};let finish,reject;
+ const load=runInNewContext(`(async ${appFunction('loadHealth')})`,{state,document:{querySelector:()=>label},scopedPreference:key=>`${key}:${state.user?.companyId}:${state.user?.id}`,api:()=>new Promise((resolve,fail)=>{finish=resolve;reject=fail;})});
+ const old=load();state.user={id:8,companyId:2};finish({whatsappConnected:true});await old;assert.equal(label.textContent,'Current status');
+ const current=load();finish({whatsappConnected:true});await current;assert.equal(label.textContent,'Cloud API conectada');
+ const failed=load();state.user={id:9,companyId:3};reject(Error('Old provider down'));await failed;assert.equal(label.textContent,'Cloud API conectada');
+ const loggedOut=load();state.user=null;finish({whatsappConnected:false});await loggedOut;assert.equal(label.textContent,'Cloud API conectada');
+});
+
+test('switching companies opens the new view without waiting for an optional health check',async()=>{
+ const state={user:{id:8,companyId:1},view:'overview'},node={innerHTML:'',hidden:false},navigated=[],buttons=[1,2].map(id=>({dataset:{companySwitch:String(id)},addEventListener(_,handler){this.click=handler;}}));
+ const host={...node,querySelectorAll:()=>buttons},companies=[{id:1,name:'First',slug:'first'},{id:2,name:'Second',slug:'second'}];
+ const load=runInNewContext(`(async ${appFunction('loadCompanySwitcher')})`,{state,document:{querySelector:selector=>selector==='#company-switcher'?host:node},companyAvatar:()=>'',escapeHtml:value=>value,bindCompanyAvatarFallbacks(){},syncCompanyAddress(){},dealWorkspaceController:null,toast(){},resetCompanyScopedState(){},showApp:user=>{state.user=user;},loadHealth:()=>new Promise(()=>{}),navigate:async view=>{navigated.push(view);},
+  api:async path=>path==='/api/companies'?companies:path==='/api/auth/me'?{csrfToken:'new',user:{id:8,companyId:2}}:{},csrfToken:''});
+ await load();await buttons[1].click({stopPropagation(){}});assert.deepEqual(navigated,['overview']);assert.equal(state.user.companyId,2);
+});
+
+test('the real Reports warm-up uses renderer-normalized dates, preserving period, owner and pipeline',async()=>{
+ const now=new Date('2026-11-23T12:00:00Z'),normalize=value=>normalizeReportFilter(value,{now});
+ for(const saved of [{},{period:'month',owner:7,pipeline:3},{period:'custom',start:'2026-01-02',end:'2026-02-05',owner:8,pipeline:4}]){
+  const calls=[],warm=runInNewContext(`(${appFunction('warmWorkspace')})`,{state:{user:{id:8,companyId:1},view:'overview'},document:{hidden:false},navigator:{connection:{}},workspaceWarmCount:0,workspaceWarmJobs:new Map(),scopedPreference:key=>`${key}:1:8`,workspaceWarmReads:{qualification:['/api/qualification/config']},workspaceWarmReadOptions:()=>({}),warmWorkspaceCode:()=>Promise.resolve(),localStorage:{getItem:()=>JSON.stringify(saved)},normalizeReportFilter:normalize,URLSearchParams,api:async path=>{calls.push(path);return {};}});
+  await warm('qualification');const expected='/api/insights/dashboard?'+new URLSearchParams(Object.entries(normalize(saved)).filter(([key,value])=>['start','end','owner','pipeline'].includes(key)&&value));assert.deepEqual(calls,['/api/qualification/config',expected]);
+ }
 });
