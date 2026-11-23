@@ -556,13 +556,14 @@ async function handleConversationTranscriptionRequest(request,response,url){
 const googleReadPaths=new Set(['/api/notifications/agenda','/api/integrations/google/view','/api/integrations/google/events','/api/integrations/google/editor','/api/integrations/google/calendars','/api/email/inbox']);
 async function handleMetaReadRequest(request,response,url){
  try{
+  const authorization=auth=>JSON.stringify([auth?.sessionId,auth?.csrfToken,auth?.user?.id,auth?.user?.companyId,auth?.user?.role,auth?.user?.companyRole,Boolean(auth?.user?.isMaster),Boolean(auth?.user?.isGeneralAdmin),Object.entries(auth?.user?.permissions||{}).sort(([a],[b])=>a.localeCompare(b))]);
   if(!allowRate(`global:${clientIp(request)}`,240,60000))return sendJson(response,429,{error:'Muitas solicitações. Aguarde um minuto.'},{'Retry-After':'60'});
   const prepared=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot,onTiming:(name,duration)=>recordDatabaseTiming(response,name,duration)},()=>{
    const auth=authenticate(request);if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});
    return {auth,read:prepareMetaRead(auth.user.companyId,url)};
   });
   const payload=await prepared.read.execute();
-  await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{const auth=authenticate(request);if(!auth||auth.user.id!==prepared.auth.user.id||auth.user.companyId!==prepared.auth.user.companyId)throw Object.assign(new Error('Sessão alterada.'),{statusCode:403});validateMetaRead(prepared.read);});
+  await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{const auth=authenticate(request);if(!auth||authorization(auth)!==authorization(prepared.auth))throw Object.assign(new Error('Sessão alterada.'),{statusCode:403});validateMetaRead(prepared.read);});
   return sendJson(response,200,payload);
  }catch(error){if(!response.headersSent)return sendJson(response,error.statusCode||502,{error:error.name==='TimeoutError'?'A Meta demorou para responder. Tente novamente.':error.message||'Não foi possível consultar a Meta.'});}
 }

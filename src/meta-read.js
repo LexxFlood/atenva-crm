@@ -3,10 +3,12 @@ import {createHash} from 'node:crypto';
 import {all} from './db.js';
 import {metaMarketingConfig,metaAdAccounts,metaAdCampaigns,metaAdsInsights,metaBusinesses,metaPages,metaLeadForms} from './integrations.js';
 import {createReadCache} from '../public/assets/read-cache.js';
-export const metaReadPaths=new Set(['/api/meta/ads/accounts','/api/meta/ads/campaigns','/api/meta/ads/insights','/api/meta/businesses','/api/meta/pages','/api/meta/lead-forms']);
+import {prepareInstagramAccountsRead} from './instagram.js';
+export const metaReadPaths=new Set(['/api/meta/ads/accounts','/api/meta/ads/campaigns','/api/meta/ads/insights','/api/meta/businesses','/api/meta/pages','/api/meta/lead-forms','/api/integrations/instagram/accounts']);
 const providerCache=createReadCache({ttl:20000,maxEntries:32});
 const identity=config=>createHash('sha256').update(JSON.stringify([config.accessToken,config.apiVersion,config.selectedBusinessId])).digest('hex');
 export function prepareMetaRead(companyId,url){
+ if(url.pathname==='/api/integrations/instagram/accounts')return prepareInstagramAccountsRead(companyId);
  const config=structuredClone(metaMarketingConfig(companyId)),fingerprint=identity(config),path=url.pathname;
  if(!metaReadPaths.has(path))throw Object.assign(new Error('Consulta Meta inválida.'),{statusCode:404});
  const account=url.searchParams.get('account_id')||'',campaign=url.searchParams.get('campaign_id')||'';
@@ -18,4 +20,4 @@ export function prepareMetaRead(companyId,url){
  const query=()=>path.endsWith('/accounts')?metaAdAccounts(companyId,options):path.endsWith('/campaigns')?metaAdCampaigns(companyId,account,options):path.endsWith('/insights')?metaAdsInsights(companyId,account,start,end,campaign,options):path.endsWith('/businesses')?metaBusinesses(companyId,options):path.endsWith('/pages')?metaPages(companyId,false,options):metaLeadForms(companyId,url.searchParams.get('page_id'),options);
  return {companyId,fingerprint,execute:async()=>{if(path.endsWith('/campaigns')||path.endsWith('/insights'))await assertBusinessAccount(companyId,config,account);const result=structuredClone(await providerCache.load(key,query));return path.endsWith('/insights')?{...result,leads:leads.filter(lead=>result.authorized_campaign_ids?.includes(String(lead.campaign_id)))}:result;}};
 }
-export function validateMetaRead(prepared){if(identity(metaMarketingConfig(prepared.companyId))!==prepared.fingerprint)throw Object.assign(new Error('A conexão Meta foi alterada. Atualize esta tela.'),{statusCode:409});}
+export function validateMetaRead(prepared){if(prepared.validate)return prepared.validate();if(identity(metaMarketingConfig(prepared.companyId))!==prepared.fingerprint)throw Object.assign(new Error('A conexão Meta foi alterada. Atualize esta tela.'),{statusCode:409});}

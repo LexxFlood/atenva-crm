@@ -14,9 +14,11 @@ const apiVersion=()=>String(process.env.META_API_VERSION||process.env.WHATSAPP_A
 export const instagramVerifyToken=()=>createHmac('sha256',key()).update('atenva:instagram:webhook:v1').digest('hex');
 export function instagramChallenge(params){const token=String(params['hub.verify_token']||'');const expected=instagramVerifyToken();return params['hub.mode']==='subscribe'&&/^[a-f0-9]{64}$/.test(token)&&timingSafeEqual(Buffer.from(token),Buffer.from(expected))?String(params['hub.challenge']||''):null;}
 export function verifyInstagramSignature(raw,signature){if(!appSecret()||!/^sha256=[a-f0-9]{64}$/.test(String(signature||'')))return false;const expected='sha256='+createHmac('sha256',appSecret()).update(raw).digest('hex');return timingSafeEqual(Buffer.from(expected),Buffer.from(signature));}
-async function graph(path,token,options={}){
- const response=await fetch(`https://graph.facebook.com/${apiVersion()}${path}`,{...options,signal:AbortSignal.timeout(12000),headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json',...(options.headers||{})}});
- const payload=await response.json().catch(()=>({}));
+async function graph(path,token,options={},readOptions={}){
+ const remaining=readOptions.deadline===undefined?12000:Math.floor(readOptions.deadline-(readOptions.clock||Date.now)());
+ if(remaining<=0)throw fail('O Instagram demorou para listar as contas. Tente novamente.',504);
+ const response=await (readOptions.fetchImpl||fetch)(`https://graph.facebook.com/${readOptions.version||apiVersion()}${path}`,{...options,signal:AbortSignal.timeout(Math.min(12000,remaining)),headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json',...(options.headers||{})}});
+ const payload=await response.json().catch(()=>{if(readOptions.deadline!==undefined)throw fail('A Meta retornou uma resposta inválida ao listar as contas.',502);return {};});
  if(!response.ok||payload.error)throw fail(payload.error?.message||'A Meta não respondeu à solicitação do Instagram.',response.status===401||response.status===403?403:502);
  return payload;
 }
@@ -36,10 +38,11 @@ export async function completeInstagramAuthorization(code,user,state){
  run('INSERT INTO settings(key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[authorizationKey(user.companyId),seal(JSON.stringify({token:token.access_token,mode:'unified',connected_at:now()})),now()]);
  return {...instagramStatus(user.companyId),kind:'instagram',authorized:true,initial_sync:{synced:true,accounts:0}};
 }
-async function assignedAccounts(auth){
- const accounts=[];let after='';const cursors=new Set();
+async function assignedAccounts(auth,readOptions={}){
+ const accounts=[];let after='',pages=0;const cursors=new Set();
  do{
-  const params=new URLSearchParams({fields:'id,username,name',limit:'100',...(after?{after}:{})});const page=await graph(`/me/assigned_instagram_accounts?${params}`,auth.token);
+  if(readOptions.maxPages&&pages++>=readOptions.maxPages)throw fail('A lista de contas do Instagram excedeu o limite de páginas. Tente novamente.',502);
+  const params=new URLSearchParams({fields:'id,username,name',limit:'100',...(after?{after}:{})});const page=await graph(`/me/assigned_instagram_accounts?${params}`,auth.token,{},readOptions);
   for(const item of page.data||[])if(/^\d{1,40}$/.test(String(item.id))&&!accounts.some(a=>a.id===String(item.id)))accounts.push({id:String(item.id),page_id:String(item.id),page_name:'Instagram',name:item.name,username:item.username});
   after=(page.data||[]).length?String(page.paging?.cursors?.after||''):'';
   if(after&&cursors.has(after))throw fail('A Meta repetiu a paginação das contas. Tente novamente.');if(after)cursors.add(after);
@@ -49,6 +52,28 @@ async function assignedAccounts(auth){
 export async function instagramAccounts(companyId){
  const auth=authorization(companyId);if(auth?.mode==='unified')return assignedAccounts(auth);
  return (await metaPages(companyId)).filter(p=>p.instagram?.id).map(p=>({page_id:p.id,page_name:p.name,id:p.instagram.id,username:p.instagram.username,name:p.instagram.name}));
+}
+export function prepareInstagramAccountsRead(companyId,{deadline=Date.now()+30000,clock=Date.now,fetchImpl=fetch}={}){
+ const capture=()=>{const raw=get('SELECT value FROM settings WHERE key=?',[authorizationKey(companyId)])?.value||'',config=structuredClone(metaMarketingConfig(companyId)),version=apiVersion(),connection=get('SELECT instagram_id,page_id,token_cipher,connected_at FROM instagram_connections WHERE company_id=?',[companyId]);return {raw,config,version,fingerprint:createHash('sha256').update(JSON.stringify([raw,config.accessToken,config.apiVersion,config.selectedBusinessId,version,connection])).digest('hex')};};
+ const prepared=capture(),auth=prepared.raw?JSON.parse(unseal(prepared.raw)):null;
+ const readOptions={deadline,clock,fetchImpl,version:prepared.version,maxPages:20};
+ return {companyId,fingerprint:prepared.fingerprint,validate:()=>{if(capture().fingerprint!==prepared.fingerprint)throw fail('A conexão do Instagram foi alterada. Atualize esta tela.',409);},execute:async()=>{
+  if(auth?.mode==='unified')return assignedAccounts(auth,readOptions);
+  const config=prepared.config;if(!config.accessToken)return [];
+  const options={...readOptions,version:config.apiVersion},business=String(config.selectedBusinessId||'');let owned=null;
+  if(business){
+   if(!/^\d+$/.test(business))throw fail('Selecione a BM desta empresa nas Integrações.',409);
+   owned=new Set();let after='',completed=false;
+   for(let page=0;page<20;page++){
+    const params=new URLSearchParams({fields:'id',limit:'100',...(after?{after}:{})}),value=await graph(`/${business}/owned_pages?${params}`,config.accessToken,{redirect:'error'},options);
+    for(const item of value.data||[])if(item.id)owned.add(String(item.id));
+    if(!value.paging?.next){completed=true;break;}const next=String(value.paging.cursors?.after||'');if(!next||next===after||next.length>2048)throw fail('Paginação dos ativos da BM inválida.',502);after=next;
+   }
+   if(!completed)throw fail('A lista de ativos da BM excede o limite de sincronização.',502);
+  }
+  const value=await graph('/me/accounts?fields=id,name,category,access_token,instagram_business_account{id,username,name,profile_picture_url}&limit=100',config.accessToken,{redirect:'error'},options);
+  return (value.data||[]).filter(page=>(!owned||owned.has(String(page.id)))&&page.instagram_business_account?.id).map(page=>({page_id:page.id,page_name:page.name,id:page.instagram_business_account.id,username:page.instagram_business_account.username,name:page.instagram_business_account.name}));
+ }};
 }
 export async function connectInstagram(companyId,selectedId){
  if(!/^\d{1,40}$/.test(String(selectedId)))throw fail('Escolha uma conta autorizada.');
