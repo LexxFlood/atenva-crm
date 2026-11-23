@@ -1,4 +1,5 @@
 import {all,get,run,asJson,now,transaction} from './db.js';
+import {compareReceivedOrder} from './received-message-policy.js';
 const fail=(message,statusCode=400)=>Object.assign(new Error(message),{statusCode});
 const key=(company,user,id)=>`inbox:${company}:${user}:${id}`;
 export function inboxPreference(company,user,id){return asJson(get('SELECT value FROM settings WHERE key=?',[key(company,user,id)])?.value,{});}
@@ -6,7 +7,7 @@ export function inboxBlocked(company,contact){return get('SELECT value FROM sett
 export function decorateInbox(company,user,rows){
  const blocked=new Set(all("SELECT substr(key,?) AS id FROM settings WHERE key GLOB ? AND value='true'",[`inbox-block:${company}:`.length+1,`inbox-block:${company}:*`]).map(row=>Number(row.id)));
  const prefix=`inbox:${company}:${user}:`,prefs=new Map(all('SELECT key,value FROM settings WHERE key LIKE ?',[prefix+'%']).map(r=>[Number(r.key.slice(prefix.length)),asJson(r.value,{})]));
- return rows.map(row=>{const p=prefs.get(row.id)||{};return {...row,tags:asJson(row.tag_names,[]),inbox_preferences:p,unread_count:p.manual_unread?Math.max(1,row.unread_count):row.unread_count,inbox_blocked:blocked.has(row.contact_id)};}).sort((a,b)=>Number(Boolean(b.inbox_preferences.pinned))-Number(Boolean(a.inbox_preferences.pinned))||(Date.parse(b.last_message_at+'Z')||Date.parse(b.last_message_at)||0)-(Date.parse(a.last_message_at+'Z')||Date.parse(a.last_message_at)||0)||b.id-a.id);
+ return rows.map(row=>{const p=prefs.get(row.id)||{};return {...row,tags:asJson(row.tag_names,[]),inbox_preferences:p,unread_count:p.manual_unread?Math.max(1,row.unread_count):row.unread_count,inbox_blocked:blocked.has(row.contact_id)};}).sort(compareReceivedOrder);
 }
 export function conversationListAction(company,user,id,body){
  const c=get('SELECT c.*,ct.company_id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.company_id=?',[id,company]);if(!c)throw fail('Conversa não encontrada.',404);

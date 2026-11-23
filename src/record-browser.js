@@ -1,6 +1,8 @@
 import {taskSourceSql} from './task-origin.js';
 import {decorateDealSources} from './lead-sources.js';
 import { all, get } from './db.js';
+import {withContactReceivedOrder} from './received-order.js';
+import {attachDealTaskActivity} from './task-relations.js';
 
 const acquisitionChannel="CASE ct.source WHEN 'whatsapp' THEN 'WhatsApp' WHEN 'instagram' THEN 'Instagram' WHEN 'facebook' THEN 'Facebook' WHEN 'meta_ads' THEN 'Meta Ads' WHEN 'google_ads' THEN 'Google Ads' WHEN 'indicacao' THEN 'Indicação' WHEN 'organico' THEN 'Orgânico' WHEN 'outro' THEN 'Outro' ELSE 'Cadastro manual' END";
 const projection = `SELECT ct.id,ct.company_id,ct.whatsapp_id,ct.phone,ct.name,ct.whatsapp_profile_name,ct.commercial_type,ct.email,ct.segment,ct.location,ct.profile_picture_url,ct.source,ct.lifecycle,ct.qualification,ct.consent_status,ct.notes,ct.custom_fields,ct.created_at,ct.updated_at,ct.last_seen_at, COALESCE(o.name,ct.company) AS company, o.id AS organization_id, o.phone AS company_phone,o.email AS company_email,o.socials AS company_socials,o.website AS company_website,o.segment AS company_segment,GROUP_CONCAT(t.tag) AS tags,
@@ -77,7 +79,7 @@ export function dealRecord(companyId,id) {
    LEFT JOIN conversations cv ON cv.id=COALESCE((SELECT b.conversation_id FROM workflow_conversation_deals b JOIN conversations linked ON linked.id=b.conversation_id AND linked.contact_id=ct.id WHERE b.company_id=ct.company_id AND b.deal_id=d.id AND b.is_primary=1 ORDER BY linked.id DESC LIMIT 1),(SELECT id FROM conversations WHERE contact_id=ct.id ORDER BY id DESC LIMIT 1))
    WHERE ct.company_id=? AND d.id=?`,[companyId,id]);
  if(!record)throw Object.assign(Error('Negócio não encontrado.'),{statusCode:404});
- return decorateDealSources(companyId,[record])[0];
+ return attachDealTaskActivity(companyId,withContactReceivedOrder(companyId,decorateDealSources(companyId,[record])))[0];
 }
 export function taskRecord(companyId,id) {
  const record=get(`SELECT t.*,${taskSourceSql()} AS source

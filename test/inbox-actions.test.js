@@ -7,7 +7,7 @@ const old=create(company,'5511999911001','2026-11-10 10:00:00','urgent'),recent=
 const ctx={user:{id:1,companyId:company,role:'admin'}},api=(method,path,body={},context=ctx)=>routeApi({method},null,new URL('http://local'+path),body,context),act=(c,body)=>api('POST',`/api/conversations/${c.id}/list-actions`,body),list=()=>api('GET','/api/conversations');
 after(()=>{db.close();rmSync(dir,{recursive:true,force:true});});
 test('a data prevalece sobre urgência, com fixação explícita privada por usuário',async()=>{
- assert.deepEqual((await list()).map(c=>c.id),[recent.id,old.id]);await act(old,{action:'pin',enabled:true});assert.equal((await list())[0].id,old.id);
+ assert.deepEqual((await list()).map(c=>c.id),[recent.id,old.id]);await act(old,{action:'pin',enabled:true});const pinned=await list();assert.equal(pinned[0].id,recent.id);assert.equal(pinned.find(row=>row.id===old.id).inbox_preferences.pinned,true);
  const another=await api('GET','/api/conversations',{}, {user:{id:2,companyId:company,role:'admin'}});assert.equal(another[0].id,recent.id);await act(old,{action:'pin',enabled:false});
 });
 test('ações, equipe e tags são isoladas por empresa',async()=>{

@@ -2,10 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
+import {sortInboundActivity} from '../public/assets/inbound-order.js';
 const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 function inboxLoader(){
  const state={view:'inbox',inboxRequestId:0,conversations:[],conversationsLoadedAt:0,selectedConversation:null},paints=[];let scope='company-a:user-a',resolve;
- const context={state,Date,URLSearchParams,inboxSelectionDismissed:false,window:{matchMedia:()=>({matches:false})},scopedPreference:()=>scope,conversationReads:{get:()=>undefined},conversationReadKey:id=>String(id),document:{querySelector:()=>null},paintInbox:(...args)=>paints.push(args),api:()=>new Promise(done=>{resolve=done;}),rememberConversation:()=>{},acknowledgeInboxRead:()=>{},toast:()=>{}};
+ const context={state,Date,URLSearchParams,sortInboundActivity,inboxSelectionDismissed:false,window:{matchMedia:()=>({matches:false})},scopedPreference:()=>scope,conversationReads:{get:()=>undefined},conversationReadKey:id=>String(id),document:{querySelector:()=>null},paintInbox:(...args)=>paints.push(args),api:()=>new Promise(done=>{resolve=done;}),rememberConversation:()=>{},acknowledgeInboxRead:()=>{},toast:()=>{}};
  runInNewContext(app.slice(app.indexOf('async function renderInbox('),app.indexOf('async function previewInboxConversation('))+';this.load=renderInbox;',context);
  return {state,paints,load:context.load,scope:value=>scope=value,finish:value=>resolve(value)};
 }

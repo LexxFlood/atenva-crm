@@ -1,5 +1,6 @@
 import test from 'node:test';
 import {filterInboxConversations} from '../public/assets/inbox-filters.js';
+import {sortInboundActivity} from '../public/assets/inbound-order.js';
 import {createOriginCatalog,originFilterOptions} from '../public/assets/inbox-business.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -26,9 +27,9 @@ test('page checkbox reflects only visible selections while total selection spans
 });
 
 test('inbox search and funnel selection remain combined with unread state across rerenders',()=>{
- const state={inboxQuery:'daniel',inboxFilter:'unread',inboxTag:'stage:10',conversations:[{id:1,name:'Daniel',stage_id:10,unread_count:1},{id:2,name:'Daniel',stage_id:11,unread_count:0},{id:3,name:'Maria',stage_id:10,unread_count:1}]};
+ const state={inboxQuery:'daniel',inboxFilter:'unread',inboxTag:'stage:10',conversations:[{id:1,name:'Daniel',stage_id:10,unread_count:1,last_inbound_at:'2026-11-22T10:00:00Z',last_inbound_id:10},{id:2,name:'Daniel',stage_id:11,unread_count:0,last_inbound_at:'2026-11-21T10:00:00Z',last_inbound_id:9},{id:3,name:'Maria',stage_id:10,unread_count:1,last_inbound_at:'2026-11-23T10:00:00Z',last_inbound_id:11}]};
  const originField={innerHTML:'',value:'',classList:{toggle:()=>{}}};
- const context={state,filterInboxConversations,createOriginCatalog,originFilterOptions,scopedPreference:key=>`company-1:user-1:${key}`,document:{querySelector:selector=>selector==='#inbox-origin-filter'?originField:null}};
+ const context={state,filterInboxConversations,sortInboundActivity,createOriginCatalog,originFilterOptions,scopedPreference:key=>`company-1:user-1:${key}`,document:{querySelector:selector=>selector==='#inbox-origin-filter'?originField:null}};
  runInNewContext(app.slice(app.indexOf('function filteredInboxRows('),app.indexOf('function syncInboxFunnelStages('))+';this.filter=filteredInboxRows;this.refresh=refreshInboxTags;',context);
  context.refresh();assert.deepEqual(Array.from(context.filter(),c=>c.id),[1]);assert.equal(state.inboxQuery,'daniel');assert.equal(state.inboxTag,'stage:10');
  state.inboxFilter='all';context.refresh();assert.deepEqual(Array.from(context.filter(),c=>c.id),[1]);assert.equal(state.inboxTag,'stage:10');

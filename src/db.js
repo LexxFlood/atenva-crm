@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hydrateDatabaseFile } from './remote-snapshot.js';
 import { migrateCompanyContactIdentity } from './contact-schema.js';
+import {receivedMessageSql} from './received-message-policy.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const projectRoot = join(here, '..');
@@ -332,6 +333,7 @@ function ensurePerformanceIndexes() {
   // created_at forced a scan and sort for every row ordered by message id.
   db.exec(`CREATE INDEX IF NOT EXISTS idx_messages_conversation_id ON messages(conversation_id,id DESC);
     CREATE INDEX IF NOT EXISTS idx_messages_conversation_chronology ON messages(conversation_id,julianday(created_at) DESC,id DESC);
+    CREATE INDEX IF NOT EXISTS idx_messages_received_chronology ON messages(conversation_id,julianday(created_at) DESC,id DESC) WHERE ${receivedMessageSql('')};
     CREATE INDEX IF NOT EXISTS idx_messages_conversation_direction_id ON messages(conversation_id,direction,id);
     CREATE INDEX IF NOT EXISTS idx_messages_conversation_direction_date ON messages(conversation_id,direction,created_at);
     CREATE INDEX IF NOT EXISTS idx_deals_contact_latest ON deals(contact_id,id DESC);

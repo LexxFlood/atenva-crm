@@ -1,4 +1,6 @@
 import {pipelineWorkflowApi,isWorkflowPath} from './pipeline-workflow-api.js';
+import {receivedMessageSql,receivedSortMsSql} from './received-message-policy.js';
+import {withContactReceivedOrder} from './received-order.js';
 import {savePipelineOutcomes,configuredOutcomeTarget,createOutcomeFollowup,pipelineOutcomeRules,availableOutcomeStages} from './pipeline-outcomes.js';
 import {attachConversationBusinesses,updateConversationBusiness,conversationBusinessFields} from './inbox-business.js';
 import {ensureLeadSources} from './lead-source-schema.js';
@@ -314,7 +316,8 @@ function conversationList(companyId, { id = null, limit = null, report = false }
   if (id !== null) params.push(id);
   if (limit !== null) params.push(limit);
   return attachConversationBusinesses(companyId,withInboxFunnelPositions(companyId,all(`SELECT
-      c.id, c.assigned_to, c.status, c.mode, c.priority, c.intent, c.sentiment, c.summary, c.next_action,
+      c.id, c.assigned_to, c.status, c.mode, c.priority, c.intent, c.sentiment, c.summary, c.next_action,c.created_at,
+      last_received.id AS last_inbound_id,last_received.created_at AS last_inbound_at,${receivedSortMsSql('last_received.created_at','c.created_at')} AS inbound_sort_ms,
       c.customer_window_until, c.unread_count, c.last_message_at, CASE WHEN ib.conversation_id IS NULL THEN 'whatsapp' ELSE 'instagram' END AS channel, ib.instagram_id,
       ct.id AS contact_id, ct.commercial_type,ct.lifecycle, ct.name, ct.phone, ct.whatsapp_id, ct.email, COALESCE(o.name,ct.company) AS company, ct.organization_id, ct.segment, ct.location, ct.notes, ct.qualification, ct.profile_picture_url, ct.whatsapp_profile_name,
       u.name AS assigned_name, u.avatar AS assigned_avatar,
@@ -326,9 +329,10 @@ function conversationList(companyId, { id = null, limit = null, report = false }
     LEFT JOIN instagram_bindings ib ON ib.conversation_id=c.id AND ib.company_id=ct.company_id
     LEFT JOIN organizations o ON o.id = ct.organization_id
     LEFT JOIN users u ON u.id = c.assigned_to
+    LEFT JOIN messages last_received ON last_received.id=(SELECT m.id FROM messages m WHERE m.conversation_id=c.id AND ${receivedMessageSql()} ORDER BY julianday(m.created_at) DESC,m.id DESC LIMIT 1)
     LEFT JOIN messages last_visible ON last_visible.id=(SELECT m.id FROM messages m WHERE m.conversation_id=c.id AND COALESCE(m.type,'text')<>'reaction' ORDER BY julianday(m.created_at) DESC,m.id DESC LIMIT 1)
     WHERE ct.company_id = ? ${report?`AND ${commercialContactSql('ct')}`:''} ${id !== null ? 'AND c.id = ?' : ''}
-    ORDER BY julianday(c.last_message_at) DESC,c.id DESC ${limit !== null ? 'LIMIT ?' : ''}`, params)));
+    ORDER BY inbound_sort_ms DESC,COALESCE(last_received.id,0) DESC,c.id DESC ${limit !== null ? 'LIMIT ?' : ''}`, params)));
 }
 
 function companyPipelines(companyId){return all(`SELECT p.*,
@@ -1293,36 +1297,41 @@ async function routeApiHandler(request, response, url, body, context) {
       ? get('SELECT * FROM pipelines WHERE id=? AND company_id=?', [parseId(url.searchParams.get('pipeline_id')),context.user.companyId])
       : get('SELECT * FROM pipelines WHERE company_id=? ORDER BY is_default DESC, id LIMIT 1',[context.user.companyId]);
     if (!pipeline) throw Object.assign(new Error('Funil não encontrado'), { statusCode: 404 });
-    const stages = all(`SELECT s.*,COALESCE(ps.display_name,s.display_name,s.name) AS name,COALESCE(ps.local_position,s.local_position) AS effective_position FROM pipeline_stages s
-      LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=?
-      WHERE s.pipeline_id=? AND s.company_id=? AND COALESCE(ps.is_visible,1)=1 ORDER BY effective_position,s.position`, [context.user.companyId,pipeline.id,context.user.companyId]);
     const requestedStatus=url.searchParams.get('status');if(requestedStatus&&!['open','won','lost','all','deleted'].includes(requestedStatus))throw Object.assign(new Error('Status inválido.'),{statusCode:400});
     const periodStart=url.searchParams.get('start'),periodEnd=url.searchParams.get('end');if((periodStart||periodEnd)&&(!/^\d{4}-\d{2}-\d{2}$/.test(periodStart||'')||!/^\d{4}-\d{2}-\d{2}$/.test(periodEnd||'')||periodStart>periodEnd))throw Object.assign(new Error('Período inválido.'),{statusCode:400});
     const statusClause = requestedStatus==='all'||requestedStatus==='deleted'?'':requestedStatus?`AND d.status='${requestedStatus}'`:pipeline.kind === 'customers' ? "AND d.status IN ('open','won')" : "AND d.status='open'";
     const companyId = context.user.companyId;
     const includeWorkspace = url.searchParams.get('include') === 'workspace';
+    const periodClause = periodStart ? `AND substr(CASE WHEN d.status='open'
+      THEN COALESCE(NULLIF(d.admitted_at,''),d.created_at) ELSE d.closed_at END,1,10) BETWEEN ? AND ?` : '';
+    const readDeleted=()=>all('SELECT id,payload,deleted_at FROM deleted_deals WHERE company_id=? AND pipeline_id=? ORDER BY id DESC',[companyId,pipeline.id])
+      .map(row=>({...JSON.parse(row.payload),deleted_archive_id:row.id,deleted_at:row.deleted_at,status:'deleted'}))
+      .filter(deal=>!periodStart||String(deal.deleted_at||deal.closed_at||'').slice(0,10)>=periodStart&&String(deal.deleted_at||deal.closed_at||'').slice(0,10)<=periodEnd);
+    if(url.searchParams.get('order_only')==='1'){
+      const records=requestedStatus==='deleted'?readDeleted():all(`SELECT d.id,d.workflow_uuid,d.contact_id,d.stage_id,d.status,d.created_at FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE s.pipeline_id=? AND ct.company_id=? ${statusClause} ${periodClause}`,[pipeline.id,companyId,...(periodStart?[periodStart,periodEnd]:[])]);
+      const order=withContactReceivedOrder(companyId,records).map(({id,workflow_uuid,contact_id,stage_id,status,last_inbound_at,last_inbound_id,inbound_sort_ms,deleted_archive_id})=>({id,workflow_uuid:workflow_uuid??null,contact_id,stage_id,status,last_inbound_at,last_inbound_id,inbound_sort_ms,...(deleted_archive_id?{deleted_archive_id}:{})}));
+      const order_version=createHash('sha256').update(JSON.stringify({companyId,pipeline:pipeline.id,status:requestedStatus||null,start:periodStart,end:periodEnd,order})).digest('hex');
+      return {order_version,order:url.searchParams.get('order_version')===order_version?null:order};
+    }
+    const stages = all(`SELECT s.*,COALESCE(ps.display_name,s.display_name,s.name) AS name,COALESCE(ps.local_position,s.local_position) AS effective_position FROM pipeline_stages s
+      LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=?
+      WHERE s.pipeline_id=? AND s.company_id=? AND COALESCE(ps.is_visible,1)=1 ORDER BY effective_position,s.position`, [context.user.companyId,pipeline.id,context.user.companyId]);
     const sources = includeWorkspace || requestedStatus !== 'deleted'
       ? leadSources(companyId,{includeInactive:true})
       : null;
     let deals;
     if (requestedStatus === 'deleted') {
-      const rows = all('SELECT payload,deleted_at FROM deleted_deals WHERE company_id=? AND pipeline_id=? ORDER BY deleted_at DESC',[companyId,pipeline.id]);
-      deals = rows.map(row=>({...JSON.parse(row.payload),deleted_at:row.deleted_at,status:'deleted'}));
-      if (periodStart) deals = deals.filter(deal => {
-        const day = String(deal.deleted_at || deal.closed_at || '').slice(0,10);
-        return day >= periodStart && day <= periodEnd;
-      });
+      deals = readDeleted();
     } else {
-      const periodClause = periodStart ? `AND substr(CASE WHEN d.status='open'
-        THEN COALESCE(NULLIF(d.admitted_at,''),d.created_at) ELSE d.closed_at END,1,10) BETWEEN ? AND ?` : '';
       deals = all(`SELECT d.*, ct.name AS contact_name,ct.whatsapp_profile_name, COALESCE(o.name,ct.company) AS company, ct.phone,ct.email,ct.commercial_type,ct.lifecycle,ct.source,ct.segment,ct.notes AS sdr_notes,ct.organization_id, u.name AS owner_name, u.avatar AS owner_avatar,
         cv.id AS conversation_id, cv.summary AS ai_summary, cv.next_action
         FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id LEFT JOIN organizations o ON o.id=ct.organization_id LEFT JOIN users u ON u.id=d.owner_id
         LEFT JOIN conversations cv ON cv.id=(SELECT id FROM conversations WHERE contact_id=d.contact_id ORDER BY id DESC LIMIT 1)
-        JOIN pipeline_stages s ON s.id=d.stage_id WHERE s.pipeline_id=? AND ct.company_id=? ${statusClause} ${periodClause} ORDER BY d.updated_at DESC`,
+        JOIN pipeline_stages s ON s.id=d.stage_id WHERE s.pipeline_id=? AND ct.company_id=? ${statusClause} ${periodClause}`,
         [pipeline.id,companyId,...(periodStart ? [periodStart,periodEnd] : [])]);
       deals = decorateDealSources(companyId,deals,sources);
     }
+    deals = withContactReceivedOrder(companyId,deals);
     const closed = get(`SELECT SUM(CASE WHEN d.status='won' THEN 1 ELSE 0 END) AS won, SUM(CASE WHEN d.status='lost' THEN 1 ELSE 0 END) AS lost
       FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE s.pipeline_id=? AND ct.company_id=?`, [pipeline.id, context.user.companyId]);
     const result={ pipeline, stages, workflow_enabled:workflowEnabled(companyId,stages[0]?.id||0), deals:attachDealTaskActivity(context.user.companyId,deals), closed: { won: Number(closed?.won || 0), lost: Number(closed?.lost || 0) } };
@@ -2348,4 +2357,4 @@ export { processMetaLeadWebhook, processWebhook };
 
 
 registerWorkflowOutcomeHandler(({companyId,deal,outcome,actorId})=>{const target=configuredOutcomeTarget(companyId,deal.pipeline_id,outcome);if(target)createOutcomeFollowup(deal,target,outcome,actorId);});
-export async function routeApi(...args){const result=await routeApiHandler(...args);if(['POST','PATCH','PUT','DELETE'].includes(args[0].method)){const companyId=args[4]?.user?.companyId||null;flushWorkflowEvents({companyId});flushRevenueDomainEvents({companyId});const business=String(args[2]?.pathname||'').match(/^\/api\/conversations\/(\d+)\/business-fields$/);if(business&&companyId&&args[0].method==='PATCH')return conversationBusinessFields(companyId,Number(business[1]));if(result?.workflow_uuid){const current=get('SELECT d.*,s.pipeline_id,COALESCE(ps.display_name,s.display_name,s.name) AS stage_name FROM deals d JOIN pipeline_stages s ON s.id=d.stage_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=? WHERE d.id=?',[companyId,result.id]);if(current&&current.workflow_uuid===result.workflow_uuid&&current.workflow_version!==result.workflow_version)Object.assign(result,current);}}return result;}
+export async function routeApi(...args){const result=await routeApiHandler(...args);if(['POST','PATCH','PUT','DELETE'].includes(args[0].method)){const companyId=args[4]?.user?.companyId||null;flushWorkflowEvents({companyId});flushRevenueDomainEvents({companyId});const business=String(args[2]?.pathname||'').match(/^\/api\/conversations\/(\d+)\/business-fields$/);if(business&&companyId&&args[0].method==='PATCH')return conversationBusinessFields(companyId,Number(business[1]));if(result?.workflow_uuid){const current=get('SELECT d.*,s.pipeline_id,COALESCE(ps.display_name,s.display_name,s.name) AS stage_name FROM deals d JOIN pipeline_stages s ON s.id=d.stage_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=? WHERE d.id=?',[companyId,result.id]);if(current&&current.workflow_uuid===result.workflow_uuid&&current.workflow_version!==result.workflow_version)Object.assign(result,current);}const ordered=[result?.workflow_uuid?result:null,result?.deal?.workflow_uuid?result.deal:null].filter(Boolean);if(ordered.length)withContactReceivedOrder(companyId,ordered,{sort:false}).forEach((row,index)=>Object.assign(ordered[index],row));}return result;}

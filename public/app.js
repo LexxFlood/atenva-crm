@@ -47,6 +47,7 @@ import {dealIdFromHash,dealHash} from './assets/deal-navigation.js';
 import { funnelStageShape, funnelBarPercent } from './assets/funnel-shape.js?v=20261110.2';
 import { filterInboxConversations, inboxFunnelGroups } from './assets/inbox-filters.js?v=20261113.2';
 import {createInboxBatches,primeInboxList,reconcileInboxList} from './assets/inbox-list.js';
+import {sortInboundActivity,mergeInboundOrder,placeOrderedNodes,createScopedWrites} from './assets/inbound-order.js';
 import { calendarEntryKind, filterCalendarEntries } from './assets/calendar-kind.js?v=20261110.3';
 import { bindInboxResize } from './assets/inbox-resize.js?v=20261109.15';
 import { bindDisclosureMotion, setAnimatedContactPanel } from './assets/disclosure-motion.js?v=20261109.15';
@@ -130,6 +131,12 @@ const draftKey=id=>`${scopedPreference('message-draft')}:${id}`;
 let inboxLiveTimer = null;
 let inboxLivePending = false;
 const inboxPolling=createPollingPolicy();
+const pipelinePolling=createPollingPolicy();
+let pipelineLiveTimer=null,pipelineLivePending=false,pipelineLiveRevision=0,pipelineSession=0,pipelineOrderVersion='',pipelineLiveKey='';
+const pipelineWrites=createScopedWrites();
+function pipelineWriteScope(){return `${scopedPreference('pipeline-write')}:${pipelineSession}`;}
+function stopPipelineLive(){clearTimeout(pipelineLiveTimer);pipelineLiveTimer=null;}
+function schedulePipelineLive(delay=pipelinePolling.delay()){stopPipelineLive();if(state.user&&state.view==='pipeline'&&!document.hidden&&navigator.onLine!==false)pipelineLiveTimer=setTimeout(refreshPipelineLive,delay);}
 
 function stopInboxLive() { clearTimeout(inboxLiveTimer); inboxLiveTimer=null; }
 
@@ -139,7 +146,7 @@ function scheduleInboxLive(delay=inboxPolling.delay()) {
 }
 
 function filteredInboxRows() {
- return filterInboxConversations(state.conversations,{origin:state.inboxOrigin||'',query:state.inboxQuery,unread:state.inboxFilter==='unread',tag:state.inboxTag,tags:state.inboxSelectedTags||[],folder:state.inboxFolder||'inbox'});
+ return sortInboundActivity(filterInboxConversations(state.conversations,{origin:state.inboxOrigin||'',query:state.inboxQuery,unread:state.inboxFilter==='unread',tag:state.inboxTag,tags:state.inboxSelectedTags||[],folder:state.inboxFolder||'inbox'}));
 }
 const inboxOriginCatalog=createOriginCatalog();
 async function initOriginCatalog({fresh=false}={}){
@@ -213,7 +220,7 @@ async function refreshInboxLive() {
     const result=await api(`/api/inbox/updates?${query}`,{timeoutMs:12_000});
     if(state.view!=='inbox'||state.user?.companyId!==companyId||requestId!==state.inboxRequestId||document.hidden)return;
     const listChanged=Array.isArray(result.conversations);inboxPolling.success(listChanged||result.messages?.length>0);
-    if(result.conversations)state.conversations=result.conversations;state.inboxListVersion=result.list_version||'';state.conversationsLoadedAt=Date.now();syncInboxFunnelStages(result.funnel_stages);refreshInboxTags();
+    if(result.conversations)state.conversations=sortInboundActivity(result.conversations);state.inboxListVersion=result.list_version||'';state.conversationsLoadedAt=Date.now();syncInboxFunnelStages(result.funnel_stages);refreshInboxTags();
     const list=document.querySelector('#conversation-list');
     if(list){if(listChanged)updateInboxList(list,filteredInboxRows(),selectedId);else refreshInboxListClock(list);}
     if(listChanged)document.querySelector('#nav-unread').textContent=state.conversations.filter(item=>item.unread_count>0).length;
@@ -242,10 +249,10 @@ async function refreshInboxLive() {
   }finally{inboxLivePending=false;scheduleInboxLive();}
 }
 
-document.addEventListener('visibilitychange',()=>{if(document.hidden)stopInboxLive();else scheduleInboxLive(0);});
-window.addEventListener('offline',stopInboxLive);
-window.addEventListener('online',()=>{inboxPolling.activity();scheduleInboxLive(0);});
-for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=>{if(state.view==='inbox'){inboxPolling.activity();if(!inboxLivePending)scheduleInboxLive();}},{passive:true});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){stopInboxLive();stopPipelineLive();}else{scheduleInboxLive(0);schedulePipelineLive(0);}});
+window.addEventListener('offline',()=>{stopInboxLive();stopPipelineLive();});
+window.addEventListener('online',()=>{inboxPolling.activity();pipelinePolling.activity();scheduleInboxLive(0);schedulePipelineLive(0);});
+for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=>{if(state.view==='inbox'){inboxPolling.activity();if(!inboxLivePending)scheduleInboxLive();}else if(state.view==='pipeline'){pipelinePolling.activity();if(!pipelineLivePending)schedulePipelineLive();}},{passive:true});
 
 function resetCompanyScopedState() {
   overviewLayoutController?.dispose?.();overviewLayoutController=null;overviewRenderVersion++;
@@ -258,6 +265,7 @@ function resetCompanyScopedState() {
   approvalPanel.replaceChildren();
   messageActionsCleanup?.();messageActionsCleanup=null;chatToolsCleanup?.();chatToolsCleanup=null;chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;
   stopInboxLive();
+  stopPipelineLive();pipelineSession++;pipelineLiveRevision++;pipelineOrderVersion='';pipelineLiveKey='';
   pendingTextByConversation.clear();
   requestPool.invalidate();conversationReads.clear();
   navigationToken += 1;
@@ -498,6 +506,7 @@ async function refreshSession() {
 
 function api(path, options = {}) {
   const method = (options.method || 'GET').toUpperCase();
+  if(method!=='GET'&&state.view==='pipeline'){const scope=pipelineWriteScope(),finish=pipelineWrites.start(scope);pipelineLiveRevision++;return apiRequest(path,options).finally(()=>{finish();if(scope===pipelineWriteScope())pipelineLiveRevision++;});}
   if (method !== 'GET' || options.signal || options.dedupe === false) return apiRequest(path, options);
   const headers = { ...companyRequestHeaders(), ...(options.headers || {}) };
   const history=path.match(/^\/api\/conversations\/(\d+)\?message_limit=50$/),row=history?state.conversations.find(item=>Number(item.id)===Number(history[1])):null;
@@ -1117,7 +1126,7 @@ async function renderInbox(preselectedId) {
       const query=new URLSearchParams(selectedId?{conversation_id:String(selectedId)}:{open_first:mobile||inboxSelectionDismissed?'0':'1'});
       const bootstrap=await api(`/api/inbox/bootstrap?${query}`);
       if(!isCurrent())return;
-      state.conversations=bootstrap.conversations;state.inboxListVersion=bootstrap.list_version||'';loadedConversation=bootstrap.conversation;
+      state.conversations=sortInboundActivity(bootstrap.conversations);state.inboxListVersion=bootstrap.list_version||'';loadedConversation=bootstrap.conversation;
       state.conversationsLoadedAt = Date.now();
     } catch (error) {
       if(isCurrent()){if(currentChat){currentChat.inert=false;currentChat.removeAttribute('aria-busy');}toast('Não foi possível carregar as conversas',error.message,'error');}
@@ -1158,7 +1167,8 @@ function bindInboxList(list){if(!list)return;if(!list.dataset.businessBound){lis
 function inboxRowRevision(item){return JSON.stringify([agentLabel(),relativeTime(item.last_message_at),item.inbox_preferences?.muted_until==='forever'||Date.parse(item.inbox_preferences?.muted_until)>Date.now()]);}
 function refreshInboxListClock(list){for(const node of list.querySelectorAll('[data-inbox-time]')){const text=relativeTime(node.dataset.inboxTime);if(node.textContent!==text)node.textContent=text;}for(const node of list.querySelectorAll('[data-inbox-muted-until]')){const value=node.dataset.inboxMutedUntil,text=value==='forever'||Date.parse(value)>Date.now()?'🔕':'';if(node.textContent!==text)node.textContent=text;}}
 function updateInboxList(list,items,selectedId){
-  const batch=inboxVisibleRows(items,selectedId),changed=reconcileInboxList(list,batch.items,selectedId,{renderRow:item=>conversationRow(item,null),emptyMarkup:'<div class="inbox-filter-empty" role="status">Nenhuma conversa corresponde aos filtros.</div>',revision:inboxRowRevision});updateInboxMore(list,batch);if(batch.reset)list.scrollTop=0;bindInboxList(list);return changed;
+  const focused=list.contains(document.activeElement)?document.activeElement:null;
+  const batch=inboxVisibleRows(items,selectedId),changed=reconcileInboxList(list,batch.items,selectedId,{renderRow:item=>conversationRow(item,null),emptyMarkup:'<div class="inbox-filter-empty" role="status">Nenhuma conversa corresponde aos filtros.</div>',revision:inboxRowRevision});updateInboxMore(list,batch);if(batch.reset)list.scrollTop=0;bindInboxList(list);if(focused?.isConnected&&document.activeElement!==focused)focused.focus({preventScroll:true});return changed;
 }
 function inboxFunnelPositionHtml(conversation){const unique=[...new Map((conversation.funnel_positions||[]).map(position=>[position.stage_id,position])).values()];if(!unique.length)return '<span class="inbox-funnel-missing">Sem etapa no funil</span>';return `<span class="inbox-funnel-positions" aria-label="Etapas atuais no funil">${unique.slice(0,2).map(position=>`<small title="Sincronizado com Funil: ${escapeHtml(position.pipeline_name)} · ${escapeHtml(position.stage_name)}">${escapeHtml(position.pipeline_name)} · ${escapeHtml(position.stage_name)}</small>`).join('')}${unique.length>2?`<small title="${escapeHtml(unique.map(p=>`${p.pipeline_name} · ${p.stage_name}`).join('; '))}">+${unique.length-2} etapas</small>`:''}</span>`;}
 function conversationRows(items, selectedId) {
@@ -1510,26 +1520,89 @@ async function toggleConversationMode() {
 }
 
 let pipelineSelected=new Set(),pipelineRenderVersion=0,pipelineDataKey=null,pipelinePaginationKey=null,pipelineListVisible=50;
+function pipelineLiveContext(){return JSON.stringify([scopedPreference('pipeline-live'),pipelineReadPath(),state.user?.role,state.user?.companyRole,state.user?.isMaster,state.user?.isGeneralAdmin,state.user?.permissions,pipelineSession]);}
+function capturePipelineView(){
+ const root=document.querySelector('#view-pipeline'),active=root.contains(document.activeElement)?document.activeElement:null,attributes=['data-select-deal','data-deal-owner','data-deal-stage','data-deal-source','data-deal-temperature','data-load-pipeline-stage','data-load-pipeline-list'];
+ const focus=active?.id?()=>document.getElementById(active.id):()=>{const attribute=attributes.find(name=>active?.hasAttribute(name));return attribute?root.querySelector(`[${attribute}="${active.getAttribute(attribute)}"]`):active?.isConnected?active:null;};
+ const positions=[root,...root.querySelectorAll('.pipeline-board,.pipeline-table-wrap,[data-stage]')].map(node=>({node,stage:node.dataset.stage,kind:node===root?'root':node.classList.contains('pipeline-board')?'board':node.classList.contains('pipeline-table-wrap')?'table':'stage',top:node.scrollTop,left:node.scrollLeft}));
+ const ancestors=[];for(let parent=root.parentElement;parent;parent=parent.parentElement)ancestors.push([parent,parent.scrollTop,parent.scrollLeft]);
+ return ()=>{const target=focus();if(target?.isConnected&&document.activeElement!==target)target.focus({preventScroll:true});for(const item of positions){const node=item.node.isConnected?item.node:item.kind==='root'?root:item.kind==='stage'?root.querySelector(`[data-stage="${item.stage}"]`):root.querySelector(item.kind==='board'?'.pipeline-board':'.pipeline-table-wrap');if(node){node.scrollTop=item.top;node.scrollLeft=item.left;}}for(const [node,top,left]of ancestors){node.scrollTop=top;node.scrollLeft=left;}};
+}
+function reconcilePipelineOrder(){
+ if(pipelineFilter.status==='deleted'){void renderPipeline({reuse:true,preserve:true}).catch(error=>toast('Não foi possível atualizar',error.message,'error'));return;}
+ const root=document.querySelector('#view-pipeline'),restore=capturePipelineView(),template=document.createElement('template');let added=false;
+ state.pipeline.deals=sortInboundActivity(state.pipeline.deals);const ids=new Set(state.pipeline.deals.map(deal=>deal.id));pipelineSelected=new Set([...pipelineSelected].filter(id=>ids.has(id)));
+ const create=markup=>{template.innerHTML=markup;added=true;return template.content.firstElementChild;};
+ if(pipelineFilter.mode==='kanban'){
+  const nodes=new Map([...root.querySelectorAll('[data-deal]')].map(node=>[node.dataset.deal,node])),focused=document.activeElement?.closest('[data-deal]')?.dataset.deal;
+  for(const stage of state.pipeline.stages){const column=root.querySelector(`[data-stage="${stage.id}"]`);if(!column)continue;const deals=state.pipeline.deals.filter(deal=>deal.stage_id===stage.id),limit=pipelineStageVisible.get(stage.id)||pipelineStagePageSize;
+   const visible=deals.filter((deal,index)=>index<limit||String(deal.id)===focused);
+   placeOrderedNodes(column,visible,{nodes,attribute:'data-deal',create:deal=>create(renderPipelineCard(deal)),tail:column.querySelector('[data-load-pipeline-stage]')});
+   for(const deal of visible){const select=nodes.get(String(deal.id))?.querySelector('[data-deal-stage]');if(select&&select.value!==String(deal.stage_id))select.value=String(deal.stage_id);}
+  }
+  refreshPipelineStageTotals();
+ }else{
+  const body=root.querySelector('tbody'),nodes=new Map([...body.querySelectorAll('[data-deal-list-row]')].map(node=>[node.dataset.dealListRow,node])),focused=document.activeElement?.closest('[data-deal-list-row]')?.dataset.dealListRow;
+  const visible=state.pipeline.deals.filter((deal,index)=>index<pipelineListVisible||pipelineSelected.has(deal.id)||String(deal.id)===focused);
+  for(const node of [...body.children])if(!node.hasAttribute('data-deal-list-row'))node.remove();
+  placeOrderedNodes(body,visible,{nodes,attribute:'data-deal-list-row',create:deal=>create(pipelineListRow(deal))});
+  for(const deal of visible){const cell=nodes.get(String(deal.id))?.children[3]?.querySelector('span'),name=state.pipeline.stages.find(stage=>stage.id===deal.stage_id)?.name||'—';if(cell&&cell.textContent!==name){cell.textContent=name;cell.title=name;}}
+  if(!visible.length)body.innerHTML='<tr><td colspan="7">Nenhum negócio neste filtro.</td></tr>';
+  const more=root.querySelector('[data-load-pipeline-list]');if(more){if(pipelineListVisible>=state.pipeline.deals.length)more.remove();else more.textContent=`Carregar mais ${Math.min(pipelineListPageSize,state.pipeline.deals.length-pipelineListVisible)} negócios (${pipelineListVisible} de ${state.pipeline.deals.length} exibidos)`;}else if(pipelineListVisible<state.pipeline.deals.length){root.querySelector('.pipeline-table-wrap').insertAdjacentHTML('beforeend',`<button type="button" class="ghost-button" data-load-pipeline-list style="margin:16px">Carregar mais ${Math.min(pipelineListPageSize,state.pipeline.deals.length-pipelineListVisible)} negócios (${pipelineListVisible} de ${state.pipeline.deals.length} exibidos)</button>`);bindPipelinePages();}
+  bindPipelineBulk();
+ }
+ const stats=root.querySelectorAll('.pipeline-stats b');for(const [index,status]of ['open','won','lost','deleted'].entries()){const value=String(state.pipeline.deals.filter(deal=>deal.status===status).length);if(stats[index]&&stats[index].textContent!==value)stats[index].textContent=value;}
+ if(added){bindPipelineTools();bindDealLeadControls({root,api,sources:state.leadSources||[],onSaved:(id,field,value,saved)=>{const deal=state.pipeline.deals.find(item=>item.id===id);if(deal)Object.assign(deal,saved||{[field]:value});},onError:message=>toast('Não foi possível atualizar',message,'error')});bindDragAndDrop();bindPipelinePages();}
+ restore();
+}
+async function refreshPipelineLive(){
+ if(pipelineWrites.pending(pipelineWriteScope())||!state.user||state.view!=='pipeline'||!state.pipeline||document.hidden||navigator.onLine===false||document.body.classList.contains('pipeline-drag-active')||document.querySelector('#deal-bulk-toolbar')?.dataset.busy){schedulePipelineLive();return;}
+ const key=pipelineLiveContext(),revision=pipelineLiveRevision,renderVersion=pipelineRenderVersion;
+ if(pipelineLivePending?.key===key&&pipelineLivePending.revision===revision&&pipelineLivePending.renderVersion===renderVersion){schedulePipelineLive();return;}
+ if(pipelineLiveKey!==key){pipelineLiveKey=key;pipelineOrderVersion='';}
+ const current=()=>state.user&&state.view==='pipeline'&&!document.hidden&&navigator.onLine!==false&&key===pipelineLiveContext()&&revision===pipelineLiveRevision&&renderVersion===pipelineRenderVersion&&!pipelineWrites.pending(pipelineWriteScope())&&!document.body.classList.contains('pipeline-drag-active')&&!document.querySelector('#deal-bulk-toolbar')?.dataset.busy;
+ const query=new URLSearchParams(pipelineReadPath().split('?')[1]||'');query.set('order_only','1');if(pipelineOrderVersion)query.set('order_version',pipelineOrderVersion);const ticket={key,revision,renderVersion};pipelineLivePending=ticket;
+ try{
+  const result=await api('/api/pipeline?'+query,{fresh:true,timeoutMs:12000});if(!current())return;
+  if(typeof result.order_version!=='string'||result.order!==null&&!Array.isArray(result.order))throw new Error('Ordenação indisponível.');
+  if(result.order===null){pipelineOrderVersion=result.order_version;pipelinePolling.success(false);return;}
+  const order=sortInboundActivity(result.order),known=new Map(state.pipeline.deals.map(deal=>[deal.id,deal])),changed=order.length!==state.pipeline.deals.length||order.some((row,index)=>{const old=state.pipeline.deals[index];return !old||['id','contact_id','workflow_uuid','deleted_archive_id','stage_id','status','last_inbound_at','last_inbound_id','inbound_sort_ms'].some(field=>old[field]!==row[field]);});
+  if(!changed){pipelineOrderVersion=result.order_version;pipelinePolling.success(false);return;}
+  for(const row of order){const old=known.get(row.id);if(old&&['contact_id','workflow_uuid'].some(field=>old[field]!==row[field]))pipelineSelected.delete(row.id);}
+  const missing=order.filter(row=>!known.has(row.id)||['contact_id','workflow_uuid','status'].some(field=>known.get(row.id)[field]!==row[field])),stages=new Set(state.pipeline.stages.map(stage=>stage.id));
+  if(pipelineFilter.status==='deleted'||missing.length>5||missing.some(row=>row.status==='deleted')||order.some(row=>!stages.has(row.stage_id))){pipelinePolling.success(true);await renderPipeline({preserve:true,fresh:true});if(key===pipelineLiveContext()&&state.view==='pipeline')pipelineOrderVersion=result.order_version;return;}
+  const hydrated=await Promise.all(missing.map(row=>api(`/api/deals/${row.id}`,{fresh:true,timeoutMs:12000})));if(!current())return;
+  if(hydrated.some(deal=>{const row=order.find(row=>row.id===deal.id);return !row||['contact_id','workflow_uuid','stage_id','status'].some(field=>deal[field]!==row[field]);})){pipelineOrderVersion='';pipelinePolling.success(true);return;}
+  state.pipeline.deals=mergeInboundOrder(state.pipeline.deals,order,hydrated);
+  for(const row of missing){document.querySelector(`#view-pipeline [data-deal="${row.id}"]`)?.remove();document.querySelector(`#view-pipeline [data-deal-list-row="${row.id}"]`)?.remove();}
+  reconcilePipelineOrder();pipelineOrderVersion=result.order_version;pipelinePolling.success(true);
+ }catch(error){if(current()&&!error.staleRequest&&!error.sessionExpired)pipelinePolling.failure(error.retryAfterMs);}
+ finally{if(pipelineLivePending===ticket){pipelineLivePending=false;schedulePipelineLive();}}
+}
 const pipelineStagePageSize=25,pipelineListPageSize=50,pipelineStageVisible=new Map();
 let funnelDropdown;
 let pipelineFilter={scope:'',status:'open',preset:'all',mode:'kanban',start:'',end:''};
 function pipelineReadPath(){const filter=pipelineFilter.scope===scopedPreference('pipeline-filters')?pipelineFilter:{status:'open'};const params=new URLSearchParams();if(state.selectedPipelineId)params.set('pipeline_id',state.selectedPipelineId);params.set('status',filter.status);params.set('include','workspace');if(filter.start&&filter.end){params.set('start',filter.start);params.set('end',filter.end);}return `/api/pipeline?${params}`;}
-async function renderPipeline({reuse=false}={}) {
+async function renderPipeline({reuse=false,preserve=false,fresh=false}={}) {
   const requestVersion=++pipelineRenderVersion;
+  pipelineLiveRevision++;
   funnelDropdown?.destroy();
-  pipelineSelected.clear();
+  if(!preserve)pipelineSelected.clear();
   setLoading('#view-pipeline');
   const scope=scopedPreference('pipeline-filters');if(pipelineFilter.scope!==scope)pipelineFilter={scope,status:'open',preset:'all',mode:'kanban',start:'',end:''};
   const stillCurrent = () => requestVersion===pipelineRenderVersion && state.view==='pipeline' && scope===scopedPreference('pipeline-filters');
   let pipeline;
   try {
-    const readKey=scope+':'+pipelineReadPath();pipeline=reuse&&pipelineDataKey===readKey&&state.pipeline?state.pipeline:await api(pipelineReadPath());
+    const readKey=scope+':'+pipelineReadPath();pipeline=reuse&&pipelineDataKey===readKey&&state.pipeline?state.pipeline:await api(pipelineReadPath(),fresh?{fresh:true}:{});
   } finally {
     if (stillCurrent()) document.querySelector('#view-pipeline').classList.remove('is-loading');
   }
   if (!stillCurrent()) return;
+  pipeline={...pipeline,deals:sortInboundActivity(pipeline.deals)};
   state.pipelines=pipeline.pipelines;state.pipeline=pipeline;state.selectedPipelineId=pipeline.pipeline.id;state.users=pipeline.users.filter(user=>user.is_active!==0);state.leadSources=pipeline.lead_sources||[];
   pipelineDataKey=scope+':'+pipelineReadPath();if(pipelinePaginationKey!==pipelineDataKey){pipelinePaginationKey=pipelineDataKey;pipelineStageVisible.clear();pipelineListVisible=pipelineListPageSize;}
+  const restore=preserve?capturePipelineView():null;
+  if(preserve){const ids=new Set(pipeline.deals.map(deal=>deal.id));pipelineSelected=new Set([...pipelineSelected].filter(id=>ids.has(id)));}
   document.querySelector('#view-pipeline').innerHTML = `<div class="section-head"><div class="funnel-title-area"><h2>Funis</h2><p>Arraste oportunidades entre etapas ou até a bandeja inferior para excluir, perder ou ganhar.</p><div class="funnel-switcher"><button type="button" id="funnel-switcher" aria-expanded="false" aria-haspopup="listbox" aria-controls="funnel-switcher-menu"><span><small>Funil atual</small><strong>${escapeHtml(state.pipeline.pipeline.name)}</strong></span>${icon('arrow')}</button><div class="funnel-switcher-menu" id="funnel-switcher-menu" role="listbox" hidden>${state.pipelines.map(item => `<button type="button" role="option" data-funnel-id="${item.id}" aria-selected="${item.id === state.selectedPipelineId}"><span>${icon('pipeline')}</span><span><strong>${escapeHtml(item.name)}</strong><small>${item.id === state.selectedPipelineId ? 'Em exibição' : 'Abrir este funil'}</small></span>${item.id === state.selectedPipelineId ? icon('check') : ''}</button>`).join('')}<button type="button" role="option" aria-selected="false" id="new-pipeline"><span>${icon('plus')}</span><span><strong>Criar novo funil</strong><small>Adicionar outro fluxo</small></span></button></div></div></div><div class="pipeline-actions"><button class="ghost-button" id="edit-pipeline">${icon('sliders')} Editar funil</button><button class="primary-button" id="new-deal">${icon('plus')} Novo negócio</button></div></div>${pipelineToolsHtml()}<div class="pipeline-stats"><span><b>${state.pipeline.deals.filter(d=>d.status==='open').length}</b> em aberto</span><span class="won"><b>${state.pipeline.deals.filter(d=>d.status==='won').length}</b> ganhos</span><span class="lost"><b>${state.pipeline.deals.filter(d=>d.status==='lost').length}</b> perdidos</span><span><b>${state.pipeline.deals.filter(d=>d.status==='deleted').length}</b> excluídos</span></div>${pipelineContentHtml()}<div class="pipeline-drop-actions" id="pipeline-drop-actions"><div class="delete" data-deal-drop="delete">${icon('trash')}<strong>Excluir</strong><small>Mover para excluídos</small></div><div class="lost" data-deal-drop="lost">${icon('x')}<strong>Perda</strong><small>Registrar motivo</small></div><div class="won" data-deal-drop="won">${icon('check')}<strong>Ganho</strong><small>Enviar para clientes</small></div></div>`;
   const switcher=document.querySelector('#funnel-switcher'),menu=document.querySelector('#funnel-switcher-menu');
   funnelDropdown=bindFunnelDropdown(switcher,menu);
@@ -1541,7 +1614,7 @@ async function renderPipeline({reuse=false}={}) {
   document.querySelectorAll('[data-new-deal-stage]').forEach(button => button.addEventListener('click', () => openNewDeal(Number(button.dataset.newDealStage))));
   bindPipelineTools();
   bindDealLeadControls({sources:state.leadSources||[],root:document.querySelector('#view-pipeline'),api,onSaved:(id,field,value,saved)=>{const deal=state.pipeline.deals.find(d=>d.id===id);if(deal){deal[field]=value;if(field==='lead_source_id'){deal.lead_source=(state.leadSources||[]).find(source=>source.id===value)||null;deal.lead_source_manual=saved?.lead_source_manual??1;}}},onError:message=>toast('Não foi possível atualizar',message,'error')});
-  bindDragAndDrop();bindPipelinePages();
+  bindDragAndDrop();bindPipelinePages();restore?.();schedulePipelineLive();
 }
 
 function pipelineToolsHtml(){return `<div class="pipeline-filterbar"><label>Período<select id="pipeline-period">${reportPeriodOptions(pipelineFilter,{preferred:pipelineFilter.preset,allowAll:true})}</select></label><label>De<input type="date" id="pipeline-start" value="${pipelineFilter.start}"></label><label>Até<input type="date" id="pipeline-end" value="${pipelineFilter.end}"></label><label>Status<select id="pipeline-status">${[['open','Em aberto'],['won','Ganhos'],['lost','Perdidos'],['deleted','Excluídos'],['all','Todos os negócios']].map(([value,label])=>`<option value="${value}" ${pipelineFilter.status===value?'selected':''}>${label}</option>`).join('')}</select></label><div class="pipeline-view-toggle" role="group" aria-label="Visualização do funil"><button type="button" data-pipeline-view="kanban" aria-pressed="${pipelineFilter.mode==='kanban'}">${icon('pipeline')} Funil</button><button type="button" data-pipeline-view="list" aria-pressed="${pipelineFilter.mode==='list'}">${icon('menu')} Lista</button></div></div><p class="pipeline-filter-note">Abertos: entrada no funil · ganhos e perdidos: fechamento · excluídos: exclusão. Classifique clientes e colaboradores na Lista ou em Conversas para evitar novos leads automáticos.</p>`;}
@@ -1636,20 +1709,18 @@ function renderStage(stage, deals, showCreateCard = false) {
 
 function renderPipelineCard(deal){return `<article class="deal-item ${deal.status}" draggable="${deal.status === 'open'}" data-deal="${deal.id}">${deal.status!=='deleted'?dealTaskButton(deal):''}<div class="deal-person-heading"><span class="mini-avatar">${initials(dealPersonName(deal))}</span><h3 data-person-name>${escapeHtml(dealBusinessName(deal))}</h3></div>${deal.status !== 'open' ? `<span class="deal-status ${deal.status}">${deal.status==='deleted'?'Excluído':deal.status === 'won' ? 'Ganho' : `Perdido · ${escapeHtml(deal.lost_reason || '')}`}</span>` : ''}<div class="deal-bottom"><span class="deal-value">${money(deal.value_cents)}</span><span class="score-pill">${deal.score || 0}% fit</span></div><label class="deal-owner-control"><span class="mini-avatar">${escapeHtml(deal.owner_avatar || (deal.owner_name?initials(deal.owner_name):'—'))}</span><span>Responsável</span><select data-deal-owner="${deal.id}" ${deal.status==='deleted'?'disabled':''} aria-label="Responsável pelo negócio ${escapeHtml(deal.title)}"><option value="">- Selecionar atendente -</option>${state.users.map(user=>`<option value="${user.id}" ${Number(user.id)===Number(deal.owner_id)?'selected':''}>${escapeHtml(user.name)}</option>`).join('')}</select></label>${dealLeadFields(deal,state.leadSources||[])}${dealContactTypeControl(deal)}<label class="mobile-stage-control">Mover para<select data-deal-stage="${deal.id}" ${deal.status==='deleted'?'disabled':''}>${state.pipeline.stages.map(option => `<option value="${option.id}" ${option.id === deal.stage_id ? 'selected' : ''}>${escapeHtml(option.name)}</option>`).join('')}</select></label></article>`;}
 function pipelineStageMore(id,shown,total){return shown<total?`<button type="button" class="ghost-button" data-load-pipeline-stage="${id}" style="margin:12px;width:calc(100% - 24px)">Carregar mais ${Math.min(pipelineStagePageSize,total-shown)} negócios (${shown} de ${total} exibidos)</button>`:'';}
-function refreshPipelineStageTotals(){document.querySelectorAll('#view-pipeline .stage-column').forEach(column=>{const id=Number(column.dataset.stage),deals=state.pipeline.deals.filter(deal=>deal.stage_id===id),shown=column.querySelectorAll('[data-deal]').length;column.querySelector('.stage-header b').textContent=deals.length;column.querySelector('.stage-header span').textContent=money(deals.reduce((sum,deal)=>sum+deal.value_cents,0),true);const button=column.querySelector('[data-load-pipeline-stage]'),more=pipelineStageMore(id,shown,deals.length);if(button)button.outerHTML=more;else if(more)column.insertAdjacentHTML('beforeend',more);pipelineStageVisible.set(id,shown);});bindPipelinePages();}
+function refreshPipelineStageTotals(){document.querySelectorAll('#view-pipeline .stage-column').forEach(column=>{const id=Number(column.dataset.stage),deals=state.pipeline.deals.filter(deal=>deal.stage_id===id),shown=column.querySelectorAll('[data-deal]').length;column.querySelector('.stage-header b').textContent=deals.length;column.querySelector('.stage-header span').textContent=money(deals.reduce((sum,deal)=>sum+deal.value_cents,0),true);const button=column.querySelector('[data-load-pipeline-stage]'),more=pipelineStageMore(id,shown,deals.length);if(button)button.outerHTML=more;else if(more)column.insertAdjacentHTML('beforeend',more);});bindPipelinePages();}
 function bindPipelinePages(){
  const root=document.querySelector('#view-pipeline'),scope=scopedPreference('pipeline-filters'),version=pipelineRenderVersion,current=()=>state.view==='pipeline'&&scope===scopedPreference('pipeline-filters')&&version===pipelineRenderVersion;
  const rebind=()=>{bindPipelineTools();bindDealLeadControls({root,api,sources:state.leadSources||[],onSaved:(id,field,value,saved)=>{const deal=state.pipeline?.deals.find(item=>item.id===id);if(deal){deal[field]=value;if(field==='lead_source_id'){deal.lead_source=(state.leadSources||[]).find(source=>source.id===value)||null;deal.lead_source_manual=saved?.lead_source_manual??1;}}},onError:message=>toast('Não foi possível atualizar',message,'error')});bindDragAndDrop();bindPipelinePages();};
  root.querySelectorAll('[data-load-pipeline-stage]').forEach(button=>button.onclick=()=>{
   if(!current()||root.querySelector('#deal-bulk-toolbar')?.dataset.busy)return;
-  const id=Number(button.dataset.loadPipelineStage),column=button.closest('.stage-column'),deals=state.pipeline.deals.filter(deal=>deal.stage_id===id),rendered=new Set([...column.querySelectorAll('[data-deal]')].map(item=>Number(item.dataset.deal))),shown=column.querySelectorAll('[data-deal]').length;
-  const next=(pipelineFilter.status==='deleted'?deals.slice(shown):deals.filter(deal=>!rendered.has(deal.id))).slice(0,pipelineStagePageSize);if(!next.length)return button.remove();
-  button.insertAdjacentHTML('beforebegin',next.map(renderPipelineCard).join(''));const count=shown+next.length;pipelineStageVisible.set(id,count);button.outerHTML=pipelineStageMore(id,count,deals.length);rebind();
-  column.querySelector(`[data-deal="${next[0].id}"] button`)?.focus({preventScroll:true});
+  const id=Number(button.dataset.loadPipelineStage),column=button.closest('.stage-column'),deals=state.pipeline.deals.filter(deal=>deal.stage_id===id),previous=pipelineStageVisible.get(id)||pipelineStagePageSize;
+  if(previous>=deals.length)return button.remove();pipelineStageVisible.set(id,previous+pipelineStagePageSize);reconcilePipelineOrder();
+  column.querySelector(`[data-deal="${deals[previous]?.id}"] button`)?.focus({preventScroll:true});
  });
  const listMore=root.querySelector('[data-load-pipeline-list]');if(listMore)listMore.onclick=function(){
-  if(!current()||root.querySelector('#deal-bulk-toolbar')?.dataset.busy)return;const next=state.pipeline.deals.slice(pipelineListVisible,pipelineListVisible+pipelineListPageSize);root.querySelector('tbody').insertAdjacentHTML('beforeend',next.map(pipelineListRow).join(''));pipelineListVisible+=next.length;
-  if(pipelineListVisible>=state.pipeline.deals.length)this.remove();else this.textContent=`Carregar mais ${Math.min(pipelineListPageSize,state.pipeline.deals.length-pipelineListVisible)} negócios (${pipelineListVisible} de ${state.pipeline.deals.length} exibidos)`;rebind();root.querySelector(`[data-deal-list-row="${next[0]?.id}"] input`)?.focus({preventScroll:true});
+  if(!current()||root.querySelector('#deal-bulk-toolbar')?.dataset.busy)return;const previous=pipelineListVisible;pipelineListVisible+=pipelineListPageSize;reconcilePipelineOrder();root.querySelector(`[data-deal-list-row="${state.pipeline.deals[previous]?.id}"] input`)?.focus({preventScroll:true});
  };
 }
 
@@ -1693,21 +1764,21 @@ function bindDragAndDrop() {
     column.ondrop = async event => {
       event.preventDefault(); column.classList.remove('dragover'); if (!dragged) return;
       const previous = dragged.parentElement; column.insertBefore(dragged,column.querySelector('[data-load-pipeline-stage]')); dragged.classList.add('just-moved');
-      try { const updated=await api(`/api/deals/${dragged.dataset.deal}`, { method: 'PATCH', body: { stage_id: Number(column.dataset.stage) } });const cached=state.pipeline.deals.find(deal=>deal.id===updated.id);if(cached)Object.assign(cached,updated);refreshPipelineStageTotals();toast('Funil atualizado', 'A oportunidade foi movida para a nova etapa.'); }
-      catch(error){ previous.insertBefore(dragged,previous.querySelector('[data-load-pipeline-stage]'));if(error.code!=='WORKFLOW_CANCELLED')toast('Não foi possível mover',error.message,'error'); }
+      const scope=pipelineLiveContext();
+      try { const updated=await api(`/api/deals/${dragged.dataset.deal}`, { method: 'PATCH', body: { stage_id: Number(column.dataset.stage) } });if(scope!==pipelineLiveContext()||state.view!=='pipeline')return;const cached=state.pipeline.deals.find(deal=>deal.id===updated.id);if(cached)Object.assign(cached,updated);reconcilePipelineOrder();toast('Funil atualizado', 'A oportunidade foi movida para a nova etapa.'); }
+      catch(error){ if(scope!==pipelineLiveContext()||state.view!=='pipeline')return;previous.insertBefore(dragged,previous.querySelector('[data-load-pipeline-stage]'));reconcilePipelineOrder();if(error.code!=='WORKFLOW_CANCELLED')toast('Não foi possível mover',error.message,'error'); }
       finally { setTimeout(()=>dragged?.classList.remove('just-moved'),350); }
     };
   });
   document.querySelectorAll('[data-deal-stage]').forEach(select => select.onchange = async () => {
-    select.disabled = true;
-    await api(`/api/deals/${select.dataset.dealStage}`, { method: 'PATCH', body: { stage_id: Number(select.value) } });
-    toast('Funil atualizado', 'A oportunidade foi movida para a nova etapa.');
-    await renderPipeline();
+    select.disabled=true;const scope=pipelineLiveContext();
+    try{const updated=await api(`/api/deals/${select.dataset.dealStage}`,{method:'PATCH',body:{stage_id:Number(select.value)}});if(scope!==pipelineLiveContext()||state.view!=='pipeline')return;const deal=state.pipeline.deals.find(item=>item.id===updated.id);if(deal)Object.assign(deal,updated);reconcilePipelineOrder();toast('Funil atualizado','A oportunidade foi movida para a nova etapa.');}
+    catch(error){if(scope===pipelineLiveContext())toast('Não foi possível mover',error.message,'error');}finally{select.disabled=false;}
   });
   document.querySelectorAll('[data-deal-owner]').forEach(select=>select.onchange=async event=>{
-    event.stopPropagation();select.disabled=true;
-    try{const updated=await api(`/api/deals/${select.dataset.dealOwner}`,{method:'PATCH',body:{owner_id:select.value?Number(select.value):null}});const deal=state.pipeline.deals.find(item=>item.id===Number(select.dataset.dealOwner));if(deal)Object.assign(deal,updated);toast('Responsável alterado',`${updated.owner_name || 'A pessoa escolhida'} agora cuida deste negócio.`);await renderPipeline();}
-    catch(error){select.disabled=false;toast('Não foi possível alterar',error.message,'error');}
+    event.stopPropagation();select.disabled=true;const scope=pipelineLiveContext();
+    try{const updated=await api(`/api/deals/${select.dataset.dealOwner}`,{method:'PATCH',body:{owner_id:select.value?Number(select.value):null}});if(scope!==pipelineLiveContext()||state.view!=='pipeline')return;const deal=state.pipeline.deals.find(item=>item.id===Number(select.dataset.dealOwner));if(deal)Object.assign(deal,updated);const avatar=select.closest('.deal-owner-control')?.querySelector('.mini-avatar');if(avatar)avatar.textContent=updated.owner_avatar||(updated.owner_name?initials(updated.owner_name):'—');reconcilePipelineOrder();toast('Responsável alterado',`${updated.owner_name || 'A pessoa escolhida'} agora cuida deste negócio.`);}
+    catch(error){if(scope===pipelineLiveContext())toast('Não foi possível alterar',error.message,'error');}finally{select.disabled=false;}
   });
   document.querySelectorAll('[data-create-deal-task]').forEach(button => button.onclick = async event => {
     event.stopPropagation();
@@ -3124,13 +3195,14 @@ async function navigate(view, payload, {force=false,fromHistory=false}={}) {
   state.view = view;
   try{localStorage.setItem(scopedPreference('last-view'),view==='deal'?'pipeline':view);const hash=view==='deal'?dealHash(state.activeDealId):'#'+workspaceRoutes[view],url=location.pathname+location.search+hash;if((view==='deal'||previousView==='deal')&&!fromHistory&&location.hash!==hash)history.pushState({},'',url);else history.replaceState({},'',url);}catch{}
   if(view!=='inbox')stopInboxLive();
+  if(view!=='pipeline')stopPipelineLive();
   setPageHeading(view);
   closeMobileSidebar();
   const target = document.querySelector(`#view-${view}`);
   document.querySelectorAll('.view').forEach(item => item.classList.toggle('active', item === target));
   document.querySelectorAll('.nav-item').forEach(item => item.classList.toggle('active', item.dataset.view === view||view==='deal'&&item.dataset.view==='pipeline'));
   const reusable=!force&&!target?.querySelector('.view-load-error')&&!view.startsWith('padock-')&&!(view==='overview'&&state.user?.companySlug==='padock-camiseteria')&&view!=='inbox'&&view!=='email'&&view!=='tasks'&&view!=='forms'&&view!=='content-approval'&&Object.hasOwn(renderers,view)&&!payload&&Date.now()-(recentViews.get(view)||0)<15000&&target?.children.length;
-  if(reusable){if(view==='meta-ads')animateChannelMetrics(target);target.classList.remove('view-enter');requestAnimationFrame(()=>{if(token===navigationToken)target.classList.add('view-enter');});scheduleWorkspaceCodeWarmup(view,token);return;}
+  if(reusable){if(view==='meta-ads')animateChannelMetrics(target);if(view==='pipeline'){pipelinePolling.activity();schedulePipelineLive(0);}target.classList.remove('view-enter');requestAnimationFrame(()=>{if(token===navigationToken)target.classList.add('view-enter');});scheduleWorkspaceCodeWarmup(view,token);return;}
   if(view!=='tasks')setLoading(`#view-${view}`);
   try {
     if(payload)await renderers[view](payload);
@@ -3151,6 +3223,7 @@ async function navigate(view, payload, {force=false,fromHistory=false}={}) {
       target.classList.remove('view-enter');
       requestAnimationFrame(() => { if(token === navigationToken) target.classList.add('view-enter'); });
       if(view==='inbox')scheduleInboxLive();
+      if(view==='pipeline')schedulePipelineLive();
       scheduleWorkspaceCodeWarmup(view,token);
     }
   }
