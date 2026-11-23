@@ -4,6 +4,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
+import {watchSnapshotLease} from './snapshot-lease-watchdog.js';
+import {currentRequestRouteLabel} from './request-context.js';
 
 const compressSnapshot = promisify(gzip);
 
@@ -41,6 +43,7 @@ let pendingRequest = Promise.resolve();
 let pendingWriters = Promise.resolve();
 let databaseEpoch=0;
 let activeLeaseToken = '';
+let activeLocalOperation=null;
 let readBatch = null;
 const downloadedVersions = new Map();
 const downloadedDigests = new Map();
@@ -247,22 +250,26 @@ export function withSynchronizedDatabase({ write = false, reload, onTiming=()=>{
   const reportTiming=(name,duration)=>{try{onTiming(name,duration);}catch{}};
   const batch=write?null:(readBatch||={loadedEpoch:-1,pending:0});
   if(batch)batch.pending+=1;else readBatch=null;
-  function enqueueLocal(lease=null){
+  function enqueueLocal(lease=null,watchdog=null){
     const localQueuedAt=performance.now();
+    const localRoute=currentRequestRouteLabel();
     let localFinished;const localCompletion=new Promise(resolve=>{localFinished=resolve;});
     const previous=pendingRequest;
     const operation=async()=>{
       let completed=false;reportTiming('db_queue',performance.now()-localQueuedAt);
+      watchdog?.setPhase('reload');
+      activeLocalOperation={kind:write?'write':'read',route:localRoute};
       try{
         activeLeaseToken=lease?.token||'';
         if(!batch||batch.loadedEpoch!==databaseEpoch){const loading=performance.now();await reload(activeLeaseToken);reportTiming('db_reload',performance.now()-loading);if(batch)batch.loadedEpoch=databaseEpoch;}
         // Only verified persistence can restore a conditional version.
         if(write){downloadedVersions.clear();databaseEpoch++;}
-        const result=await callback();completed=true;return result;
+        watchdog?.setPhase('callback');const result=await callback();completed=true;return result;
       }finally{
         if(write&&!completed)downloadedVersions.clear();
         if(batch&&--batch.pending===0&&readBatch===batch)readBatch=null;
         activeLeaseToken='';
+        activeLocalOperation=null;watchdog?.setPhase('release');
         const releasing=releaseDatabaseLease(lease).catch(error=>console.error('Não foi possível liberar imediatamente a reserva do snapshot:',error));
         localFinished();await releasing;
       }
@@ -291,7 +298,10 @@ export function withSynchronizedDatabase({ write = false, reload, onTiming=()=>{
     if(performance.now()>=admissionDeadline){reportTiming('db_write_queue',performance.now()-queuedAt);throw admissionError();}
     admitted=true;clearTimeout(admissionTimer);
     const start=performance.now();reportTiming('db_write_queue',start-queuedAt);const lease=await acquireDatabaseLease(leaseWaitMs);reportTiming('db_lease',performance.now()-start);
-    return enqueueLocal(lease);
+    let lastBlockingLocal=activeLocalOperation;
+    const blockingLocal=()=>activeLocalOperation||(lastBlockingLocal||null);
+    const watchdog=lease?watchSnapshotLease({activeLocalType:()=>{lastBlockingLocal=blockingLocal();return lastBlockingLocal?.kind;},activeLocalRoute:()=>blockingLocal()?.route}):null;
+    try{return await enqueueLocal(lease,watchdog);}finally{watchdog?.stop();}
   });
   pendingWriters=operation.then(()=>undefined,()=>undefined);
   return Promise.race([operation,admission]).finally(()=>clearTimeout(admissionTimer));
