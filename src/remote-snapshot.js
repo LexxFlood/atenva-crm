@@ -48,8 +48,13 @@ const snapshotCapacities = new Map();
 const gzipUploads = new Set();
 const fingerprint=bytes=>createHash('sha256').update(bytes).digest('hex');
 
-function wait(milliseconds) {
-  return new Promise(resolve => setTimeout(resolve, milliseconds));
+function wait(milliseconds,signal=null) {
+  return new Promise((resolve,reject)=>{
+    if(signal?.aborted)return reject(signal.reason);
+    const aborted=()=>{clearTimeout(timer);reject(signal.reason);};
+    const timer=setTimeout(()=>{signal?.removeEventListener('abort',aborted);resolve();},milliseconds);
+    signal?.addEventListener('abort',aborted,{once:true});
+  });
 }
 
 function isTransientStatus(status) {
@@ -174,23 +179,26 @@ export async function persistDatabaseSnapshot(databasePath, database) {
   return pendingPersistence;
 }
 
+const leaseWaitBudget=value=>Math.min(45_000,Math.max(20_000,Number(value)||20_000));
+
 async function acquireDatabaseLease(leaseWaitMs=20_000) {
   const config = configuration();
   if (!config) return null;
   const owner = randomUUID();
   const delays = [0, 100, 250, 500, 1_000, 2_000, 4_000, 6_000];
-  const budget=Math.min(45_000,Math.max(20_000,Number(leaseWaitMs)||20_000));
+  const budget=leaseWaitBudget(leaseWaitMs);
   if(budget>20_000)for(let planned=delays.reduce((total,value)=>total+value,0);planned+6_000<budget;planned+=6_000)delays.push(6_000);
   const signal = AbortSignal.timeout(budget);
   let lastError;
   try{
   for (const delay of delays) {
-    if (delay) await wait(delay);
+    if (delay) await wait(delay,signal);
     signal.throwIfAborted();
+    const bodyAbort=new AbortController();
     const response = await fetch(`${config.endpoint}?action=acquire&company=${encodeURIComponent(config.company)}`, {
       method: 'POST',
       headers: headers(config, { 'content-type': 'application/json' }),
-      body: JSON.stringify({ owner }), signal
+      body: JSON.stringify({ owner }), signal:AbortSignal.any([signal,bodyAbort.signal])
     });
     if (response.status === 423) {
       lastError = new Error('Outro processo está atualizando os dados. Tentando novamente.');
@@ -198,7 +206,18 @@ async function acquireDatabaseLease(leaseWaitMs=20_000) {
       continue;
     }
     if (!response.ok) throw new Error(`Falha ao reservar banco persistente (${response.status})`);
-    const payload = await response.json();
+    // Only an observed JSON 200 proves the previous acquire finished. An
+    // unknown transport result or proxy error could still execute later;
+    // retrying those after release could create a new orphaned reservation.
+    const knownResponse=response.status===200&&/^application\/json(?:\s*;|$)/i.test(String(response.headers.get('content-type')||'').trim());
+    let bodyTimer,payload;
+    if(knownResponse)bodyTimer=setTimeout(()=>bodyAbort.abort(new Error('Resposta de reserva interrompida.')),2500);
+    try{payload=await response.json();}
+    catch(error){
+      if(!knownResponse||signal.aborted)throw error;
+      lastError=Object.assign(new Error('Não foi possível confirmar a reserva persistente.'),{code:'SNAPSHOT_BUSY',cause:error});
+      continue;
+    }finally{clearTimeout(bodyTimer);}
     if (!payload?.lease) throw new Error('Serviço de persistência não retornou a reserva do banco.');
     return { config, token: payload.lease };
   }
@@ -255,10 +274,25 @@ export function withSynchronizedDatabase({ write = false, reload, onTiming=()=>{
   if(!write)return enqueueLocal();
   // Waiting for a distributed write reservation must not occupy SQLite's
   // local queue: reads can still revalidate and serve committed data.
-  const result=pendingWriters.catch(()=>{}).then(async()=>{
+  let admitted=false,expired=false,admissionTimer;
+  const admissionDeadline=queuedAt+leaseWaitBudget(leaseWaitMs);
+  const admissionError=()=>Object.assign(new Error('Banco persistente ocupado. Tente novamente em instantes.'),{code:'SNAPSHOT_BUSY',statusCode:503,phase:'write_queue'});
+  const admission=new Promise((_,reject)=>{
+    admissionTimer=setTimeout(()=>{
+      if(admitted)return;
+      expired=true;reportTiming('db_write_queue',performance.now()-queuedAt);
+      reject(admissionError());
+    },leaseWaitBudget(leaseWaitMs));
+  });
+  const operation=pendingWriters.catch(()=>{}).then(async()=>{
+    // A timed-out caller must never acquire a lease or execute later. Keep
+    // this internal ticket in sequence until its predecessor has finished.
+    if(expired)return;
+    if(performance.now()>=admissionDeadline){reportTiming('db_write_queue',performance.now()-queuedAt);throw admissionError();}
+    admitted=true;clearTimeout(admissionTimer);
     const start=performance.now();reportTiming('db_write_queue',start-queuedAt);const lease=await acquireDatabaseLease(leaseWaitMs);reportTiming('db_lease',performance.now()-start);
     return enqueueLocal(lease);
   });
-  pendingWriters=result.then(()=>undefined,()=>undefined);
-  return result;
+  pendingWriters=operation.then(()=>undefined,()=>undefined);
+  return Promise.race([operation,admission]).finally(()=>clearTimeout(admissionTimer));
 }

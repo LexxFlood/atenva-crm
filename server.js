@@ -115,22 +115,45 @@ function sendJson(response, status, payload, additionalHeaders = {}) {
   response.end(encoded.body);
 }
 
+const requestBodyReads=new WeakMap();
+function requestBodyLimit(path,method){
+  if(/^\/api\/public\/attribution-revoke\/[A-Za-z0-9_-]{32}$/.test(path))return 2000;
+  if(/^\/api\/public\/attribution-sessions\/[A-Za-z0-9_-]{32}$/.test(path)||method==='POST'&&/^\/api\/(?:pipeline-events|revenue)\/inbound\/\d+$/.test(path))return 16000;
+  if(method==='POST'&&/^\/api\/conversations\/\d+\/(?:attachments|audio)$/.test(path))return MAX_CHAT_UPLOAD_REQUEST_BYTES;
+  return 3_000_000;
+}
 function readBody(request,{maxBytes=3_000_000}={}) {
-  return new Promise((resolve, reject) => {
+  const cached=requestBodyReads.get(request);
+  if(cached)return cached.then(bytes=>{if(bytes.length>maxBytes)throw Object.assign(new Error('Corpo da requisição demasiado grande'),{statusCode:413});return bytes;});
+  if(request.aborted||request.destroyed)return Promise.reject(Object.assign(new Error('Recebimento da requisição interrompido'),{statusCode:400,code:'REQUEST_ABORTED'}));
+  const pending=new Promise((resolve, reject) => {
     const chunks = [];
-    let size = 0;
-    request.on('data', chunk => {
+    let size = 0,settled=false;
+    const finish=(error,bytes)=>{
+      if(settled)return;settled=true;
+      // IncomingMessage can emit error after aborted. Keep this single guarded
+      // error listener until the request is collected instead of exposing an
+      // unhandled disconnect after the body Promise has already rejected.
+      for(const [event,handler]of [['data',onData],['end',onEnd],['aborted',onAbort],['close',onClose]])request.removeListener(event,handler);
+      if(error)reject(error);else resolve(bytes);
+    };
+    const onData=chunk=>{
       size += chunk.length;
       if (size > maxBytes) {
-        reject(Object.assign(new Error('Corpo da requisição demasiado grande'), { statusCode: 413 }));
+        finish(Object.assign(new Error('Corpo da requisição demasiado grande'), { statusCode: 413 }));
         request.destroy();
         return;
       }
       chunks.push(chunk);
-    });
-    request.on('end', () => resolve(Buffer.concat(chunks)));
-    request.on('error', reject);
+    };
+    const onEnd=()=>finish(null,Buffer.concat(chunks));
+    const onError=error=>finish(error);
+    const onAbort=()=>finish(Object.assign(new Error('Recebimento da requisição interrompido'),{statusCode:400,code:'REQUEST_ABORTED'}));
+    const onClose=()=>{if(!request.readableEnded)onAbort();};
+    request.on('data',onData);request.on('end',onEnd);request.on('error',onError);request.on('aborted',onAbort);request.on('close',onClose);
   });
+  requestBodyReads.set(request,pending);
+  return pending;
 }
 
 const serveStatic = createStaticAssetHandler(publicDir, securityHeaders);
@@ -610,12 +633,22 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
   if (request.method === 'POST' && (url.pathname === '/api/agent/preview' || /^\/api\/agent\/command\/sessions\/\d+\/messages$/.test(url.pathname))) {
     return handleAgentModelRequest(request,response,url);
   }
+  if(request.method==='GET'&&url.pathname==='/api/cron/google-ads'){
+    const secret=String(process.env.CRON_SECRET||'');
+    if(!secret||request.headers.authorization!==`Bearer ${secret}`)return sendJson(response,401,{error:'Executor não autorizado.'});
+    try{
+      const read=callback=>withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},callback);
+      const write=callback=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{const changed=callback();if(changed)await persistDatabaseSnapshot(databasePath,db);return changed;});
+      return sendJson(response,200,await syncConnectedGoogleAds({read,write,deadline:Date.now()+90_000}));
+    }catch(error){console.error('[google-ads] falha na sincronização:',error.code||'GOOGLE_ADS_SYNC_FAILED');return sendJson(response,error.statusCode||503,{error:'Não foi possível sincronizar o Google Ads.',retryable:true});}
+  }
   // Receber o WhatsApp e confirmar o webhook exige apenas uma transação curta.
   // A janela de mensagens, Groq e o envio externo acontecem sem ocupar o lock
   // do snapshot. Se a execução for interrompida, o cron retoma jobs pendentes.
   const inboundWebhook=request.method==='POST' &&
     (url.pathname==='/api/webhooks/whatsapp' || /^\/api\/webhooks\/meta-client\/[A-Za-z0-9_-]{32}\/whatsapp$/.test(url.pathname));
   if(inboundWebhook){
+    try{await readBody(request,{maxBytes:requestBodyLimit(url.pathname,request.method)});}catch(error){return sendJson(response,error.statusCode||400,{error:error.message||'Requisição interrompida.'});}
     request.deferInboundAgent=true;
     request.deferredInboundJobs=[];
     try{
@@ -698,6 +731,9 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
     || url.pathname === '/api/integrations/meta/callback';
   const managesAccess=unsafeMethods.has(request.method)&&/^\/api\/(?:users(?:\/\d+)?|platform\/users\/\d+|invitations(?:\/\d+\/(?:resend|revoke))?)$/.test(url.pathname);
   try {
+    if(unsafeMethods.has(request.method)){
+      try{await readBody(request,{maxBytes:requestBodyLimit(url.pathname,request.method)});}catch(error){return sendJson(response,error.statusCode||400,{error:error.message||'Requisição interrompida.'});}
+    }
     return await withSynchronizedDatabase(
       { write: writesDatabase, reload: reloadDatabaseFromSnapshot,leaseWaitMs:managesAccess?45_000:20_000,onTiming:(name,duration)=>recordDatabaseTiming(response,name,duration) },
       () => {

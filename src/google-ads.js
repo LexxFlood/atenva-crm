@@ -40,4 +40,59 @@ export async function syncGoogleAds(id,{start,end}={}){const s=stored(id),accoun
 export function disconnectGoogleAds(id){const s=stored(id);save(id,{webhook_key:s.webhook_key,last_lead_at:s.last_lead_at});return googleAdsStatus(id);}
 export function googleAdsWebhookConfig(id,baseUrl,{create=false}={}){let s=stored(id);if(create&&!s.webhook_key){s={...s,webhook_key:randomBytes(32).toString('base64url')};save(id,s);}return {url:`${String(baseUrl).replace(/\/+$/,'')}/api/webhooks/google-ads/${id}`,key:s.webhook_key||null};}
 export function importGoogleAdsLead(companyId,payload){const company=get("SELECT id,status,trial_ends_at FROM company_profiles WHERE id=?",[companyId]);if(!company||!(company.status==='active'||company.status==='trial'&&(!company.trial_ends_at||new Date(company.trial_ends_at)>new Date())))throw fail('Empresa indisponível.',404);const s=stored(companyId);const expected=Buffer.from(s.webhook_key||'');const received=Buffer.from(String(payload.google_key||''));if(!expected.length||received.length!==expected.length||!timingSafeEqual(received,expected))throw fail('Chave do formulário inválida.',401);const leadId=String(payload.lead_id||'').trim().slice(0,500);if(!leadId)throw fail('O Google não informou o identificador do lead.');const externalId=`google-lead:${companyId}:${leadId}`;if(get("SELECT id FROM webhook_events WHERE external_id=? AND status IN ('processed','test')",[externalId]))return {duplicate:true};return transaction(()=>{run("INSERT INTO webhook_events(provider,external_id,event_type,payload,status) VALUES ('google_ads',?,'lead_form',?,'received')",[externalId,JSON.stringify({...payload,google_key:undefined})]);if(payload.is_test===true){run("UPDATE webhook_events SET status='test',processed_at=? WHERE external_id=?",[now(),externalId]);return {test:true,received:true};}const fields=Object.fromEntries((Array.isArray(payload.user_column_data)?payload.user_column_data:[]).map(c=>[String(c.column_id||''),String(c.string_value||'').slice(0,2000)]));const name=(fields.FULL_NAME||[fields.FIRST_NAME,fields.LAST_NAME].filter(Boolean).join(' ')||'Lead Google Ads').slice(0,120);const raw=String(fields.PHONE_NUMBER||'');const digits=raw.replace(/\D/g,'');const phone=/^\d{7,15}$/.test(digits)?`+${digits}`:null;const email=String(fields.EMAIL||'').slice(0,160)||null;if(!phone&&!email)throw fail('O formulário precisa informar telefone ou e-mail.');let contact=(phone&&get('SELECT * FROM contacts WHERE company_id=? AND phone=?',[companyId,phone]))||(email&&get('SELECT * FROM contacts WHERE company_id=? AND lower(email)=lower(?)',[companyId,email]));const metadata={evidence:'google_lead_form',google_lead_id:leadId,google_form_id:String(payload.form_id||''),google_campaign_id:String(payload.campaign_id||''),gclid:String(payload.gcl_id||''),google_fields:fields};if(!contact){const created=run("INSERT INTO contacts(company_id,phone,name,email,company,source,consent_status,custom_fields) VALUES (?,?,?,?,?,'google_ads','unknown',?)",[companyId,phone||`google-lead:${companyId}:${leadId}`,name,email,fields.COMPANY_NAME||null,JSON.stringify(metadata)]);contact=get('SELECT * FROM contacts WHERE id=?',[Number(created.lastInsertRowid)]);}else run("UPDATE contacts SET email=COALESCE(email,?),source='google_ads',custom_fields=?,updated_at=? WHERE id=? AND company_id=?",[email,JSON.stringify({...asJson(contact.custom_fields,{}),...metadata}),now(),contact.id,companyId]);run("INSERT OR IGNORE INTO contact_tags(contact_id,tag) VALUES (?,'Google Ads')",[contact.id]);ensureCompanyPipelines(companyId);const stage=get("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=? AND p.kind='sales' AND COALESCE(s.is_closed,0)=0 ORDER BY p.is_default DESC,s.local_position,s.position LIMIT 1",[companyId]);const owner=null;if(contactType(contact)==='customer')reconcileContactLifecycle(companyId,contact.id);let dealId=get("SELECT d.id FROM approved_deals d JOIN pipeline_stages s ON s.id=d.stage_id JOIN pipelines p ON p.id=s.pipeline_id WHERE d.contact_id=? AND d.status='open' AND p.kind<>'customers' ORDER BY d.id LIMIT 1",[contact.id])?.id||null;if(stage&&!dealId&&canCreateInboundDeal(contact.id,companyId)){dealId=Number(run("INSERT INTO deals(contact_id,stage_id,owner_id,title,status) VALUES (?,?,?,?,'open')",[contact.id,stage.id,owner?.id||null,`${name} · Google Ads`]).lastInsertRowid);run("INSERT INTO tasks(company_id,contact_id,deal_id,assigned_to,title,description,type,priority,created_by) VALUES (?,?,?,?,?,?,'followup','high','system')",[companyId,contact.id,dealId,owner?.id||null,`Entrar em contato com ${name}`,'Lead recebido pelo formulário do Google Ads.']);}if(dealId){const source=sourceByCode(companyId,'google_ads');if(source)run('UPDATE deals SET lead_source_id=? WHERE id=? AND lead_source_manual=0',[source.id,dealId]);}recordAttribution({companyId,contactId:contact.id,dealId,eventType:'first_touch',source:'google_ads',medium:'cpc',campaign:metadata.google_campaign_id,metadata});recalculateContactQualification(contact.id);run("INSERT INTO activities(contact_id,deal_id,actor_type,action,description,metadata) VALUES (?,?,'system','google_lead_imported','Lead recebido automaticamente do Google Ads.',?)",[contact.id,dealId,JSON.stringify(metadata)]);run("UPDATE webhook_events SET status='processed',processed_at=? WHERE external_id=?",[now(),externalId]);save(companyId,{...stored(companyId),last_lead_at:now()});return {received:true,contactId:contact.id,dealId};});}
-export async function syncConnectedGoogleAds(){const results=[];for(const row of all("SELECT key FROM settings WHERE key LIKE 'integration:google-ads:%'")){const id=Number(row.key.split(':').at(-1));const s=stored(id);if(!s.selected_account_id||s.revoked||!s.refresh_token&&!s.access_token)continue;try{await syncGoogleAds(id);results.push({companyId:id,synced:true});}catch(error){results.push({companyId:id,synced:false,error:error.message});}}return results;}
+function prepareAdsCron(companyId){
+ const raw=get('SELECT value FROM settings WHERE key=?',[storageKey(companyId)])?.value,value=decrypt(raw);
+ if(!value.selected_account_id||value.revoked||!value.refresh_token&&!value.access_token)return null;
+ const company=get('SELECT id,deleted_at FROM company_profiles WHERE id=?',[companyId]);if(!company||company.deleted_at)return null;
+ return {companyId,raw,value,config:config(),account:(value.accounts||[]).find(account=>account.id===value.selected_account_id&&!account.manager)};
+}
+function finishAdsCron(prepared,result){
+ const current=prepareAdsCron(prepared.companyId);
+ if(!current||current.raw!==prepared.raw||JSON.stringify(current.config)!==JSON.stringify(prepared.config))return false;
+ save(prepared.companyId,{...current.value,...result});return true;
+}
+async function executeAdsCron(prepared,{fetchImpl,deadline,clock}){
+ const state={...prepared.value},cfg=prepared.config,account=prepared.account;
+ const deadlineError=()=>Object.assign(fail('O prazo da sincronização terminou. O relatório anterior foi preservado.',503),{code:'GOOGLE_ADS_SYNC_DEADLINE'});
+ const request=async(url,options,timeout)=>{
+  const remaining=Math.floor(deadline-clock()-5000);if(remaining<=0)throw deadlineError();
+  const response=await fetchImpl(url,{...options,signal:AbortSignal.timeout(Math.min(timeout,remaining))});
+  return {response,value:await response.json()};
+ };
+ try{
+  if(!account)throw fail('Selecione a conta do Google Ads.');
+  if(!(state.access_token&&state.expires_at>clock()+60000)){
+   if(!state.refresh_token)throw fail('Conecte o Google Ads primeiro.',401);
+   const {response,value}=await request('https://oauth2.googleapis.com/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:cfg.clientId,client_secret:cfg.clientSecret,refresh_token:state.refresh_token,grant_type:'refresh_token'})},15000);
+   if(!response.ok){state.revoked=true;throw fail('O Google recusou a autorização. Reconecte a conta.',401);}
+   if(!value.access_token)throw fail('O Google não retornou uma autorização válida.',502);
+   state.access_token=value.access_token;state.expires_at=clock()+Number(value.expires_in||3600)*1000;
+  }
+  const today=new Date(clock()),end=today.toISOString().slice(0,10);today.setUTCDate(today.getUTCDate()-29);const start=today.toISOString().slice(0,10);
+  const query=`SELECT campaign.id, campaign.name, campaign.status, segments.date, metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.conversions FROM campaign WHERE segments.date BETWEEN '${start}' AND '${end}'`;
+  const rows=[];let pageToken,completed=false;
+  for(let page=0;page<100;page++){
+   const {response,value}=await request(`https://googleads.googleapis.com/${cfg.version}/customers/${account.id}/googleAds:search`,{method:'POST',headers:{Authorization:`Bearer ${state.access_token}`,'Content-Type':'application/json',...(account.manager_id?{'login-customer-id':account.manager_id}:{})},body:JSON.stringify({query,...(pageToken?{pageToken}:{})})},20000);
+   if(!response.ok)throw fail(value.error?.message||'Não foi possível consultar as campanhas.');
+   rows.push(...(value.results||[]));pageToken=value.nextPageToken;if(!pageToken){completed=true;break;}
+  }
+  if(!completed)throw fail('O relatório excedeu o limite de páginas. Reduza o período.');
+  const campaigns=new Map(),totals={impressions:0,clicks:0,cost:0,conversions:0};
+  for(const row of rows){const metrics=row.metrics||{},campaign=row.campaign||{},values={impressions:Number(metrics.impressions||0),clicks:Number(metrics.clicks||0),cost:Number(metrics.costMicros||0)/1000000,conversions:Number(metrics.conversions||0)},item=campaigns.get(campaign.id)||{id:campaign.id,name:campaign.name,status:campaign.status,...Object.fromEntries(Object.keys(totals).map(key=>[key,0]))};for(const field of Object.keys(totals)){item[field]+=values[field];totals[field]+=values[field];}campaigns.set(campaign.id,item);}
+  return {synced:true,patch:{...state,report:{start,end,account_id:account.id,currency:account.currency,totals:{...totals,ctr:totals.impressions?totals.clicks/totals.impressions*100:0,cost_per_conversion:totals.conversions?totals.cost/totals.conversions:0},campaigns:[...campaigns.values()]},last_synced_at:new Date(clock()).toISOString(),sync_error:null}};
+ }catch(error){return {synced:false,error:error.message,patch:{...state,sync_error:error.message}};}
+}
+export async function syncConnectedGoogleAds({read=null,write=null,fetchImpl=fetch,deadline=Date.now()+90_000,clock=Date.now}={}){
+ // Existing direct callers retain their behavior. The HTTP cron supplies short
+ // database phases so token refresh and every provider page run outside leases.
+ if(!read||!write){const results=[];for(const row of all("SELECT key FROM settings WHERE key LIKE 'integration:google-ads:%'")){const id=Number(row.key.split(':').at(-1));const s=stored(id);if(!s.selected_account_id||s.revoked||!s.refresh_token&&!s.access_token)continue;try{await syncGoogleAds(id);results.push({companyId:id,synced:true});}catch(error){results.push({companyId:id,synced:false,error:error.message});}}return results;}
+ const companies=await read(()=>all("SELECT key FROM settings WHERE key LIKE 'integration:google-ads:%'").map(row=>Number(row.key.split(':').at(-1))).filter(id=>Number.isSafeInteger(id)&&id>0)),results=[];
+ for(const companyId of companies){
+  if(clock()+5000>=deadline){results.push({companyId,synced:false,error:'O prazo da sincronização terminou. A conta será consultada na próxima execução.'});continue;}
+  const prepared=await read(()=>prepareAdsCron(companyId));if(!prepared)continue;
+  const result=await executeAdsCron(prepared,{fetchImpl,deadline,clock});
+  const committed=await write(()=>finishAdsCron(prepared,result.patch));
+  results.push(committed?{companyId,synced:result.synced,...(result.error?{error:result.error}:{})}:{companyId,synced:false,error:'A conexão mudou durante a sincronização. O resultado anterior foi descartado.'});
+ }
+ return results;
+}
