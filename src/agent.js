@@ -29,6 +29,8 @@ export function ensureCompanyAgentConfig(companyId = 1) {
 }
 
 export function companyAgentConfig(companyId = 1) {
+  const existing=get('SELECT * FROM company_agent_config WHERE company_id=?',[companyId]);
+  if(existing)return existing;
   ensureCompanyAgentConfig(companyId);
   return get('SELECT * FROM company_agent_config WHERE company_id=?', [companyId]);
 }

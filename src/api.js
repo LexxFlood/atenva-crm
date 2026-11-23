@@ -1030,6 +1030,15 @@ async function routeApiHandler(request, response, url, body, context) {
   const path = url.pathname;
   guardPrivateRoute(method,path,body,context);
   enforceActionPermissions(method,path,body,context);
+  if(method==='GET'&&path==='/api/workspace/bootstrap'){
+    if(!context?.user?.id||!context.user.companyId)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});
+    const reads=[];
+    for(const readPath of ['/api/companies','/api/agent/config','/api/user/preferences/sidebar-order','/api/notifications/summary']){
+      try{reads.push({path:readPath,status:200,data:await routeApi(request,response,new URL(readPath,url),{},context)});}
+      catch(error){const status=Number(error?.statusCode);reads.push({path:readPath,status:Number.isInteger(status)&&status>=400&&status<=599?status:500,error:error?.message||'Não foi possível carregar esta seção.'});}
+    }
+    return {schema:1,company_id:context.user.companyId,user_id:context.user.id,reads};
+  }
   if(isWorkflowPath(path))return pipelineWorkflowApi(method,path,body,context,url,request);
   if(path.startsWith('/api/revenue/'))return revenueApi(method,path,body,context,url,request);
   if(path.startsWith('/api/padock/'))return padockApi(method,path,body,context,url);

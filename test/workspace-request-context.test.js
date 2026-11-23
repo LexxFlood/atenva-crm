@@ -2,10 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
-import {workspaceReadKey,workspaceReadMaxAge} from '../public/assets/workspace-performance.js';
+import {workspaceReadKey,workspaceReadMaxAge,workspaceWarmReads} from '../public/assets/workspace-performance.js';
 import {createRequestPool} from '../public/request-pool.js';
 import {workspaceReadTimeouts,recoverWorkspaceRead} from '../public/assets/workspace-read-recovery.js';
 import {normalizeReportFilter} from '../public/assets/report-periods.js';
+import {createWorkspaceBootstrapReads} from '../public/assets/workspace-bootstrap.js';
 
 const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const appFunction=name=>source.match(new RegExp(`function ${name}\\([^]*?\\n}`))[0];
@@ -32,14 +33,16 @@ test('a late startup agent configuration cannot overwrite the next company or lo
  const context={state,inboxPolling:{activity(){}},document:{querySelector:()=>node,querySelectorAll:()=>[]},
   configurePadockNavigation(){},syncCompanyAddress(){},applyCompanyBrand(){},loadTextSizePreference(){},applySidebarState(){},
   companyAvatar:()=>'',escapeHtml:value=>value,bindCompanyAvatarFallbacks(){},initials:()=>'',sidebarOrderController:null,
-  applyPermissionControls(){},loadCompanySwitcher(){},refreshNotifications(){},clearInterval(){},scheduledMessageHeartbeat:null,
+  applyPermissionControls(){},loadCompanySwitcher(){},refreshNotifications(){},loadHealth(){},clearInterval(){},scheduledMessageHeartbeat:null,csrfToken:'session-one',createWorkspaceBootstrapReads,
   CONTENT_APPROVAL_COMPANY_SLUG:'content',scopedPreference:key=>`${key}:${state.user?.companyId}:${state.user?.id}`,
   api:()=>new Promise(resolve=>{finish=resolve;}),updateAgentNavigation(){painted++;}
  };
  const showApp=runInNewContext(`(${appFunction('showApp')})`,context);
- showApp({id:8,companyId:1,name:'First',role:'admin'});state.user={id:8,companyId:2,name:'Second',role:'admin'};finish({name:'Old company'});await Promise.resolve();assert.equal(painted,0);assert.equal(state.agentConfig,undefined);
- showApp(state.user);finish({name:'Current company'});await Promise.resolve();assert.equal(painted,1);assert.equal(state.agentConfig.name,'Current company');
- showApp(state.user);state.user=null;finish({name:'Logged out'});await Promise.resolve();assert.equal(painted,1);assert.equal(state.agentConfig.name,'Current company');
+ const payload=(company,name)=>({schema:1,user_id:8,company_id:company,reads:[{path:'/api/agent/config',status:200,data:{name}}]});
+ const settled=()=>new Promise(resolve=>setImmediate(resolve));
+ showApp({id:8,companyId:1,name:'First',role:'admin'});await Promise.resolve();state.user={id:8,companyId:2,name:'Second',role:'admin'};finish(payload(1,'Old company'));await settled();assert.equal(painted,0);assert.equal(state.agentConfig,undefined);
+ showApp(state.user);await Promise.resolve();finish(payload(2,'Current company'));await settled();assert.equal(painted,1);assert.equal(state.agentConfig.name,'Current company');
+ showApp(state.user);await Promise.resolve();state.user=null;finish(payload(2,'Logged out'));await settled();assert.equal(painted,1);assert.equal(state.agentConfig.name,'Current company');
 });
 
 test('late health successes and failures cannot paint another company or a logged-out account',async()=>{
@@ -62,7 +65,7 @@ test('switching companies opens the new view without waiting for an optional hea
 test('the real Reports warm-up uses renderer-normalized dates, preserving period, owner and pipeline',async()=>{
  const now=new Date('2026-11-23T12:00:00Z'),normalize=value=>normalizeReportFilter(value,{now});
  for(const saved of [{},{period:'month',owner:7,pipeline:3},{period:'custom',start:'2026-01-02',end:'2026-02-05',owner:8,pipeline:4}]){
-  const calls=[],warm=runInNewContext(`(${appFunction('warmWorkspace')})`,{state:{user:{id:8,companyId:1},view:'overview'},document:{hidden:false},navigator:{connection:{}},workspaceWarmCount:0,workspaceWarmJobs:new Map(),scopedPreference:key=>`${key}:1:8`,workspaceWarmReads:{qualification:['/api/qualification/config']},workspaceWarmReadOptions:()=>({}),warmWorkspaceCode:()=>Promise.resolve(),localStorage:{getItem:()=>JSON.stringify(saved)},normalizeReportFilter:normalize,URLSearchParams,api:async path=>{calls.push(path);return {};}});
-  await warm('qualification');const expected='/api/insights/dashboard?'+new URLSearchParams(Object.entries(normalize(saved)).filter(([key,value])=>['start','end','owner','pipeline'].includes(key)&&value));assert.deepEqual(calls,['/api/qualification/config',expected]);
+  const calls=[],warm=runInNewContext(`(${appFunction('warmWorkspace')})`,{state:{user:{id:8,companyId:1},view:'overview'},document:{hidden:false},navigator:{connection:{}},workspaceWarmCount:0,workspaceWarmJobs:new Map(),scopedPreference:key=>`${key}:1:8`,workspaceWarmReads,workspaceWarmReadOptions:()=>({}),warmWorkspaceCode:()=>Promise.resolve(),localStorage:{getItem:()=>JSON.stringify(saved)},normalizeReportFilter:normalize,URLSearchParams,api:async path=>{calls.push(path);return {};}});
+  await warm('qualification');const expected='/api/insights/dashboard?'+new URLSearchParams(Object.entries(normalize(saved)).filter(([key,value])=>['start','end','owner','pipeline'].includes(key)&&value));assert.deepEqual(calls,[expected]);
  }
 });

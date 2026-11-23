@@ -75,3 +75,28 @@ test('Instagram webhook validates the connected account and tracks receipt separ
   assert.equal((await processInstagramWebhook(payload('101', message('101', 'first')))).length, 1);
   assert.equal(get('SELECT COUNT(*) AS count FROM messages').count, 3);
 });
+
+test('tenant ownership precedes legacy ID and ambiguous page validation without admitting invalid messages', async context => {
+  context.mock.method(console, 'warn', () => {});
+  const original = get('SELECT instagram_id,page_id FROM instagram_connections WHERE company_id=2');
+  const before = get('SELECT COUNT(*) AS count FROM messages').count;
+  const receipt = instagramStatus(1).account.last_webhook_received_at;
+  const foreignReceipt = instagramStatus(2).account.last_webhook_received_at;
+  try {
+    run("UPDATE instagram_connections SET instagram_id='legacy-account',page_id='legacy-page' WHERE company_id=2");
+    for (const id of ['legacy-account', 'legacy-page']) {
+      await assert.rejects(processInstagramWebhook(payload(id, message(id, 'legacy-message')), {expectedCompanyId: 1}), {statusCode: 403});
+      assert.deepEqual(await processInstagramWebhook(payload(id, message(id, 'legacy-message')), {expectedCompanyId: 2}), []);
+    }
+    assert.equal(instagramStatus(2).account.last_webhook_received_at, foreignReceipt);
+    run("UPDATE instagram_connections SET instagram_id='101',page_id='100' WHERE company_id=2");
+    // 100 is both this tenant's account and another tenant's page. Reject the
+    // whole callback before updating even an earlier, otherwise valid entry.
+    await assert.rejects(processInstagramWebhook({object:'instagram',entry:[...payload('200',message('100','before-collision')).entry,...payload('100',message('100','ambiguous')).entry]}, {expectedCompanyId:1}), {statusCode:403});
+    assert.deepEqual(await processInstagramWebhook(payload('100',message('100','ambiguous'))), []);
+    assert.equal(get('SELECT COUNT(*) AS count FROM messages').count, before);
+    assert.equal(instagramStatus(1).account.last_webhook_received_at, receipt);
+  } finally {
+    run('UPDATE instagram_connections SET instagram_id=?,page_id=? WHERE company_id=2',[original.instagram_id,original.page_id]);
+  }
+});

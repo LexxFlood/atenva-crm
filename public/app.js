@@ -7,6 +7,7 @@ import {applyPermissionControls} from './assets/permission-controls.js';
 import {lossReasonReport} from './assets/loss-reason-report.js';
 import {padockIcons,companyProductTour} from './assets/padock-tour.js';
 import {workspaceReadTimeouts,recoverWorkspaceRead} from './assets/workspace-read-recovery.js';
+import {createWorkspaceBootstrapReads} from './assets/workspace-bootstrap.js';
 import {taskActivityPresentation} from './assets/task-activity.js';
 import {openRelatedTaskPanel} from './assets/related-tasks.js';
 import {bindTaskLinks} from './assets/task-links.js';
@@ -623,6 +624,9 @@ function showApp(user) {
   inboxPolling.activity();
   state.user = user;
   const appScope=scopedPreference('app-session');
+  const bootstrapIdentity=()=>JSON.stringify([scopedPreference('workspace-bootstrap'),csrfToken,state.user?.companySlug,state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions]);
+  const bootstrapScope=bootstrapIdentity();
+  const startup=createWorkspaceBootstrapReads({load:()=>api('/api/workspace/bootstrap',{timeoutMs:20000}),userId:user.id,companyId:user.companyId,isCurrent:()=>state.user===user&&appScope===scopedPreference('app-session')&&bootstrapScope===bootstrapIdentity()});
   configurePadockNavigation(user);
   document.querySelector('[data-view="content-approval"]').hidden = user.companySlug !== CONTENT_APPROVAL_COMPANY_SLUG;
   syncCompanyAddress(user);
@@ -643,12 +647,13 @@ function showApp(user) {
   document.querySelector('#profile-context-label').textContent = user.isMaster ? 'Central de clientes' : 'Perfil da empresa';
   document.querySelectorAll('.admin-only').forEach(element => { element.hidden = !(user.isMaster || user.role === 'admin' || ['owner','admin'].includes(user.companyRole)); });
   document.querySelector('#new-company-button').hidden = !user.isMaster;
-  sidebarOrderController?.load(user);
+  sidebarOrderController?.load(user,()=>startup.read('/api/user/preferences/sidebar-order'));
   applyPermissionControls(document,user);
   document.querySelector('#eyebrow').textContent = new Intl.DateTimeFormat('pt-BR', { weekday: 'long', day: '2-digit', month: 'long' }).format(new Date());
-  loadCompanySwitcher();
-  api('/api/agent/config').then(config=>{if(state.user!==user||appScope!==scopedPreference('app-session'))return;state.agentConfig=config;updateAgentNavigation(config);}).catch(()=>{});
-  refreshNotifications(false);
+  loadCompanySwitcher(()=>startup.read('/api/companies'));
+  startup.read('/api/agent/config').then(config=>{if(state.user!==user||appScope!==scopedPreference('app-session'))return;state.agentConfig=config;updateAgentNavigation(config);}).catch(()=>{});
+  refreshNotifications(false,()=>startup.read('/api/notifications/summary'));
+  void loadHealth(()=>startup.read('/api/notifications/summary'));
   clearInterval(scheduledMessageHeartbeat);
   scheduledMessageHeartbeat=null;
 }
@@ -692,14 +697,14 @@ function paintNotifications(items,pendingCount,loading=false,syncError=false){
    await navigate(button.dataset.notificationView,button.dataset.notificationConversation?Number(button.dataset.notificationConversation):undefined,{force:true});
  });
 }
-async function refreshNotifications(renderPanel=true){
+async function refreshNotifications(renderPanel=true,readSummary=()=>api('/api/notifications/summary')){
  if(!state.user)return;
  const version=++notificationVersion,scope=scopedPreference('notifications');
  const valid=()=>version===notificationVersion&&scope===scopedPreference('notifications');
 
  if(renderPanel)document.querySelector('#notification-list').innerHTML='<p class="notification-loading">Carregando avisos…</p>';
  try{
-   const summary=await api('/api/notifications/summary');const {google,inbox:inboxNotices}=summary;const health={whatsappReachable:summary.whatsapp.reachable,whatsappConnected:summary.whatsapp.connected};
+   const summary=await readSummary();const {google,inbox:inboxNotices}=summary;const health={whatsappReachable:summary.whatsapp.reachable,whatsappConnected:summary.whatsapp.connected};
    if(!valid())return;
    const base=[],unread=inboxNotices.conversations,shown=unread.slice(0,4);
    (summary.workflow||[]).forEach(item=>base.push({iconName:'clock',title:item.title,text:item.description,view:'pipeline',kind:'integration',tone:item.severity==='danger'?'urgent':''}));
@@ -716,7 +721,7 @@ async function refreshNotifications(renderPanel=true){
    if(!syncCalendar)return;
    const result=await api('/api/notifications/agenda',{timeoutMs:20000,suppressSessionExpiry:true}).catch(()=>null);if(!valid())return;
    paintNotifications([...convert(result?.items||preliminary),...base],result?.pending_count??summary.agenda.pending_count,false,Boolean(result?.sync_error||!result));
- }catch(error){if(valid()&&renderPanel)document.querySelector('#notification-list').innerHTML=`<div class="notification-empty error">${icon('info')}<strong>Não foi possível carregar</strong><span>${escapeHtml(error.message)}</span></div>`;}
+ }catch(error){if(!error.staleRequest&&valid()&&renderPanel)document.querySelector('#notification-list').innerHTML=`<div class="notification-empty error">${icon('info')}<strong>Não foi possível carregar</strong><span>${escapeHtml(error.message)}</span></div>`;}
 }
 
 function closeNotifications() {
@@ -734,9 +739,9 @@ document.querySelector('#notification-panel').addEventListener('click', event =>
 document.addEventListener('click', event => { if (!event.target.closest('.notification-wrap')) closeNotifications(); });
 document.addEventListener('keydown', event => { if (event.key === 'Escape') closeNotifications(); });
 
-async function loadCompanySwitcher() {
+async function loadCompanySwitcher(read=()=>api('/api/companies')) {
   try {
-    const identity=`${state.user?.id}:${state.user?.companyId}`,companies=await api('/api/companies');
+    const identity=`${state.user?.id}:${state.user?.companyId}`,companies=await read();
     if(identity!==`${state.user?.id}:${state.user?.companyId}`)return;
     state.companies=companies;
     const active = state.companies.find(company => Number(company.id) === Number(state.user?.companyId));
@@ -765,7 +770,6 @@ async function loadCompanySwitcher() {
         csrfToken = session.csrfToken;
         resetCompanyScopedState();
         showApp(session.user);
-        void loadHealth();
         await navigate(state.view || 'overview');
         document.querySelector('#profile-popover').hidden = true;
         toast('Perfil trocado', `Você está no perfil ${company?.name || 'selecionado'}.`);
@@ -861,15 +865,15 @@ function setLoading(id) {
   host.classList.add('is-loading');
 }
 
-async function loadHealth() {
+async function loadHealth(readSummary=()=>api('/api/notifications/summary')) {
   if(!state.user)return;
   const scope=scopedPreference('connection-status');
   try {
-    const summary = await api('/api/notifications/summary');
+    const summary = await readSummary();
     if(!state.user||scope!==scopedPreference('connection-status'))return;
     const label = document.querySelector('#connection-label');
     if (label) label.textContent = summary.whatsapp.connected ? 'Cloud API conectada' : 'WhatsApp desconectado';
-  } catch { if(!state.user||scope!==scopedPreference('connection-status'))return;const label = document.querySelector('#connection-label'); if (label) label.textContent = 'Servidor indisponível'; }
+  } catch(error) { if(error.staleRequest||!state.user||scope!==scopedPreference('connection-status'))return;const label = document.querySelector('#connection-label'); if (label) label.textContent = 'Servidor indisponível'; }
 }
 
 let overviewLayoutController=null,overviewRenderVersion=0;
@@ -2753,9 +2757,8 @@ async function renderQualification() {
   let reportFilters={};try{reportFilters=JSON.parse(localStorage.getItem(scopedPreference('insights-report-filters'))||'{}')||{};}catch{}
   reportFilters=normalizeReportFilter(reportFilters);
   const reportQuery=new URLSearchParams(Object.entries(reportFilters).filter(([key,value])=>['start','end','owner','pipeline'].includes(key)&&value));
-  const [{insightsReports,bindInsightsReportFilters},{bindInsightsLayout},{revenueInsightCards,bindRevenueInsightBlocks},qualification,report]=await Promise.all([import('./assets/insights-dashboard.js?v=20261111.2'),import('./assets/insights-layout.js?v=20261111.4'),import('./assets/insights-revenue.js'),api('/api/qualification/config'),api(`/api/insights/dashboard?${reportQuery}`).catch(error=>({error:error.message,range:reportFilters}))]);
+  const [{insightsReports,bindInsightsReportFilters},{bindInsightsLayout},{revenueInsightCards,bindRevenueInsightBlocks},report]=await Promise.all([import('./assets/insights-dashboard.js?v=20261111.2'),import('./assets/insights-layout.js?v=20261111.4'),import('./assets/insights-revenue.js'),api(`/api/insights/dashboard?${reportQuery}`).catch(error=>({error:error.message,range:reportFilters}))]);
   if(requestVersion!==qualificationRequestVersion||filterScope!==scopedPreference('insights-report-filters')||state.view!=='qualification')return;
-  state.qualification=qualification;
   state.insights=report.overview||{stages:[],loss_reasons:[],recovery:[],win_rate:{won:0,total:0,percentage:0}};
   const totals=report.overview?.totals||{lead:0,mql:0,sql:0,customer:0};
   const funnelOrientationKey=scopedPreference('reports-funnel-orientation'),funnelOrientation=insightFunnelOrientation(localStorage,funnelOrientationKey);
@@ -3826,7 +3829,6 @@ document.querySelector('#login-form').addEventListener('submit', async event => 
     await applyEntryProfile();
     startupRetryDelay=5_000;
     showApp(state.user);
-    void loadHealth();
     await navigate(rememberedWorkspaceView());
     // O tour continua disponível no cabeçalho, sem interromper o primeiro cadastro.
   } catch (error) {
@@ -3912,7 +3914,6 @@ async function runBootstrap() {
     await applyEntryProfile();
     startupRetryDelay=5_000;
     showApp(state.user);
-    void loadHealth();
     await navigate(rememberedWorkspaceView());
     const integrationParams=new URLSearchParams(location.search);if(['google','meta','google-ads','instagram'].includes(integrationParams.get('integration'))){const providerKey=integrationParams.get('integration');const provider=providerKey==='instagram'?'Instagram':providerKey==='google'?'Google Agenda':providerKey==='google-ads'?'Google Ads':'Meta';const ok=['connected','authorized'].includes(integrationParams.get('status'));const synced=integrationParams.get('synced')==='1';const items=Number(integrationParams.get('items')||0);if(ok){await navigate('meta');if(providerKey==='instagram'){const card=document.querySelector('.instagram-integration-card');if(card){for(const parent of [card.closest('.integration-provider-disclosure'),card])if(parent)parent.open=true;card.scrollIntoView({block:'center'});}}}toast(ok?`${provider} conectado`:`Falha ao conectar ${provider}`,ok?(providerKey==='instagram'?'Autorização recebida. Escolha a conta do Instagram para concluir a conexão.':synced?`Conexão concluída e dados atualizados automaticamente${items?` (${items} item${items===1?'':'s'})`:''}.`:`A conta foi conectada. ${integrationParams.get('message')||'A sincronização automática será repetida.'}`):integrationParams.get('message')||'Tente novamente pela área de Integrações.',ok?'success':'error');history.replaceState({},'',location.pathname+location.hash);}
   } catch (error) {

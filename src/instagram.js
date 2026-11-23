@@ -134,12 +134,13 @@ export async function processInstagramWebhook(body,{expectedCompanyId=null}={}){
  const entries=[];
  for(const entry of body.entry){
   const id=String(entry?.id??'');
-  const matches=/^\d{1,40}$/.test(id)?all('SELECT * FROM instagram_connections WHERE instagram_id=? OR page_id=? LIMIT 2',[id,id]):[];
-  if(matches.length!==1){discard(matches.length?'ambiguous_account':'unknown_account');continue;}
-  const [account]=matches;
-  if(expectedCompanyId!==null&&Number(account.company_id)!==Number(expectedCompanyId)){
+  // Check ownership of known legacy bindings before enforcing numeric IDs.
+  const matches=id.length>0&&id.length<=40?all('SELECT * FROM instagram_connections WHERE instagram_id=? OR page_id=? LIMIT 2',[id,id]):[];
+  if(expectedCompanyId!==null&&matches.some(account=>Number(account.company_id)!==Number(expectedCompanyId))){
    discard('wrong_company');logDiscards();throw fail('A conta Instagram não pertence a este webhook.',403);
   }
+  if(!/^\d{1,40}$/.test(id)||matches.length!==1){discard(matches.length?'ambiguous_account':'unknown_account');continue;}
+  const [account]=matches;
   entries.push({entry,account});
  }
  for(const {entry,account} of entries){
