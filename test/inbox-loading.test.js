@@ -5,16 +5,19 @@ import {runInNewContext} from 'node:vm';
 import {sortInboundActivity} from '../public/assets/inbound-order.js';
 const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 function inboxLoader(){
- const state={view:'inbox',inboxRequestId:0,conversations:[],conversationsLoadedAt:0,selectedConversation:null},paints=[];let scope='company-a:user-a',resolve;
- const context={state,Date,URLSearchParams,sortInboundActivity,inboxSelectionDismissed:false,window:{matchMedia:()=>({matches:false})},scopedPreference:()=>scope,conversationReads:{get:()=>undefined},conversationReadKey:id=>String(id),document:{querySelector:()=>null},paintInbox:(...args)=>paints.push(args),api:()=>new Promise(done=>{resolve=done;}),rememberConversation:()=>{},acknowledgeInboxRead:()=>{},toast:()=>{}};
+ const state={user:{id:1,companyId:1},view:'inbox',inboxRequestId:0,conversations:[],conversationsLoadedAt:0,selectedConversation:null},paints=[];let scope='company-a:user-a',resolve;
+ const context={state,Date,URLSearchParams,sortInboundActivity,csrfToken:'current-session',navigationToken:1,inboxSelectionDismissed:false,window:{matchMedia:()=>({matches:false})},scopedPreference:()=>scope,conversationReads:{get:()=>undefined},conversationReadKey:id=>String(id),document:{querySelector:()=>null},paintInbox:(...args)=>paints.push(args),api:()=>new Promise(done=>{resolve=done;}),rememberConversation:()=>{},acknowledgeInboxRead:()=>{},toast:()=>{}};
  runInNewContext(app.slice(app.indexOf('async function renderInbox('),app.indexOf('async function previewInboxConversation('))+';this.load=renderInbox;',context);
- return {state,paints,load:context.load,scope:value=>scope=value,finish:value=>resolve(value)};
+ return {state,context,paints,load:context.load,scope:value=>scope=value,finish:value=>resolve(value)};
 }
 test('a delayed inbox bootstrap cannot replace data after changing company, view or selected request',async()=>{
- for(const invalidate of [test=>test.scope('company-b:user-b'),test=>test.state.view='contacts',test=>test.state.inboxRequestId++]){
-  const subject=inboxLoader(),pending=subject.load();invalidate(subject);subject.state.conversations=[{id:99,name:'Current environment'}];subject.finish({conversations:[{id:1,name:'Previous company'}],conversation:null,list_version:'old'});await pending;
+ for(const invalidate of [test=>test.scope('company-b:user-b'),test=>test.state.view='contacts',test=>test.state.inboxRequestId++,test=>test.context.csrfToken='next-session',test=>test.context.navigationToken++,test=>test.state.user.permissions={'conversations.edit':false}]){
+  const subject=inboxLoader(),pending=subject.load();await new Promise(resolve=>setImmediate(resolve));invalidate(subject);subject.state.conversations=[{id:99,name:'Current environment'}];subject.finish({conversations:[{id:1,name:'Previous company'}],conversation:null,list_version:'old'});await pending;
   assert.deepEqual(subject.state.conversations,[{id:99,name:'Current environment'}]);assert.equal(subject.state.inboxListVersion,undefined);assert.equal(subject.paints.length,1);
  }
+});
+test('a late Inbox caller outside the view or session starts no read or paint',async()=>{
+ for(const invalidate of [subject=>subject.state.view='contacts',subject=>subject.state.user=null]){const subject=inboxLoader();invalidate(subject);subject.context.api=()=>assert.fail('A stale caller must not read Inbox');await subject.load(7);assert.equal(subject.state.inboxRequestId,0);assert.equal(subject.paints.length,0);}
 });
 test('the bootstrap selected conversation paints directly without another list-sized loading render or detail request',async()=>{
  const subject=inboxLoader(),conversation={id:1,messages:[{id:2,content:'Mensagem atual'}]},pending=subject.load();subject.finish({conversations:[{id:1,name:'Atual'}],conversation,list_version:'fresh'});await pending;

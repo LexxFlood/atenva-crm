@@ -48,6 +48,7 @@ import { funnelStageShape, funnelBarPercent } from './assets/funnel-shape.js?v=2
 import { filterInboxConversations, inboxFunnelGroups } from './assets/inbox-filters.js?v=20261113.2';
 import {createInboxBatches,primeInboxList,reconcileInboxList} from './assets/inbox-list.js';
 import {sortInboundActivity,mergeInboundOrder,placeOrderedNodes,createScopedWrites} from './assets/inbound-order.js';
+import {mergeInboxListUpdate} from './assets/inbox-list-delta.js';
 import { calendarEntryKind, filterCalendarEntries } from './assets/calendar-kind.js?v=20261110.3';
 import { bindInboxResize } from './assets/inbox-resize.js?v=20261109.15';
 import { bindDisclosureMotion, setAnimatedContactPanel } from './assets/disclosure-motion.js?v=20261109.15';
@@ -210,21 +211,25 @@ async function refreshInboxTagData(change={}){
 async function refreshInboxLive() {
   if(inboxLivePending||!state.user||state.view!=='inbox'||document.hidden||navigator.onLine===false){scheduleInboxLive();return;}
   const companyId=state.user.companyId;const requestId=state.inboxRequestId;
+  const permissionSignature=()=>JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions]);
+  const scope=scopedPreference('inbox-live'),session=csrfToken,navigation=navigationToken,permissions=permissionSignature(),isCurrent=()=>state.view==='inbox'&&state.user?.companyId===companyId&&requestId===state.inboxRequestId&&scope===scopedPreference('inbox-live')&&session===csrfToken&&navigation===navigationToken&&permissions===permissionSignature()&&!document.hidden;
   const selectedId=state.selectedConversation?.id;
   const afterId=Math.max(0,...(state.selectedConversation?.messages||[]).map(message=>Number(message.id)||0));
-  inboxLivePending=true;
+  inboxLivePending=true;let retryDelay;
   try{
     const query=new URLSearchParams(selectedId?{conversation_id:String(selectedId),after_id:String(afterId)}:{});
     if(selectedId&&contactDetailsAreOpen())query.set('contact_details','1');
-    if(state.inboxListVersion)query.set('list_version',state.inboxListVersion);
+    query.set('list_delta','1');
+    const listBaseVersion=state.inboxListVersion||'';if(listBaseVersion)query.set('list_version',listBaseVersion);
     const result=await api(`/api/inbox/updates?${query}`,{timeoutMs:12_000});
-    if(state.view!=='inbox'||state.user?.companyId!==companyId||requestId!==state.inboxRequestId||document.hidden)return;
-    const listChanged=Array.isArray(result.conversations);inboxPolling.success(listChanged||result.messages?.length>0);
-    if(result.conversations)state.conversations=sortInboundActivity(result.conversations);state.inboxListVersion=result.list_version||'';state.conversationsLoadedAt=Date.now();syncInboxFunnelStages(result.funnel_stages);refreshInboxTags();
+    if(!isCurrent())return;
+    const listUpdate=mergeInboxListUpdate(state.conversations,state.inboxListVersion||'',result,listBaseVersion),listChanged=listUpdate.changed;
+    if(listUpdate.valid)inboxPolling.success(listChanged||result.messages?.length>0);else if(listBaseVersion)retryDelay=1000;
+    state.conversations=listUpdate.conversations;state.inboxListVersion=listUpdate.version;state.conversationsLoadedAt=listUpdate.valid?Date.now():0;syncInboxFunnelStages(result.funnel_stages);refreshInboxTags();
     const list=document.querySelector('#conversation-list');
     if(list){if(listChanged)updateInboxList(list,filteredInboxRows(),selectedId);else refreshInboxListClock(list);}
     if(listChanged)document.querySelector('#nav-unread').textContent=state.conversations.filter(item=>item.unread_count>0).length;
-    const label=document.querySelector('[data-inbox-live]');if(label){label.textContent='Atualizado agora';label.classList.remove('is-offline');}
+    const label=document.querySelector('[data-inbox-live]');if(label){label.textContent=listUpdate.valid?'Atualizado agora':'Sincronizando…';label.classList.remove('is-offline');}
     if(!selectedId||state.selectedConversation?.id!==selectedId)return;
     const messages=state.selectedConversation.messages;
     const byId=new Map(messages.map(message=>[message.id,message]));
@@ -244,9 +249,10 @@ async function refreshInboxLive() {
     if(changed){messages.sort((a,b)=>dateFromUtc(a.created_at)-dateFromUtc(b.created_at)||Number(a.id)-Number(b.id));voicePlayersCleanup=bindVoicePlayers(document.querySelector('#view-inbox'));}
 
   }catch(error){
+    if(!isCurrent())return;
     if(!error.staleRequest&&!error.sessionExpired)inboxPolling.failure(error.retryAfterMs);
     if(!error.staleRequest&&!error.sessionExpired&&state.view==='inbox'){const label=document.querySelector('[data-inbox-live]');if(label){label.textContent='Reconectando…';label.classList.add('is-offline');}}
-  }finally{inboxLivePending=false;scheduleInboxLive();}
+  }finally{inboxLivePending=false;scheduleInboxLive(retryDelay);}
 }
 
 document.addEventListener('visibilitychange',()=>{if(document.hidden){stopInboxLive();stopPipelineLive();}else{scheduleInboxLive(0);schedulePipelineLive(0);}});
@@ -705,7 +711,9 @@ async function refreshNotifications(renderPanel=true){
    if(google.configured&&!google.connected)base.push({iconName:'calendar',title:'Google Agenda desconectado',text:'Conecte a agenda para acompanhar suas reuniões.',view:'meta',kind:'integration'});
    const convert=items=>items.map(item=>({iconName:item.kind==='meeting'?'calendar':'check',title:item.title,text:item.overdue?`Prazo vencido ${relativeTime(item.due_at)}`:item.ongoing?'Compromisso em andamento':`Começa ou vence ${relativeTime(item.due_at)}`,view:'tasks',kind:item.kind,dueAt:item.due_at,taskId:item.kind==='task'?item.id:'',tone:item.overdue?'urgent':'',status:item.overdue?'Vencida':item.ongoing?'Em andamento':'Próximas 24h'}));
    const preliminary=summary.agenda.items;
-   paintNotifications([...convert(preliminary),...base],summary.agenda.pending_count,true);
+   const syncCalendar=google.connected!==false;
+   paintNotifications([...convert(preliminary),...base],summary.agenda.pending_count,syncCalendar);
+   if(!syncCalendar)return;
    const result=await api('/api/notifications/agenda',{timeoutMs:20000,suppressSessionExpiry:true}).catch(()=>null);if(!valid())return;
    paintNotifications([...convert(result?.items||preliminary),...base],result?.pending_count??summary.agenda.pending_count,false,Boolean(result?.sync_error||!result));
  }catch(error){if(valid()&&renderPanel)document.querySelector('#notification-list').innerHTML=`<div class="notification-empty error">${icon('info')}<strong>Não foi possível carregar</strong><span>${escapeHtml(error.message)}</span></div>`;}
@@ -854,12 +862,13 @@ function setLoading(id) {
 }
 
 async function loadHealth() {
+  if(!state.user)return;
   const scope=scopedPreference('connection-status');
   try {
-    const health = await api('/api/health');
+    const summary = await api('/api/notifications/summary');
     if(!state.user||scope!==scopedPreference('connection-status'))return;
     const label = document.querySelector('#connection-label');
-    if (label) label.textContent = health.whatsappConnected ? 'Cloud API conectada' : 'WhatsApp desconectado';
+    if (label) label.textContent = summary.whatsapp.connected ? 'Cloud API conectada' : 'WhatsApp desconectado';
   } catch { if(!state.user||scope!==scopedPreference('connection-status'))return;const label = document.querySelector('#connection-label'); if (label) label.textContent = 'Servidor indisponível'; }
 }
 
@@ -1108,9 +1117,11 @@ document.addEventListener('keydown',event=>{
 function selectInboxConversation(id){if(state.selectedConversation?.id===id&&document.querySelector('#message-form')&&!document.querySelector('#view-inbox .chat-column[aria-busy="true"]')){acknowledgeInboxRead(state.selectedConversation);document.querySelector('#message-form textarea')?.focus({preventScroll:true});return;}if(state.selectedConversation)rememberConversation(state.selectedConversation);renderInbox(id);}
 
 async function renderInbox(preselectedId) {
+  if(!state.user||state.view!=='inbox')return;
   if(preselectedId)inboxSelectionDismissed=false;
   const requestId = ++state.inboxRequestId;
-  const scope=scopedPreference('inbox-load'),isCurrent=()=>requestId===state.inboxRequestId&&state.view==='inbox'&&scope===scopedPreference('inbox-load');
+  const permissionSignature=()=>JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions]);
+  const scope=scopedPreference('inbox-load'),session=csrfToken,navigation=navigationToken,permissions=permissionSignature(),isCurrent=()=>requestId===state.inboxRequestId&&state.view==='inbox'&&scope===scopedPreference('inbox-load')&&session===csrfToken&&navigation===navigationToken&&permissions===permissionSignature();
   const mobile = window.matchMedia('(max-width: 820px)').matches;
   const listIsFresh = state.conversations.length && Date.now() - state.conversationsLoadedAt < 30000;
   let selectedId = preselectedId || (!mobile&&!inboxSelectionDismissed ? state.selectedConversation?.id || state.conversations[0]?.id : null);
@@ -1126,6 +1137,7 @@ async function renderInbox(preselectedId) {
   if (!listIsFresh) {
     try {
       const query=new URLSearchParams(selectedId?{conversation_id:String(selectedId)}:{open_first:mobile||inboxSelectionDismissed?'0':'1'});
+      query.set('list_delta','1');
       const bootstrap=await api(`/api/inbox/bootstrap?${query}`);
       if(!isCurrent())return;
       state.conversations=sortInboundActivity(bootstrap.conversations);state.inboxListVersion=bootstrap.list_version||'';loadedConversation=bootstrap.conversation;
@@ -2079,8 +2091,7 @@ async function refreshTaskSurfaces(){if(state.view==='pipeline')await renderPipe
 async function openContextTasks({deal=null,conversation=null}={}){
  const scope=scopedPreference('related-tasks'),host=document.querySelector('#detail-modal-content'),headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken};
  closeModals();host.innerHTML='<h2>Tarefas</h2><p>Carregando atividades…</p>';openModal('detail-modal');
- await ensureTaskTypes();if(scope!==scopedPreference('related-tasks')||document.querySelector('#detail-modal').hidden)return;
- await openRelatedTaskPanel({host,title:deal?.title||contactDisplayName(conversation),query:deal?{deal_id:deal.id}:{conversation_id:conversation.id},api:(path,options={})=>api(path,{...options,headers}),types:taskCatalog.items,isCurrent:()=>scope===scopedPreference('related-tasks')&&!document.querySelector('#detail-modal').hidden,onNew:()=>{closeModals();void openTaskModal(conversation,null,deal);},onEdit:task=>{closeModals();void openTaskModal(null,task);},onMutation:refreshTaskSurfaces});
+ await openRelatedTaskPanel({host,title:deal?.title||contactDisplayName(conversation),query:deal?{deal_id:deal.id}:{conversation_id:conversation.id},api:(path,options={})=>api(path,{...options,headers}),types:taskCatalog.items,loadTypes:ensureTaskTypes,isCurrent:()=>scope===scopedPreference('related-tasks')&&csrfToken===headers['X-CSRF-Token']&&!document.querySelector('#detail-modal').hidden,onNew:()=>{closeModals();void openTaskModal(conversation,null,deal);},onEdit:task=>{closeModals();void openTaskModal(null,task);},onMutation:refreshTaskSurfaces});
 }
 async function openTaskModal(conversation = null, task = null, deal = null, slot = null) {
   if(task?.source==='google')return openCalendarEventEditor(task);

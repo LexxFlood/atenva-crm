@@ -44,3 +44,19 @@ test('falha de upload permanece registrada e nova tentativa não reenvia silenci
  const request=body('native-audio-request-0003');await assert.rejects(()=>deliverConversationAudio(prepareConversationAudioInput(company,1,conversation,request)),/Upload indisponível/);
  assert.throws(()=>prepareConversationAudioInput(company,1,conversation,request),e=>e.code==='AUDIO_PREVIOUS_ATTEMPT');assert.equal(uploads,1);
 });
+test('accepted voice metadata is serialized only for storage and reused for the compact result',async()=>{
+ let uploaded,calls=0,acceptedWrites=0,acceptedReads=0,pendingReads=0;
+ globalThis.fetch=async(url,options={})=>{calls++;if(String(url).endsWith('/media')){uploaded=options.body.get('file');return Response.json({id:'metadata-reuse-upload'});}if(String(url).endsWith('/metadata-reuse-upload'))return Response.json({mime_type:uploaded.type,file_size:uploaded.size});return Response.json({messages:[{id:'wamid.metadata-reuse'}]});};
+ const input=prepareConversationAudioInput(company,1,conversation,body('metadata-reuse-audio-0001')),parse=JSON.parse,stringify=JSON.stringify;
+ JSON.parse=function(value,...args){const parsed=parse(value,...args);if(parsed?.audio_data){if(parsed.audio_delivery?.state==='accepted')acceptedReads++;if(parsed.audio_delivery?.state==='sending')pendingReads++;}return parsed;};
+ JSON.stringify=function(value,...args){if(value?.audio_data&&value.audio_delivery?.state==='accepted')acceptedWrites++;return stringify(value,...args);};
+ let result;
+ try{result=await deliverConversationAudio(input);}finally{JSON.parse=parse;JSON.stringify=stringify;}
+ assert.equal(acceptedWrites,1);assert.equal(acceptedReads,0);assert.equal(pendingReads,1);
+ assert.equal(calls,3);assert.equal(result.status,'sent');assert.equal(result.message.metadata.audio_data,undefined);assert.equal(result.message.metadata.media_available,true);
+ const stored=get('SELECT * FROM messages WHERE id=?',[result.id]),metadata=JSON.parse(stored.metadata);
+ assert.equal(stored.whatsapp_message_id,'wamid.metadata-reuse');assert.equal(metadata.audio_data,`data:audio/ogg;base64,${input.encoded}`);assert.equal(metadata.audio_delivery.state,'accepted');
+ assert.deepEqual(metadata.audio_delivery,result.message.metadata.audio_delivery);
+ const repeated=await deliverConversationAudio(prepareConversationAudioInput(company,1,conversation,body('metadata-reuse-audio-0001')));
+ assert.equal(repeated.id,result.id);assert.equal(repeated.delivery_pending,false);assert.equal(calls,3);
+});

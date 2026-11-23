@@ -45,10 +45,10 @@ test('a late startup agent configuration cannot overwrite the next company or lo
 test('late health successes and failures cannot paint another company or a logged-out account',async()=>{
  const state={user:{id:8,companyId:1}},label={textContent:'Current status'};let finish,reject;
  const load=runInNewContext(`(async ${appFunction('loadHealth')})`,{state,document:{querySelector:()=>label},scopedPreference:key=>`${key}:${state.user?.companyId}:${state.user?.id}`,api:()=>new Promise((resolve,fail)=>{finish=resolve;reject=fail;})});
- const old=load();state.user={id:8,companyId:2};finish({whatsappConnected:true});await old;assert.equal(label.textContent,'Current status');
- const current=load();finish({whatsappConnected:true});await current;assert.equal(label.textContent,'Cloud API conectada');
+ const old=load();state.user={id:8,companyId:2};finish({whatsapp:{connected:true}});await old;assert.equal(label.textContent,'Current status');
+ const current=load();finish({whatsapp:{connected:true}});await current;assert.equal(label.textContent,'Cloud API conectada');
  const failed=load();state.user={id:9,companyId:3};reject(Error('Old provider down'));await failed;assert.equal(label.textContent,'Cloud API conectada');
- const loggedOut=load();state.user=null;finish({whatsappConnected:false});await loggedOut;assert.equal(label.textContent,'Cloud API conectada');
+ const loggedOut=load();state.user=null;finish({whatsapp:{connected:false}});await loggedOut;assert.equal(label.textContent,'Cloud API conectada');
 });
 
 test('switching companies opens the new view without waiting for an optional health check',async()=>{

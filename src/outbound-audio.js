@@ -10,7 +10,7 @@ function ownedConversation(companyId,id){
  const item=get(`SELECT c.id,c.contact_id,ct.phone,ct.whatsapp_id,EXISTS(SELECT 1 FROM instagram_bindings ib WHERE ib.conversation_id=c.id AND ib.company_id=ct.company_id) AS instagram FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.company_id=?`,[id,companyId]);
  if(!item)throw fail('Conversa não encontrada.',404);if(item.instagram)throw fail('Mensagens de voz disponíveis em conversas do WhatsApp.',409);return item;
 }
-function resultFor(row){const metadata=asJson(row.metadata,{}),sender=get('SELECT name,avatar FROM users WHERE id=?',[row.sender_id]);return {id:row.id,provider_message_id:row.whatsapp_message_id||null,simulated:Boolean(metadata.simulated),status:row.status,delivery_pending:metadata.audio_delivery?.state==='sending',message:messageForClient({...row,metadata,sender_name:sender?.name||null,sender_avatar:sender?.avatar||null})};}
+function resultFor(row){const metadata=row.metadata&&typeof row.metadata==='object'&&!Array.isArray(row.metadata)?row.metadata:asJson(row.metadata,{}),sender=get('SELECT name,avatar FROM users WHERE id=?',[row.sender_id]);return {id:row.id,provider_message_id:row.whatsapp_message_id||null,simulated:Boolean(metadata.simulated),status:row.status,delivery_pending:metadata.audio_delivery?.state==='sending',message:messageForClient({...row,metadata,sender_name:sender?.name||null,sender_avatar:sender?.avatar||null})};}
 function existing(input){
  const saved=asJson(get('SELECT value FROM settings WHERE key=?',[input.key])?.value,null);if(!saved)return null;
  if(saved.hash!==input.hash)throw fail('Esta solicitação já pertence a outro arquivo de áudio.',409,'AUDIO_REQUEST_CONFLICT');
@@ -50,6 +50,6 @@ export async function deliverConversationAudio(input,{write=async callback=>call
   const row=get('SELECT * FROM messages WHERE id=? AND conversation_id=? AND sender_id=?',[claim.id,input.conversationId,input.userId]);if(!row)throw fail('Envio aceito; registro pendente de confirmação.',503,'AUDIO_PERSISTENCE_PENDING');
   const metadata=asJson(row.metadata,{}),receipt=takeAudioReceipt(input.companyId,sent.id);
   Object.assign(metadata,{simulated:sent.simulated,provider:sent.provider||'whatsapp',provider_media_id:sent.provider_media_id||null,phone_number_id:sent.provider_phone_number_id||null,audio_delivery:{...metadata.audio_delivery,state:'accepted',finished_at:now(),total_ms:Date.now()-started},...(receipt?.times?{delivery_times:receipt.times}:{}),...(receipt?.error?{delivery_error:receipt.error}:{})});
-  run('UPDATE messages SET whatsapp_message_id=?,status=?,metadata=? WHERE id=?',[sent.id,receipt?.status||sent.status,JSON.stringify(metadata),claim.id]);return resultFor({...row,whatsapp_message_id:sent.id,status:receipt?.status||sent.status,metadata:JSON.stringify(metadata)});
+  run('UPDATE messages SET whatsapp_message_id=?,status=?,metadata=? WHERE id=?',[sent.id,receipt?.status||sent.status,JSON.stringify(metadata),claim.id]);return resultFor({...row,whatsapp_message_id:sent.id,status:receipt?.status||sent.status,metadata});
  });}catch(error){throw fail('O WhatsApp aceitou o áudio, mas a confirmação ainda não foi salva. Confira o histórico antes de reenviar.',503,'AUDIO_PERSISTENCE_PENDING');}
 }

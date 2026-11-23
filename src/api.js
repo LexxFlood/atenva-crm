@@ -42,6 +42,7 @@ import {bufferTextReceipt,takeTextReceipt} from './text-receipts.js';
 import {messagePreferences,messageAction,ownedMessage,replyContext} from './message-actions.js';
 import {validateChatAttachment} from './chat-attachments.js';
 import {messageForClient} from './message-for-client.js';
+import {inboxListDelta} from './inbox-list-delta.js';
 export {messageForClient} from './message-for-client.js';
 import {mediaLimits,mediaError} from './media-stream.js';
 import {prepareMetaMediaStream} from './whatsapp.js';
@@ -1194,7 +1195,7 @@ async function routeApiHandler(request, response, url, body, context) {
     const conversations=decorateInbox(context.user.companyId,context.user.id,conversationList(context.user.companyId));
     const selected=url.searchParams.get('conversation_id')?parseId(url.searchParams.get('conversation_id')):url.searchParams.get('open_first')==='1'?conversations[0]?.id:null;
     const conversation=selected?{...getConversation(selected,context.user.companyId,{limit:50,before:null}),inbox_preferences:inboxPreference(context.user.companyId,context.user.id,selected),message_preferences:messagePreferences(context.user.companyId,context.user.id,selected)}:null;
-    return {conversations,conversation,list_version:createHash('sha256').update(JSON.stringify(conversations)).digest('hex')};
+    return {...inboxListDelta(conversations,context,{enabled:url.searchParams.get('list_delta')==='1',bootstrap:true}),conversation};
   }
   if(method==='POST'&&path==='/api/conversations')return createManualConversation(context.user.companyId,context.user.id,body);
   const businessFields=path.match(/^\/api\/conversations\/(\d+)\/business-fields$/);if(businessFields&&method==='PATCH')return updateConversationBusiness({...context,workflowIdempotencyKey:request.headers?.['idempotency-key'],workflowExpectedVersion:request.headers?.['if-match']},parseId(businessFields[1]),body);
@@ -1217,8 +1218,8 @@ async function routeApiHandler(request, response, url, body, context) {
     const messages=selectedId?all(`SELECT m.*,u.name AS sender_name,u.avatar AS sender_avatar FROM messages m LEFT JOIN users u ON u.id=m.sender_id
       WHERE m.conversation_id=? AND m.id>? ORDER BY m.id LIMIT 100`,[selectedId,afterId]).map(messageForClient):[];
     const statuses=selectedId?all("SELECT id,status,whatsapp_message_id,json_extract(metadata,'$.reaction') AS reaction,json_extract(metadata,'$.reaction_received') AS reaction_received FROM messages WHERE conversation_id=? AND id<=? ORDER BY id DESC LIMIT 100",[selectedId,afterId]):[];
-    const listVersion=createHash('sha256').update(JSON.stringify(conversations)).digest('hex');
-    return {conversations:url.searchParams.get('list_version')===listVersion?null:conversations,list_version:listVersion,funnel_stages:inboxFunnelStages(context.user.companyId),conversation:selected?{...selected,...(url.searchParams.get('contact_details')==='1'?contactSummaryFields(context.user.companyId,selectedId):{}),agent_available:conversationAgentAvailable(context.user.companyId),inbox_preferences:inboxPreference(context.user.companyId,context.user.id,selectedId),message_preferences:messagePreferences(context.user.companyId,context.user.id,selectedId)}:null,messages,statuses,cursor:Math.max(afterId,...messages.map(message=>message.id))};
+    const list=inboxListDelta(conversations,context,{enabled:url.searchParams.get('list_delta')==='1',previousVersion:url.searchParams.get('list_version')||''});
+    return {...list,funnel_stages:inboxFunnelStages(context.user.companyId),conversation:selected?{...selected,...(url.searchParams.get('contact_details')==='1'?contactSummaryFields(context.user.companyId,selectedId):{}),agent_available:conversationAgentAvailable(context.user.companyId),inbox_preferences:inboxPreference(context.user.companyId,context.user.id,selectedId),message_preferences:messagePreferences(context.user.companyId,context.user.id,selectedId)}:null,messages,statuses,cursor:Math.max(afterId,...messages.map(message=>message.id))};
   }
   if(method==='GET'&&path==='/api/email/inbox')return gmailInbox(context.user.companyId,{query:url.searchParams.get('q')||'',maxResults:url.searchParams.get('limit')||30,folder:url.searchParams.get('folder')||'inbox',start:url.searchParams.get('start')||'',end:url.searchParams.get('end')||'',pageToken:url.searchParams.get('page_token')||'',force:url.searchParams.get('refresh')==='1'});
   let emailMessageMatch=path.match(/^\/api\/email\/messages\/([A-Za-z0-9_-]+)$/);

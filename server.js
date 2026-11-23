@@ -361,10 +361,30 @@ async function handleAgentModelRequest(request, response, url) {
 }
 
 const textSendQueues=new Map();
-async function orderedTextSend(key,callback){
- const previous=textSendQueues.get(key)||Promise.resolve();
- const next=previous.catch(()=>{}).then(callback);textSendQueues.set(key,next);
- try{return await next;}finally{if(textSendQueues.get(key)===next)textSendQueues.delete(key);}
+async function withConversationSend(request,conversationId,prepare,callback,onTiming=()=>{}){
+ const slot=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot,onTiming},()=>{
+  const auth=authenticateConversationSend(request),key=`${auth.user.companyId}:${conversationId}`,previous=textSendQueues.get(key);
+  // Preparation is synchronous. Reserve the position before leaving this
+  // read, but only after validation succeeds when the conversation is idle.
+  // No provider work or predecessor Promise is awaited while SQLite is held.
+  const input=previous?null:prepare(auth);
+  let complete;const done=new Promise(resolve=>{complete=resolve;});
+  textSendQueues.set(key,done);
+  return {auth,key,previous,input,done,complete};
+ });
+ try{
+  if(slot.previous){
+   await slot.previous;
+   slot.input=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot,onTiming},()=>{
+    const auth=authenticateConversationSend(request,slot.auth);
+    return prepare(auth);
+   });
+  }
+  return await callback(slot.input,slot.auth);
+ }finally{
+  slot.complete();
+  if(textSendQueues.get(slot.key)===slot.done)textSendQueues.delete(slot.key);
+ }
 }
 function keepConversationSendAlive(operation){
  registerBackgroundTask(()=>operation);
@@ -383,17 +403,11 @@ async function handleConversationTextRequest(request,response,url){
   if(!allowRate(`global:${clientIp(request)}`,240,60_000))return sendJson(response,429,{error:'Aguarde um momento antes de enviar outra mensagem.'});
   const raw=await readBody(request);let body;try{body=JSON.parse(raw.toString('utf8'));}catch{return sendJson(response,400,{error:'Mensagem inválida.'});}
   const id=Number(url.pathname.match(/^\/api\/conversations\/(\d+)\/messages$/)[1]);
-  const initial=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot,onTiming:(name,duration)=>recordDatabaseTiming(response,name,duration)},()=>{
-   return {auth:authenticateConversationSend(request)};
-  });
-  await orderedTextSend(`${initial.auth.user.companyId}:${id}`,async()=>{
-   const input=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot,onTiming:(name,duration)=>recordDatabaseTiming(response,name,duration)},()=>{
-    const auth=authenticateConversationSend(request,initial.auth);
-    return prepareConversationTextDelivery(auth.user.companyId,auth.user,id,body);
-   });
+  const timing=(name,duration)=>recordDatabaseTiming(response,name,duration);
+  await withConversationSend(request,id,auth=>prepareConversationTextDelivery(auth.user.companyId,auth.user,id,body),async(input)=>{
    const providerStart=performance.now();
-   const sent=await input.send().finally(()=>recordDatabaseTiming(response,'message_provider',performance.now()-providerStart));
-   return withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot,onTiming:(name,duration)=>recordDatabaseTiming(response,name,duration)},async()=>{
+   const sent=await input.send().finally(()=>timing('message_provider',performance.now()-providerStart));
+   return withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot,onTiming:timing},async()=>{
     const payload=finishConversationTextDelivery(input,sent);
     const persistStart=performance.now();
     await persistDatabaseSnapshot(databasePath,db).finally(()=>recordDatabaseTiming(response,'message_commit',performance.now()-persistStart));
@@ -401,7 +415,7 @@ async function handleConversationTextRequest(request,response,url){
     // without making the browser wait for that additional network round trip.
     return sendJson(response,200,payload);
    });
-  });
+  },timing);
  }catch(error){
   console.error('[text-send]',JSON.stringify({code:error.code||'TEXT_SEND_ERROR',status:error.statusCode||503}));
   if(!response.headersSent)return sendJson(response,error.statusCode||503,{error:error.message||'Não foi possível confirmar o envio. Confira o histórico antes de reenviar.',code:error.code||'TEXT_SEND_ERROR'});
@@ -416,14 +430,7 @@ async function handleConversationAttachmentRequest(request,response,url){
   try{body=JSON.parse(raw.toString('utf8'));}catch{return sendJson(response,400,{error:'JSON inválido.'});}
   const id=Number(url.pathname.match(/^\/api\/conversations\/(\d+)\/attachments$/)[1]);
   const timing=(name,duration)=>recordDatabaseTiming(response,name,duration);
-  const initial=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot,onTiming:timing},()=>{
-   return {auth:authenticateConversationSend(request)};
-  });
-  await orderedTextSend(`${initial.auth.user.companyId}:${id}`,async()=>{
-   const input=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot,onTiming:timing},()=>{
-    const auth=authenticateConversationSend(request,initial.auth);
-    return prepareConversationAttachmentDelivery(auth.user.companyId,auth.user,id,body);
-   });
+  await withConversationSend(request,id,auth=>prepareConversationAttachmentDelivery(auth.user.companyId,auth.user,id,body),async(input)=>{
    const providerStart=performance.now();
    const sent=await input.send().finally(()=>timing('message_provider',performance.now()-providerStart));
    return withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot,onTiming:timing},async()=>{
@@ -431,7 +438,7 @@ async function handleConversationAttachmentRequest(request,response,url){
     await persistDatabaseSnapshot(databasePath,db).finally(()=>timing('message_commit',performance.now()-persistStart));
     return sendJson(response,200,payload);
    });
-  });
+  },timing);
  }catch(error){
   console.error('[attachment-send]',JSON.stringify({code:error.code||'ATTACHMENT_SEND_ERROR',status:error.statusCode||503}));
   if(!response.headersSent)return sendJson(response,error.statusCode||503,{error:error.message||'Não foi possível confirmar o envio do arquivo. Confira o histórico antes de reenviar.',code:error.code||'ATTACHMENT_SEND_ERROR'});
@@ -444,14 +451,7 @@ async function handleConversationAudioRequest(request,response,url){
   if(!allowRate(`global:${clientIp(request)}`,240,60_000))return sendJson(response,429,{error:'Aguarde um momento antes de enviar outro áudio.'});
   const raw=await readBody(request,{maxBytes:MAX_CHAT_UPLOAD_REQUEST_BYTES});let body;try{body=JSON.parse(raw.toString('utf8'));}catch{return sendJson(response,400,{error:'Arquivo de áudio inválido.'});}
   const conversationId=Number(url.pathname.match(/^\/api\/conversations\/(\d+)\/audio$/)[1]);
-  const initial=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{
-   return {auth:authenticateConversationSend(request)};
-  });
-  await orderedTextSend(`${initial.auth.user.companyId}:${conversationId}`,async()=>{
-   const input=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{
-    const auth=authenticateConversationSend(request,initial.auth);
-    return prepareConversationAudioInput(auth.user.companyId,auth.user.id,conversationId,body);
-   });
+  await withConversationSend(request,conversationId,auth=>prepareConversationAudioInput(auth.user.companyId,auth.user.id,conversationId,body),async(input,auth)=>{
    const write=callback=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{
     const result=await callback();await persistDatabaseSnapshot(databasePath,db);
     // Final acceptance is durable; lease cleanup continues before this queued
@@ -459,7 +459,7 @@ async function handleConversationAudioRequest(request,response,url){
     if(result?.message&&result.delivery_pending===false)sendJson(response,200,result);
     return result;
    });
-   const authorize=()=>authenticateConversationSend(request,initial.auth);
+   const authorize=()=>authenticateConversationSend(request,auth);
    const result=await deliverConversationAudio(input,{write,authorize});
    if(!response.headersSent)return sendJson(response,200,result);
   });
