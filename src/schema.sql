@@ -690,7 +690,8 @@ CREATE TABLE IF NOT EXISTS instagram_connections (
  username TEXT NOT NULL,
  token_cipher TEXT NOT NULL,
  connected_at TEXT NOT NULL,
- last_webhook_at TEXT
+ last_webhook_at TEXT,
+ last_webhook_received_at TEXT
 );
 CREATE TABLE IF NOT EXISTS instagram_bindings (
  conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,

@@ -108,6 +108,13 @@ function applyAutomationMigrations() {
 }
 applyAutomationMigrations();
 
+function ensureInstagramWebhookReceiptColumn() {
+  addColumns('instagram_connections', [
+    ['last_webhook_received_at', 'ALTER TABLE instagram_connections ADD COLUMN last_webhook_received_at TEXT']
+  ]);
+}
+ensureInstagramWebhookReceiptColumn();
+
 addColumns('pipeline_stages', [
   ['pipeline_id', 'ALTER TABLE pipeline_stages ADD COLUMN pipeline_id INTEGER REFERENCES pipelines(id)'],
   ['display_name', 'ALTER TABLE pipeline_stages ADD COLUMN display_name TEXT'],
@@ -425,6 +432,7 @@ export async function reloadDatabaseFromSnapshot(leaseToken = '') {
     ensureCompanyProfileColumns();
     migrateCompanyContactIdentity(db);
     applyAutomationMigrations();
+    ensureInstagramWebhookReceiptColumn();
     normalizeCanonicalCompanySlugs(db);
     applyLossReasonSchema(db);
     applyLeadSourceSchema(db);
