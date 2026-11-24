@@ -64,7 +64,7 @@ export function renderPresentation(model,type,{width=720}={}){
  return `<div class="block-presentation" data-presentation="${escape(type)}">${model?.caption?`<p class="presentation-note">${escape(model.caption)}</p>`:''}${html}</div>`;
 }
 
-export function ensurePresentationStyles(){if(document.querySelector('link[data-presentation-style]'))return;const link=document.createElement('link');link.rel='stylesheet';link.href='/assets/chart-presentation.css?v=20261122.3';link.dataset.presentationStyle='';document.head.append(link);}
+export function ensurePresentationStyles(){if(document.querySelector('link[data-presentation-style]'))return;const link=document.createElement('link');link.rel='stylesheet';link.href='/assets/chart-presentation.css?v=20261124-vertical-funnel';link.dataset.presentationStyle='';document.head.append(link);}
 export function mountPresentation(node,getModel){
  ensurePresentationStyles();
  const persistent='.panel-header,.metric-label,.metric-icon,.insight-chart-title,.insights-block-tools,.insights-block-display,.overview-block-tools,.overview-block-size,.insights-custom-description,.overview-resize-handle,.insights-funnel-summary,.insights-funnel-explanation,[data-presentation-persist]';

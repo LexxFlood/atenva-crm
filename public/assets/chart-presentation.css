@@ -20,3 +20,18 @@
 @media(max-width:600px){.block-presentation{padding:14px}.presentation-bars>div{grid-template-columns:minmax(0,1fr);gap:6px}.presentation-bar-axis-row>span{display:none}.presentation-bar-axis>span:nth-child(2n):not(:last-child){display:none}.presentation-bar-row>b{font-size:.72rem}.presentation-pie{justify-content:center;gap:14px}.presentation-pie>ul{flex-basis:100%;min-width:0}.presentation-donut{width:160px}#view-qualification .dynamic-funnel.report-funnel.vertical article{grid-template-columns:minmax(0,1fr) auto;gap:10px;padding:12px}#view-qualification .dynamic-funnel.report-funnel.vertical .funnel-bar{grid-column:1/-1;grid-row:2}#view-qualification .report-funnel-values{gap:8px}#view-qualification .dynamic-funnel.report-funnel .funnel-share{min-width:44px;padding-left:8px}}
 
 html[data-theme="dark"] .presentation-line path,html[data-theme="dark"] .presentation-line circle{filter:brightness(1.35)}html[data-theme="dark"] .presentation-bar-track>i,html[data-theme="dark"] .presentation-legend i,html[data-theme="dark"] .presentation-pie li>i,html[data-theme="dark"] .presentation-donut>svg,html[data-theme="dark"] #view-qualification .report-funnel .funnel-bar i{filter:brightness(1.2)}.presentation-indicator article b{overflow-wrap:anywhere}
+
+/* The vertical funnel depicts stage order; labels retain the actual inventory. */
+#view-qualification .dynamic-funnel.report-funnel.vertical{grid-template-columns:minmax(0,1fr);grid-auto-flow:row;grid-auto-rows:max-content;gap:4px;align-content:start}
+#view-qualification .dynamic-funnel.report-funnel.vertical article{grid-template-columns:minmax(0,1fr) minmax(48px,1.6fr) minmax(44px,.6fr);grid-template-rows:auto;gap:12px;min-height:40px;padding:0;border:0}
+#view-qualification .dynamic-funnel.report-funnel.vertical article:hover{background:transparent!important}
+#view-qualification .dynamic-funnel.report-funnel.vertical .report-funnel-heading>.animated-data-icon{display:none}
+#view-qualification .dynamic-funnel.report-funnel.vertical .report-funnel-heading>strong{font-size:.75rem;line-height:1.35}
+#view-qualification .dynamic-funnel.report-funnel.vertical .funnel-bar{grid-area:auto;align-self:stretch;min-height:40px;height:auto;background:transparent;border-radius:0;overflow:visible}
+#view-qualification .dynamic-funnel.report-funnel.vertical .funnel-bar i{position:absolute;inset:0;width:100%;height:100%;min-height:0;border-radius:0;clip-path:polygon(calc((100% - var(--report-funnel-top)) / 2) 0,calc((100% + var(--report-funnel-top)) / 2) 0,calc((100% + var(--report-funnel-bottom)) / 2) 100%,calc((100% - var(--report-funnel-bottom)) / 2) 100%)}
+#view-qualification .dynamic-funnel.report-funnel.vertical .report-funnel-values{flex-direction:column;align-items:flex-end;justify-content:center;gap:2px;min-width:0;overflow-wrap:anywhere}
+#view-qualification .dynamic-funnel.report-funnel.vertical article b{min-width:0;max-width:100%;font-size:1rem}
+#view-qualification .dynamic-funnel.report-funnel.vertical .funnel-share{grid-area:auto;display:block;min-width:0;max-width:100%;border:0;padding:0;text-align:right}
+#view-qualification .dynamic-funnel.report-funnel.vertical .funnel-share em,#view-qualification .dynamic-funnel.report-funnel.vertical .funnel-share small{display:inline;font-size:.62rem;margin:0}
+#view-qualification .dynamic-funnel.report-funnel.vertical .funnel-share small{margin-left:4px}
+@media(max-width:600px){#view-qualification .dynamic-funnel.report-funnel.vertical article{grid-template-columns:minmax(0,1.5fr) minmax(48px,1fr) minmax(44px,.55fr);gap:8px}#view-qualification .dynamic-funnel.report-funnel.vertical .funnel-share small{display:block;margin:0}}
