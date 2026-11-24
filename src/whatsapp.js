@@ -218,55 +218,113 @@ export async function downloadWhatsAppMedia(mediaId, companyId=1, phoneNumberId=
   return prepareMetaMedia(mediaId,companyId,phoneNumberId)();
 }
 
-export function prepareMetaMedia(mediaId,companyId,phoneNumberId,{maxBytes=16*1024*1024}={}) {
-  if(!phoneNumberId||companyForMetaIdentifiers({phoneNumberId})!==Number(companyId))throw Object.assign(new Error('Mídia de outra empresa ou número inválido.'),{statusCode:404});
-  const cfg=config(companyId,{phoneNumberId});
-  if(!cfg.token||!/^\d+$/.test(String(mediaId||'')))throw Object.assign(new Error('Mídia WhatsApp indisponível.'),{statusCode:404});
-  const token=cfg.token,version=cfg.apiVersion,id=String(mediaId);
-  return async()=>{
-    const headers={Authorization:`Bearer ${token}`};
-    const response=await fetch(`https://graph.facebook.com/${version}/${id}?phone_number_id=${encodeURIComponent(phoneNumberId)}`,{headers,redirect:'error',signal:AbortSignal.timeout(12_000)});
-    const metadata=await response.json();
-    if(!response.ok||!metadata.url)throw Object.assign(new Error('Não foi possível localizar o arquivo na Meta.'),{statusCode:502});
-    let url;try{url=new URL(metadata.url);}catch{}
-    if(!url||url.protocol!=='https:'||url.hostname!=='lookaside.fbsbx.com'||url.username||url.password||url.port)throw Object.assign(new Error('Endereço de mídia WhatsApp inválido.'),{statusCode:502});
-    const tooLarge=()=>Object.assign(new Error('O arquivo excede o limite de visualização. Abra no WhatsApp.'),{statusCode:413});
-    if(Number(metadata.file_size)>maxBytes)throw tooLarge();
-    const file=await fetch(url,{headers,redirect:'error',signal:AbortSignal.timeout(12_000)});
-    if(!file.ok)throw Object.assign(new Error('Não foi possível baixar o arquivo.'),{statusCode:502});
-    if(Number(file.headers.get('content-length'))>maxBytes)throw tooLarge();
-    let size=0;const chunks=[];for await(const chunk of file.body){size+=chunk.length;if(size>maxBytes)throw tooLarge();chunks.push(Buffer.from(chunk));}
-    return {base64:Buffer.concat(chunks).toString('base64'),mimeType:file.headers.get('content-type')||metadata.mime_type||'application/octet-stream',fileSize:size};
+export function prepareMetaMedia(mediaId, companyId, phoneNumberId, { maxBytes = 16 * 1024 * 1024 } = {}) {
+  const limitMessage = 'O arquivo excede o limite de visualização. Abra no WhatsApp.';
+  const open = prepareMetaMediaSource(mediaId, companyId, phoneNumberId, {
+    maxBytes,
+    downloadTimeout: 12_000,
+    limitMessage
+  });
+  return async () => {
+    const { file, mimeType } = await open();
+    if (!file.ok || !file.body) {
+      await file.body?.cancel();
+      throw mediaError('Não foi possível baixar o arquivo.');
+    }
+    if (Number(file.headers.get('content-length')) > maxBytes) {
+      await file.body.cancel();
+      throw mediaError(limitMessage, 413);
+    }
+    let size = 0;
+    const chunks = [];
+    for await (const chunk of file.body) {
+      size += chunk.length;
+      if (size > maxBytes) throw mediaError(limitMessage, 413);
+      chunks.push(Buffer.from(chunk));
+    }
+    return {
+      base64: Buffer.concat(chunks).toString('base64'),
+      mimeType: file.headers.get('content-type') || mimeType || 'application/octet-stream',
+      fileSize: size
+    };
   };
 }
 
-const mediaLocations=new Map();
-export function prepareMetaMediaStream(mediaId,companyId,phoneNumberId,{maxBytes=Infinity}={}){
- if(!phoneNumberId||companyForMetaIdentifiers({phoneNumberId})!==Number(companyId))throw mediaError('Mídia de outra empresa ou número inválido.',404);
- const cfg=config(companyId,{phoneNumberId});
- if(!cfg.token||!/^\d+$/.test(String(mediaId||'')))throw mediaError('Mídia WhatsApp indisponível.',404);
- const token=cfg.token,version=cfg.apiVersion,id=String(mediaId);
- const key=createHash('sha256').update(`${companyId}:${phoneNumberId}:${id}:${token}`).digest('hex');
- async function locate(){
-  const cached=mediaLocations.get(key);if(cached&&cached.until>Date.now())return cached.promise;
-  const entry={until:Date.now()+120_000};
-  entry.promise=(async()=>{
-   const r=await fetch(`https://graph.facebook.com/${version}/${id}?phone_number_id=${encodeURIComponent(phoneNumberId)}`,{headers:{Authorization:`Bearer ${token}`},redirect:'error',signal:AbortSignal.timeout(12_000)});
-   const meta=await r.json();if(!r.ok||!meta.url)throw mediaError('Não foi possível localizar a mídia na Meta.');
-   let url;try{url=new URL(meta.url);}catch{}
-   if(!url||url.protocol!=='https:'||url.hostname!=='lookaside.fbsbx.com'||url.username||url.password||url.port)throw mediaError('Endereço de mídia WhatsApp inválido.');
-   return {url:url.href,size:Number(meta.file_size)||0};
-  })().catch(error=>{if(mediaLocations.get(key)===entry)mediaLocations.delete(key);throw error;});
-  mediaLocations.set(key,entry);while(mediaLocations.size>128)mediaLocations.delete(mediaLocations.keys().next().value);return entry.promise;
- }
- return async({range='',signal}={})=>{
-  validateMediaRange(range);let location=await locate();
-  if(location.size>maxBytes)throw mediaError('Arquivo maior que o limite de reprodução.',413);
-  const open=()=>fetch(location.url,{headers:{Authorization:`Bearer ${token}`,...(range?{Range:range}:{})},redirect:'error',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(90_000)]):AbortSignal.timeout(90_000)});
-  let response=await open();
-  if([401,403,404].includes(response.status)){await response.body?.cancel();mediaLocations.delete(key);location=await locate();if(location.size>maxBytes)throw mediaError('Arquivo maior que o limite de reprodução.',413);response=await open();}
-  return response;
- };
+const mediaLocations = new Map();
+
+function prepareMetaMediaSource(mediaId, companyId, phoneNumberId, { maxBytes, downloadTimeout, limitMessage }) {
+  if (!phoneNumberId || companyForMetaIdentifiers({ phoneNumberId }) !== Number(companyId)) {
+    throw mediaError('Mídia de outra empresa ou número inválido.', 404);
+  }
+  const { token, apiVersion } = config(companyId, { phoneNumberId });
+  const id = String(mediaId || '');
+  if (!token || !/^\d+$/.test(id)) throw mediaError('Mídia WhatsApp indisponível.', 404);
+
+  const key = createHash('sha256').update(JSON.stringify([Number(companyId), String(phoneNumberId), id, apiVersion, token])).digest('hex');
+  const headers = { Authorization: `Bearer ${token}` };
+  const metadataUrl = `https://graph.facebook.com/${apiVersion}/${id}?phone_number_id=${encodeURIComponent(phoneNumberId)}`;
+
+  function locate() {
+    const cached = mediaLocations.get(key);
+    if (cached && cached.until > Date.now()) return cached;
+    const entry = { until: Date.now() + 120_000 };
+    entry.ready = (async () => {
+      const response = await fetch(metadataUrl, { headers, redirect: 'error', signal: AbortSignal.timeout(12_000) });
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw mediaError('Não foi possível localizar a mídia na Meta.');
+      }
+      const metadata = await response.json().catch(() => null);
+      if (!metadata?.url) throw mediaError('Não foi possível localizar a mídia na Meta.');
+      let url;
+      try { url = new URL(metadata.url); } catch {}
+      if (!url || url.protocol !== 'https:' || url.hostname !== 'lookaside.fbsbx.com' || url.username || url.password || url.port) {
+        throw mediaError('Endereço de mídia WhatsApp inválido.');
+      }
+      return { url: url.href, size: Number(metadata.file_size) || 0, mimeType: metadata.mime_type };
+    })().catch(error => {
+      if (mediaLocations.get(key) === entry) mediaLocations.delete(key);
+      throw error;
+    });
+    mediaLocations.delete(key);
+    mediaLocations.set(key, entry);
+    while (mediaLocations.size > 128) mediaLocations.delete(mediaLocations.keys().next().value);
+    return entry;
+  }
+
+  return async ({ range = '', signal } = {}) => {
+    validateMediaRange(range);
+    signal?.throwIfAborted();
+    const open = async entry => {
+      const location = await entry.ready;
+      signal?.throwIfAborted();
+      if (location.size > maxBytes) throw mediaError(limitMessage, 413);
+      const timeout = AbortSignal.timeout(downloadTimeout);
+      const file = await fetch(location.url, {
+        headers: range ? { ...headers, Range: range } : headers,
+        redirect: 'error',
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+      });
+      return { file, mimeType: location.mimeType };
+    };
+    const entry = locate();
+    const result = await open(entry);
+    if (![401, 403, 404].includes(result.file.status)) return result;
+
+    await result.file.body?.cancel();
+    signal?.throwIfAborted();
+    if (mediaLocations.get(key) === entry) mediaLocations.delete(key);
+    return open(locate());
+  };
+}
+
+export function prepareMetaMediaStream(mediaId, companyId, phoneNumberId, { maxBytes = Infinity } = {}) {
+  const open = prepareMetaMediaSource(mediaId, companyId, phoneNumberId, {
+    maxBytes,
+    downloadTimeout: 90_000,
+    limitMessage: 'Arquivo maior que o limite de reprodução.'
+  });
+  return async options => (await open(options)).file;
 }
 
 export function contactProfilePicture(contact = {}) {
