@@ -10,6 +10,7 @@ const helper=source.slice(source.indexOf('function applyMediaDelivery('),source.
 const textSender=source.slice(source.indexOf('async function sendMessage('),source.indexOf('\nasync function toggleConversationMode('));
 const statusRenderer=source.slice(source.indexOf('function messageDeliveryStatus('),source.indexOf('\nasync function openMessageSignature('));
 const scopeHelper=source.slice(source.indexOf('function scopedPreference('),source.indexOf('\nfunction setPageHeading('));
+const previewHelper=source.slice(source.indexOf('function inboxMessagePreviewText('),source.indexOf('\nasync function loadInboxHoveredMessage('));
 const bindings=['voice-recorder','chat-tools'].map(key=>source.split('\n').find(line=>line.includes(`scope=scopedPreference('${key}'),session=csrfToken`)));
 assert.ok(helper.startsWith('function applyMediaDelivery('));
 assert.ok(bindings.every(Boolean),'exercise the actual audio and attachment callbacks');
@@ -23,7 +24,7 @@ function fixture({messages=[],rendered=messages,conversation={},row={}}={}){
  const calls={scheduled:[],paint:0,players:0,mode:0,toasts:[],rendered:[],replacements:[]},nodes=[],renderedMessages=new Map();
  const composer={value:'Resposta ainda não enviada',selectionStart:8,selectionEnd:13,focus(){throw Error('The composer must retain its existing focus.');}};
  const form={elements:{content:composer}};
- const root={id:'view-inbox'},preview={textContent:'Prévia anterior'};
+ const root={id:'view-inbox'},preview={textContent:'Prévia anterior',dataset:{inboxPreviewMessage:String(row.last_message_id||10)}};
  const forbid=()=>{calls.paint++;throw Error('A media acknowledgement must not repaint the workspace.');};
  const list={querySelector:selector=>selector==='[data-inbox-row="7"] .inbox-row-preview p'?preview:null,set innerHTML(_value){forbid();}};
  const history={scrollTop:140,clientHeight:400,get scrollHeight(){return 1000+nodes.length*100;},
@@ -55,7 +56,7 @@ function fixture({messages=[],rendered=messages,conversation={},row={}}={}){
   renderInbox:forbid,paintInbox:forbid,redrawMessageHistory:forbid,api:()=>{throw Error('A delivery callback must not fetch the workspace.');},
   bindVoiceRecorder:options=>{captured.audio=options;return ()=>{};},bindChatTools:options=>{captured.attachment=options;return ()=>{};},
   toast:(...args)=>calls.toasts.push(args)};
- runInNewContext(`${scopeHelper}\n${statusRenderer}\n${helper}\nthis.apply=applyMediaDelivery;${bindings.join('\n')}`,context);
+ runInNewContext(`${scopeHelper}\n${statusRenderer}\n${previewHelper}\n${helper}\nthis.apply=applyMediaDelivery;${bindings.join('\n')}`,context);
  return {context,state,selected,summary,history,nodes,preview,list,composer,form,calls,captured,apply:delivery=>context.apply(delivery,7,captured.audio.isCurrent)};
 }
 function assertComposerUnchanged(f){assert.equal(f.context.document.activeElement,f.composer);assert.equal(f.context.document.querySelector('#message-form'),f.form);assert.equal(f.form.elements.content,f.composer);assert.equal(f.composer.value,'Resposta ainda não enviada');assert.equal(f.composer.selectionStart,8);assert.equal(f.composer.selectionEnd,13);assert.equal(f.calls.paint,0);}
@@ -76,7 +77,7 @@ test('malformed or mismatched media acknowledgements request only incremental re
 test('queued media remains visibly queued and the callbacks preserve the current composer and inbound ordering',()=>{
  for(const kind of ['audio','attachment']){
   const f=fixture(),rows=f.state.conversations,inbound=plain(f.summary);f.captured[kind].onSent({status:'sent',message:message(20,{status:'queued',metadata:{audio_delivery:{state:'sending'}}})});
-  assert.equal(f.selected.messages.length,1);assert.equal(f.selected.messages[0].status,'queued');assert.equal(f.nodes.length,1);assert.equal(f.calls.toasts[0][0],'Envio em andamento');assert.equal(f.summary.last_message_id,20);assert.equal(f.preview.textContent,'Mensagem de voz');assert.equal(f.state.conversations,rows);
+  assert.equal(f.selected.messages.length,1);assert.equal(f.selected.messages[0].status,'queued');assert.equal(f.nodes.length,1);assert.equal(f.calls.toasts[0][0],'Envio em andamento');assert.equal(f.summary.last_message_id,20);assert.equal(f.preview.textContent,'Mensagem de voz');assert.equal(Object.hasOwn(f.preview.dataset,'inboxPreviewMessage'),false,'the acknowledged preview no longer points at the previous message');assert.equal(f.state.conversations,rows);
   for(const key of ['last_inbound_at','last_inbound_id','inbound_sort_ms'])assert.equal(f.summary[key],inbound[key]);
   // Reconciliation updates only the existing delivery marker, using the real renderer.
   f.apply({message:message(20,{status:'queued'})});assert.match(f.nodes[0].info.statusMarkup,/status-queued/);assert.match(f.nodes[0].info.statusMarkup,/Na fila/);assert.equal(f.nodes[0].info.statuses.length,1);assert.equal(f.calls.players,1);assertComposerUnchanged(f);

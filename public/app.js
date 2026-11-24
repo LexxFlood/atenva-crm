@@ -3188,41 +3188,35 @@ document.querySelectorAll('[data-close-modal]').forEach(button => button.addEven
 document.querySelectorAll('.modal-backdrop').forEach(modal => modal.addEventListener('click', event => { if (event.target === modal) closeModals(); }));
 document.addEventListener('keydown', event => { if (event.key === 'Escape'&&!document.querySelector('dialog[open]')) closeModals(); if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); document.querySelector('#global-search').click(); } });
 let searchModulePromise=null,globalSearchTicket=0;
+function globalSearchAuthority(){return JSON.stringify([scopedPreference('record-search'),csrfToken,globalSearchTicket,state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions]);}
+function globalSearchScope(){return globalSearchAuthority()+':'+navigationToken;}
+function globalSearchVisibleViews(){return [...document.querySelectorAll('.nav-item:not([hidden])')].filter(button=>!button.closest('[hidden]')).map(button=>({view:button.dataset.view,label:button.querySelector('span')?.textContent||button.title}));}
 async function openGlobalSearch() {
-  const ticket=++globalSearchTicket,scope=scopedPreference('record-search');
+  const ticket=++globalSearchTicket,scope=globalSearchScope();
   try {
-    const {openRecordSearch}=await(searchModulePromise ||= import('./assets/record-search.js?v=20261109.5'));
-    if(ticket!==globalSearchTicket||scope!==scopedPreference('record-search'))return;
+    const {openRecordSearch,buildSearchActions,createSearchNavigator}=await(searchModulePromise ||= Promise.all([
+      import('./assets/record-search.js?v=20261124.1'),import('./assets/global-search-actions.js'),import('./assets/search-navigation.js')
+    ]).then(modules=>Object.assign({},...modules)));
+    if(ticket!==globalSearchTicket||scope!==globalSearchScope())return;
     activeRecordSearchCleanup?.();
-    const host=document.querySelector('#detail-modal-content');
-    const views=[...document.querySelectorAll('.nav-item:not([hidden])')].map(button=>({view:button.dataset.view,label:button.querySelector('span')?.textContent||button.title}));
-    activeRecordSearchCleanup=openRecordSearch({host,api,escapeHtml,openModal,scopeKey:()=>scopedPreference('record-search'),isOpen:()=>!document.querySelector('#detail-modal').hidden,views,
-      onNavigate:view=>{closeModals();navigate(view);},
-      onResult:async(result,isValid)=>{
-        if(result.type==='contact'){
-          const [contact,organizations]=await Promise.all([api(`/api/contacts/${result.id}`),api('/api/organizations')]);
-          if(!isValid())return;
-          state.contacts=[...new Map([...state.contacts,contact].map(c=>[c.id,c])).values()];state.organizations=organizations;
-          closeModals();openContactDetail(contact.id);
-        }else if(result.type==='company'){
-          if(!isValid())return;
-          try{localStorage.setItem(scopedPreference('contact-filters'),JSON.stringify({company:String(result.id)}));localStorage.setItem(scopedPreference('contact-browser'),JSON.stringify({q:'',scope:'all',page:1}));}catch{}
-          state.contactView='people';closeModals();await navigate('contacts',{refresh:true});
-        }else if(result.type==='deal'){
-          const record=await api(`/api/deals/${result.id}`);if(!isValid())return;
-          closeModals();state.selectedPipelineId=record.pipeline_id;await openDealDetail(record.id,record);
-        }else if(result.type==='task'){
-          const record=await api(`/api/tasks/${result.id}`);if(!isValid())return;
-          closeModals();
-          host.innerHTML=`<p class="overline">Tarefa</p><h2>${escapeHtml(record.title)}</h2><p>${escapeHtml(record.description||'')}</p><p>Prazo: ${record.due_at?escapeHtml(dateFromUtc(record.due_at).toLocaleString('pt-BR')):'Sem data'}</p><p>Status: ${record.status==='completed'?'Concluída':'Pendente'}</p><button type="button" class="primary-button" id="search-task-calendar">Abrir na agenda</button>`;
-          openModal('detail-modal');host.querySelector('button').onclick=()=>{
-            const anchor=dateFromUtc(record.due_at);state.taskCalendarDate=Number.isFinite(anchor.getTime())?anchor:new Date();state.taskView=record.due_at?'day':'list';state.taskRange=null;
-            closeModals();navigate('tasks');
-          };
-        }
-      }
+    const host=document.querySelector('#detail-modal-content'),visibleViews=globalSearchVisibleViews(),actions=buildSearchActions(state.user,visibleViews),authority=globalSearchAuthority();
+    const headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken},visible=new Set(visibleViews.map(item=>item.view));
+    const targets={contact:'contacts',company:'contacts',deal:'pipeline',pipeline:'pipeline',stage:'pipeline',task:'tasks',form:'forms',knowledge:'knowledge',campaign:'automations',cadence:'automations'};
+    const read=async(path,options={})=>{
+      if(authority!==globalSearchAuthority())throw Object.assign(Error('A empresa ou sessão mudou. Reabra a busca.'),{staleRequest:true});
+      const response=await api(path,{...options,headers:{...headers,...options.headers},...(path.startsWith('/api/search?')?{fresh:true}:{})});
+      return path.startsWith('/api/search?')?{...response,results:(response.results||[]).filter(item=>visible.has(targets[item.type]))}:response;
+    };
+    const navigator=createSearchNavigator({state,document,api:read,navigate,openModal,closeModals,getAuthority:globalSearchAuthority,getNavigationToken:()=>navigationToken,actions,
+      openContactDetail,openDealDetail,openTaskModal,openNewDeal,openNewPipeline,openPipelineEditor,openManualConversation,openTextSizeSettings,escapeHtml,dateFromUtc,
+      rememberCompany:id=>{try{localStorage.setItem(scopedPreference('contact-filters'),JSON.stringify({company:String(id)}));localStorage.setItem(scopedPreference('contact-browser'),JSON.stringify({q:'',scope:'all',page:1}));}catch{}},
+      preparePipeline:({pipelineId,mode}={})=>{const key=scopedPreference('pipeline-filters');if(pipelineFilter.scope!==key)pipelineFilter={scope:key,status:'open',preset:'all',mode:'kanban',start:'',end:''};if(pipelineId)state.selectedPipelineId=pipelineId;if(mode)pipelineFilter.mode=mode;}
     });
-  }catch(error){searchModulePromise=null;if(scope===scopedPreference('record-search'))toast('Busca indisponível',error.message,'error');}
+    const handle=handler=>async(...args)=>{try{return await handler(...args);}catch(error){if(authority===globalSearchAuthority()&&document.querySelector('#detail-modal').hidden)toast('Não foi possível abrir o resultado',error.message,'error');else throw error;}};
+    activeRecordSearchCleanup=openRecordSearch({host,api:read,escapeHtml,openModal,scopeKey:globalSearchScope,isOpen:()=>!document.querySelector('#detail-modal').hidden,views:actions,onClose:closeModals,
+      onNavigate:handle(navigator.onNavigate),onAction:handle(navigator.onAction),onResult:handle(navigator.onResult)
+    });
+  }catch(error){searchModulePromise=null;if(scope===globalSearchScope())toast('Busca indisponível',error.message,'error');}
 }
 document.querySelector('#global-search').addEventListener('click',openGlobalSearch);
 document.querySelector('#global-search').setAttribute('aria-label','Pesquisar no Atenva');

@@ -19,7 +19,7 @@ function subject({dirty=true}={}){
   workspaceRoutes:{overview:'visao-geral',pipeline:'funis',contacts:'contatos',tasks:'tarefas',qualification:'relatorios'},dealIdFromHash:()=>null,dealHash:id=>'#negocio/'+id,
   location:{pathname:'/crm',search:'?workspace=fixture',hash:'#visao-geral'},history:{replaceState:(_state,_title,url)=>historyChanges.push({kind:'replace',url}),pushState:(_state,_title,url)=>historyChanges.push({kind:'push',url})},localStorage:{setItem(){}},
   document:{querySelector:selector=>selector.startsWith('#view-')?nodes[selector.slice(6)]||null:null,querySelectorAll:selector=>selector==='.view'?Object.values(nodes):selector==='.nav-item'?viewNames.map(view=>({dataset:{view},classList:classList()})):[]},
-  recentViews:new Map(),viewLoads:{run:(_key,load)=>load()},requestAnimationFrame:callback=>callback(),cancelWorkspaceCodeWarmup:()=>cleanups.push('warmup'),scheduleWorkspaceCodeWarmup(){},stopInboxLive(){},scheduleInboxLive(){},stopPipelineLive(){},schedulePipelineLive(){},pipelinePolling:{activity(){}},setPageHeading:view=>headings.push(view),closeMobileSidebar(){},setLoading:selector=>loads.push(selector),bindViewLinks(){},animateChannelMetrics(){},toast(){},icon:()=>'',escapeHtml:String,closeInboxTagPopover(){},
+  recentViews:new Map(),viewLoads:{run:(_key,load)=>load()},requestAnimationFrame:callback=>callback(),cancelWorkspaceCodeWarmup:()=>cleanups.push('warmup'),closeInboxMessageHover:()=>cleanups.push('message-hover'),scheduleWorkspaceCodeWarmup(){},stopInboxLive(){},scheduleInboxLive(){},stopPipelineLive(){},schedulePipelineLive(){},pipelinePolling:{activity(){}},setPageHeading:view=>headings.push(view),closeMobileSidebar(){},setLoading:selector=>loads.push(selector),bindViewLinks(){},animateChannelMetrics(){},toast(){},icon:()=>'',escapeHtml:String,closeInboxTagPopover(){},
   conversationPreviewCleanup:null,messageActionsCleanup:null,chatToolsCleanup:null,chatMediaCleanup:null,voiceRecorderCleanup:null,voicePlayersCleanup:null
  };
  runInNewContext('let navigationToken=0,navigationIntent=0;\n'+navigateSource+'\nthis.go=navigate;',context);
@@ -29,7 +29,7 @@ function subject({dirty=true}={}){
 test('leaving Overview waits for its pending layout save before switching the active view or painting its destination',async()=>{
  const page=subject(),pending=page.go('pipeline');assert.equal(page.flushes.length,1);assert.equal(page.state.view,'overview');assert.deepEqual(page.rendered,[]);assert.deepEqual(page.headings,[]);assert.deepEqual(page.cleanups,[]);
  page.flushes[0].resolve(true);await pending;
- assert.equal(page.state.view,'pipeline');assert.deepEqual(page.rendered,[{view:'pipeline',scope:'company-a:user-a'}]);assert.deepEqual(page.headings,['pipeline']);assert.deepEqual(page.loads,['#view-pipeline']);
+ assert.equal(page.state.view,'pipeline');assert.deepEqual(page.rendered,[{view:'pipeline',scope:'company-a:user-a'}]);assert.deepEqual(page.headings,['pipeline']);assert.deepEqual(page.loads,['#view-pipeline']);assert.deepEqual(page.cleanups,['warmup','message-hover'],'Inbox cleanup starts only after the layout save succeeds');
 });
 
 test('a failed layout flush keeps Overview visible and restores its history route without painting the requested destination',async()=>{
@@ -50,11 +50,11 @@ test('two quick destination clicks during a flush obey the latest navigation int
   const page=subject(),first=page.go('pipeline'),latest=page.go('contacts');assert.equal(page.flushes.length,2);assert.equal(page.state.view,'overview');
   if(latestFinishesFirst){page.flushes[1].resolve(true);await latest;page.flushes[0].resolve(true);await first;}
   else{page.flushes[0].resolve(true);await first;assert.equal(page.state.view,'overview');assert.deepEqual(page.rendered,[]);page.flushes[1].resolve(true);await latest;}
-  assert.equal(page.state.view,'contacts');assert.deepEqual(page.rendered,[{view:'contacts',scope:'company-a:user-a'}]);assert.deepEqual(page.headings,['contacts']);assert.deepEqual(page.loads,['#view-contacts']);
+  assert.equal(page.state.view,'contacts');assert.deepEqual(page.rendered,[{view:'contacts',scope:'company-a:user-a'}]);assert.deepEqual(page.headings,['contacts']);assert.deepEqual(page.loads,['#view-contacts']);assert.deepEqual(page.cleanups,['warmup','message-hover'],'Only the winning navigation runs cleanup');
  }
 });
 
 test('a clean Overview takes the normal navigation path without calling or awaiting flush',async()=>{
  const page=subject({dirty:false}),pending=page.go('tasks');assert.equal(page.flushes.length,0);assert.equal(page.state.view,'tasks');assert.deepEqual(page.rendered,[{view:'tasks',scope:'company-a:user-a'}]);await pending;
- assert.deepEqual(page.headings,['tasks']);assert.deepEqual(page.loads,[]);
+ assert.deepEqual(page.headings,['tasks']);assert.deepEqual(page.loads,[]);assert.deepEqual(page.cleanups,['warmup','message-hover']);
 });

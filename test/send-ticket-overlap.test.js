@@ -23,9 +23,9 @@ function request(path,body,method='POST'){
 }
 async function within(promise,label){let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(label)),1500);})]);}finally{clearTimeout(timer);}}
 async function registeredWaiters(){await new Promise(resolve=>setImmediate(resolve));assert.equal((await request('/api/users?scope=team',null,'GET').done).status,200);}
-function snapshotFixture(name,kind,{failPut=false}={}){
+function snapshotFixture(name,kind,{failPut=false,batchNext=false}={}){
  database.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();let bytes=readFileSync(databasePath),etag=`"${name}-initial"`,version=1,uploaded;
- const state={acquires:0,puts:0,releases:0,providers:[],snapshot:()=>bytes,firstProvider:Promise.withResolvers(),allowProvider:Promise.withResolvers(),secondProvider:Promise.withResolvers(),releasing:Promise.withResolvers(),allowRelease:Promise.withResolvers()};
+ const state={acquires:0,puts:0,releases:0,providers:[],snapshot:()=>bytes,firstProvider:Promise.withResolvers(),allowProvider:Promise.withResolvers(),secondProvider:Promise.withResolvers(),thirdProvider:Promise.withResolvers(),nextAcquire:Promise.withResolvers(),allowNextAcquire:Promise.withResolvers(),releasing:Promise.withResolvers(),allowRelease:Promise.withResolvers()};
  Object.assign(process.env,{ORACLE_SNAPSHOT_URL:'https://snapshot.invalid/ticket',ORACLE_SNAPSHOT_KEY:'isolated-ticket-fixture-key-not-secret'});
  globalThis.fetch=async(input,options={})=>{
   const url=new URL(input),action=url.searchParams.get('action');
@@ -36,10 +36,11 @@ function snapshotFixture(name,kind,{failPut=false}={}){
    state.providers.push(label);
    if(label==='first'){state.firstProvider.resolve();await state.allowProvider.promise;}
    if(label==='second')state.secondProvider.resolve();
+   if(label==='third')state.thirdProvider.resolve();
    return Response.json({messages:[{id:`wamid.${name}-${label}`}]});
   }
   assert.equal(url.hostname,'snapshot.invalid');
-  if(action==='acquire'){state.acquires++;return Response.json({lease:`fixture-lease-${state.acquires}`});}
+  if(action==='acquire'){state.acquires++;if(batchNext&&state.acquires===(kind==='audio'?3:2)){state.nextAcquire.resolve();await state.allowNextAcquire.promise;}return Response.json({lease:`fixture-lease-${state.acquires}`});}
   if(action==='release'){state.releases++;if(state.releases===(kind==='audio'?2:1)){state.releasing.resolve();await state.allowRelease.promise;}return Response.json({released:true});}
   if(options.method==='PUT'){state.puts++;if(failPut&&state.puts===1)return Response.json({error:'Fixture storage refused'},{status:403});bytes=Buffer.from(options.body);etag=`"${name}-${++version}"`;return Response.json({version},{headers:{etag}});}
   if(options.headers?.['If-None-Match']===etag)return new Response(null,{status:304,headers:{etag}});
@@ -51,7 +52,7 @@ function cleanup(){delete process.env.ORACLE_SNAPSHOT_URL;delete process.env.ORA
 after(()=>{cleanup();closeDatabase();rmSync(directory,{recursive:true,force:true});});
 
 for(const kind of ['text','attachment','audio'])test(`${kind}: accepted providers overlap lease cleanup while durable acknowledgements and commits stay ordered`,async()=>{
- const state=snapshotFixture('overlap-'+kind,kind),firstBody=kind==='text'?{content:'First'}:kind==='attachment'?file:{mime_type:'audio/ogg',data_base64:readFileSync(new URL('./fixtures/voice.ogg',import.meta.url)).toString('base64'),voice_note:true,client_request_id:'overlap-audio-fixture-0001'};
+ const state=snapshotFixture('overlap-'+kind,kind,{batchNext:true}),firstBody=kind==='text'?{content:'First'}:kind==='attachment'?file:{mime_type:'audio/ogg',data_base64:readFileSync(new URL('./fixtures/voice.ogg',import.meta.url)).toString('base64'),voice_note:true,client_request_id:'overlap-audio-fixture-0001'};
  const first=request('/api/conversations/1/'+({text:'messages',attachment:'attachments',audio:'audio'})[kind],firstBody);let second,third;
  try{
   await within(state.firstProvider.promise,'first provider did not start');
@@ -60,12 +61,14 @@ for(const kind of ['text','attachment','audio'])test(`${kind}: accepted provider
   assert.equal((await within(first.ended,'first message was not acknowledged')).status,200);await within(state.releasing.promise,'first final release did not start');
   await within(state.secondProvider.promise,'second provider waited unnecessarily for prior release');
   const firstWrites=kind==='audio'?2:1;assert.equal(state.puts,firstWrites);assert.equal(state.acquires,firstWrites);assert.equal(second.result.headersSent,false);assert.deepEqual(state.providers,['first','second']);
-  state.allowRelease.resolve();const results=await Promise.all([first.done,second.done,third.done]);assert.ok(results.every(item=>item.status===200));assert.deepEqual(state.providers,['first','second','third']);
+  state.allowRelease.resolve();await within(Promise.all([state.nextAcquire.promise,state.thirdProvider.promise]),'queued text sends did not reach the pending reservation');await registeredWaiters();
+  assert.equal(second.result.headersSent,false);assert.equal(third.result.headersSent,false);state.allowNextAcquire.resolve();
+  const results=await Promise.all([first.done,second.done,third.done]);assert.ok(results.every(item=>item.status===200));assert.deepEqual(state.providers,['first','second','third']);
   assert.ok(results[0].body.id<results[1].body.id&&results[1].body.id<results[2].body.id);assert.equal(state.acquires,firstWrites+1);assert.equal(state.puts,firstWrites+1);
   // The two accepted text sends share one reservation and durable snapshot.
   const snapshotPath=join(directory,`committed-${kind}.db`);writeFileSync(snapshotPath,state.snapshot());const persisted=new DatabaseSync(snapshotPath,{readOnly:true});
   try{for(const result of results){assert.equal(get('SELECT whatsapp_message_id FROM messages WHERE id=?',[result.body.id]).whatsapp_message_id,result.body.provider_message_id);assert.equal(persisted.prepare('SELECT COUNT(*) AS n FROM messages WHERE whatsapp_message_id=?').get(result.body.provider_message_id).n,1);assert.equal(persisted.prepare('SELECT whatsapp_message_id FROM messages WHERE id=?').get(result.body.id).whatsapp_message_id,result.body.provider_message_id);}}finally{persisted.close();}
- }finally{state.allowProvider.resolve();state.allowRelease.resolve();await Promise.allSettled([first.done,second?.done,third?.done].filter(Boolean));cleanup();}
+ }finally{state.allowProvider.resolve();state.allowRelease.resolve();state.allowNextAcquire.resolve();await Promise.allSettled([first.done,second?.done,third?.done].filter(Boolean));cleanup();}
 });
 
 test('accepted text releases the next provider but failed durability never acknowledges history success',async()=>{

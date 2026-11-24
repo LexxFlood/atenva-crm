@@ -131,6 +131,7 @@ test('prebuffer byte errors keep 413 before any lease and failed durable commit 
  try{
   const raw=Buffer.from(JSON.stringify({entry:[{id:'1234567',changes:[{field:'messages',value:{metadata:{phone_number_id:'7654321'},statuses:[{id:'wamid.body-fixture',status:'delivered',timestamp:'1770000100'}]}}]}]}));
   const result=await request(Readable.from([raw]),{signature:signed(raw)}).done;
-  assert.equal(result.statusCode,500);assert.ok(remote.events.includes('persist'));
+  assert.equal(result.statusCode,503);assert.ok(result.body.error);assert.equal(result.body.retryable,true);assert.equal(result.body.received,undefined);assert.equal(remote.committed,false);
+  assert.deepEqual(remote.events.filter(event=>['acquire','persist','release'].includes(event)),['acquire','persist','release']);
  }finally{remote.cleanup();}
 });

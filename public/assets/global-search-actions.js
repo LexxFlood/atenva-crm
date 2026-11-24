@@ -1,0 +1,73 @@
+import {canUse} from './role-permission-policy.js';
+
+const aliases={
+ overview:'visão geral inicio dashboard painel indicadores resumo',inbox:'conversas whatsapp mensagens atendimento caixa de entrada chat contatos',
+ pipeline:'funil funis etapas colunas negócios oportunidades vendas kanban lista intenção origem',qualification:'relatório relatórios insights métricas análises gráficos conversão receita',
+ contacts:'contato contatos pessoa pessoas empresa empresas telefone número whatsapp cliente lead prospect parceiro colaborador',
+ tasks:'tarefas agenda calendário atividade atividades lembretes compromisso',email:'email e-mail correio mensagens caixa de entrada',
+ automations:'automação automações avanço automático etapas relacionamentos cadências sequências disparos campanhas',
+ forms:'formulário formulários pesquisas respostas modelos captação leads',knowledge:'conhecimento playbook fontes documentos qualificação regras MQL SQL',
+ agent:'agente atenva inteligência artificial IA autonomia copiloto atendimento',meta:'integrações conectar contas whatsapp facebook instagram meta google agenda anúncios',
+ 'meta-ads':'canais aquisição tráfego meta ads google ads anúncios campanhas investimento',administration:'administração configurações empresa preferências acessos convites usuários permissões whatsapp números',
+ 'content-approval':'aprovação conteúdo publicações campanhas revisão',
+ 'padock-orders':'pedidos encomendas produção','padock-quotes':'orçamentos propostas','padock-clients':'clientes empresas','padock-finance':'financeiro pagamentos recebimentos','padock-fiscal':'notas fiscais nfe','padock-print':'ordens produção impressão'
+};
+
+// These entries only open existing screens or forms. Selecting a search result
+// never submits a form, sends a message or changes a business automatically.
+export function buildSearchActions(user,visibleViews=[]){
+ const visible=new Map(visibleViews.filter(item=>item?.view&&item?.label).map(item=>[item.view,item]));
+ const admin=Boolean(user?.isMaster||user?.role==='admin'||['owner','admin'].includes(user?.companyRole));
+ if(!admin)visible.delete('administration');
+ const actions=[...visible.values()].map(item=>({id:`view:${item.view}`,view:item.view,label:item.label,keywords:aliases[item.view]||item.label,description:'Abrir menu',action:'view'}));
+ const add=(view,id,label,keywords,extra={})=>{if(visible.has(view))actions.push({id,view,label,keywords,description:`${visible.get(view).label} · abrir opção`,...extra});};
+ add('contacts','contacts:people','Pessoas','pessoas contatos cadastro nome telefone número whatsapp',{action:'people'});
+ add('contacts','contacts:companies','Empresas','empresas organizações cadastros razão social nome fantasia',{action:'companies'});
+ if(canUse(user,'conversations.create'))add('inbox','inbox:new','Nova conversa','iniciar criar contato pessoa número whatsapp nova conversa',{action:'newConversation'});
+ if(canUse(user,'deals.create'))add('pipeline','pipeline:new-deal','Novo negócio','criar cadastrar negócio oportunidade venda',{action:'newDeal'});
+ if(canUse(user,'pipelines.create'))add('pipeline','pipeline:new','Criar funil','novo criar adicionar funil etapas colunas',{action:'newPipeline'});
+ if(canUse(user,'pipelines.edit'))add('pipeline','pipeline:edit','Editar funil e etapas','editar configurar funil etapas colunas nomes ordem regras',{action:'editPipeline'});
+ add('pipeline','pipeline:kanban','Visualização em funil','kanban cartões colunas funil visualização',{action:'pipelineMode',mode:'kanban'});
+ add('pipeline','pipeline:list','Visualização em lista dos negócios','tabela lista negócios oportunidades visualização',{action:'pipelineMode',mode:'list'});
+ if(canUse(user,'tasks.create'))add('tasks','tasks:new','Criar tarefa','nova tarefa agendar atividade lembrete compromisso',{action:'newTask'});
+ add('tasks','tasks:calendar','Calendário de tarefas','agenda calendário dia semana mês atividades',{action:'taskMode',mode:'calendar'});
+ add('tasks','tasks:list','Lista de tarefas','tarefas atividades lista pendentes vencidas concluídas',{action:'taskMode',mode:'list'});
+ if(canUse(user,'deals.create')&&(admin||user?.role==='manager'||user?.companyRole==='manager'))add('contacts','contacts:import','Importar contatos','importação contatos pessoas planilha csv xlsx excel',{action:'selector',selector:'#import-contacts'});
+ add('contacts','contacts:export','Exportar contatos','exportação contatos planilha csv xlsx excel campos formato',{action:'selector',selector:'#export-contacts'});
+ add('overview','overview:customize','Personalizar visão geral','editar adicionar remover mover redimensionar blocos painel dashboard personalizar',{action:'selector',selector:'#customize-dashboard'});
+ add('qualification','reports:customize','Personalizar Relatórios','editar adicionar remover mover redimensionar blocos gráficos tabelas relatórios personalizar',{action:'selector',selector:'.funnel-head-actions > button[aria-pressed]'});
+ add('forms','forms:new','Criar formulário','novo formulário pesquisa perguntas captação respostas',{action:'selector',selector:'[data-new]'});
+ add('knowledge','knowledge:new','Adicionar conhecimento','nova fonte documento conhecimento playbook',{action:'selector',selector:'[data-add-knowledge]'});
+ add('knowledge','knowledge:playbook','Playbook de qualificação','critérios regras classificação MQL SQL qualificação pontuação score fit',{action:'playbook'});
+ add('automations','automations:relationships','Relacionamentos e cadências','relacionamento base clientes cadências sequências mensagens follow up',{action:'automationTab',tab:'relationships'});
+ add('automations','automations:campaigns','Disparos e campanhas','disparo disparos campanhas mensagens modelos whatsapp envio em massa',{action:'automationTab',tab:'campaigns'});
+ add('automations','automations:pipelines','Avanço automático por etapas','automação regras funil avanço etapas critérios gatilhos',{action:'automationTab',tab:'pipelines'});
+ add('automations','automations:outcomes','Automações de ganho e perda','ganho perda automações pós venda recuperação clientes',{action:'automationTab',tab:'outcomes'});
+ for(const [id,label,keywords,expanded] of [
+  ['whatsapp','Conectar WhatsApp','whatsapp conectar número telefone conta meta facebook','whatsapp'],
+  ['meta','Conectar Meta e Instagram','facebook instagram meta aplicativo contas páginas anúncios','meta'],
+  ['agenda','Conectar Google Agenda','google agenda calendário compromissos integração','agenda'],
+  ['google-ads','Conectar Google Ads','google ads anúncios campanhas integração','google-ads']
+ ])add('meta',`integrations:${id}`,label,keywords,{action:'integration',expanded});
+ if(admin){
+  for(const [id,label,keywords,selector] of [
+   ['whatsapp','Números de WhatsApp','whatsapp números múltiplos roteamento funil etapa destino entrada conectar conta','#admin-whatsapp-numbers'],
+   ['customization','Personalização da empresa','empresa nome marca logo cores tema personalização','#admin-customization'],
+   ['preferences','Preferências da empresa','configurações preferências cadastros equipe','#admin-company-preferences'],
+   ['users','Acessos e usuários','usuários acessos ativos equipe atendentes responsáveis','#admin-users'],
+   ['invites','Convidar usuário','convites usuário email acesso equipe','#admin-invites'],
+   ['invite-history','Histórico de convites','convites histórico validade reenviar acessos','#admin-invitation-history']
+  ])add('administration',`admin:${id}`,label,keywords,{action:'section',selector});
+  for(const [id,label,keywords,selector] of [
+   ['sources','Origens dos negócios','origem origens canais aquisição símbolos cores nomes','#company-lead-sources'],
+   ['loss-reasons','Motivos de perda','motivos perda perdas razões símbolos cores','#company-loss-reasons'],
+   ['task-types','Tipos de tarefa','tipos tarefa atividades símbolos cores categorias','#company-task-types']
+  ])add('administration',`admin:${id}`,label,keywords,{action:'selector',selector,section:'#admin-company-preferences'});
+  if(canUse(user,'deals.create'))add('administration','admin:business-import','Importar negócios','negócios oportunidades planilha importar csv xlsx excel funil etapa',{action:'selector',selector:'#admin-business-import'});
+  if(canUse(user,'revenue.manage'))add('administration','admin:revenue','Inteligência de receita','receita atribuição vendas conversões meta google consentimento',{action:'selector',selector:'#company-revenue-preferences',section:'#admin-company-preferences'});
+  if(user?.isGeneralAdmin)add('administration','admin:permissions','Permissões por nível','permissão permissões níveis gestores atendentes atribuições segurança',{action:'selector',selector:'#company-role-permissions',section:'#admin-company-preferences'});
+  if(user?.isMaster)add('administration','admin:clients','Cadastrar cliente e empresa','novo cliente perfil empresa organização acesso cadastro',{action:'section',selector:'#admin-clients'});
+ }
+ actions.push({id:'preferences:reading',label:'Configurações de leitura',keywords:'leitura fonte tamanho texto letras acessibilidade zoom',description:'Ajustar tamanho do texto',action:'reading'});
+ return actions;
+}
