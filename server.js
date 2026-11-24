@@ -30,13 +30,13 @@ import {instagramChallenge,verifyInstagramSignature} from './src/instagram.js';
 import { createServer } from 'node:http';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { beginAgentCommandMessage, finishAgentCommandMessage, prepareConversationTextDelivery, finishConversationTextDelivery, prepareConversationAttachmentDelivery, finishConversationAttachmentDelivery, processScheduledMessages, prepareConversationMedia, prepareConversationTranscription, saveConversationTranscription, routeApi } from './src/api.js';
+import { beginAgentCommandMessage, finishAgentCommandMessage, prepareConversationTextDelivery, finishConversationTextDelivery, prepareConversationAttachmentDelivery, finishConversationAttachmentDelivery, processScheduledMessages, prepareConversationMedia, prepareConversationTranscription, saveConversationTranscription, readConversationPage, routeApi } from './src/api.js';
 import { seed } from './src/seed.js';
 import { verifyChallenge, verifySignature, whatsappDeliveryStatus } from './src/whatsapp.js';
 import { authenticate, clearCookie, ensureAdminCredentials, login, logout, promoteConfiguredMasters, refreshCookie } from './src/auth.js';
 import { completeMetaAuthorization, metaIsConfigured, metaOauthStatus, verifyMetaLeadChallenge, verifyMetaLeadSignature } from './src/integrations.js';
 import { recalculateQualifications } from './src/qualification.js';
-import { db, databasePath, get, run, now, reloadDatabaseFromSnapshot } from './src/db.js';
+import { db, databasePath, get, run, now, reloadDatabaseFromSnapshot, withChatDatabaseRead } from './src/db.js';
 import { persistDatabaseSnapshot, withSynchronizedDatabase } from './src/remote-snapshot.js';
 import { completeGoogleAuthorization, prepareGoogleRead, executeGoogleRead, finishGoogleRead } from './src/google-calendar.js';
 import { agentModelStatus, completeAgentCommand, completeAgentPreview, prepareAgentPreview, processPendingInboundMessagesWithDatabase } from './src/agent.js';
@@ -385,7 +385,7 @@ async function handleAgentModelRequest(request, response, url) {
   }
 }
 
-const withConversationSend=createConversationSendQueue({withSynchronizedDatabase,reloadDatabaseFromSnapshot,authenticateConversationSend});
+const withConversationSend=createConversationSendQueue({withSynchronizedDatabase,reloadDatabaseFromSnapshot,authenticateConversationSend,read:withChatDatabaseRead});
 function keepConversationSendAlive(operation){
  registerBackgroundTask(()=>operation);
  return operation;
@@ -512,6 +512,7 @@ async function handleConversationMediaRequest(request,response,url){
 }
 
 async function handleBinaryConversationMedia(request,response,url){
+ const timing=(name,duration)=>recordDatabaseTiming(response,name,duration);
  const range=validateMediaRange(String(request.headers.range||''));
  if(request.headers['sec-fetch-site']==='cross-site')throw mediaError('Origem da mídia recusada.',403);
  const slug=url.searchParams.get('company')||'';
@@ -521,7 +522,7 @@ async function handleBinaryConversationMedia(request,response,url){
  // check used by every API request validates this explicit, non-secret slug.
  const scopedRequest={headers:{...request.headers,'x-atenva-company':slug}};
  const ids=url.pathname.match(/^\/api\/conversations\/(\d+)\/messages\/(\d+)\/media$/);
- const prepared=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{
+ const prepared=await withChatDatabaseRead(()=>{
   const auth=authenticate(scopedRequest);if(!auth)throw mediaError('Inicie sessão para continuar.',401);
   if(!allowRate(`media-binary:${auth.user.id}:${auth.user.companyId}:${clientIp(request)}`,360,60_000))throw mediaError('Aguarde um momento para carregar mais arquivos.',429);
   const playback=url.searchParams.get('playback')==='1';
@@ -529,19 +530,19 @@ async function handleBinaryConversationMedia(request,response,url){
   const cacheable=['image','sticker'].includes(media.type);
   const cached=cacheable&&(request.headers['if-none-match']!==media.etag||range)?conversationMediaCache.get(media.etag):null;
   return {auth,media,cacheable,cached,playback};
- });
+ },timing);
  const headers={...securityHeaders(),'Cache-Control':'private, max-age=0, must-revalidate',Vary:'Cookie',ETag:prepared.media.etag};
  if(request.headers['if-none-match']===prepared.media.etag&&!range){response.writeHead(304,headers);response.end();return;}
  const abort=new AbortController();const disconnect=()=>abort.abort();response.once?.('close',disconnect);
  let upstream;
  try{
   upstream=prepared.cached||await prepared.media.open({range,signal:abort.signal});
-  if(!prepared.cached)await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{
+  if(!prepared.cached)await withChatDatabaseRead(()=>{
    const auth=authenticate(scopedRequest);
    if(!auth||auth.user.id!==prepared.auth.user.id||auth.user.companyId!==prepared.auth.user.companyId)throw mediaError('Sessão alterada.',403);
    const current=prepareConversationMediaStream(auth.user.companyId,ids[1],ids[2],{playback:prepared.playback});
    if(current.etag!==prepared.media.etag)throw mediaError('A mídia foi alterada. Tente novamente.',409);
-  });
+  },timing);
   await pipeMediaResponse(upstream,response,{...prepared.media,range,head:request.method==='HEAD',headers,...(prepared.cacheable&&!prepared.cached?{cacheMaxBytes:conversationMediaCache.maxEntryBytes,onComplete:file=>conversationMediaCache.put(prepared.media.etag,file)}:{})});
  }catch(error){if(!response.headersSent)await upstream?.body?.cancel().catch(()=>{});throw error;}
  finally{abort.abort();response.removeListener?.('close',disconnect);}
@@ -748,6 +749,19 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
     // This signed challenge must not wait behind that pending write.
     const challenge=managedWhatsAppChallenge(Object.fromEntries(url.searchParams));
     if(challenge!==null){response.writeHead(200,securityHeaders('text/plain; charset=utf-8'));return response.end(challenge);}
+  }
+  if(request.method==='GET'&&/^\/api\/conversations\/\d+$/.test(url.pathname)){
+    if(!allowRate(`global:${clientIp(request)}`,240,60000))return sendJson(response,429,{error:'Muitas solicitações. Aguarde um minuto.'},{'Retry-After':'60'});
+    try {
+      const payload=await withChatDatabaseRead(()=>{
+        const auth=authenticate(request);
+        if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});
+        return readConversationPage(url,auth);
+      },(name,duration)=>recordDatabaseTiming(response,name,duration));
+      return sendJson(response,200,payload);
+    } catch(error) {
+      return sendJson(response,error.statusCode||503,{error:error.statusCode?error.message:'Não foi possível carregar a conversa.'});
+    }
   }
   const writesDatabase = /^\/r\/[a-z0-9-]+\/[a-z0-9-]+$/.test(url.pathname) || /^\/api\/public\/lead-tracking\/[A-Za-z0-9_-]{32}$/.test(url.pathname) || (unsafeMethods.has(request.method) && url.pathname !== '/api/scheduled-messages/process')
     || url.pathname === '/api/cron/google-ads'

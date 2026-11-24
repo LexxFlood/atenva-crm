@@ -5,10 +5,10 @@ import {applyLeadSourceSchema} from './lead-source-schema.js';
 import {applyCommercialContactSchema} from './commercial-contact-schema.js';
 import {applyLossReasonSchema} from './loss-reason-schema.js';
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { hydrateDatabaseFile } from './remote-snapshot.js';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { hydrateDatabaseFile, canReadOracleSnapshotDuringUpload, readOracleChatSnapshot, withSynchronizedDatabase } from './remote-snapshot.js';
 import { migrateCompanyContactIdentity } from './contact-schema.js';
 import {receivedMessageSql} from './received-message-policy.js';
 
@@ -23,8 +23,63 @@ export let db = new DatabaseSync(databasePath);
 const schemaSql=readFileSync(join(here, 'schema.sql'), 'utf8');
 db.exec(schemaSql);
 const preparedStatements = new Map();
+let activeChatReader = null;
+let chatReplica = null;
+let pendingChatReplica = null;
+
+function loadChatReplica() {
+  if (!pendingChatReplica) {
+    pendingChatReplica = (async () => {
+      const snapshot = await readOracleChatSnapshot(chatReplica?.etag);
+      if (!snapshot || !canReadOracleSnapshotDuringUpload()) return null;
+      if (!snapshot.bytes) return chatReplica;
+      const path = `${databasePath}.chat-read-${crypto.randomUUID()}`;
+      let reader;
+      try {
+        writeFileSync(path, snapshot.bytes, { mode: 0o600, flag: 'wx' });
+        const url = pathToFileURL(path);
+        url.searchParams.set('immutable', '1');
+        reader = new DatabaseSync(url.href, { readOnly: true });
+        reader.prepare('SELECT name FROM sqlite_schema LIMIT 1').get();
+      } catch (error) {
+        reader?.close();
+        throw error;
+      } finally {
+        rmSync(path, { force: true });
+      }
+      chatReplica?.reader.close();
+      chatReplica = { reader, etag: snapshot.etag };
+      return chatReplica;
+    })().finally(() => { pendingChatReplica = null; });
+  }
+  return pendingChatReplica;
+}
+
+export async function withChatDatabaseRead(callback, onTiming = () => {}) {
+  if (canReadOracleSnapshotDuringUpload()) {
+    const started = performance.now();
+    const replica = await loadChatReplica().catch(() => null);
+    if (replica && replica === chatReplica && canReadOracleSnapshotDuringUpload()) {
+      try {
+        activeChatReader = replica.reader;
+        const result = callback();
+        if (typeof result?.then === 'function') throw new Error('A leitura paralela do chat precisa ser síncrona.');
+        onTiming('chat_snapshot_read', performance.now() - started);
+        return result;
+      } catch (error) {
+        // Newly created records or migrations may only exist in the main DB.
+        const missingSchema = error.code === 'ERR_SQLITE_ERROR' && error.errcode === 1;
+        if (!missingSchema && error.statusCode !== 404 && error.statusCode !== 401) throw error;
+      } finally {
+        activeChatReader = null;
+      }
+    }
+  }
+  return withSynchronizedDatabase({ reload: reloadDatabaseFromSnapshot, onTiming }, callback);
+}
 
 function statementFor(sql) {
+  if (activeChatReader) return activeChatReader.prepare(sql);
   let statement = preparedStatements.get(sql);
   if (statement) {
     preparedStatements.delete(sql);
@@ -377,10 +432,12 @@ export function get(sql, params = {}) {
 }
 
 export function run(sql, params = {}) {
+  if (activeChatReader) throw new Error('A leitura paralela do chat é somente leitura.');
   return invoke(statementFor(sql), 'run', params);
 }
 
 export function transaction(callback) {
+  if (activeChatReader) throw new Error('A leitura paralela do chat é somente leitura.');
   const savepoint = `atenva_${crypto.randomUUID().replaceAll('-', '')}`;
   db.exec(`SAVEPOINT ${savepoint}`);
   try {
@@ -412,6 +469,8 @@ export function ensureCompanyPipelines(companyId, templateCompanyId = 1) {
 }
 
 export function closeDatabase() {
+  chatReplica?.reader.close();
+  chatReplica = null;
   preparedStatements.clear();
   db.close();
 }

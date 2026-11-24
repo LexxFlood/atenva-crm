@@ -481,6 +481,18 @@ function getConversation(id, companyId, window = null) {
   return { ...conversation,...contactSummaryFields(companyId,id), agent_available:conversationAgentAvailable(companyId),rich_media_enabled:true, messages, tags, activities, schedules, ...(messagePage?{message_page:messagePage}:{}) };
 }
 
+export function readConversationPage(url, context) {
+  guardPrivateRoute('GET',url.pathname,{},context);
+  const conversationId=parseId(url.pathname.split('/').at(-1));
+  let window=null;
+  if(url.searchParams.has('message_limit')){
+    const limit=Number(url.searchParams.get('message_limit'));
+    if(!Number.isSafeInteger(limit)||limit<1||limit>100)throw Object.assign(Error('Limite de mensagens inválido.'),{statusCode:400});
+    window={limit,before:url.searchParams.has('before_id')?parseId(url.searchParams.get('before_id')):null};
+  }
+  return {...getConversation(conversationId,context.user.companyId,window),inbox_preferences:inboxPreference(context.user.companyId,context.user.id,conversationId),message_preferences:messagePreferences(context.user.companyId,context.user.id,conversationId)};
+}
+
 export function prepareConversationTextDelivery(companyId,user,conversationId,body){
   const conversation=get(`SELECT c.id,ct.phone,ct.whatsapp_id,EXISTS(SELECT 1 FROM instagram_bindings ib WHERE ib.conversation_id=c.id AND ib.company_id=ct.company_id) AS instagram
     FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.company_id=?`,[conversationId,companyId]);
@@ -1276,13 +1288,7 @@ async function routeApiHandler(request, response, url, body, context) {
 
   let match = path.match(/^\/api\/conversations\/(\d+)$/);
   if (method === 'GET' && match) {
-    let window=null;
-    if(url.searchParams.has('message_limit')){
-      const limit=Number(url.searchParams.get('message_limit'));
-      if(!Number.isSafeInteger(limit)||limit<1||limit>100)throw Object.assign(Error('Limite de mensagens inválido.'),{statusCode:400});
-      window={limit,before:url.searchParams.has('before_id')?parseId(url.searchParams.get('before_id')):null};
-    }
-    return {...getConversation(parseId(match[1]),context.user.companyId,window),inbox_preferences:inboxPreference(context.user.companyId,context.user.id,parseId(match[1])),message_preferences:messagePreferences(context.user.companyId,context.user.id,parseId(match[1]))};
+    return readConversationPage(url, context);
   }
   if (method === 'PATCH' && match) {
     const id = parseId(match[1]);

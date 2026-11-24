@@ -1,7 +1,7 @@
-export function createConversationSendQueue({ withSynchronizedDatabase, reloadDatabaseFromSnapshot, authenticateConversationSend }) {
+export function createConversationSendQueue({ withSynchronizedDatabase, reloadDatabaseFromSnapshot, authenticateConversationSend, read = (callback, onTiming) => withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot,onTiming},callback) }) {
  const queues = new Map();
  return async function withConversationSend(request,conversationId,prepare,callback,onTiming=()=>{}){
-  const slot=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot,onTiming},()=>{
+  const slot=await read(()=>{
    const auth=authenticateConversationSend(request),key=`${auth.user.companyId}:${conversationId}`,previous=queues.get(key);
    const input=previous?null:prepare(auth);
    const completion=Promise.withResolvers(),preparation=Promise.withResolvers(),history=Promise.withResolvers();
@@ -9,7 +9,7 @@ export function createConversationSendQueue({ withSynchronizedDatabase, reloadDa
    if(previous)previous.next=slot;
    queues.set(key,slot);
    return slot;
-  });
+  },onTiming);
   let ticketComplete=false, historyQueued=false;
   const clearFinishedSlot=()=>{
    if(ticketComplete&&historyQueued&&queues.get(slot.key)===slot)queues.delete(slot.key);
@@ -41,10 +41,10 @@ export function createConversationSendQueue({ withSynchronizedDatabase, reloadDa
   try{
    if(slot.previous){
     await slot.previous.completion.promise;
-    const prepared=withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot,onTiming},()=>{
+    const prepared=read(()=>{
      const auth=authenticateConversationSend(request,slot.auth);
      return prepare(auth);
-    });
+    },onTiming);
     slot.preparation.resolve();
     slot.input=await prepared;
    }

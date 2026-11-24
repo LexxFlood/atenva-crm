@@ -8,6 +8,43 @@ import {watchSnapshotLease} from './snapshot-lease-watchdog.js';
 import {currentRequestRouteLabel} from './request-context.js';
 
 const compressSnapshot = promisify(gzip);
+let oracleUpload = null;
+let committedOracleSnapshot = null;
+
+export function canReadOracleSnapshotDuringUpload() {
+  return Boolean(oracleUpload);
+}
+
+export async function readOracleChatSnapshot(etag = '') {
+  const config = configuration();
+  const upload = oracleUpload;
+  if (!upload || config?.provider !== 'oracle') return null;
+  const candidate = committedOracleSnapshot?.endpoint === config.endpoint && committedOracleSnapshot.company === config.company
+    ? committedOracleSnapshot : null;
+  const conditional = candidate?.etag || etag;
+  const controller = new AbortController();
+  upload.promise.then(() => controller.abort());
+  const response = await fetch(`${config.endpoint}?company=${encodeURIComponent(config.company)}`, {
+    headers: headers(config, conditional ? { 'If-None-Match': conditional } : {}),
+    redirect: 'error',
+    signal: AbortSignal.any([AbortSignal.timeout(2200), controller.signal])
+  });
+  if (oracleUpload !== upload) {
+    await response.body?.cancel();
+    return null;
+  }
+  if (response.status === 304 && conditional && response.headers.get('etag') === conditional) {
+    return conditional === etag ? { etag } : { etag: conditional, bytes: candidate.bytes };
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    return null;
+  }
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (oracleUpload !== upload || bytes.length < 100 || bytes.length > ORACLE_SNAPSHOT_BYTES ||
+      bytes.subarray(0, 15).toString() !== 'SQLite format 3') return null;
+  return { bytes, etag: response.headers.get('etag') || '' };
+}
 
 function configuration() {
   const oracleEndpoint = String(process.env.ORACLE_SNAPSHOT_URL || '').trim().replace(/\/$/, '');
@@ -117,6 +154,7 @@ export async function hydrateDatabaseFile(databasePath, leaseToken = '', {before
   const etag=response.headers.get('etag');
   downloadedDigests.set(identity,{digest:fingerprint(bytes),etag});
   if(etag)downloadedVersions.set(identity,etag);else downloadedVersions.delete(identity);
+  if(config.provider==='oracle')committedOracleSnapshot=etag?{endpoint:config.endpoint,company:config.company,etag,bytes}:null;
   return true;
 }
 
@@ -160,21 +198,29 @@ export async function persistDatabaseSnapshot(databasePath, database) {
     const compressed = config.provider === 'oracle' && gzipUploads.has(identity) && bytes.length >= 64 * 1024
       ? await compressSnapshot(bytes, { level: 1 }) : null;
     const useGzip = compressed && compressed.length < bytes.length;
-    const response = await fetchWithRetry(`${config.endpoint}?company=${encodeURIComponent(config.company)}`, {
-      method: 'PUT',
-      headers: headers(config, {
-        'content-type': 'application/octet-stream',
-        ...(useGzip ? { 'content-encoding': 'gzip' } : {}),
-        ...(activeLeaseToken ? { 'x-atenva-snapshot-lease': activeLeaseToken } : {})
-      }),
-      body: useGzip ? compressed : bytes
-    });
-    if (!response.ok) throw new Error(`Falha ao salvar banco persistente (${response.status})`);
-    const payload=await response.json().catch(()=>null),version=Number(payload?.version);
-    const etag=response.headers.get('etag')||(Number.isSafeInteger(version)&&version>0?(config.provider==='oracle'?`"snapshot-${version}-${digest.slice(0,16)}"`:`"snapshot-${version}"`):null);
-    downloadedDigests.set(identity,{digest,etag});
-    if(etag)downloadedVersions.set(identity,etag);
-    return true;
+    const upload = config.provider === 'oracle' && activeLeaseToken ? Promise.withResolvers() : null;
+    oracleUpload = upload;
+    try {
+      const response = await fetchWithRetry(`${config.endpoint}?company=${encodeURIComponent(config.company)}`, {
+        method: 'PUT',
+        headers: headers(config, {
+          'content-type': 'application/octet-stream',
+          ...(useGzip ? { 'content-encoding': 'gzip' } : {}),
+          ...(activeLeaseToken ? { 'x-atenva-snapshot-lease': activeLeaseToken } : {})
+        }),
+        body: useGzip ? compressed : bytes
+      });
+      if (!response.ok) throw new Error(`Falha ao salvar banco persistente (${response.status})`);
+      const payload=await response.json().catch(()=>null),version=Number(payload?.version);
+      const etag=response.headers.get('etag')||(Number.isSafeInteger(version)&&version>0?(config.provider==='oracle'?`"snapshot-${version}-${digest.slice(0,16)}"`:`"snapshot-${version}"`):null);
+      downloadedDigests.set(identity,{digest,etag});
+      if(etag)downloadedVersions.set(identity,etag);
+      if(config.provider==='oracle')committedOracleSnapshot=etag?{endpoint:config.endpoint,company:config.company,etag,bytes}:null;
+      return true;
+    } finally {
+      oracleUpload = null;
+      upload?.resolve();
+    }
   };
 
   // Evita que duas mutações simultâneas disputem o mesmo snapshot no Supabase.
