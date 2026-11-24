@@ -254,9 +254,9 @@ test('text acknowledgement retains its Vercel invocation through final lease cle
   commit.resolve();const result=await within(sending.ended,'text acknowledgement waited for lease cleanup');
   assert.equal(result.statusCode,200);assert.equal(result.body.message.whatsapp_message_id,'wamid.text-lifecycle');
   await within(releasing.promise,'text lease cleanup never started');
-  assert.equal(background.tasks.length,1);assert.equal(background.tasks[0].settled,false);
+  assert.ok(background.tasks.length>=1);assert.ok(background.tasks.some(task=>!task.settled),'Vercel must retain the snapshot writer until final lease cleanup completes');
  }finally{commit.resolve();released.resolve();await sending.done;await Promise.all(background.tasks.map(task=>task.promise));background.restore();clearRemote();globalThis.fetch=originalFetch;}
- assert.equal(background.tasks[0].settled,true);
+ assert.ok(background.tasks.every(task=>task.settled));
 });
 
 test('provider and persistence failures do not acknowledge success or retry a provider send',async()=>{

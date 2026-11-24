@@ -1,9 +1,10 @@
 import test,{after} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Readable} from 'node:stream';
+import {DatabaseSync} from 'node:sqlite';
 
 const directory=mkdtempSync(join(tmpdir(),'send-ticket-overlap-'));
 for(const key of ['ORACLE_SNAPSHOT_URL','ORACLE_SNAPSHOT_KEY','SUPABASE_SNAPSHOT_URL','SUPABASE_ANON_KEY','SNAPSHOT_SYNC_KEY'])delete process.env[key];
@@ -24,7 +25,7 @@ async function within(promise,label){let timer;try{return await Promise.race([pr
 async function registeredWaiters(){await new Promise(resolve=>setImmediate(resolve));assert.equal((await request('/api/users?scope=team',null,'GET').done).status,200);}
 function snapshotFixture(name,kind,{failPut=false}={}){
  database.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();let bytes=readFileSync(databasePath),etag=`"${name}-initial"`,version=1,uploaded;
- const state={acquires:0,puts:0,releases:0,providers:[],firstProvider:Promise.withResolvers(),allowProvider:Promise.withResolvers(),secondProvider:Promise.withResolvers(),releasing:Promise.withResolvers(),allowRelease:Promise.withResolvers()};
+ const state={acquires:0,puts:0,releases:0,providers:[],snapshot:()=>bytes,firstProvider:Promise.withResolvers(),allowProvider:Promise.withResolvers(),secondProvider:Promise.withResolvers(),releasing:Promise.withResolvers(),allowRelease:Promise.withResolvers()};
  Object.assign(process.env,{ORACLE_SNAPSHOT_URL:'https://snapshot.invalid/ticket',ORACLE_SNAPSHOT_KEY:'isolated-ticket-fixture-key-not-secret'});
  globalThis.fetch=async(input,options={})=>{
   const url=new URL(input),action=url.searchParams.get('action');
@@ -49,7 +50,7 @@ function snapshotFixture(name,kind,{failPut=false}={}){
 function cleanup(){delete process.env.ORACLE_SNAPSHOT_URL;delete process.env.ORACLE_SNAPSHOT_KEY;globalThis.fetch=fetchBefore;}
 after(()=>{cleanup();closeDatabase();rmSync(directory,{recursive:true,force:true});});
 
-for(const kind of ['text','attachment','audio'])test(`${kind}: the next provider overlaps release only after durable acceptance, while later commits stay ordered`,async()=>{
+for(const kind of ['text','attachment','audio'])test(`${kind}: accepted providers overlap lease cleanup while durable acknowledgements and commits stay ordered`,async()=>{
  const state=snapshotFixture('overlap-'+kind,kind),firstBody=kind==='text'?{content:'First'}:kind==='attachment'?file:{mime_type:'audio/ogg',data_base64:readFileSync(new URL('./fixtures/voice.ogg',import.meta.url)).toString('base64'),voice_note:true,client_request_id:'overlap-audio-fixture-0001'};
  const first=request('/api/conversations/1/'+({text:'messages',attachment:'attachments',audio:'audio'})[kind],firstBody);let second,third;
  try{
@@ -60,8 +61,10 @@ for(const kind of ['text','attachment','audio'])test(`${kind}: the next provider
   await within(state.secondProvider.promise,'second provider waited unnecessarily for prior release');
   const firstWrites=kind==='audio'?2:1;assert.equal(state.puts,firstWrites);assert.equal(state.acquires,firstWrites);assert.equal(second.result.headersSent,false);assert.deepEqual(state.providers,['first','second']);
   state.allowRelease.resolve();const results=await Promise.all([first.done,second.done,third.done]);assert.ok(results.every(item=>item.status===200));assert.deepEqual(state.providers,['first','second','third']);
-  assert.ok(results[0].body.id<results[1].body.id&&results[1].body.id<results[2].body.id);assert.equal(state.acquires,firstWrites+2);assert.equal(state.puts,firstWrites+2);
-  for(const result of results)assert.equal(get('SELECT whatsapp_message_id FROM messages WHERE id=?',[result.body.id]).whatsapp_message_id,result.body.provider_message_id);
+  assert.ok(results[0].body.id<results[1].body.id&&results[1].body.id<results[2].body.id);assert.equal(state.acquires,firstWrites+1);assert.equal(state.puts,firstWrites+1);
+  // The two accepted text sends share one reservation and durable snapshot.
+  const snapshotPath=join(directory,`committed-${kind}.db`);writeFileSync(snapshotPath,state.snapshot());const persisted=new DatabaseSync(snapshotPath,{readOnly:true});
+  try{for(const result of results){assert.equal(get('SELECT whatsapp_message_id FROM messages WHERE id=?',[result.body.id]).whatsapp_message_id,result.body.provider_message_id);assert.equal(persisted.prepare('SELECT COUNT(*) AS n FROM messages WHERE whatsapp_message_id=?').get(result.body.provider_message_id).n,1);assert.equal(persisted.prepare('SELECT whatsapp_message_id FROM messages WHERE id=?').get(result.body.id).whatsapp_message_id,result.body.provider_message_id);}}finally{persisted.close();}
  }finally{state.allowProvider.resolve();state.allowRelease.resolve();await Promise.allSettled([first.done,second?.done,third?.done].filter(Boolean));cleanup();}
 });
 

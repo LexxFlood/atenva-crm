@@ -398,7 +398,7 @@ function authenticateConversationSend(request,expected=null){
 }
 
 const recordAcceptedText=createAcceptedMessageWrites({
- withWrite:(callback,timing)=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot,onTiming:timing},callback),
+ withWrite:(callback,timing)=>keepConversationSendAlive(withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot,onTiming:timing},callback)),
  finish:finishConversationTextDelivery,
  persist:()=>persistDatabaseSnapshot(databasePath,db)
 });

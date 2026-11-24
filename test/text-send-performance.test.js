@@ -32,24 +32,25 @@ test('the browser gets confirmation after durable storage without waiting for le
  db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
  const initial=readFileSync(databasePath),originalFetch=globalThis.fetch;
  Object.assign(process.env,{ORACLE_SNAPSHOT_URL:'http://127.0.0.1:43210/snapshot',ORACLE_SNAPSHOT_KEY:'local-test-key-for-a-fixture-only'});
- let committed=false,releaseStarted=false,responseAtCommit=false;
- const release=Promise.withResolvers(),releasing=Promise.withResolvers();
+ let committed=false,releaseCompleted=false,responseAtCommit=false;
+ const release=Promise.withResolvers(),releasing=Promise.withResolvers(),acknowledged=Promise.withResolvers();
  globalThis.fetch=async(input,options={})=>{
   const url=new URL(input),action=url.searchParams.get('action');
   if(url.hostname==='graph.facebook.com')return Response.json({messages:[{id:'wamid.fast-commit'}]});
   if(action==='acquire')return Response.json({lease:'isolated-test-lease'});
-  if(action==='release'){releaseStarted=true;releasing.resolve();await release.promise;return Response.json({released:true});}
+  if(action==='release'){releasing.resolve();await release.promise;releaseCompleted=true;return Response.json({released:true});}
   if(options.method==='PUT'){committed=true;return Response.json({version:2});}
   if(options.headers['If-None-Match']==='"initial"')return new Response(null,{status:304,headers:{etag:'"initial"'}});
   return new Response(initial,{headers:{etag:'"initial"'}});
  };
  try{
   const turnaround=request('POST','/api/conversations/1/messages',{content:'Confirmar'}, {},result=>{
-   responseAtCommit=committed&&!releaseStarted&&result.statusCode===200;
+   responseAtCommit=committed&&!releaseCompleted&&result.statusCode===200;acknowledged.resolve(result);
   });
   let timer;
-  try{await Promise.race([releasing.promise,turnaround,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Lease release never started')),1000);})]);}
-  finally{clearTimeout(timer);release.resolve();}
+  try{await Promise.race([acknowledged.promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Durable acknowledgement waited for lease cleanup')),1000);})]);}
+  finally{clearTimeout(timer);}
+  assert.equal(responseAtCommit,true);assert.equal(releaseCompleted,false);await releasing.promise;release.resolve();
   const result=await turnaround;
   assert.equal(result.statusCode,200);
   assert.equal(responseAtCommit,true);
