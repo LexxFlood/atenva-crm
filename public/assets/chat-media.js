@@ -12,11 +12,11 @@ export function richMessageBody(message,enabled=false){
   const wrapped=metadata.audio_data?`<div class="chat-media" data-chat-media="${escape(message.id)}" data-media-type="audio" data-duration="${Number(metadata.duration_seconds)||0}">${player}</div>`:player;
   return `<div class="chat-voice" aria-label="Mensagem de voz">${wrapped}<div data-transcript-id="${escape(message.id)}">${transcript?`<details class="chat-transcript"><summary>Transcrição</summary><p>${linkifyMessageText(transcript)}</p></details>`:'<button type="button" data-transcribe>Transcrever</button>'}</div></div>`;
  }
- if(media&&['image','sticker','video','document'].includes(media.type))return `<div class="chat-media" data-chat-media="${escape(message.id)}" data-media-type="${escape(media.type)}" data-filename="${escape(media.filename||'arquivo')}"><span role="status">${media.type==='image'?'Carregando imagem…':media.type==='sticker'?'Carregando figurinha…':''}</span>${['video','document'].includes(media.type)?`<button type="button" data-load-media>Abrir ${media.type==='video'?'vídeo':'arquivo'}</button>`:''}</div>${media.caption?`<p>${linkifyMessageText(media.caption)}</p>`:''}`;
+ if(media&&['image','sticker','video','document'].includes(media.type))return `<div class="chat-media" data-chat-media="${escape(message.id)}" data-media-type="${escape(media.type)}" data-media-id="${escape(media.id||'')}" data-filename="${escape(media.filename||'arquivo')}"><span role="status">${media.type==='image'?'Carregando imagem…':media.type==='sticker'?'Carregando figurinha…':''}</span>${['video','document'].includes(media.type)?`<button type="button" data-load-media>Abrir ${media.type==='video'?'vídeo':'arquivo'}</button>`:''}</div>${media.caption?`<p>${linkifyMessageText(media.caption)}</p>`:''}`;
  if(message.type==='unsupported'||message.content==='[unsupported]')return '<p class="chat-unavailable">Conteúdo não disponibilizado pelo WhatsApp.</p><small class="chat-media-help">Consulte esta mensagem no aplicativo do celular. A API não enviou o texto ou arquivo.</small>';
  return null;
 }
-export function bindChatMedia({root,scope,conversationId,api,mediaUrl,isCurrent}){
+export function bindChatMedia({root,scope,conversationId,api,mediaUrl,imagePreviews,imageScope=scope,isCurrent}){
  let stopped=false,running=0,scheduled=false;const queue=[],seen=new WeakSet(),dialogs=new Set(),voiceCleanup=[],pendingImages=new Map();
  const current=()=>!stopped&&isCurrent();
  function priority(node){if(node.dataset.playRequested==='true')return -Infinity;const view=root.querySelector('#message-scroll')?.getBoundingClientRect(),box=node.getBoundingClientRect();if(!view)return 0;if(box.bottom>=view.top&&box.top<=view.bottom)return 0;return Math.min(Math.abs(box.top-view.bottom),Math.abs(box.bottom-view.top))+1;}
@@ -32,9 +32,13 @@ export function bindChatMedia({root,scope,conversationId,api,mediaUrl,isCurrent}
    const source=mediaUrl(conversationId,node.dataset.chatMedia,{playback:node.dataset.playbackFallback==='true'});
    disposeVoicePlayers(node);node.replaceChildren();
    if(type==='image'||type==='sticker'){
-    const button=document.createElement('button'),img=document.createElement('img');button.type='button';button.className='chat-image-button';button.setAttribute('aria-label',type==='sticker'?'Ampliar figurinha':'Ampliar imagem');img.alt=type==='sticker'?'Figurinha recebida':'Imagem recebida';img.decoding='async';img.fetchPriority=visible?'high':'low';
+    const cacheKey=node.dataset.mediaId?JSON.stringify([imageScope,source,node.dataset.mediaId]):null;
+    const cached=cacheKey?imagePreviews?.get(cacheKey):null;
+    const reuse=Boolean(cached&&!cached.isConnected&&cached.complete&&cached.naturalWidth);
+    const button=document.createElement('button'),img=reuse?cached:document.createElement('img');button.type='button';button.className='chat-image-button';button.setAttribute('aria-label',type==='sticker'?'Ampliar figurinha':'Ampliar imagem');img.alt=type==='sticker'?'Figurinha recebida':'Imagem recebida';img.decoding='async';img.fetchPriority=visible?'high':'low';
     button.append(img);node.append(button);
-    await new Promise(resolve=>{let timer;const finish=()=>{clearTimeout(timer);pendingImages.delete(node);img.onload=img.onerror=null;resolve();};const cancel=()=>{img.removeAttribute('src');finish();};pendingImages.set(node,cancel);img.onload=()=>{if(current()){node.classList.add('is-loaded');settle();}finish();};img.onerror=()=>{showError(node);finish();};timer=setTimeout(()=>{showError(node);cancel();},30000);img.src=source;});
+    if(reuse){node.classList.add('is-loaded');settle();}
+    else await new Promise(resolve=>{let timer;const finish=()=>{clearTimeout(timer);pendingImages.delete(node);img.onload=img.onerror=null;resolve();};const cancel=()=>{img.removeAttribute('src');finish();};pendingImages.set(node,cancel);img.onload=()=>{if(current()&&root.contains(node)){if(cacheKey&&img.naturalWidth*img.naturalHeight<=2_500_000)imagePreviews?.put(cacheKey,img);node.classList.add('is-loaded');settle();}finish();};img.onerror=()=>{showError(node);finish();};timer=setTimeout(()=>{showError(node);cancel();},30000);img.src=source;});
     if(!current())return;
     button.addEventListener('click',()=>{if(!current())return;const dialog=document.createElement('dialog');dialog.className='chat-image-viewer';const close=document.createElement('button'),photo=document.createElement('img');close.type='button';close.textContent='×';close.setAttribute('aria-label','Fechar imagem');photo.src=source;photo.alt=img.alt;close.onclick=()=>dialog.close();dialog.append(close,photo);dialog.addEventListener('click',event=>{if(event.target===dialog)dialog.close();});dialog.addEventListener('close',()=>{dialogs.delete(dialog);dialog.remove();});document.body.append(dialog);dialogs.add(dialog);dialog.showModal();close.focus();});
    }else if(type==='audio'){

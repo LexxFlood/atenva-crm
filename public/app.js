@@ -69,8 +69,13 @@ bindMobileViewport();
 const requestPool = createRequestPool();
 const viewLoads=createViewLoads();
 const conversationReads=createReadCache({ttl:20000,maxEntries:8});
+const chatImagePreviews=createReadCache({ttl:30000,maxEntries:12});
 let conversationPrefetches=0;
-function conversationReadKey(id){const row=state.conversations.find(item=>Number(item.id)===Number(id));return `${scopedPreference('conversation-read')}:${id}:${row?.last_message_id||0}:${row?.mode||''}:${row?.status||''}`;}
+function conversationReadPrefix(id){return `${scopedPreference('conversation-read')}:${id}:`;}
+function conversationReadKey(id){
+ const row=state.conversations.find(item=>Number(item.id)===Number(id));
+ return conversationReadPrefix(id)+JSON.stringify([csrfToken,state.user?.role,state.user?.companyRole,state.user?.permissions,row?.last_message_id,row?.mode,row?.status]);
+}
 function rememberConversation(conversation){conversationReads.put(conversationReadKey(conversation.id),structuredClone(conversation));}
 function prefetchConversation(id){if(navigator.connection?.saveData||conversationPrefetches>=2||!state.user||state.view!=='inbox'||state.selectedConversation?.id===id)return;const scope=scopedPreference('conversation-read'),key=conversationReadKey(id);if(conversationReads.get(key))return;conversationPrefetches++;conversationReads.load(key,async()=>{const value=await api(`/api/conversations/${id}?message_limit=50`);if(scope!==scopedPreference('conversation-read'))throw Object.assign(new Error('Ambiente alterado.'),{staleRequest:true});return value;}).catch(()=>{}).finally(()=>conversationPrefetches--);}
 function conversationMediaUrl(conversationId,messageId,{playback=false}={}){const slug=companyRequestHeaders()['X-Atenva-Company'];return `/api/conversations/${Number(conversationId)}/messages/${Number(messageId)}/media?binary=1&company=${encodeURIComponent(slug||'')}${playback?'&playback=1':''}`;}
@@ -279,7 +284,9 @@ function resetCompanyScopedState() {
   stopInboxLive();
   stopPipelineLive();pipelineSession++;pipelineLiveRevision++;pipelineOrderVersion='';pipelineLiveKey='';
   pendingTextByConversation.clear();
-  requestPool.invalidate();conversationReads.clear();
+  for(const timer of inboxReadTimers.values())clearTimeout(timer);
+  inboxReadTimers.clear();
+  requestPool.invalidate();conversationReads.clear();chatImagePreviews.clear();
   navigationToken += 1;
   invalidateViewData();
   reportsSync.reset();qualificationFilterDraft=false;qualificationSnapshot='';qualificationSnapshotContext=null;qualificationRefreshError='';
@@ -1132,8 +1139,25 @@ function paintInbox(selectedId = null, options = {}) {
 
 }
 
-const inboxReadRequests=new Map();
-function acknowledgeInboxRead(conversation){
+const inboxReadRequests=new Map(),inboxReadTimers=new Map();
+function acknowledgeInboxRead(conversation,startedAt=performance.now()){
+ if(!conversation||(!conversation.unread_count&&!conversation.inbox_preferences?.manual_unread))return;
+ const scope=scopedPreference('inbox-read'),session=csrfToken,id=conversation.id,key=`${scope}:${id}`;
+ if(inboxReadTimers.has(key)||inboxReadRequests.has(key))return;
+ const timer=setTimeout(()=>{
+  inboxReadTimers.delete(key);
+  if(state.view!=='inbox'||state.selectedConversation?.id!==id||scope!==scopedPreference('inbox-read')||session!==csrfToken)return;
+  const sending=(pendingTextByConversation.get(draftKey(id))||[]).some(message=>message.status==='pending');
+  const loadingVisibleImage=performance.now()-startedAt<5000&&document.querySelector('#message-scroll [data-chat-media][aria-busy="true"] img[fetchpriority="high"]');
+  if(sending||loadingVisibleImage){
+   acknowledgeInboxRead(state.selectedConversation,startedAt);return;
+  }
+  confirmInboxRead(state.selectedConversation);
+ },1400);
+ inboxReadTimers.set(key,timer);
+}
+
+function confirmInboxRead(conversation){
  if(!conversation||(!conversation.unread_count&&!conversation.inbox_preferences?.manual_unread))return;
  const scope=scopedPreference('inbox-read'),id=conversation.id,key=`${scope}:${id}`;
  if(inboxReadRequests.has(key))return;
@@ -1178,17 +1202,18 @@ async function renderInbox(preselectedId) {
   const scope=scopedPreference('inbox-load'),session=csrfToken,navigation=navigationToken,permissions=permissionSignature(),isCurrent=()=>requestId===state.inboxRequestId&&state.view==='inbox'&&scope===scopedPreference('inbox-load')&&session===csrfToken&&navigation===navigationToken&&permissions===permissionSignature();
   const mobile = window.matchMedia('(max-width: 820px)').matches;
   const listIsFresh = state.conversations.length && Date.now() - state.conversationsLoadedAt < 30000;
+  const refreshListFirst = !listIsFresh && (!preselectedId || !state.conversations.length);
   let selectedId = preselectedId || (!mobile&&!inboxSelectionDismissed ? state.selectedConversation?.id || state.conversations[0]?.id : null);
 
   const warm=selectedId?conversationReads.get(conversationReadKey(selectedId)):null;
   if(warm){state.selectedConversation=structuredClone(warm);paintInbox(selectedId);}
   const currentChat=document.querySelector('#view-inbox .chat-column');
   const keepChat=Boolean(!warm&&currentChat&&state.selectedConversation&&selectedId);
-  if(keepChat){currentChat.inert=true;currentChat.setAttribute('aria-busy','true');}
+  if(keepChat){currentChat.inert=true;currentChat.setAttribute('aria-busy','true');const list=document.querySelector('#conversation-list');if(list)updateInboxList(list,filteredInboxRows(),selectedId);}
   else if(!warm)paintInbox(selectedId, { listLoading: !state.conversations.length, detailLoading: Boolean(selectedId && Number(state.selectedConversation?.id) !== Number(selectedId)) });
 
   let loadedConversation=null;
-  if (!listIsFresh) {
+  if (refreshListFirst) {
     try {
       const query=new URLSearchParams(selectedId?{conversation_id:String(selectedId)}:{open_first:mobile||inboxSelectionDismissed?'0':'1'});
       query.set('list_delta','1');
@@ -1205,7 +1230,7 @@ async function renderInbox(preselectedId) {
   }
 
   const cached = Number(state.selectedConversation?.id) === Number(selectedId) ? state.selectedConversation : null;
-  if(!listIsFresh&&!keepChat&&!warm&&!loadedConversation)paintInbox(selectedId, { detailLoading: Boolean(selectedId && !cached) });
+  if(refreshListFirst&&!keepChat&&!warm&&!loadedConversation)paintInbox(selectedId, { detailLoading: Boolean(selectedId && !cached) });
 
   if (!selectedId) return;
 
@@ -1216,6 +1241,7 @@ async function renderInbox(preselectedId) {
     state.selectedConversation = conversation;rememberConversation(conversation);
     if(!unchanged)paintInbox(selectedId);
     acknowledgeInboxRead(conversation);
+    if(!listIsFresh&&!refreshListFirst)scheduleInboxLive(0);
   } catch (error) {
     if(!isCurrent())return;
     if(keepChat){currentChat.inert=false;currentChat.removeAttribute('aria-busy');}else paintInbox(null);
@@ -1425,7 +1451,7 @@ function bindInbox({bindList=true}={}) {
   void mountBusinessContext();
   document.querySelector('#edit-message-signature')?.addEventListener('click',openMessageSignature);
   messageActionsCleanup?.();messageActionsCleanup=null;chatToolsCleanup?.();chatToolsCleanup=null;chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;
-  if(state.selectedConversation?.rich_media_enabled){const id=state.selectedConversation.id,scope=scopedPreference('rich-media');chatMediaCleanup=bindChatMedia({root:document.querySelector('#view-inbox'),scope,conversationId:id,api,mediaUrl:conversationMediaUrl,isCurrent:()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scopedPreference('rich-media')===scope});}
+  if(state.selectedConversation?.rich_media_enabled){const id=state.selectedConversation.id,scope=scopedPreference('rich-media');chatMediaCleanup=bindChatMedia({root:document.querySelector('#view-inbox'),scope,conversationId:id,api,mediaUrl:conversationMediaUrl,imagePreviews:chatImagePreviews,imageScope:JSON.stringify([scope,csrfToken,state.user?.role,state.user?.companyRole,state.user?.permissions]),isCurrent:()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scopedPreference('rich-media')===scope});}
 
   if(state.selectedConversation?.channel==='instagram'){
     document.querySelectorAll('#toggle-mode,#conversation-ai-switch,#record-audio,#schedule-conversation,#schedule-conversation-side').forEach(button=>{button.hidden=true;});
@@ -2207,6 +2233,13 @@ let taskRenderVersion=0;
 let taskPaintFrame=null;
 function scheduleTaskPaint(){if(taskPaintFrame!==null)return;taskPaintFrame=requestAnimationFrame(()=>{taskPaintFrame=null;if(state.view==='tasks')paintTasks();});}
 function invalidateViewData(path=''){
+ const conversationWrite=path.match(/^\/api\/conversations\/(\d+)\/(?:messages|attachments|audio|list-actions)$/);
+ if(conversationWrite){
+  conversationReads.invalidatePrefix(conversationReadPrefix(conversationWrite[1]));
+  requestPool.clearCache(key=>{try{return /^\/api\/(?:inbox|conversations|dashboard|notifications)(?:\/|\?|$)/.test(JSON.parse(key)[0]);}catch{return true;}});
+  recentViews.delete('overview');
+  return;
+ }
  const views=mutationAffectedViews(path);
  if(views===null||views.includes('qualification')){reportsSync.changed();if(path)reportChanges.publish();}
  if(views){
