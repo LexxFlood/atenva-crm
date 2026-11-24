@@ -2395,13 +2395,20 @@ function campaignDetailMarkup(detail, connected, demo) {
     <div class="campaign-recipient-table"><div class="campaign-recipient-row head"><span>Linha</span><span>Contato</span><span>Telefone</span><span>Status</span><span>Motivo</span></div>${detail.recipients.map(row => `<div class="campaign-recipient-row"><span>${row.source_row}</span><span>${escapeHtml(row.name || 'Sem nome')}</span><span>${escapeHtml(row.phone || 'Inválido')}</span><span><em class="recipient-status ${row.status}">${campaignStatus(row.status)}</em></span><span>${escapeHtml(row.skip_reason || row.error || '—')}</span></div>`).join('')}</div>`;
 }
 
+let campaignRenderVersion = 0;
 async function renderCampaigns(selectedId = state.selectedCampaignId) {
+  const context = lazyWorkspaceContext('automations'), version = ++campaignRenderVersion;
+  const isCurrent = () => context.isCurrent() && state.automationTab === 'campaigns' && version === campaignRenderVersion;
+  if (!isCurrent()) return;
   setLoading('#view-campaigns');
-  const [campaigns, templates, meta, health, contacts] = await Promise.all([api('/api/campaigns'), api('/api/message-templates'), api('/api/meta/status'), api('/api/health'),api('/api/contacts')]); state.contacts=contacts;
+  const [campaigns, templates, meta, health, contacts] = await Promise.all([api('/api/campaigns'), api('/api/message-templates'), api('/api/meta/status'), api('/api/health'),api('/api/contacts')]);
+  if (!isCurrent()) return;
+  state.contacts=contacts;
   const usableTemplates = meta.connected ? templates.filter(template => template.source === 'meta') : templates;
   const selectedExisting=state.contacts.filter(contact=>state.selectedContacts.has(contact.id));
   state.selectedCampaignId = selectedId || campaigns[0]?.id || null;
   const detail = state.selectedCampaignId ? await api(`/api/campaigns/${state.selectedCampaignId}`) : null;
+  if (!isCurrent()) return;
   document.querySelector('#view-campaigns').innerHTML = `<div class="section-head"><div><h2>Disparos pelo WhatsApp</h2><p>Escolha contatos, importe uma planilha e use um modelo salvo ou crie um novo.</p></div><div class="section-actions"><button class="ghost-button" id="new-template">${icon('plus')} Novo modelo</button><span class="connection-pill ${meta.connected ? 'connected' : ''}"><i></i>${meta.connected ? 'WhatsApp conectado' : 'Conecte o WhatsApp para enviar'}</span></div></div>
     <div class="campaign-safety">${icon('info')}<div><strong>Proteção contra bloqueios e spam</strong><p>O CRM exclui duplicados, telefones inválidos, contatos sem autorização e opt-outs. Para iniciar conversas, somente modelos aprovados pela Meta podem ser usados.</p></div></div>
     <div class="campaign-steps" aria-label="Etapas do disparo"><span class="active"><b>1</b> Escolher público</span><span><b>2</b> Definir mensagem</span><span><b>3</b> Revisar e enviar</span></div>
@@ -2423,8 +2430,32 @@ async function renderCampaigns(selectedId = state.selectedCampaignId) {
     try { let fileName=file?.name; let dataBase64=file?await fileAsBase64(file):''; if(!file){const source=form.elements.contact_source.value;let chosen=source==='selected'?selectedExisting:source==='all'?contacts:source==='retomada'?contacts.filter(c=>String(c.tags||'').includes('Retomada')):source==='remarketing'?contacts.filter(c=>String(c.tags||'').includes('Remarketing')):source.startsWith('stage:')?contacts.filter(c=>c.stage_name===source.slice(6)):[];if(chosen.length){const csv='telefone;nome;consentimento\n'+chosen.map(c=>`${c.phone};"${String(c.name).replaceAll('"','""')}";sim`).join('\n');fileName=`lista-${source.replace(/[^a-z0-9]/gi,'-')}.csv`;dataBase64=textAsBase64(csv);}} if(!dataBase64)throw new Error('A lista escolhida está vazia; selecione contatos ou importe uma planilha.'); const result = await api('/api/campaigns/import', { method: 'POST', body: { name: form.elements.name.value, template_id: Number(form.elements.template_id.value), file_name:fileName, data_base64:dataBase64 } }); toast('Contatos validados', `${result.campaign.ready_count} contatos prontos e ${result.campaign.skipped_count} bloqueados.`); state.selectedCampaignId = result.campaign.id; state.selectedContacts.clear(); await renderCampaigns(result.campaign.id); }
     catch (error) { toast('Não foi possível importar', error.message, 'error'); button.disabled = false; button.textContent = 'Importar e validar'; }
   });
-  document.querySelectorAll('[data-campaign-id]').forEach(button => button.addEventListener('click', () => renderCampaigns(Number(button.dataset.campaignId))));
-  document.querySelector('#refresh-campaign')?.addEventListener('click', () => renderCampaigns(state.selectedCampaignId));
+  let detailRequest = 0;
+  async function selectCampaign(id) {
+    if (!isCurrent()) return;
+    const request = ++detailRequest, review = document.querySelector('#campaign-review');
+    review.setAttribute('aria-busy', 'true');
+    // Remove the previous campaign's actions while a fresh detail is requested.
+    review.innerHTML = '<div class="empty-state" role="status">Carregando campanha…</div>';
+    const current = () => isCurrent() && request === detailRequest;
+    try {
+      const next = await api(`/api/campaigns/${id}`);
+      if (!current()) return;
+      state.selectedCampaignId = id;
+      review.innerHTML = campaignDetailMarkup(next, meta.connected, health.demo);
+      document.querySelectorAll('[data-campaign-id]').forEach(button => button.classList.toggle('active', Number(button.dataset.campaignId) === id));
+      bindDetailActions();
+      bindViewLinks();
+    } catch (error) {
+      if (!current()) return;
+      review.innerHTML = '<div class="empty-state"><p>Não foi possível carregar a campanha.</p><button type="button" class="ghost-button" id="retry-campaign">Tentar novamente</button></div>';
+      review.querySelector('#retry-campaign').addEventListener('click', () => selectCampaign(id));
+      toast('Não foi possível carregar', error.message, 'error');
+    } finally {
+      if (current()) review.removeAttribute('aria-busy');
+    }
+  }
+  document.querySelectorAll('[data-campaign-id]').forEach(button => button.addEventListener('click', () => selectCampaign(Number(button.dataset.campaignId))));
   bindViewLinks();
   async function start(simulate) {
     if (!document.querySelector('#campaign-compliance')?.checked) return toast('Confirmação necessária', 'Marque a confirmação de consentimento antes de continuar.', 'error');
@@ -2432,9 +2463,13 @@ async function renderCampaigns(selectedId = state.selectedCampaignId) {
     try { await api(`/api/campaigns/${state.selectedCampaignId}/start`, { method: 'POST', body: { confirm_compliance: true, simulate } }); toast(simulate ? 'Simulação iniciada' : 'Disparo iniciado', 'Acompanhe o progresso nesta tela.'); await renderCampaigns(state.selectedCampaignId); }
     catch (error) { toast('Não foi possível iniciar', error.message, 'error'); button.disabled = false; }
   }
-  document.querySelector('#start-campaign')?.addEventListener('click', () => start(false));
-  document.querySelector('#simulate-campaign')?.addEventListener('click', () => start(true));
-  document.querySelector('#cancel-campaign')?.addEventListener('click', async () => { await api(`/api/campaigns/${state.selectedCampaignId}/cancel`, { method: 'POST', body: {} }); toast('Campanha cancelada', 'Os contatos restantes não serão enviados.'); await renderCampaigns(state.selectedCampaignId); });
+  function bindDetailActions() {
+    document.querySelector('#refresh-campaign')?.addEventListener('click', () => renderCampaigns(state.selectedCampaignId));
+    document.querySelector('#start-campaign')?.addEventListener('click', () => start(false));
+    document.querySelector('#simulate-campaign')?.addEventListener('click', () => start(true));
+    document.querySelector('#cancel-campaign')?.addEventListener('click', async () => { await api(`/api/campaigns/${state.selectedCampaignId}/cancel`, { method: 'POST', body: {} }); toast('Campanha cancelada', 'Os contatos restantes não serão enviados.'); await renderCampaigns(state.selectedCampaignId); });
+  }
+  bindDetailActions();
 }
 
 let integrationsWorkspace=null,integrationsWorkspacePromise=null;
