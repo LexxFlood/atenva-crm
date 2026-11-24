@@ -57,14 +57,17 @@ function bindClientOnboarding(form) {
 }
 
 let administrationRenderVersion=0;
-async function renderAdministration() {
+async function renderAdministration({initialRead}={}) {
   const context=runtime.captureContext('administration'),{api,toast}=context;if(!context.isCurrent())return;
   const version=++administrationRenderVersion,scope=scopedPreference('administration-load'),session=runtime.csrfToken,navigation=runtime.navigationToken,headers={...companyRequestHeaders(),'X-CSRF-Token':session},sameContext=()=>scope===scopedPreference('administration-load')&&session===runtime.csrfToken&&navigation===runtime.navigationToken&&state.view==='administration'&&context.isCurrent(),current=()=>version===administrationRenderVersion&&sameContext();
   const expandedSection=document.querySelector('#view-administration .admin-section[open]')?.id;
   const canManage = state.user?.isMaster || state.user?.role === 'admin' || ['owner', 'admin'].includes(state.user?.companyRole);
   if (!canManage) throw new Error('Somente administradores podem acessar esta área.');
-  let emailStatus;
-  const required=await Promise.all([api('/api/companies'),api('/api/company/profile'),api('/api/invitation-email/status')]);if(!current())return;[state.companies,state.companyProfile,emailStatus]=required;state.invitations=[];state.deletedCompanyProfiles=[];
+  const initial=initialRead?await initialRead:{value:await api('/api/administration/workspace')};
+  if(!current())return;
+  if(initial.error)throw initial.error;
+  const {companies,profile,email:emailStatus}=initial.value;
+  state.companies=companies;state.companyProfile=profile;state.invitations=[];state.deletedCompanyProfiles=[];
   const isMaster = Boolean(state.user?.isMaster);
   const isGeneralAdmin = Boolean(state.user?.isGeneralAdmin);
   const deletedProfiles=state.deletedCompanyProfiles||[];

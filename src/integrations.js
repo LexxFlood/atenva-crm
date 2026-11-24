@@ -380,7 +380,10 @@ export async function metaAdsInsights(companyId, accountId, start, end, campaign
   const normalized=await assertBusinessAccount(companyId,config,accountId);
   const campaignsPromise=metaAdCampaigns(companyId,`act_${normalized}`,options);
   const campaigns=await campaignsPromise;
-  if(campaignId&&!campaigns.some(c=>String(c.id)===String(campaignId)))throw Object.assign(new Error('Esta campanha não pertence à conta de anúncio vinculada.'),{statusCode:403});
+  if(campaignId&&!campaigns.some(c=>String(c.id)===String(campaignId))){
+    if(!options.includeCampaigns)throw Object.assign(new Error('Esta campanha não pertence à conta de anúncio vinculada.'),{statusCode:403});
+    campaignId='';
+  }
   const optionalProfile=campaignProfile(campaigns,[],campaignId).type==='profile'?',instagram_profile_visits,instagram_profile_follow':'';
   const fields = 'date_start,date_stop,impressions,reach,clicks,inline_link_clicks,spend,cpc,cpm,ctr,actions,action_values,cost_per_action_type'+optionalProfile;
   const params = new URLSearchParams({ fields, time_increment: '1', time_range: JSON.stringify({ since: start, until: end }), limit: '500' });
@@ -394,7 +397,7 @@ export async function metaAdsInsights(companyId, accountId, start, end, campaign
   const payload = await response.json();
   if (!response.ok) {
     const cached=config.adSnapshots.find(item=>item.account_id===`act_${normalized}`&&item.range?.start===start&&item.range?.end===end&&String(item.campaign_id||'')===String(campaignId||''));
-    if(cached)return {...cached,cached:true,warning:payload?.error?.message||'Exibindo a última sincronização disponível.'};
+    if(cached)return {...cached,...(options.includeCampaigns?{campaigns}:{}),cached:true,warning:payload?.error?.message||'Exibindo a última sincronização disponível.'};
     throw Object.assign(new Error(payload?.error?.message || 'Não foi possível carregar as métricas de anúncios.'), { statusCode: 400 });
   }
   const daily=(payload.data||[]).map(metaRowMetrics);
@@ -405,7 +408,7 @@ export async function metaAdsInsights(companyId, accountId, start, end, campaign
   if(adResponse?.ok)ads=(adResponse.payload.data||[]).map(metaRowMetrics);
   const profile=campaignProfile(campaigns,ads,campaignId);ads=rankCampaignAds(ads,profile);
   const leads=options.leads ?? all(`SELECT c.id,c.name,c.phone,c.email,c.company,c.created_at,c.custom_fields FROM contacts c WHERE c.company_id=? AND c.source='meta_ads' ORDER BY c.created_at DESC LIMIT 200`,[companyId]).map(item=>{let custom={};try{custom=JSON.parse(item.custom_fields||'{}')}catch{}return {id:item.id,name:item.name,phone:item.phone,email:item.email,company:item.company,created_at:item.created_at,campaign_id:custom.meta_campaign_id||null,campaign_name:custom.meta_campaign_name||null,ad_id:custom.meta_ad_id||null,ad_name:custom.meta_ad_name||null,form_id:custom.meta_form_id||null};}).filter(item=>!campaignId||String(item.campaign_id)===String(campaignId));
-  const result={ scope_business_id:config.selectedBusinessId||null,account_id: `act_${normalized}`, campaign_id: campaignId || null,campaign_profile:profile,authorized_campaign_ids:campaigns.map(c=>String(c.id)), range: { start, end }, totals, daily, ads, leads, best_ad:ads[0]||null, synced_at:now() };
+  const result={ scope_business_id:config.selectedBusinessId||null,account_id: `act_${normalized}`, campaign_id: campaignId || null,campaign_profile:profile,authorized_campaign_ids:campaigns.map(c=>String(c.id)), range: { start, end }, totals, daily, ads, leads, ...(options.includeCampaigns?{campaigns}:{}), best_ad:ads[0]||null, synced_at:now() };
   if(!options.detached){const current=storedMetaMarketingConfig(companyId);const snapshots=(Array.isArray(current.adSnapshots)?current.adSnapshots:[]).filter(item=>item.account_id!==result.account_id);snapshots.push(result);
   persistMetaMarketingConfig(companyId,{...current,adSnapshots:snapshots.slice(-20),lastSyncedAt:now(),syncError:null});}
   return result;
