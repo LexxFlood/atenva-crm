@@ -22,7 +22,7 @@ function dom(){
    async dispatch(event){const payload={currentTarget:this,target:this,preventDefault(){}};for(const handler of events.get(event)||[])await handler(payload);await this['on'+event]?.(payload);},
    querySelector(selector){if(this.id==='admin-users')return nodes.find(candidate=>matches(candidate,selector))||usersBody.children.find(candidate=>matches(candidate,selector))||null;return this.querySelectorAll(selector)[0]||null;},
    querySelectorAll(selector){const candidates=this.id==='admin-users'?usersBody.children:this.tag==='form'?nodes:this.children;return candidates.filter(candidate=>matches(candidate,selector));},
-   get innerHTML(){return html;},set innerHTML(value){html=String(value);this.children=parse(html);},insertAdjacentHTML(_position,value){this.innerHTML=html+value;}};return item;
+   get innerHTML(){return html;},set innerHTML(value){html=String(value);this.children=parse(html);},insertAdjacentHTML(position,value){if(position==='afterend'){nodes.push(...parse(String(value)));return;}this.innerHTML=html+value;}};return item;
  }
  function parse(html){return [...html.matchAll(/<(\w+)\b([^>]*)>/g)].map(([,tag,text])=>node(tag,Object.fromEntries([...text.matchAll(/([\w-]+)(?:="([^"]*)")?/g)].map(([,key,value])=>[key,value||'']))));}
  const host=node(),usersBody=node('div',{'data-admin-users-body':''}),usersCount=node('span',{'data-admin-users-count':''});
@@ -45,7 +45,7 @@ function fixture({master=true,role='admin'}={}){
 const users=()=>[{id:3,name:'Titular',email:'titular@example.test',is_active:1,is_master:1,is_general_admin:1,can_manage_access:false,can_edit_identity:false},{id:7,name:'Atendente & equipe',email:'equipe@example.test',is_active:1,company_id:1,company_role:'agent',can_manage_access:true,can_edit_identity:true,identity_editable:true},{id:8,name:'Inativo',is_active:0,company_id:1,company_role:'agent',can_manage_access:true}];
 
 test('Administration paints settings before requesting the collapsed access list',async()=>{
- const f=fixture();await f.render();assert.deepEqual(f.reads.map(read=>read.path),['/api/administration/workspace']);assert.equal(f.accesses().length,0);assert.match(f.view.host.innerHTML,/Empresa atual/);assert.match(f.view.host.innerHTML,/Preferências da empresa/);assert.doesNotMatch(f.view.host.innerHTML,/Outro contexto|admin-users-table/);
+ const f=fixture();await f.render();assert.deepEqual(f.reads.map(read=>read.path),['/api/administration/workspace']);assert.equal(f.accesses().length,0);assert.match(f.view.host.innerHTML,/Empresa atual/);assert.match(f.view.host.innerHTML,/Preferências da empresa/);assert.ok(f.view.document.getElementById('admin-whatsapp-numbers'),'the lazy WhatsApp menu is available without a catalog request');assert.doesNotMatch(f.view.host.innerHTML,/Outro contexto|admin-users-table/);
  const writes=f.view.writes;await f.open();assert.equal(f.accesses().length,1);assert.equal(f.view.usersCount.textContent,'Carregando…');assert.match(f.view.usersBody.innerHTML,/Carregando acessos/);assert.equal(f.view.writes,writes);
  await f.open();assert.equal(f.accesses().length,1,'Repeated toggles share the same read');
  f.accesses()[0].pending.resolve(users());await tick();assert.equal(f.view.usersCount.textContent,'2 ativos');assert.match(f.view.usersBody.innerHTML,/Atendente &amp; equipe/);assert.equal(f.view.writes,writes,'Only the access body changes');assert.equal(f.view.usersBody.getAttribute('aria-busy'),'false');

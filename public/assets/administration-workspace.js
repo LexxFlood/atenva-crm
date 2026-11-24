@@ -56,7 +56,7 @@ function bindClientOnboarding(form) {
   }, true);
 }
 
-let administrationRenderVersion=0;
+let administrationRenderVersion=0,whatsAppNumbersController=null;
 async function renderAdministration({initialRead}={}) {
   const context=runtime.captureContext('administration'),{api,toast}=context;if(!context.isCurrent())return;
   const version=++administrationRenderVersion,scope=scopedPreference('administration-load'),session=runtime.csrfToken,navigation=runtime.navigationToken,headers={...companyRequestHeaders(),'X-CSRF-Token':session},sameContext=()=>scope===scopedPreference('administration-load')&&session===runtime.csrfToken&&navigation===runtime.navigationToken&&state.view==='administration'&&context.isCurrent(),current=()=>version===administrationRenderVersion&&sameContext();
@@ -66,6 +66,7 @@ async function renderAdministration({initialRead}={}) {
   const initial=initialRead?await initialRead:{value:await api('/api/administration/workspace')};
   if(!current())return;
   if(initial.error)throw initial.error;
+  whatsAppNumbersController?.destroy();whatsAppNumbersController=null;
   const {companies,profile,email:emailStatus}=initial.value;
   state.companies=companies;state.companyProfile=profile;state.invitations=[];state.deletedCompanyProfiles=[];
   const isMaster = Boolean(state.user?.isMaster);
@@ -137,6 +138,16 @@ async function renderAdministration({initialRead}={}) {
       </div></details>
       ${directAccessPanel}
     <details name="administration-section" class="admin-section admin-invitations-panel" id="admin-invitation-history"><summary><span class="admin-section-icon">${icon('clock')}</span><span><strong>Histórico de convites</strong><small>Acompanhe ou revogue convites ainda não utilizados</small></span><span class="stage-badge"><span data-invitation-count>Carregar histórico</span></span>${icon('chevron')}</summary><div class="admin-section-body" data-invitation-history-body><p>Abra esta lista para carregar o histórico de convites.</p></div></details></div></div>`;
+  const preferencesSection=document.querySelector('#admin-company-preferences');
+  preferencesSection.insertAdjacentHTML('afterend',`<details name="administration-section" class="admin-section" id="admin-whatsapp-numbers"><summary><span class="admin-section-icon">${icon('whatsapp')}</span><span><strong>Números de WhatsApp</strong><small>Conecte números e defina o funil e a etapa de entrada de cada um</small></span>${icon('chevron')}</summary><div class="admin-section-body" data-whatsapp-numbers-body><p>Abra esta seção para carregar os números da empresa.</p></div></details>`);
+  const whatsAppSection=document.querySelector('#admin-whatsapp-numbers');let whatsAppLoading=false;
+  async function loadWhatsAppNumbers(){
+   if(!current()||whatsAppLoading||whatsAppNumbersController)return;whatsAppLoading=true;const body=whatsAppSection.querySelector('[data-whatsapp-numbers-body]');body.innerHTML='<p role="status">Carregando números de WhatsApp…</p>';
+   try{const {mountWhatsAppNumbersAdmin}=await import('./whatsapp-numbers-admin.js');if(!current()||!body.isConnected)return;whatsAppNumbersController=mountWhatsAppNumbersAdmin(body,{api,isCurrent:current,canManage:true,canConnect:canManage,icon,openModal,closeModals,toast,document,onFacebook:runtime.navigate?()=>{if(current())runtime.navigate('meta',{expanded:'whatsapp'},{force:true});}:undefined});}
+   catch(error){if(current()&&body.isConnected){body.innerHTML=`<p role="alert">${escapeHtml(error.message)}</p><button class="ghost-button" type="button" data-whatsapp-code-retry>Tentar novamente</button>`;body.querySelector('[data-whatsapp-code-retry]').onclick=()=>void loadWhatsAppNumbers();}}
+   finally{whatsAppLoading=false;}
+  }
+  whatsAppSection.addEventListener('toggle',()=>{if(whatsAppSection.open)void loadWhatsAppNumbers();});
   document.querySelector('#company-lead-sources').onclick=()=>void manageLeadSources();
   if(canUse(state.user,'revenue.manage')){const list=document.querySelector('.company-preferences-list');list.insertAdjacentHTML('beforeend','<div role="listitem"><button type="button" class="company-preference-row" id="company-revenue-preferences"><span class="admin-section-icon">'+icon('trend')+'</span><span><strong>Inteligência de receita</strong><small>Atribuição, etapas, consentimento e conversões para Meta e Google.</small></span>'+icon('chevron')+'</button></div>');document.querySelector('#company-revenue-preferences').onclick=async()=>{const scope=scopedPreference('revenue'),headers={...companyRequestHeaders(),'X-CSRF-Token':runtime.csrfToken},{revenueSettings}=await import('./revenue-workspace.js');if(scope!==scopedPreference('revenue'))return;await revenueSettings({api:(path,options={})=>{if(scope!==scopedPreference('revenue'))throw Error('A empresa ativa mudou.');return api(path,{...options,headers:{...headers,...options.headers}});},isCurrent:()=>scope===scopedPreference('revenue')});};}
   document.querySelector('#company-role-permissions')?.addEventListener('click',async()=>{const scope=scopedPreference('role-permissions'),headers={...companyRequestHeaders(),'X-CSRF-Token':runtime.csrfToken};try{const {openRolePermissions}=await import('./role-permissions-ui.js');await openRolePermissions({api:(path,options={})=>api(path,{...options,headers}),companyName:state.user.companyName,isCurrent:()=>scope===scopedPreference('role-permissions')});}catch(error){toast('Não foi possível abrir as permissões',error.message,'error');}});
@@ -274,6 +285,7 @@ async function renderAdministration({initialRead}={}) {
   usersSection.addEventListener('toggle',()=>{if(usersSection.open)void loadAccessUsers();});
   if(expandedSection){const section=document.getElementById(expandedSection);if(section)section.open=true;}
   if(usersSection.open)void loadAccessUsers();
+  if(whatsAppSection.open)void loadWhatsAppNumbers();
 }
 
  return {render:renderAdministration};

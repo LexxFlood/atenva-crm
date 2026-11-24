@@ -30,6 +30,7 @@ import {contactTypeSql,commercialContactSql,inboundLeadSql} from './contact-life
 import {commercialDealSql,historicalSalesSql} from './contact-reporting-policy.js';
 import {overviewLayout,saveOverviewLayout,responseTrend,reportDateSql,reportDateRange} from './dashboard-customization.js';
 import {persistWhatsAppReaction} from './whatsapp-reactions.js';
+import {whatsappNumberRouting,saveWhatsAppNumberRoute,inboundWhatsAppStage} from './whatsapp-number-routing.js';
 import {companyCreationAttempt} from './company-creation.js';
 import {formsApi} from './forms.js';
 import {inboxNotifications,notificationSummary} from './notification-summary.js';
@@ -188,10 +189,11 @@ function ensureCompanyCapacity(companyId, extraUsers = 1, replacementEmail = '')
 }
 
 function previouslyReceived(event,companyId){
-  const previous=get(`SELECT m.id,m.conversation_id,ct.company_id FROM messages m JOIN conversations c ON c.id=m.conversation_id
+  const previous=get(`SELECT m.id,m.conversation_id,ct.company_id,json_extract(m.metadata,'$.phone_number_id') AS phone_number_id FROM messages m JOIN conversations c ON c.id=m.conversation_id
     JOIN contacts ct ON ct.id=c.contact_id WHERE m.whatsapp_message_id=?`,[event.externalId]);
   if(!previous)return false;
   if(previous.company_id!==companyId)throw Object.assign(new Error('Mensagem associada a outra empresa.'),{statusCode:409});
+  if(previous.phone_number_id&&event.phoneNumberId&&String(previous.phone_number_id)!==String(event.phoneNumberId))throw Object.assign(new Error('Mensagem associada a outro número de WhatsApp.'),{statusCode:409});
   queueInboundMessage(previous.conversation_id,previous.id);
   return true;
 }
@@ -674,10 +676,7 @@ function persistInbound({ phone, name, content, whatsappId, externalId, timestam
   if(contactType(contact)==='customer')reconcileContactLifecycle(companyId,contact.id);
   if (canCreateInboundDeal(contact.id,companyId) && !optedOut && contact.consent_status !== 'revoked' && !get('SELECT id FROM deals WHERE contact_id=? LIMIT 1',[contact.id])) {
     ensureCompanyPipelines(companyId);
-    const stage=get(`SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id
-      LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=p.company_id
-      WHERE p.company_id=? AND s.company_id=? AND p.kind='sales' AND COALESCE(s.is_closed,0)=0
-        AND COALESCE(ps.is_visible,1)=1 ORDER BY p.is_default DESC,COALESCE(ps.local_position,s.local_position,s.position) LIMIT 1`,[companyId,companyId]);
+    const stage=inboundWhatsAppStage(companyId,phoneNumberId);
     if(stage){
       const freshContact=get('SELECT * FROM contacts WHERE id=? AND company_id=?',[contact.id,companyId]);
       const dealId=Number(run('INSERT INTO deals(contact_id,stage_id,owner_id,title,score) VALUES (?,?,?,?,0)',
@@ -722,10 +721,12 @@ function syncWhatsAppContact(event, companyId) {
 
 async function processWebhook(payload, {resolveCompany = companyForMetaIdentifiers,deferAgent=false,onAgentQueued=null} = {}) {
   const events = extractWebhookEvents(payload);
+  // Resolve the whole batch before its first write. A private callback must
+  // reject a foreign number without partially ingesting earlier changes.
+  const companies=events.map(event=>{const company=resolveCompany(event);if(!company)throw Object.assign(new Error('Webhook recebido para um número oficial não associado a nenhuma empresa da Atenva.'),{statusCode:400});return company;});
   const outcomes = [];
-  for (const event of events) {
-    const companyId=resolveCompany(event);
-    if(!companyId)throw Object.assign(new Error('Webhook recebido para um número oficial não associado a nenhuma empresa da Atenva.'),{statusCode:400});
+  for (const [eventIndex,event] of events.entries()) {
+    const companyId=companies[eventIndex];
     if (event.kind === 'echo') { outcomes.push(persistWhatsAppEcho(event,companyId)); continue; }
     if (event.kind === 'contact') { outcomes.push(syncWhatsAppContact(event,companyId)); continue; }
     if (event.kind === 'status') {
@@ -1994,6 +1995,18 @@ async function routeApiHandler(request, response, url, body, context) {
   if (method === 'POST' && match) {
     requirePermission(context,'conversations.edit');
     return refreshConversationSummary(context.user.companyId,parseId(match[1]));
+  }
+
+  if(method==='GET'&&path==='/api/administration/whatsapp'){
+    requireRole(context,['admin','manager']);
+    ensureCompanyPipelines(context.user.companyId);
+    return whatsappNumberRouting(context.user.companyId);
+  }
+  const whatsappRouteMatch=path.match(/^\/api\/administration\/whatsapp\/numbers\/(\d{1,40})\/route$/);
+  if(method==='PUT'&&whatsappRouteMatch){
+    requireRole(context,['admin','manager']);
+    ensureCompanyPipelines(context.user.companyId);
+    return saveWhatsAppNumberRoute(context.user.companyId,whatsappRouteMatch[1],body||{});
   }
 
   if(path==='/api/integrations/meta/own-app'){

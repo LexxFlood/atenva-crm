@@ -312,7 +312,22 @@ function installOfficialWhatsAppConnect(status) {
 }
 
 function openWhatsAppDirectConnect() {
+  const scope=integrationScopeKey(),navigation=getNavigationToken(),paint=integrationPaintToken;
+  return openOfficialWhatsAppDirectConnect({api,icon,document,openModal,closeModals,toast,
+    isCurrent:()=>scope===integrationScopeKey()&&navigation===getNavigationToken()&&paint===integrationPaintToken&&state.view==='meta',
+    onConnected:async()=>{integrationDetailReads.clear();await loadHealth();if(scope===integrationScopeKey()&&navigation===getNavigationToken()&&state.view==='meta')await renderMeta({expanded:'whatsapp'});}});
+}
+
+
+return {renderMeta,renderChannels,animateMetrics,reset(){channelScope='';channelProvider='meta';channelPaintVersion++;googleChannelPaintVersion++;metaAdsPaintVersion++;integrationPaintToken++;integrationDetailReads.clear();metaReportCleanup();metaReportCleanup=()=>{};}};
+}
+
+// The same official connection flow is available from the tenant's administration.
+// Credentials stay only in this temporary form and the scoped API request.
+export function openOfficialWhatsAppDirectConnect({api,icon,document=globalThis.document,openModal,closeModals,toast,isCurrent=()=>true,onConnected=async()=>{}}) {
+  if(!isCurrent())return null;
   const host=document.querySelector('#detail-modal-content');
+  if(!host)return null;
   host.innerHTML=`<div class="modal-icon">${icon('whatsapp')}</div><p class="overline">WhatsApp oficial · sua conta</p><h2>Conectar o número da empresa</h2><p>Use as credenciais do aplicativo Meta que já administra esse número na Cloud API. O número precisa estar cadastrado e verificado na Meta.</p><form id="whatsapp-direct-form" class="direct-whatsapp-form">
     <label>App ID<input name="app_id" inputmode="numeric" pattern="[0-9]+" required autocomplete="off" placeholder="ID do aplicativo da sua empresa" /></label>
     <div class="form-grid-two"><label>ID do número<input name="phone_number_id" inputmode="numeric" pattern="[0-9]+" required autocomplete="off" placeholder="Phone Number ID" /></label><label>ID da conta WhatsApp<input name="business_account_id" inputmode="numeric" pattern="[0-9]+" required autocomplete="off" placeholder="WhatsApp Business Account ID" /></label></div>
@@ -322,17 +337,28 @@ function openWhatsAppDirectConnect() {
     <div class="admin-scope-note">${icon('info')} Ao conectar, o Atenva passará a receber os eventos dessa conta WhatsApp. A IA fica pausada até você ativá-la. Credenciais são armazenadas criptografadas apenas no ambiente desta empresa.</div>
     <p class="login-error" id="whatsapp-direct-error" role="alert" hidden></p>
     <div class="modal-actions"><button type="button" class="ghost-button" id="cancel-whatsapp-direct">Cancelar</button><button class="primary-button" type="submit">Validar e conectar</button></div></form>`;
+  const form=host.querySelector('#whatsapp-direct-form'),overlay=document.querySelector('#detail-modal');
+  let busy=false,closed=false;
+  const ownsForm=()=>host.isConnected&&host.querySelector('#whatsapp-direct-form')===form;
+  const current=()=>!closed&&isCurrent()&&ownsForm()&&(!overlay||!overlay.hidden);
+  const clearSecrets=()=>form.reset();
+  const dispose=()=>{closed=true;observer?.disconnect();clearSecrets();};
+  const close=()=>{const owns=ownsForm();dispose();if(owns)closeModals();};
+  const observer=typeof MutationObserver==='function'&&overlay?new MutationObserver(()=>{if(overlay.hidden||!ownsForm())dispose();}):null;
   openModal('detail-modal');
-  host.querySelector('#cancel-whatsapp-direct').onclick=closeModals;
-  host.querySelector('#whatsapp-direct-form').onsubmit=async event=>{
-    event.preventDefault();const form=event.currentTarget;const button=form.querySelector('[type=submit]');const errorBox=host.querySelector('#whatsapp-direct-error');button.disabled=true;button.textContent='Validando conta e webhook…';errorBox.hidden=true;
+  observer?.observe(overlay,{attributes:true,attributeFilter:['hidden'],childList:true,subtree:true});
+  host.querySelector('#cancel-whatsapp-direct').onclick=close;
+  form.onsubmit=async event=>{
+    event.preventDefault();if(busy||!current())return;
+    const button=form.querySelector('[type=submit]'),errorBox=host.querySelector('#whatsapp-direct-error'),body=Object.fromEntries(new FormData(form));
+    busy=true;form.querySelectorAll('input,button[type=submit]').forEach(input=>input.disabled=true);button.textContent='Validando conta e webhook…';errorBox.hidden=true;
     try{
-      const result=await api('/api/meta/whatsapp/direct-connect',{method:'POST',body:Object.fromEntries(new FormData(form)),timeoutMs:90_000});
-      form.reset();closeModals();toast('Conta oficial conectada',result.next_step);await loadHealth();await renderMeta();
-    }catch(error){errorBox.textContent=error.message;errorBox.hidden=false;button.disabled=false;button.textContent='Validar e conectar';}
+      const result=await api('/api/meta/whatsapp/direct-connect',{method:'POST',body,timeoutMs:90_000});
+      if(!current()){dispose();return;}
+      close();toast('Conta oficial conectada',result.next_step);
+      try{if(isCurrent())await onConnected(result);}catch(error){if(isCurrent())toast('Conexão salva',`Não foi possível atualizar a lista: ${error.message}`,'error');}
+    }catch(error){if(current()){errorBox.textContent=error.message;errorBox.hidden=false;form.querySelectorAll('input,button[type=submit]').forEach(input=>input.disabled=false);button.textContent='Validar e conectar';}else dispose();}
+    finally{busy=false;}
   };
-}
-
-
-return {renderMeta,renderChannels,animateMetrics,reset(){channelScope='';channelProvider='meta';channelPaintVersion++;googleChannelPaintVersion++;metaAdsPaintVersion++;integrationPaintToken++;integrationDetailReads.clear();metaReportCleanup();metaReportCleanup=()=>{};}};
+  return {close};
 }
