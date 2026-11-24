@@ -349,7 +349,7 @@ function conversationList(companyId, { id = null, limit = null, report = false }
       u.name AS assigned_name, u.avatar AS assigned_avatar,
       (SELECT json_group_array(tag) FROM contact_tags WHERE contact_id=ct.id) AS tag_names,
       (SELECT MAX(id) FROM messages WHERE conversation_id=c.id) AS last_message_id,
-      substr(last_visible.content,1,300) AS last_message,last_visible.sender_type AS last_sender
+      substr(last_visible.content,1,300) AS last_message,last_visible.sender_type AS last_sender,last_visible.id AS last_preview_message_id
     FROM conversations c
     JOIN contacts ct ON ct.id = c.contact_id
     LEFT JOIN instagram_bindings ib ON ib.conversation_id=c.id AND ib.company_id=ct.company_id
@@ -484,6 +484,19 @@ function getConversation(id, companyId, window = null) {
 export function readConversationPage(url, context) {
   guardPrivateRoute('GET',url.pathname,{},context);
   const conversationId=parseId(url.pathname.split('/').at(-1));
+  if(url.searchParams.has('preview_message_id')){
+    const id=parseId(url.searchParams.get('preview_message_id'));
+    const {companyId,id:userId}=context.user;
+    const row=get(`SELECT m.content,m.sender_type FROM conversations c JOIN contacts ct ON ct.id=c.contact_id
+      JOIN messages m ON m.id=(SELECT recent.id FROM messages recent WHERE recent.conversation_id=c.id
+        AND COALESCE(recent.type,'text')<>'reaction' ORDER BY julianday(recent.created_at) DESC,recent.id DESC LIMIT 1)
+      WHERE c.id=? AND ct.company_id=? AND m.id=?`,[conversationId,companyId,id]);
+    if(!row||id<=Number(inboxPreference(companyId,userId,conversationId).clear_before||0)||
+        messagePreferences(companyId,userId,conversationId).hidden?.includes(id)){
+      throw Object.assign(new Error('Mensagem não encontrada.'),{statusCode:404});
+    }
+    return row;
+  }
   let window=null;
   if(url.searchParams.has('message_limit')){
     const limit=Number(url.searchParams.get('message_limit'));

@@ -32,3 +32,21 @@ test('legacy and unrecognized scope/version retain full fallback, and foreign se
  await assert.rejects(()=>api(`/api/inbox/updates?list_delta=1&conversation_id=${other.id}`),error=>error.statusCode===404);
  await assert.rejects(()=>api('/api/inbox/updates?list_delta=1&after_id=-1'),error=>error.statusCode===400);
 });
+
+test('hover retrieves the full latest visible message without opening or marking the conversation', async () => {
+ const conversation=create(company,9),body='Mensagem longa '.repeat(45);
+ const result=run("INSERT INTO messages(conversation_id,direction,sender_type,content,status,created_at) VALUES (?,'inbound','contact',?,'received','2026-11-23T20:00:00Z')",[conversation.id,body]);
+ const messageId=Number(result.lastInsertRowid);
+ const path=`/api/conversations/${conversation.id}?preview_message_id=${messageId}`;
+ run('UPDATE conversations SET unread_count=3 WHERE id=?',[conversation.id]);
+ const initial=await api('/api/inbox/bootstrap?list_delta=1&open_first=0');
+ const row=initial.conversations.find(row=>row.id===conversation.id);
+ assert.equal(row.last_message.length,300);
+ assert.equal(row.last_preview_message_id,messageId);
+ assert.deepEqual({...await api(path)},{content:body,sender_type:'contact'});
+ assert.equal(get('SELECT unread_count FROM conversations WHERE id=?',[conversation.id]).unread_count,3);
+ await assert.rejects(api(path,{...context,user:{...context.user,companyId:foreign}}),{statusCode:404});
+ await assert.rejects(api(`/api/conversations/${conversation.id}?preview_message_id=${messageId-1}`),{statusCode:404});
+ run('UPDATE messages SET content=? WHERE id=?',['Atualizada',messageId]);
+ assert.equal((await api(path)).content,'Atualizada');
+});
