@@ -50,3 +50,18 @@ test('hover retrieves the full latest visible message without opening or marking
  run('UPDATE messages SET content=? WHERE id=?',['Atualizada',messageId]);
  assert.equal((await api(path)).content,'Atualizada');
 });
+
+test('switching can load a smaller history before requesting the contact summary', async () => {
+ const {id}=create(company,8);
+ const full=await api(`/api/conversations/${id}?message_limit=24`);
+ const chat=await api(`/api/conversations/${id}?message_limit=24&with_summary=0`);
+ assert.deepEqual(chat.messages,full.messages);
+ assert.deepEqual(chat.message_page,full.message_page);
+ assert.equal(Object.hasOwn(chat,'tasks'),false);
+ assert.equal(Object.hasOwn(chat,'grounded_summary'),false);
+ const summary=await api(`/api/conversations/${id}?contact_summary=1`);
+ assert.equal(summary.grounded_summary,full.grounded_summary);
+ assert.deepEqual(summary.tasks,full.tasks);
+ assert.equal(Object.hasOwn(summary,'messages'),false);
+ await assert.rejects(api(`/api/conversations/${id}?contact_summary=1`,{...context,user:{...context.user,companyId:foreign}}),{statusCode:404});
+});

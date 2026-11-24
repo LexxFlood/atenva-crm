@@ -72,13 +72,14 @@ const viewLoads=createViewLoads();
 const conversationReads=createReadCache({ttl:20000,maxEntries:8});
 const chatImagePreviews=createReadCache({ttl:30000,maxEntries:12});
 let conversationPrefetches=0;
+const inboxChatPage=id=>`/api/conversations/${id}?message_limit=24&with_summary=0`;
 function conversationReadPrefix(id){return `${scopedPreference('conversation-read')}:${id}:`;}
 function conversationReadKey(id){
  const row=state.conversations.find(item=>Number(item.id)===Number(id));
  return conversationReadPrefix(id)+JSON.stringify([csrfToken,state.user?.role,state.user?.companyRole,state.user?.permissions,row?.last_message_id,row?.mode,row?.status]);
 }
 function rememberConversation(conversation){conversationReads.put(conversationReadKey(conversation.id),structuredClone(conversation));}
-function prefetchConversation(id){if(navigator.connection?.saveData||conversationPrefetches>=2||!state.user||state.view!=='inbox'||state.selectedConversation?.id===id)return;const scope=scopedPreference('conversation-read'),key=conversationReadKey(id);if(conversationReads.get(key))return;conversationPrefetches++;conversationReads.load(key,async()=>{const value=await api(`/api/conversations/${id}?message_limit=50`);if(scope!==scopedPreference('conversation-read'))throw Object.assign(new Error('Ambiente alterado.'),{staleRequest:true});return value;}).catch(()=>{}).finally(()=>conversationPrefetches--);}
+function prefetchConversation(id){if(navigator.connection?.saveData||conversationPrefetches>=2||!state.user||state.view!=='inbox'||state.selectedConversation?.id===id)return;const scope=scopedPreference('conversation-read'),key=conversationReadKey(id);if(conversationReads.get(key))return;conversationPrefetches++;conversationReads.load(key,async()=>{const value=await api(inboxChatPage(id));if(scope!==scopedPreference('conversation-read'))throw Object.assign(new Error('Ambiente alterado.'),{staleRequest:true});return value;}).catch(()=>{}).finally(()=>conversationPrefetches--);}
 function conversationMediaUrl(conversationId,messageId,{playback=false}={}){const slug=companyRequestHeaders()['X-Atenva-Company'];return `/api/conversations/${Number(conversationId)}/messages/${Number(messageId)}/media?binary=1&company=${encodeURIComponent(slug||'')}${playback?'&playback=1':''}`;}
 const referenceReads = new Set(['/api/users', '/api/pipelines', '/api/pipeline-stages', '/api/dashboard/preferences', '/api/company/profile','/api/loss-reasons']);
 
@@ -1114,7 +1115,8 @@ function paintInbox(selectedId = null, options = {}) {
   if(oldComposer?.dataset.draftKey&&oldText)messageDrafts.set(oldComposer.dataset.draftKey,{value:oldText.value,start:oldText.selectionStart,end:oldText.selectionEnd});
   const layout=host.querySelector('.inbox-layout'),preserveList=Boolean(layout&&layout.dataset.inboxScope===scope&&!listLoading&&!layout.classList.contains('inbox-loading')),items=filteredInboxRows(),batch=inboxVisibleRows(items,selectedId);
   const layoutClass=`inbox-layout ${selectedId ? 'chat-open' : 'list-open'} ${listLoading ? 'inbox-loading' : ''} ${contactDetailsAreOpen() ? '' : 'details-hidden'}`;
-  const detailMarkup=`${selected ? renderChat(selected) : detailLoading ? '<section class="chat-column chat-loading"><div class="chat-loading-header"><i></i><span><b></b><small></small></span></div><div class="chat-loading-body"><span></span><span></span><span></span></div></section>' : '<div class="empty-state inbox-empty"><h3>Selecione uma conversa</h3><p>Escolha um contato para abrir o atendimento.</p></div>'}${selected ? renderContactDetail(selected) : ''}`;
+  const loadingName=detailLoading?state.conversations.find(item=>Number(item.id)===Number(selectedId)):null;
+  const detailMarkup=`${selected ? renderChat(selected) : detailLoading ? `<section class="chat-column chat-loading" aria-busy="true" aria-label="Carregando conversa"><div class="chat-loading-header"><i></i><span>${loadingName?`<strong>${escapeHtml(contactDisplayName(loadingName))}</strong>`:'<b></b>'}<small></small></span></div><div class="chat-loading-body"><span></span><span></span><span></span></div></section>` : '<div class="empty-state inbox-empty"><h3>Selecione uma conversa</h3><p>Escolha um contato para abrir o atendimento.</p></div>'}${selected ? renderContactDetail(selected) : ''}`;
   const markup = preserveList?detailMarkup:`
     <div data-inbox-scope="${escapeHtml(scope)}" class="${layoutClass}">
       <aside class="conversation-column">
@@ -1208,9 +1210,17 @@ async function renderInbox(preselectedId) {
   let selectedId = preselectedId || (!mobile&&!inboxSelectionDismissed ? state.selectedConversation?.id || state.conversations[0]?.id : null);
 
   const warm=selectedId?conversationReads.get(conversationReadKey(selectedId)):null;
-  if(warm){state.selectedConversation=structuredClone(warm);paintInbox(selectedId);}
+  if(warm){
+    state.selectedConversation=structuredClone(warm);
+    paintInbox(selectedId);
+    if(preselectedId){
+      acknowledgeInboxRead(state.selectedConversation);
+      scheduleInboxLive(0);
+      return;
+    }
+  }
   const currentChat=document.querySelector('#view-inbox .chat-column');
-  const keepChat=Boolean(!warm&&currentChat&&state.selectedConversation&&selectedId);
+  const keepChat=Boolean(!warm&&currentChat&&state.selectedConversation?.id===selectedId);
   if(keepChat){currentChat.inert=true;currentChat.setAttribute('aria-busy','true');const list=document.querySelector('#conversation-list');if(list)updateInboxList(list,filteredInboxRows(),selectedId);}
   else if(!warm)paintInbox(selectedId, { listLoading: !state.conversations.length, detailLoading: Boolean(selectedId && Number(state.selectedConversation?.id) !== Number(selectedId)) });
 
@@ -1237,11 +1247,22 @@ async function renderInbox(preselectedId) {
   if (!selectedId) return;
 
   try {
-    const conversation=loadedConversation||await conversationReads.load(conversationReadKey(selectedId),()=>api(`/api/conversations/${selectedId}?message_limit=50`,warm?{dedupe:false}:{}),{force:Boolean(warm)});
+    const conversation=loadedConversation||await conversationReads.load(conversationReadKey(selectedId),()=>api(inboxChatPage(selectedId),warm?{dedupe:false}:{}),{force:Boolean(warm)});
     if(!isCurrent())return;
     const unchanged=warm&&JSON.stringify(state.selectedConversation)===JSON.stringify(conversation);
     state.selectedConversation = conversation;rememberConversation(conversation);
     if(!unchanged)paintInbox(selectedId);
+    if(contactDetailsAreOpen()&&!Object.hasOwn(conversation,'tasks')){
+      setTimeout(async()=>{
+        if(!isCurrent()||state.selectedConversation?.id!==selectedId||!contactDetailsAreOpen())return;
+        const snapshot=state.selectedConversation;
+        try{
+          const details=await api(`/api/conversations/${selectedId}?contact_summary=1`);
+          if(!isCurrent()||state.selectedConversation!==snapshot||Object.hasOwn(snapshot,'tasks'))return;
+          Object.assign(snapshot,details);syncContactSummary(snapshot);rememberConversation(snapshot);
+        }catch{} // The regular inbox refresh can recover the side panel.
+      },200);
+    }
     acknowledgeInboxRead(conversation);
     if(!listIsFresh&&!refreshListFirst)scheduleInboxLive(0);
   } catch (error) {
@@ -1452,7 +1473,7 @@ function renderContactDetail(c) {
   return `<aside class="detail-column ${contactDetailsAreOpen() ? 'open' : ''}" id="contact-detail" aria-label="Informações do contato" ${contactDetailsAreOpen() ? '' : 'hidden'}><div class="contact-detail-heading"><strong>Informações do contato</strong><button type="button" class="detail-close" id="detail-close" aria-label="Fechar informações do contato" title="Fechar informações do contato">${icon('x')}</button></div><div class="detail-profile">${contactAvatar(c)}<h3>${escapeHtml(contactDisplayName(c))}</h3><p>${escapeHtml(c.company || 'Sem empresa informada')}</p></div>
     <div class="detail-section contact-detail-section"><header><h4>Contato</h4><button type="button" class="detail-edit-button" id="edit-contact-side">${icon('sliders')} Editar dados</button></header><label class="contact-commercial-label">Tipo de contato<select id="contact-commercial-type" aria-label="Tipo de contato" ${canUse(state.user,'deals.edit')?'':'disabled'}>${contactTypes.map(([value,label])=>`<option value="${value}" ${contactType(c)===value?'selected':''}>${label}</option>`).join('')}</select><small>Lead: novas oportunidades. Prospect: prospecção ativa. Clientes ficam no funil de clientes; colaboradores, parceiros e outros ficam apenas nas conversas.</small></label><div id="contact-detail-values"><div class="detail-field"><span>${c.channel==='instagram'?'Instagram':'WhatsApp'}</span><strong>${escapeHtml(c.channel==='instagram'?'Direct':c.phone)}</strong></div><div class="detail-field"><span>E-mail</span><strong>${escapeHtml(c.email || 'Adicionar')}</strong></div><div class="detail-field"><span>Segmento</span><strong>${escapeHtml(c.segment || 'Adicionar')}</strong></div><div class="detail-field"><span>Local</span><strong>${escapeHtml(c.location || 'Adicionar')}</strong></div></div><form class="contact-side-form" id="contact-side-form" hidden><label>Nome<input name="name" maxlength="120" value="${escapeHtml(c.name||'')}" required></label><label>Foto do contato (URL HTTPS)<input name="profile_picture_url" type="url" maxlength="1000" value="${escapeHtml(c.profile_picture_url||'')}" placeholder="https://..."></label><label>Empresa<input name="company" maxlength="120" value="${escapeHtml(c.company||'')}" placeholder="Adicionar empresa"></label><label>WhatsApp<input name="phone" maxlength="30" value="${escapeHtml(c.phone||'')}" required></label><label>E-mail<input name="email" type="email" maxlength="160" value="${escapeHtml(c.email||'')}" placeholder="Adicionar e-mail"></label><label>Segmento<input name="segment" maxlength="100" value="${escapeHtml(c.segment||'')}" placeholder="Adicionar segmento"></label><label>Local<input name="location" maxlength="160" value="${escapeHtml(c.location||'')}" placeholder="Cidade, UF"></label><label>Observações<textarea name="notes" rows="3" maxlength="1000" placeholder="Contexto e informações importantes">${escapeHtml(c.notes||'')}</textarea></label><div class="contact-side-actions"><button type="button" class="ghost-button" id="cancel-contact-side">Cancelar</button><button type="submit" class="primary-button">Salvar</button></div></form></div>
     <div class="detail-section" data-contact-business-section ${businessAllowed?'':'hidden'}><h4>Negócio</h4><div id="contact-business-fields">${contactBusinessFields(c)}</div><div id="conversation-business-context" class="workflow-business-context"></div></div>
-    <div class="detail-section"><h4>Resumo do ${escapeHtml(agentLabel())}</h4><div class="ai-summary" aria-live="polite"><p data-contact-summary>${escapeHtml(c.grounded_summary || 'Ainda não há informações suficientes.')}</p><strong>Próxima ação</strong><p data-contact-next-action>${escapeHtml(c.summary_next_action || 'Atualize o resumo para definir o próximo passo.')}</p><button type="button" class="link-button" id="refresh-summary" ${canUse(state.user,'conversations.edit')?'':'disabled'}>${icon('spark')} Atualizar resumo</button></div></div>
+    <div class="detail-section"><h4>Resumo do ${escapeHtml(agentLabel())}</h4><div class="ai-summary" aria-live="polite"><p data-contact-summary>${escapeHtml(c.grounded_summary || (Object.hasOwn(c,'tasks')?'Ainda não há informações suficientes.':'Carregando resumo…'))}</p><strong>Próxima ação</strong><p data-contact-next-action>${escapeHtml(c.summary_next_action || 'Atualize o resumo para definir o próximo passo.')}</p><button type="button" class="link-button" id="refresh-summary" ${canUse(state.user,'conversations.edit')?'':'disabled'}>${icon('spark')} Atualizar resumo</button></div></div>
     <div class="detail-section contact-activity-section"><h4>Atividades do contato</h4><div class="conversation-reminder-actions"><button type="button" class="soft-button" id="schedule-conversation-side" ${canUse(state.user,'conversations.edit')?'':'disabled'}>${icon('send')} Agendar mensagem</button><button type="button" class="soft-button" id="chat-view-tasks">${icon('calendar')} Ver tarefas do contato</button><button type="button" class="soft-button" id="chat-new-task" ${canUse(state.user,'tasks.create')?'':'disabled'}>${icon('plus')} Criar tarefa</button></div><div class="conversation-reminder-list" id="contact-activity-list">${contactActivityList(c)}</div></div>
 
     <div class="detail-section"><button type="button" class="soft-button" id="toggle-mode" style="width:100%" ${canUse(state.user,'conversations.edit')?'':'disabled'}>${c.mode !== 'autopilot' ? `${icon('spark')} Devolver para o ${escapeHtml(agentLabel())}` : `${icon('users')} Assumir conversa`}</button></div>

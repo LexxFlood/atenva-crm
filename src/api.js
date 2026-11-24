@@ -460,7 +460,7 @@ function dashboard(url, companyId) {
 
 function conversationAgentAvailable(companyId){const config=get('SELECT enabled,autonomy_level FROM company_agent_config WHERE company_id=?',[companyId]);return Boolean(config&&config.enabled!==0&&config.autonomy_level>0);}
 
-function getConversation(id, companyId, window = null) {
+function getConversation(id, companyId, window = null, { includeSummary = true } = {}) {
   const conversation = conversationList(companyId, { id, limit: 1 })[0];
   if (!conversation) throw Object.assign(new Error('Conversa não encontrada'), { statusCode: 404 });
   const business=resolveWorkflowDeal(companyId,conversation.contact_id,id);conversation.workflow_deal_id=business?.id||null;if(business){const position=get('SELECT p.name AS pipeline_name,COALESCE(ps.display_name,s.display_name,s.name) AS stage_name FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=? WHERE s.id=?',[companyId,business.stage_id]);Object.assign(conversation,position,{deal_id:business.id,value_cents:business.value_cents,score:business.score});}
@@ -478,7 +478,7 @@ function getConversation(id, companyId, window = null) {
     .map(item=>({...item,payload:asJson(item.payload,{})}));
   // The grounded summary already loads the same complete contact task list.
   // Reuse it instead of executing the relationship union a second time.
-  return { ...conversation,...contactSummaryFields(companyId,id), agent_available:conversationAgentAvailable(companyId),rich_media_enabled:true, messages, tags, activities, schedules, ...(messagePage?{message_page:messagePage}:{}) };
+  return { ...conversation,...(includeSummary?contactSummaryFields(companyId,id):{}), agent_available:conversationAgentAvailable(companyId),rich_media_enabled:true, messages, tags, activities, schedules, ...(messagePage?{message_page:messagePage}:{}) };
 }
 
 export function readConversationPage(url, context) {
@@ -497,13 +497,20 @@ export function readConversationPage(url, context) {
     }
     return row;
   }
+  if(url.searchParams.get('contact_summary')==='1'){
+    const companyId=context.user.companyId;
+    if(!get('SELECT 1 FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.company_id=?',[conversationId,companyId])){
+      throw Object.assign(new Error('Conversa não encontrada.'),{statusCode:404});
+    }
+    return contactSummaryFields(companyId,conversationId);
+  }
   let window=null;
   if(url.searchParams.has('message_limit')){
     const limit=Number(url.searchParams.get('message_limit'));
     if(!Number.isSafeInteger(limit)||limit<1||limit>100)throw Object.assign(Error('Limite de mensagens inválido.'),{statusCode:400});
     window={limit,before:url.searchParams.has('before_id')?parseId(url.searchParams.get('before_id')):null};
   }
-  return {...getConversation(conversationId,context.user.companyId,window),inbox_preferences:inboxPreference(context.user.companyId,context.user.id,conversationId),message_preferences:messagePreferences(context.user.companyId,context.user.id,conversationId)};
+  return {...getConversation(conversationId,context.user.companyId,window,{includeSummary:url.searchParams.get('with_summary')!=='0'}),inbox_preferences:inboxPreference(context.user.companyId,context.user.id,conversationId),message_preferences:messagePreferences(context.user.companyId,context.user.id,conversationId)};
 }
 
 export function prepareConversationTextDelivery(companyId,user,conversationId,body){
