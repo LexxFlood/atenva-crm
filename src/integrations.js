@@ -482,7 +482,19 @@ function metaOauthConfig(companyId=null){
     leadRetrievalEnabled:allowLeadRetrieval
   };
 }
-export function metaOauthStatus(companyId=null){const cfg=metaOauthConfig(companyId);return {
+function whatsappOauthConfig(){
+  const dedicatedAppId=String(process.env.META_WHATSAPP_APP_ID||'').trim();
+  const legacy=metaOauthConfig();
+  return {
+    appId:dedicatedAppId||legacy.appId,
+    // A new app must never exchange codes using the Marketing app's secret.
+    appSecret:dedicatedAppId?String(process.env.META_WHATSAPP_APP_SECRET||'').trim():legacy.appSecret,
+    apiVersion:String(process.env.WHATSAPP_API_VERSION||legacy.apiVersion).trim(),
+    whatsappEmbeddedSignupConfigId:String(process.env.META_WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID||'').trim(),
+    techProviderApproved:dedicatedAppId?process.env.META_WHATSAPP_TECH_PROVIDER_APPROVED==='true':legacy.techProviderApproved
+  };
+}
+export function metaOauthStatus(companyId=null){const cfg=metaOauthConfig(companyId);const whatsapp=whatsappOauthConfig();return {
   own_app:Boolean(cfg.own),
   configured:Boolean(cfg.appId&&cfg.appSecret),
   redirect_uri:cfg.redirectUri,
@@ -490,13 +502,15 @@ export function metaOauthStatus(companyId=null){const cfg=metaOauthConfig(compan
   app_id:cfg.appId,
   api_version:cfg.apiVersion,
   marketing_login_config_id:cfg.marketingLoginConfigId,
-  whatsapp_embedded_signup_config_id:cfg.whatsappEmbeddedSignupConfigId,
-  tech_provider_approved:cfg.techProviderApproved,
+  whatsapp_app_id:whatsapp.appId,
+  whatsapp_api_version:whatsapp.apiVersion,
+  whatsapp_embedded_signup_config_id:whatsapp.whatsappEmbeddedSignupConfigId,
+  tech_provider_approved:whatsapp.techProviderApproved,
   // Mantém o contrato do cliente web durante a migração.
-  business_login_config_id:cfg.whatsappEmbeddedSignupConfigId,
+  business_login_config_id:whatsapp.whatsappEmbeddedSignupConfigId,
   marketing_login_configured:Boolean(cfg.appId&&cfg.appSecret),
-  embedded_signup_configured:Boolean(cfg.appId&&cfg.appSecret&&cfg.whatsappEmbeddedSignupConfigId),
-  embedded_signup_production_ready:Boolean(cfg.appId&&cfg.appSecret&&cfg.whatsappEmbeddedSignupConfigId&&cfg.techProviderApproved),
+  embedded_signup_configured:Boolean(whatsapp.appId&&whatsapp.appSecret&&whatsapp.whatsappEmbeddedSignupConfigId),
+  embedded_signup_production_ready:Boolean(whatsapp.appId&&whatsapp.appSecret&&whatsapp.whatsappEmbeddedSignupConfigId&&whatsapp.techProviderApproved),
   embedded_signup_version:'4',
   coexistence_supported:true
 };}
@@ -639,7 +653,7 @@ async function requestCoexistenceSync({ apiVersion, phoneNumberId, accessToken }
 }
 
 export async function completeWhatsAppEmbeddedSignup({ code, wabaId, phoneNumberId, onboardingType = 'cloud_api', companyId = 1 }) {
-  const cfg = metaOauthConfig();
+  const cfg = whatsappOauthConfig();
   if (!cfg.appId || !cfg.appSecret || !cfg.whatsappEmbeddedSignupConfigId) throw Object.assign(new Error('O Embedded Signup ainda não foi configurado pela Atenva.'), { statusCode: 503 });
   if (!String(code || '').trim()) throw Object.assign(new Error('A Meta não devolveu o código de autorização.'), { statusCode: 400 });
   if (!/^\d+$/.test(String(wabaId || ''))) throw Object.assign(new Error('A Meta não devolveu uma conta WhatsApp válida.'), { statusCode: 400 });
@@ -677,7 +691,7 @@ export async function completeWhatsAppEmbeddedSignup({ code, wabaId, phoneNumber
   const coexistenceSync=isCoexistence?await requestCoexistenceSync({apiVersion:cfg.apiVersion,phoneNumberId:String(phoneNumberId),accessToken:token.access_token}):null;
   const connectedNumber={
     ...existingNumber,
-    accessToken:token.access_token,phoneNumberId:String(phoneNumberId),businessAccountId:String(wabaId),
+    accessToken:token.access_token,appId:cfg.appId,phoneNumberId:String(phoneNumberId),businessAccountId:String(wabaId),
     appSecret:cfg.appSecret,apiVersion:cfg.apiVersion,webhooksSubscribed:true,verifyToken:current.verifyToken||process.env.WHATSAPP_VERIFY_TOKEN||randomBytes(24).toString('base64url'),onboardingMethod:isCoexistence?'embedded_signup_coexistence':'embedded_signup',
     verifiedName:phone.verified_name||null,displayPhoneNumber:phone.display_phone_number||null,qualityRating:phone.quality_rating||null,
     registrationPin:isCoexistence?null:registrationPin,connectedAt:now(),coexistence:isCoexistence,
@@ -718,6 +732,7 @@ export async function disconnectWhatsAppOfficial(companyId = 1) {
   persistMetaConfig(companyId, { appSecret: process.env.META_APP_SECRET || process.env.WHATSAPP_APP_SECRET || '', verifyToken: process.env.WHATSAPP_VERIFY_TOKEN || randomBytes(24).toString('base64url'), apiVersion: config.apiVersion });
   return publicMetaConfig(companyId);
 }
+
 
 
 

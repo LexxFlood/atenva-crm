@@ -229,8 +229,8 @@ function bindMetaAssetActions(){
 
 let facebookSdkPromise = null;
 function loadFacebookSdk(appId, apiVersion = 'v26.0') {
-  if (window.FB) return Promise.resolve(window.FB);
-  if (facebookSdkPromise) return facebookSdkPromise;
+  if (window.FB) { window.FB.init({ appId, cookie:true, xfbml:false, version:apiVersion }); return Promise.resolve(window.FB); }
+  if (facebookSdkPromise) return facebookSdkPromise.then(FB=>{FB.init({ appId, cookie:true, xfbml:false, version:apiVersion });return FB;});
   facebookSdkPromise = new Promise((resolve, reject) => {
     window.fbAsyncInit = () => { window.FB.init({ appId, cookie:true, xfbml:false, version:apiVersion }); resolve(window.FB); };
     const timeout=setTimeout(()=>reject(new Error('O login da Meta não carregou. Permita os scripts do Facebook neste site e tente novamente.')),12_000);
@@ -300,7 +300,7 @@ function installOfficialWhatsAppConnect(status) {
     if(!canLaunchSignup)return;
     const button=event.currentTarget;button.disabled=true;button.textContent='Abrindo Meta…';
     try{
-      const FB=await loadFacebookSdk(status.oauth.app_id,status.oauth.api_version);
+      const FB=await loadFacebookSdk(status.oauth.whatsapp_app_id||status.oauth.app_id,status.oauth.whatsapp_api_version||status.oauth.api_version);
       const result=await chooseWhatsAppOnboardingMode(FB,status.oauth.business_login_config_id);if(!result){button.disabled=false;button.textContent=status.connected?'Adicionar outro número':productionReady?'Conectar com Facebook':'Testar com administrador do app';return;}
       button.textContent='Ativando webhook…';
       const connected=await api('/api/meta/whatsapp/embedded-signup',{method:'POST',body:result,timeoutMs:45_000});
@@ -362,3 +362,4 @@ export function openOfficialWhatsAppDirectConnect({api,icon,document=globalThis.
   };
   return {close};
 }
+

@@ -42,3 +42,10 @@ test('erro ao abrir popup não deixa listener e timeout pendurados',async()=>{
   const r=runtime();await assert.rejects(r.functions.embeddedSignupResult({login:()=>{throw new Error('popup blocked');}},'config'),/popup blocked/);
   assert.equal(r.listeners.size,0);assert.equal(r.timers.size,0);
 });
+
+
+test('SDK já carregado usa a identidade WhatsApp em vez do aplicativo anterior',async()=>{
+  const r=runtime(),inits=[];r.window.FB={init:options=>inits.push(options)};
+  assert.equal(await r.functions.loadFacebookSdk('whatsapp-app','v26.0'),r.window.FB);
+  assert.equal(inits[0].appId,'whatsapp-app');assert.equal(inits[0].version,'v26.0');assert.equal(r.scripts.length,0);
+});
