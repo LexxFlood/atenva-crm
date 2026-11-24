@@ -35,3 +35,9 @@ html[data-theme="dark"] .presentation-line path,html[data-theme="dark"] .present
 #view-qualification .dynamic-funnel.report-funnel.vertical .funnel-share em,#view-qualification .dynamic-funnel.report-funnel.vertical .funnel-share small{display:inline;font-size:.62rem;margin:0}
 #view-qualification .dynamic-funnel.report-funnel.vertical .funnel-share small{margin-left:4px}
 @media(max-width:600px){#view-qualification .dynamic-funnel.report-funnel.vertical article{grid-template-columns:minmax(0,1.5fr) minmax(48px,1fr) minmax(44px,.55fr);gap:8px}#view-qualification .dynamic-funnel.report-funnel.vertical .funnel-share small{display:block;margin:0}}
+
+/* Respond to the card width, including narrow cards on a wide desktop. */
+#view-qualification .insights-chart-panel .report-funnel.vertical article{grid-template-columns:minmax(0,1.15fr) minmax(48px,1.6fr) minmax(72px,.7fr);grid-template-rows:auto;gap:12px;align-items:center}
+#view-qualification .insights-chart-panel .report-funnel.vertical .funnel-bar{grid-area:auto;min-height:40px}
+#view-qualification .insights-chart-panel .report-funnel.vertical .report-funnel-heading,#view-qualification .insights-chart-panel .report-funnel.vertical .report-funnel-values{grid-area:auto;min-width:0}
+@container insights-funnel (max-width:480px){#view-qualification .insights-chart-panel .report-funnel.vertical article{grid-template-columns:minmax(0,1fr) 76px;grid-template-rows:auto minmax(40px,auto);gap:6px 12px;padding-block:5px}#view-qualification .insights-chart-panel .report-funnel.vertical .report-funnel-heading{grid-column:1/-1;grid-row:1}#view-qualification .insights-chart-panel .report-funnel.vertical .funnel-bar{grid-column:1;grid-row:2}#view-qualification .insights-chart-panel .report-funnel.vertical .report-funnel-values{grid-column:2;grid-row:2}#view-qualification .insights-chart-panel .report-funnel.vertical .funnel-share small{display:block;margin:0}}

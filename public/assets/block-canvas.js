@@ -29,8 +29,8 @@ export function bindBlockCanvas({grid,entries,getConfig,onChange,onCommit,onReor
   });
   // Apply every size before measuring any tile: one layout pass for the canvas.
   return items.map(({entry,config,span})=>{
-   const measured=entry.node.getBoundingClientRect().height,height=clamp(Math.ceil(measured||entry.minHeight||220),100,1000);
-   return {id:entry.id,x:config.x,y:config.y,span,height,autoPosition:!Number.isInteger(config.x)||!Number.isInteger(config.y)};
+   const measured=entry.node.getBoundingClientRect().height,autoHeight=!config.height,height=Math.max(100,Math.ceil(measured||entry.minHeight||220));
+   return {id:entry.id,x:config.x,y:config.y,span,height:autoHeight?height:Math.min(1000,height),autoHeight,autoPosition:!Number.isInteger(config.x)||!Number.isInteger(config.y)};
   });
  }
  function paint(next){

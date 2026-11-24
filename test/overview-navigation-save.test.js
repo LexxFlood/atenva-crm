@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
+import {createReportSync} from '../public/assets/report-sync.js';
 
 const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const begin=app.indexOf('async function navigate('),end=app.indexOf('\nfunction bindViewLinks()',begin);
@@ -13,7 +14,7 @@ function subject({dirty=true}={}){
  const controller={isDirty:()=>dirty,flush:()=>{const pending=deferred();flushes.push(pending);return pending.promise;}};
  const state={view:'overview',user:{companySlug:'company-a'},activeDealId:null};
  const classList=()=>({toggle(){},add(){},remove(){}}),viewNames=['overview','pipeline','contacts','tasks','qualification'],nodes=Object.fromEntries(viewNames.map(view=>[view,{children:[],classList:classList(),querySelector:()=>null}]));
- const context={state,overviewLayoutController:controller,dealWorkspaceController:null,formsWorkspace:null,padockWorkspace:null,CONTENT_APPROVAL_COMPANY_SLUG:'approval-company',
+ const context={state,reportsSync:createReportSync({isVisible:()=>false,refresh:async()=>{}}),overviewLayoutController:controller,dealWorkspaceController:null,formsWorkspace:null,padockWorkspace:null,CONTENT_APPROVAL_COMPANY_SLUG:'approval-company',
   scopedPreference:key=>scope+':'+key,renderers:Object.fromEntries(viewNames.map(view=>[view,async()=>{rendered.push({view,scope});}])),
   workspaceRoutes:{overview:'visao-geral',pipeline:'funis',contacts:'contatos',tasks:'tarefas',qualification:'relatorios'},dealIdFromHash:()=>null,dealHash:id=>'#negocio/'+id,
   location:{pathname:'/crm',search:'?workspace=fixture',hash:'#visao-geral'},history:{replaceState:(_state,_title,url)=>historyChanges.push({kind:'replace',url}),pushState:(_state,_title,url)=>historyChanges.push({kind:'push',url})},localStorage:{setItem(){}},

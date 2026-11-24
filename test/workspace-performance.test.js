@@ -10,7 +10,7 @@ test('every workspace has an explicit warm-up policy; live, auth and unrecognize
  assert.equal(workspaceReadMaxAge('/api/contacts/page?page=3'),5000);assert.equal(workspaceReadMaxAge('/api/contacts/page?page=4'),5000);
  for(const path of ['/api/auth/me','/api/inbox/updates','/api/conversations/22','/api/unknown','/api/email/inbox'])assert.equal(workspaceReadMaxAge(path),0);
  assert.equal(workspaceReadMaxAge('/api/users?scope=team'),15000);
- assert.deepEqual(mutationAffectedViews('/api/conversations/22/list-actions'),['inbox','overview']);assert.deepEqual(mutationAffectedViews('/api/user/preferences/sidebar-order'),[]);assert.equal(mutationAffectedViews('/api/integrations/meta/disconnect'),null);
+ assert.deepEqual(mutationAffectedViews('/api/conversations/22/list-actions'),['inbox','overview','qualification']);assert.deepEqual(mutationAffectedViews('/api/user/preferences/sidebar-order'),[]);assert.equal(mutationAffectedViews('/api/integrations/meta/disconnect'),null);
 });
 test('opening the same view concurrently shares work; writes discard pending view completions',async()=>{
  const loads=createViewLoads();let finish,calls=0;

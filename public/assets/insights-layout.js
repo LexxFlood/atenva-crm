@@ -9,23 +9,30 @@ const paths={default:'M4 4h16l-3 5H7L4 4Zm3 8h10l-3 5h-4l-3-5Zm3 8h4',native:'M3
 const symbol=key=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="'+(key==='drag'?3.3:1.7)+'" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+(paths[key]||paths.bars)+'"/></svg>';
 const modeLabel=(type,definition)=>type==='default'?(definition.kind==='funnel'?'Funil':definition.kind==='metric'?'Indicador':'Visualização padrão'):presentationLabels[type];
 const modeSymbol=(type,definition)=>symbol(type==='default'&&definition.kind!=='funnel'?(definition.kind==='metric'?'indicator':'native'):type);
+export function normalizeFunnelLayout(raw,definitions){
+ const next=normalizeInsightsLayout(raw,definitions),funnel=next.blocks['funnel-chart'];
+ // The former native default was too short for its summary and six stages.
+ if(funnel&&!raw?.funnelSizing&&funnel.presentation==='default'&&funnel.height===430)funnel.height=0;
+ return {...next,funnelSizing:1};
+}
 
 export function bindInsightsLayout({root,key,models={},onVisibilityChange=()=>{},isCurrent=()=>true}){
  const updates=new AbortController();activeLayoutBindings.get(root)?.abort();activeLayoutBindings.set(root,updates);
- const graph=root.querySelector('.dynamic-funnel');if(!graph)return {refresh:()=>{}};
+ const graph=root.querySelector('.dynamic-funnel');if(!graph)return {refresh:()=>{},isEditing:()=>false};
  const rate=root.querySelector('.funnel-win-rate'),summary=root.querySelector('.qualification-summary'),details=root.querySelector('.insights-grid'),extra=root.querySelector('.insights-extra');
  const graphPanel=document.createElement('section');graphPanel.className='panel insights-chart-panel';graphPanel.setAttribute('aria-label','Funil de vendas');rate.before(graphPanel);
- rate.classList.add('insights-funnel-summary');graphPanel.append(rate);
- const explanation=document.createElement('p');explanation.className='insights-funnel-explanation';explanation.textContent=models['funnel-chart']?.caption||'Distribuição atual dos contatos por qualificação. Os percentuais representam a participação no total selecionado, sem indicar conversão entre etapas.';graphPanel.append(explanation,graph);
+ const funnelContent=document.createElement('div');funnelContent.className='insights-funnel-content';funnelContent.tabIndex=0;funnelContent.setAttribute('role','region');funnelContent.setAttribute('aria-label','Conteúdo do funil de vendas');graphPanel.append(funnelContent);
+ rate.classList.add('insights-funnel-summary');funnelContent.append(rate);
+ const explanation=document.createElement('p');explanation.className='insights-funnel-explanation';explanation.textContent=models['funnel-chart']?.caption||'Distribuição atual dos contatos por qualificação. Os percentuais representam a participação no total selecionado, sem indicar conversão entre etapas.';funnelContent.append(explanation,graph);
  const filters=extra?.querySelector('.insights-report-heading');if(filters)root.querySelector('.section-head').after(filters);
  const metrics=[...summary.children].map(article=>{const wrapper=document.createElement('section');wrapper.className='panel insights-qualification-card';wrapper.append(article);return wrapper;});
  const blocks=[...metrics,graphPanel,...details.children,...root.querySelectorAll('[data-insight-name]')];
  const names=['Lead','MQL','SQL','Cliente','Funil de vendas','Motivos de perda','Retomada x remarketing'],ids=['qualification-lead','qualification-mql','qualification-sql','qualification-customer','funnel-chart','loss-reasons','recovery'],defaults=[15,15,15,15,30,30,30];
  blocks.slice(7).forEach(block=>{const id=block.dataset.insightId||insightBlockId(block.dataset.insightName);names.push(block.dataset.insightName);ids.push(id);defaults.push(block.querySelector('[role=alert]')?60:models[id]?.kind==='metric'?15:30);});
  const defaultOrder=[...ids.slice(0,5),'report-negocios-iniciados','report-receita-ganha','report-ticket-medio','report-carteira-em-aberto','report-conversao-de-encerrados','report-receita-ganha-por-mes',...ids.slice(5)];
- const definitions=blocks.map((block,index)=>({id:ids[index],name:names[index],span:defaults[index],height:['funnel-chart','report-negocios-iniciados','report-receita-ganha-por-mes'].includes(ids[index])?430:0,defaultOrder:defaultOrder.indexOf(ids[index]),kind:models[ids[index]]?.kind||block.dataset.presentationKind||'metric',optional:block.dataset.insightOptional==='true'}));
+ const definitions=blocks.map((block,index)=>({id:ids[index],name:names[index],span:defaults[index],height:['report-negocios-iniciados','report-receita-ganha-por-mes'].includes(ids[index])?430:0,defaultOrder:defaultOrder.indexOf(ids[index]),kind:models[ids[index]]?.kind||block.dataset.presentationKind||'metric',optional:block.dataset.insightOptional==='true'}));
  let raw={};try{raw=JSON.parse(localStorage.getItem(key)||'{}');}catch{}
- let saved=normalizeInsightsLayout(raw,definitions),editing=false;
+ let saved=normalizeFunnelLayout(raw,definitions),editing=false;
  const layout=document.createElement('div');layout.className='insights-block-grid';graphPanel.before(layout);blocks.forEach(block=>layout.append(block));summary.remove();details.remove();
  if(extra){const note=extra.querySelector('.insights-report-footnote');if(note)layout.after(note);extra.remove();}root.querySelector('[data-revenue-analysis]')?.remove();
  const toolbar=document.createElement('div');toolbar.className='overview-layout-toolbar insights-layout-toolbar';toolbar.hidden=true;toolbar.innerHTML='<div><strong>Personalizar Relatórios</strong><span>Arraste os blocos e ajuste suas bordas. Use o lápis para renomear.</span></div><span role="status" data-layout-status></span><button type="button" class="ghost-button" data-add-block>Adicionar ou remover blocos</button><button type="button" class="ghost-button" data-reset-layout>Restaurar padrão</button><button type="button" class="primary-button" data-finish-layout>Concluir</button>';layout.before(toolbar);
@@ -36,7 +43,7 @@ export function bindInsightsLayout({root,key,models={},onVisibilityChange=()=>{}
  let canvas;
  function apply(){
   for(const [index,definition] of definitions.entries()){
-   const block=blocks[index],config=saved.blocks[definition.id];block.hidden=config.hidden;block.style.setProperty('--insights-span',config.span);block.style.height=config.height?config.height+'px':'';
+   const block=blocks[index],config=saved.blocks[definition.id];block.hidden=config.hidden;block.style.setProperty('--insights-span',config.span);block.style.height=config.height?config.height+'px':'';if(definition.id==='funnel-chart')block.dataset.funnelHeight=config.height?'custom':'auto';
    block.querySelector('[data-block-size]').textContent=config.height?Math.round(config.span/60*100)+'% · '+config.height+' px':'Tamanho automático';
    const title=block.querySelector('[data-insight-title]'),badge=title.querySelector(':scope>.insight-symbol')?.cloneNode(true);title.textContent=config.title||definition.name;if(badge)title.prepend(badge);
    const subtitle=block.querySelector('[data-insight-subtitle]');subtitle.textContent=config.subtitle||subtitle.dataset.originalText||'';subtitle.hidden=!subtitle.textContent;
@@ -100,10 +107,11 @@ export function bindInsightsLayout({root,key,models={},onVisibilityChange=()=>{}
   tools.querySelector('[data-edit-insight]').onclick=()=>editBlock(index);tools.querySelector('[data-hide-insight]').onclick=()=>{saved.blocks[definition.id].hidden=true;apply();persist();};
   canvas.bindDrag(drag,definition.id);
   bindBlockResize({grid:layout,node:block,label:definition.name,canvas,getSize:()=>({span:saved.blocks[definition.id].span}),onResize:config=>{Object.assign(saved.blocks[definition.id],config);apply();},onCommit:persist,minHeight:definition.kind==='metric'?128:220,minWidth:definition.kind==='metric'?160:260});
-  block.presentationController=mountPresentation(block,()=>block.presentationModel||models[definition.id]||{kind:definition.kind,rows:[]});
+  const presentation=mountPresentation(definition.id==='funnel-chart'?funnelContent:block,()=>block.presentationModel||models[definition.id]||{kind:definition.kind,rows:[]});
+  block.presentationController=definition.id==='funnel-chart'?{...presentation,apply(type){block.dataset.presentation=type;presentation.apply(type);},destroy(){presentation.destroy();delete block.dataset.presentation;}}:presentation;
  });
  function setEditing(value){editing=value;layout.classList.toggle('is-sizing',editing);toggle.setAttribute('aria-pressed',String(editing));toolbar.hidden=!editing;blocks.forEach(block=>block.querySelectorAll('.insights-block-tools,[data-drag-insight],.overview-resize-handle,[data-block-size]').forEach(node=>node.hidden=!editing));canvas.refresh();}
- toggle.onclick=()=>setEditing(!editing);toolbar.querySelector('[data-finish-layout]').onclick=()=>setEditing(false);toolbar.querySelector('[data-add-block]').onclick=chooseBlocks;toolbar.querySelector('[data-reset-layout]').onclick=()=>{saved=normalizeInsightsLayout({},definitions);apply();persist();};
+ toggle.onclick=()=>setEditing(!editing);toolbar.querySelector('[data-finish-layout]').onclick=()=>setEditing(false);toolbar.querySelector('[data-add-block]').onclick=chooseBlocks;toolbar.querySelector('[data-reset-layout]').onclick=()=>{saved=normalizeFunnelLayout({},definitions);apply();persist();};
  root.addEventListener('presentation-model-updated',apply,{signal:updates.signal});apply();
- return {refresh:apply,showCatalog:chooseBlocks,destroy:()=>{updates.abort();if(activeLayoutBindings.get(root)===updates)activeLayoutBindings.delete(root);},showFunnel:()=>{if(!isCurrent())return;Object.assign(saved.blocks['funnel-chart'],{hidden:false,presentation:'default'});apply();persist();}};
+ return {refresh:apply,isEditing:()=>editing,showCatalog:chooseBlocks,destroy:()=>{updates.abort();if(activeLayoutBindings.get(root)===updates)activeLayoutBindings.delete(root);},showFunnel:()=>{if(!isCurrent())return;Object.assign(saved.blocks['funnel-chart'],{hidden:false,presentation:'default'});apply();persist();}};
 }

@@ -12,7 +12,7 @@ export function workspaceReadKey(path,{headers={},scope='',timeouts=[],suppressS
  return JSON.stringify([canonical,normalizedHeaders,timeouts,Boolean(suppressSessionExpiry),version,scope]);
 }
 export function mutationAffectedViews(path=''){
- if(/^\/api\/conversations\/\d+\/list-actions$/.test(path))return ['inbox','overview'];
+ if(/^\/api\/conversations\/\d+\/list-actions$/.test(path))return ['inbox','overview','qualification'];
  if(path==='/api/user/preferences/sidebar-order'||/^\/api\/companies\/\d+\/activate$/.test(path))return [];
  return null; // Unknown writes invalidate everything; never guess dependencies.
 }

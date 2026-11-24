@@ -31,6 +31,7 @@ import {overviewMetricSelection,overviewMetrics} from './assets/overview-layout-
 import {overviewPresentationModels,insightPresentationModels} from './assets/dashboard-presentations.js';
 import {insightFunnelOrientation} from './assets/insights-layout-model.js';
 import {reportFunnelMarkup} from './assets/report-funnel.js';
+import {createReportSync,createReportChangeChannel} from './assets/report-sync.js';
 import {responseDuration,responseTrendHtml} from './assets/response-trend.js';
 import {overviewReportPeriods,reportPresetRange,selectedReportPeriod,validReportRange,reportPeriodOptions,bindReportPeriodFields,normalizeReportFilter} from './assets/report-periods.js';
 import {linkifyMessageText} from './assets/message-links.js';
@@ -136,6 +137,8 @@ const inboxPolling=createPollingPolicy();
 const pipelinePolling=createPollingPolicy();
 let pipelineLiveTimer=null,pipelineLivePending=false,pipelineLiveRevision=0,pipelineSession=0,pipelineOrderVersion='',pipelineLiveKey='';
 const pipelineWrites=createScopedWrites();
+const reportsSync=createReportSync({isVisible:()=>Boolean(state.user)&&state.view==='qualification'&&!document.hidden&&navigator.onLine!==false,canRefresh:()=>canRefreshQualification(),refresh:()=>renderQualification({background:true}),pollInterval:30000,onError:error=>{if(!error.staleRequest&&!error.sessionExpired)toast('Não foi possível atualizar os relatórios',error.message,'error');}});
+const reportChanges=createReportChangeChannel({getCompanyId:()=>state.user?.companyId||state.user?.company_id,onChange:()=>{requestPool.clearCache(key=>{try{return /^\/api\/(?:insights|revenue)(?:\/|\?|$)/.test(JSON.parse(key)[0]);}catch{return true;}});recentViews.delete('qualification');reportsSync.changed();}});
 function pipelineWriteScope(){return `${scopedPreference('pipeline-write')}:${pipelineSession}`;}
 function stopPipelineLive(){clearTimeout(pipelineLiveTimer);pipelineLiveTimer=null;}
 function schedulePipelineLive(delay=pipelinePolling.delay()){stopPipelineLive();if(state.user&&state.view==='pipeline'&&!document.hidden&&navigator.onLine!==false)pipelineLiveTimer=setTimeout(refreshPipelineLive,delay);}
@@ -256,15 +259,16 @@ async function refreshInboxLive() {
   }finally{inboxLivePending=false;scheduleInboxLive(retryDelay);}
 }
 
-document.addEventListener('visibilitychange',()=>{if(document.hidden){stopInboxLive();stopPipelineLive();}else{scheduleInboxLive(0);schedulePipelineLive(0);}});
-window.addEventListener('offline',()=>{stopInboxLive();stopPipelineLive();});
-window.addEventListener('online',()=>{inboxPolling.activity();pipelinePolling.activity();scheduleInboxLive(0);schedulePipelineLive(0);});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){stopInboxLive();stopPipelineLive();reportsSync.stop();}else{scheduleInboxLive(0);schedulePipelineLive(0);reportsSync.schedule(0);}});
+window.addEventListener('offline',()=>{stopInboxLive();stopPipelineLive();reportsSync.stop();});
+window.addEventListener('online',()=>{inboxPolling.activity();pipelinePolling.activity();scheduleInboxLive(0);schedulePipelineLive(0);reportsSync.schedule(0);});
+window.addEventListener('focus',()=>reportsSync.schedule(0));
 for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=>{if(state.view==='inbox'){inboxPolling.activity();if(!inboxLivePending)scheduleInboxLive();}else if(state.view==='pipeline'){pipelinePolling.activity();if(!pipelineLivePending)schedulePipelineLive();}},{passive:true});
 
 function resetCompanyScopedState() {
   integrationsWorkspace?.reset();
   overviewLayoutController?.dispose?.();overviewLayoutController=null;overviewRenderVersion++;
-  qualificationLayoutController?.destroy?.();qualificationLayoutController=null;qualificationRevenueController?.destroy?.();qualificationRevenueController=null;qualificationRequestVersion++;
+  qualificationLayoutController?.destroy?.();qualificationLayoutController=null;qualificationRevenueController?.destroy?.();qualificationRevenueController=null;qualificationRequestVersion++;qualificationPaintVersion++;
   dealWorkspaceController?.close();dealWorkspaceController=null;state.activeDealId=null;if(state.view==='deal')state.view='pipeline';
   conversationPreviewCleanup?.();conversationPreviewCleanup=null;
   closeInboxTagPopover();sidebarOrderController?.close();
@@ -278,6 +282,7 @@ function resetCompanyScopedState() {
   requestPool.invalidate();conversationReads.clear();
   navigationToken += 1;
   invalidateViewData();
+  reportsSync.reset();qualificationFilterDraft=false;qualificationSnapshot='';qualificationSnapshotContext=null;qualificationRefreshError='';
   state.calendarEditor=null;
   state.googleCalendar=null;
   state.dashboard = null;
@@ -2203,9 +2208,10 @@ let taskPaintFrame=null;
 function scheduleTaskPaint(){if(taskPaintFrame!==null)return;taskPaintFrame=requestAnimationFrame(()=>{taskPaintFrame=null;if(state.view==='tasks')paintTasks();});}
 function invalidateViewData(path=''){
  const views=mutationAffectedViews(path);
+ if(views===null||views.includes('qualification')){reportsSync.changed();if(path)reportChanges.publish();}
  if(views){
   if(!views.length)return;
-  requestPool.clearCache(key=>{try{return /^\/api\/(?:inbox|conversations|dashboard|notifications)(?:\/|\?|$)/.test(JSON.parse(key)[0]);}catch{return true;}});
+  requestPool.clearCache(key=>{try{return /^\/api\/(?:inbox|conversations|dashboard|notifications|insights|revenue)(?:\/|\?|$)/.test(JSON.parse(key)[0]);}catch{return true;}});
   for(const view of views)recentViews.delete(view);
   if(views.includes('inbox'))conversationReads.clear();
   return;
@@ -2543,19 +2549,32 @@ function qualificationPlaybook({config, stages}) {
 }
 
 let qualificationRequestVersion=0;
+let qualificationPaintVersion=0;
 let qualificationLayoutController=null;
 let qualificationRevenueController=null;
-async function renderQualification() {
-  const requestVersion=++qualificationRequestVersion,filterScope=scopedPreference('insights-report-filters'),context=lazyWorkspaceContext('qualification');
+let qualificationFilterDraft=false;
+let qualificationSnapshot='',qualificationSnapshotContext=null,qualificationRefreshError='';
+function canRefreshQualification(){
+ const root=document.querySelector('#view-qualification');if(!root||qualificationFilterDraft||qualificationLayoutController?.isEditing?.()||document.querySelector('dialog[open],.insights-format-menu'))return false;
+ const active=document.activeElement;return !root.contains(active)||!active?.matches('input,select,textarea,[contenteditable="true"]');
+}
+async function renderQualification({background=false}={}) {
+  const requestVersion=++qualificationRequestVersion,filterScope=scopedPreference('insights-report-filters'),context=lazyWorkspaceContext('qualification'),dataRevision=reportsSync.revision();
   if(!context.isCurrent())return;
-  qualificationLayoutController?.destroy();qualificationLayoutController=null;
-  qualificationRevenueController?.destroy();qualificationRevenueController=null;
-  setLoading('#view-qualification');
+  reportsSync.stop();if(!background){qualificationFilterDraft=false;setLoading('#view-qualification');}
   let reportFilters={};try{reportFilters=JSON.parse(localStorage.getItem(scopedPreference('insights-report-filters'))||'{}')||{};}catch{}
   reportFilters=normalizeReportFilter(reportFilters);
   const reportQuery=new URLSearchParams(Object.entries(reportFilters).filter(([key,value])=>['start','end','owner','pipeline'].includes(key)&&value));
-  const [{insightsReports,bindInsightsReportFilters},{bindInsightsLayout},{revenueInsightCards,bindRevenueInsightBlocks},report]=await Promise.all([import('./assets/insights-dashboard.js?v=20261111.2'),import('./assets/insights-layout.js?v=20261111.4'),import('./assets/insights-revenue.js'),context.api(`/api/insights/dashboard?${reportQuery}`).catch(error=>({error:error.message,range:reportFilters}))]);
+  const [{insightsReports,bindInsightsReportFilters},{bindInsightsLayout},{revenueInsightCards,bindRevenueInsightBlocks},report]=await Promise.all([import('./assets/insights-dashboard.js?v=20261111.2'),import('./assets/insights-layout.js?v=20261111.4'),import('./assets/insights-revenue.js'),context.api(`/api/insights/dashboard?${reportQuery}`,{fresh:true}).catch(error=>({error:error.message,status:error.status,retryAfterMs:error.retryAfterMs,range:reportFilters}))]);
   if(requestVersion!==qualificationRequestVersion||!context.isCurrent())return;
+  if(!reportsSync.isCurrent(dataRevision)||background&&!canRefreshQualification()){reportsSync.schedule();return;}
+  if(background&&report.error){const host=document.querySelector('#view-qualification');host.classList.remove('is-loading');if([401,403].includes(report.status)){qualificationLayoutController?.destroy();qualificationLayoutController=null;qualificationRevenueController?.destroy();qualificationRevenueController=null;qualificationPaintVersion++;reportsSync.reset();qualificationSnapshot='';qualificationSnapshotContext=null;qualificationRefreshError='';state.insights=null;recentViews.delete('qualification');host.innerHTML=`<section class="panel" role="alert"><h3>Relatórios indisponíveis</h3><p>${escapeHtml(report.error)}</p></section>`;}else{if(qualificationRefreshError!==report.error)toast('Os relatórios ainda não foram atualizados',report.error,'error');qualificationRefreshError=report.error;if(!report.status||report.status>=500||[408,429].includes(report.status))reportsSync.schedule(Math.max(30000,Number(report.retryAfterMs)||0));}return;}
+  qualificationRefreshError='';
+  const snapshot=JSON.stringify([filterScope,reportQuery.toString(),report]);
+  if(background&&qualificationLayoutController&&snapshot===qualificationSnapshot&&qualificationSnapshotContext?.isCurrent()){reportsSync.commit(dataRevision);void qualificationRevenueController?.refresh?.();document.querySelector('#view-qualification').classList.remove('is-loading');return;}
+  qualificationLayoutController?.destroy();qualificationLayoutController=null;
+  qualificationRevenueController?.destroy();qualificationRevenueController=null;
+  const paintVersion=++qualificationPaintVersion;
   state.insights=report.overview||{stages:[],loss_reasons:[],recovery:[],win_rate:{won:0,total:0,percentage:0}};
   const totals=report.overview?.totals||{lead:0,mql:0,sql:0,customer:0};
   const funnelOrientationKey=scopedPreference('reports-funnel-orientation'),funnelOrientation=insightFunnelOrientation(localStorage,funnelOrientationKey);
@@ -2568,22 +2587,26 @@ async function renderQualification() {
   insightHost.insertAdjacentHTML('beforeend',`<div class="insights-grid"><section class="panel loss-reasons-panel"><div class="panel-header"><div><h3>Motivos de perda</h3><span>Perdas encerradas no período e responsável selecionados</span></div>${canManageLossReasons()?'<button type="button" class="ghost-button" data-manage-loss-reasons>Gerenciar motivos</button>':''}</div>${lossReasonReport(state.insights.loss_reasons,{escapeHtml,money})}</section><section class="panel"><div class="panel-header"><div><h3>Retomada x remarketing</h3><span>Tratamento dado aos não clientes</span></div></div><div class="recovery-stats">${state.insights.recovery.map(item=>`<article><strong>${item.value}</strong><span>${escapeHtml(({retomada:'Retomada comercial',remarketing:'Remarketing',arquivar:'Arquivados'})[item.label]||item.label)}</span></article>`).join('')||'<p class="empty-inline">Nenhum histórico ainda.</p>'}</div></section></div>`);
   insightHost.insertAdjacentHTML('beforeend',insightsReports(report,escapeHtml,{period:reportFilters.period}));
   let revenueBlocks=null;
-  if(canUse(state.user,'revenue.view')){insightHost.insertAdjacentHTML('beforeend',revenueInsightCards());const scope=scopedPreference('revenue'),headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken},scopedApi=(path,options={})=>{if(scope!==scopedPreference('revenue'))throw new Error('A empresa ativa mudou. Reabra o relatório.');return api(path,{...options,headers:{...headers,...options.headers}});};revenueBlocks=qualificationRevenueController=bindRevenueInsightBlocks({root:insightHost,api:scopedApi,permissions:Object.fromEntries(['view','record','correct','manage','privacy'].map(action=>[action,canUse(state.user,`revenue.${action}`)])),isCurrent:()=>requestVersion===qualificationRequestVersion&&scope===scopedPreference('revenue')&&state.view==='qualification',initialRange:{start:report.range?.start||'',end:report.range?.end||'',...(report.range?.pipeline?{pipeline:report.range.pipeline}:{})}});}
+  if(canUse(state.user,'revenue.view')){insightHost.insertAdjacentHTML('beforeend',revenueInsightCards());const scope=scopedPreference('revenue'),headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken},current=()=>paintVersion===qualificationPaintVersion&&scope===scopedPreference('revenue')&&context.isCurrent(),stale=()=>Object.assign(new Error('A empresa ativa mudou ou os dados foram atualizados. Reabra o relatório.'),{staleRequest:true}),scopedApi=(path,options={})=>{if(!current())throw stale();const revision=reportsSync.revision(),read=['GET','HEAD'].includes((options.method||'GET').toUpperCase());return context.api(path,{...options,headers:{...headers,...options.headers}}).then(value=>{if(!current()||read&&!reportsSync.isCurrent(revision))throw stale();return value;});};revenueBlocks=qualificationRevenueController=bindRevenueInsightBlocks({root:insightHost,api:scopedApi,permissions:Object.fromEntries(['view','record','correct','manage','privacy'].map(action=>[action,canUse(state.user,`revenue.${action}`)])),isCurrent:current,initialRange:{start:report.range?.start||'',end:report.range?.end||'',...(report.range?.pipeline?{pipeline:report.range.pipeline}:{})}});}
   const trackingControl=insightHost.querySelector('[data-manage-lead-tracking]');
   if(trackingControl){trackingControl.hidden=!canUse(state.user,'tracking.manage');trackingControl.onclick=()=>void manageLeadTracking();}
   insightHost.querySelectorAll('[data-insights-open-deal]').forEach(button=>button.onclick=async()=>{
     button.disabled=true;
     try{
       const record=await api(`/api/deals/${button.dataset.insightsOpenDeal}`);
-      if(requestVersion!==qualificationRequestVersion||filterScope!==scopedPreference('insights-report-filters')||state.view!=='qualification')return;
+      if(paintVersion!==qualificationPaintVersion||filterScope!==scopedPreference('insights-report-filters')||!context.isCurrent())return;
       state.selectedPipelineId=record.pipeline_id;await openDealDetail(record.id,record);
     }catch(error){toast('Não foi possível abrir o negócio',error.message,'error');}finally{button.disabled=false;}
   });
-  bindInsightsReportFilters({root:insightHost,onApply:filters=>{try{localStorage.setItem(scopedPreference('insights-report-filters'),JSON.stringify(filters));}catch{}renderQualification();}});
-  const insightLayout=qualificationLayoutController=bindInsightsLayout({root:insightHost,key:scopedPreference('insights-layout'),models:insightPresentationModels(report),isCurrent:()=>requestVersion===qualificationRequestVersion&&filterScope===scopedPreference('insights-report-filters')&&state.view==='qualification',onVisibilityChange:()=>revenueBlocks?.onVisibilityChange()});
+  insightHost.oninput=event=>{if(event.target.closest('#insights-report-filters'))qualificationFilterDraft=true;};
+  bindInsightsReportFilters({root:insightHost,onApply:filters=>{qualificationFilterDraft=false;try{localStorage.setItem(scopedPreference('insights-report-filters'),JSON.stringify(filters));}catch{}renderQualification();}});
+  const insightLayout=qualificationLayoutController=bindInsightsLayout({root:insightHost,key:scopedPreference('insights-layout'),models:insightPresentationModels(report),isCurrent:()=>paintVersion===qualificationPaintVersion&&filterScope===scopedPreference('insights-report-filters')&&context.isCurrent(),onVisibilityChange:()=>revenueBlocks?.onVisibilityChange()});
   decorateInsights(insightHost,icon);
   bindLossReasonControls(insightHost);
   document.querySelectorAll('[data-funnel-orientation]').forEach(button=>button.addEventListener('click',()=>{const orientation=button.dataset.funnelOrientation;localStorage.setItem(funnelOrientationKey,orientation);insightLayout.showFunnel();morphFunnel(document.querySelector('#view-qualification .dynamic-funnel'),orientation);document.querySelectorAll('[data-funnel-orientation]').forEach(control=>{control.classList.toggle('active',control===button);control.setAttribute('aria-pressed',String(control===button));});}));
+  reportsSync.commit(dataRevision);
+  qualificationSnapshot=snapshot;qualificationSnapshotContext=context;
+  insightHost.classList.remove('is-loading');
 }
 
 async function renderPipelineAutomations() {
@@ -2742,18 +2765,19 @@ async function navigate(view, payload, {force=false,fromHistory=false}={}) {
   try{localStorage.setItem(scopedPreference('last-view'),view==='deal'?'pipeline':view);const hash=view==='deal'?dealHash(state.activeDealId):'#'+workspaceRoutes[view],url=location.pathname+location.search+hash;if((view==='deal'||previousView==='deal')&&!fromHistory&&location.hash!==hash)history.pushState({},'',url);else history.replaceState({},'',url);}catch{}
   if(view!=='inbox')stopInboxLive();
   if(view!=='pipeline')stopPipelineLive();
+  if(view!=='qualification')reportsSync.stop();
   setPageHeading(view);
   closeMobileSidebar();
   const target = document.querySelector(`#view-${view}`);
   document.querySelectorAll('.view').forEach(item => item.classList.toggle('active', item === target));
   document.querySelectorAll('.nav-item').forEach(item => item.classList.toggle('active', item.dataset.view === view||view==='deal'&&item.dataset.view==='pipeline'));
-  const reusable=!force&&!target?.querySelector('.view-load-error')&&!view.startsWith('padock-')&&!(view==='overview'&&state.user?.companySlug==='padock-camiseteria')&&view!=='inbox'&&view!=='email'&&view!=='tasks'&&view!=='forms'&&view!=='content-approval'&&Object.hasOwn(renderers,view)&&!payload&&Date.now()-(recentViews.get(view)||0)<15000&&target?.children.length;
+  const reusable=!force&&!target?.querySelector('.view-load-error')&&!view.startsWith('padock-')&&!(view==='overview'&&state.user?.companySlug==='padock-camiseteria')&&view!=='inbox'&&view!=='email'&&view!=='tasks'&&view!=='forms'&&view!=='qualification'&&view!=='content-approval'&&Object.hasOwn(renderers,view)&&!payload&&Date.now()-(recentViews.get(view)||0)<15000&&target?.children.length;
   if(reusable){if(view==='meta-ads')integrationsWorkspace?.animateMetrics(target);if(view==='pipeline'){pipelinePolling.activity();schedulePipelineLive(0);}target.classList.remove('view-enter');requestAnimationFrame(()=>{if(token===navigationToken)target.classList.add('view-enter');});scheduleWorkspaceCodeWarmup(view,token);return;}
   if(view!=='tasks')setLoading(`#view-${view}`);
   try {
     if(payload||['qualification','administration','meta-ads'].includes(view))await renderers[view](payload);
     else await viewLoads.run(`${scopedPreference('view-load')}:${view}`,()=>renderers[view]());
-    if(token===navigationToken)recentViews.set(view,Date.now());
+    if(token===navigationToken&&(view!=='qualification'||reportsSync.isFresh()))recentViews.set(view,Date.now());
     if (token !== navigationToken) return;
     bindViewLinks();
   } catch (error) {
