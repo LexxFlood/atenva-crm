@@ -46,3 +46,22 @@ test('configuration rejects duplicate question IDs, duplicate mappings and inval
  const c=config();assert.throws(()=>normalizeForm({...c,fields:[]}),{statusCode:400});assert.throws(()=>normalizeForm({...c,fields:[c.fields[0],c.fields[0]]}),{statusCode:400});assert.throws(()=>normalizeForm({...c,fields:[{...c.fields[0],type:'script'}]}),{statusCode:400});assert.throws(()=>normalizeForm({...c,fields:[{id:'q',label:'Q',type:'radio',options:[]}]}),{statusCode:400});
 });
 test.after(()=>{db.close();rmSync(dir,{recursive:true,force:true});});
+
+test('response pages retain the date and id order across tied timestamps',()=>{
+ const form=create();
+ const insert=db.prepare('INSERT INTO crm_form_responses(id,form_id,answers,field_snapshot,submission_key,created_at) VALUES(?,?,?,?,?,?)');
+ for(let n=0;n<105;n++){
+  const key='response-'+String((n*17)%105).padStart(3,'0');
+  insert.run(key,form.id,JSON.stringify({nome:key}),JSON.stringify([{id:'nome',label:'Nome salvo'}]),key,'2026-11-20 09:00:00');
+ }
+ insert.run('later',form.id,'{"nome":"mais recente"}','[]','later','2026-11-20 09:01:00');
+ const path='/api/forms/'+form.id+'/responses';
+ const page=offset=>formsApi('GET',path,{},ctx(1),new URLSearchParams({offset:String(offset)}));
+ const first=page(0),second=page(100);
+ assert.equal(first.total,106);assert.equal(second.total,106);
+ assert.equal(first.items.length,100);assert.equal(second.items.length,6);
+ assert.deepEqual([...first.items,...second.items].map(r=>r.id),['later',...Array.from({length:105},(_,n)=>'response-'+String(104-n).padStart(3,'0'))]);
+ assert.equal(second.items[0].fields[0].label,'Nome salvo');
+ assert.equal(second.items[0].answers.nome,second.items[0].id);
+ assert.throws(()=>formsApi('GET',path,{},ctx(otherId)),{statusCode:404});
+});

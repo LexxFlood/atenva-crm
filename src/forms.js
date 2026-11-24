@@ -70,11 +70,18 @@ export function formsApi(method,path,body,context,searchParams=new URLSearchPara
   }
   const match=path.match(/^\/api\/forms\/([a-f0-9-]{36})(?:\/(publish|pause|duplicate|responses))?$/);
   if(!match)fail('Rota não encontrada.',404);
-  const [,id,action]=match,form=owned(id,companyId);
+  const [,id,action]=match;
   if(action==='responses'&&method==='GET'){
+    if(!get('SELECT 1 FROM crm_forms WHERE id=? AND company_id=?',[id,companyId]))fail('Formulário não encontrado.',404);
     const offset=Math.max(0,Math.min(1000000,Number(searchParams.get('offset'))||0));
-    return {total:get('SELECT COUNT(*) AS n FROM crm_form_responses WHERE form_id=?',[id]).n,items:all('SELECT * FROM crm_form_responses WHERE form_id=? ORDER BY created_at DESC,id DESC LIMIT 100 OFFSET ?',[id,offset]).map(r=>({...r,answers:asJson(r.answers),fields:asJson(r.field_snapshot,[])}))};
+    // Sort and paginate the keys before reading the answer and field snapshots.
+    const rows=all(`WITH page AS MATERIALIZED (
+      SELECT id FROM crm_form_responses WHERE form_id=? ORDER BY created_at DESC,id DESC LIMIT 100 OFFSET ?
+    ) SELECT r.* FROM page JOIN crm_form_responses r ON r.id=page.id ORDER BY r.created_at DESC,r.id DESC`,[id,offset]);
+    return {total:get('SELECT COUNT(*) AS n FROM crm_form_responses WHERE form_id=?',[id]).n,
+      items:rows.map(r=>({...r,answers:asJson(r.answers),fields:asJson(r.field_snapshot,[])}))};
   }
+  const form=owned(id,companyId);
   if(action==='duplicate'&&method==='POST')return formsApi('POST','/api/forms',{name:text(body.name,120)||form.name+' (cópia)',config:asJson(form.config),is_template:body.is_template===true},context);
   if(action==='publish'&&method==='POST'){
     if(form.is_template)fail('Crie um formulário a partir do modelo para publicar.');
@@ -99,9 +106,12 @@ export function formsApi(method,path,body,context,searchParams=new URLSearchPara
   }else fail('Método não permitido.',405);
   return serialize(owned(id,companyId));
 }
+const publishedFormFilter = `f.status='published' AND f.is_template=0 AND f.published_config<>''
+  AND c.deleted_at IS NULL AND (c.status='active' OR (c.status='trial' AND (c.trial_ends_at IS NULL OR c.trial_ends_at>?)))`;
 function published(id){
-  const form=get(`SELECT f.* FROM crm_forms f JOIN company_profiles c ON c.id=f.company_id WHERE f.id=? AND f.status='published' AND f.is_template=0 AND c.deleted_at IS NULL AND (c.status='active' OR (c.status='trial' AND (c.trial_ends_at IS NULL OR c.trial_ends_at>?)))`,[id,new Date().toISOString()]);
-  if(!form||!form.published_config)fail('Este formulário não está disponível.',404);return form;
+  const form=get(`SELECT f.company_id,f.published_config FROM crm_forms f JOIN company_profiles c ON c.id=f.company_id
+    WHERE f.id=? AND ${publishedFormFilter}`,[id,new Date().toISOString()]);
+  if(!form)fail('Este formulário não está disponível.',404);return form;
 }
 export function publicForm(id){const form=published(id),{createContact,fields,...config}=asJson(form.published_config);return {...config,fields:fields.map(({mapping,...field})=>field)};}
 export function submitForm(id,body){
@@ -148,5 +158,8 @@ export function resolveFormLink(host,path){
   const normalizedPath=String(path||'').replace(/\/+$/,'')||'/';
   const link=get('SELECT form_id FROM crm_form_links WHERE host=? AND path=?',[normalizedHost,normalizedPath]);
   if(!link)fail('Formulário não encontrado.',404);
-  published(link.form_id);return {id:link.form_id};
+  const available=get(`SELECT 1 FROM crm_forms f JOIN company_profiles c ON c.id=f.company_id
+    WHERE f.id=? AND ${publishedFormFilter}`,[link.form_id,new Date().toISOString()]);
+  if(!available)fail('Este formulário não está disponível.',404);
+  return {id:link.form_id};
 }
