@@ -428,6 +428,10 @@ function authenticateConversationSend(request,expected=null){
 }
 
 async function handleConversationTextRequest(request,response,url){
+ let streaming=false;
+ const finish=(status,payload)=>streaming
+  ? response.end(JSON.stringify({type:'result',status,payload})+'\n')
+  : sendJson(response,status,payload);
  try{
   if(!sameOrigin(request))return sendJson(response,403,{error:'Origem da solicitação recusada.'});
   if(!allowRate(`global:${clientIp(request)}`,240,60_000))return sendJson(response,429,{error:'Aguarde um momento antes de enviar outra mensagem.'});
@@ -437,6 +441,11 @@ async function handleConversationTextRequest(request,response,url){
   await withConversationSend(request,id,auth=>prepareConversationTextDelivery(auth.user.companyId,auth.user,id,body),async(input,auth,completeTicket)=>{
    const providerStart=performance.now();
    const sent=await input.send().finally(()=>timing('message_provider',performance.now()-providerStart));
+   if(!sent.simulated&&sent.provider!=='instagram'&&request.headers.accept==='application/x-ndjson'){
+    response.writeHead(200,{...securityHeaders('application/x-ndjson; charset=utf-8'),'Cache-Control':'no-store','Vary':'Accept'});
+    streaming=true;
+    response.write('{"type":"provider_accepted"}\n');
+   }
    return withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot,onTiming:timing},async()=>{
     const payload=finishConversationTextDelivery(input,sent);
     const persistStart=performance.now();
@@ -444,12 +453,14 @@ async function handleConversationTextRequest(request,response,url){
     completeTicket();
     // The message is durable now. Keep the request alive for lease cleanup
     // without making the browser wait for that additional network round trip.
-    return sendJson(response,200,payload);
+    return finish(200,payload);
    });
   },timing);
  }catch(error){
   console.error('[text-send]',JSON.stringify({code:error.code||'TEXT_SEND_ERROR',status:error.statusCode||503}));
-  if(!response.headersSent)return sendJson(response,error.statusCode||503,{error:error.message||'Não foi possível confirmar o envio. Confira o histórico antes de reenviar.',code:error.code||'TEXT_SEND_ERROR'});
+  if(!response.writableEnded&&(streaming||!response.headersSent))return finish(error.statusCode||503,streaming
+   ? {error:'O WhatsApp aceitou a mensagem, mas o Atenva não confirmou a gravação no histórico.',code:'TEXT_HISTORY_UNCONFIRMED'}
+   : {error:error.message||'Não foi possível confirmar o envio. Confira o histórico antes de reenviar.',code:error.code||'TEXT_SEND_ERROR'});
  }
 }
 
@@ -527,17 +538,25 @@ async function handleBinaryConversationMedia(request,response,url){
  const prepared=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{
   const auth=authenticate(scopedRequest);if(!auth)throw mediaError('Inicie sessão para continuar.',401);
   if(!allowRate(`media-binary:${auth.user.id}:${auth.user.companyId}:${clientIp(request)}`,360,60_000))throw mediaError('Aguarde um momento para carregar mais arquivos.',429);
-  return {auth,media:prepareConversationMediaStream(auth.user.companyId,ids[1],ids[2],{playback:url.searchParams.get('playback')==='1'})};
+  const playback=url.searchParams.get('playback')==='1';
+  const media=prepareConversationMediaStream(auth.user.companyId,ids[1],ids[2],{playback});
+  const cacheable=['image','sticker'].includes(media.type);
+  const cached=cacheable&&(request.headers['if-none-match']!==media.etag||range)?conversationMediaCache.get(media.etag):null;
+  return {auth,media,cacheable,cached,playback};
  });
  const headers={...securityHeaders(),'Cache-Control':'private, max-age=0, must-revalidate',Vary:'Cookie',ETag:prepared.media.etag};
  if(request.headers['if-none-match']===prepared.media.etag&&!range){response.writeHead(304,headers);response.end();return;}
  const abort=new AbortController();const disconnect=()=>abort.abort();response.once?.('close',disconnect);
  let upstream;
  try{
-  const cacheable=['image','sticker'].includes(prepared.media.type);
-  upstream=(cacheable?conversationMediaCache.get(prepared.media.etag):null)||await prepared.media.open({range,signal:abort.signal});
-  await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{const auth=authenticate(scopedRequest);if(!auth||auth.user.id!==prepared.auth.user.id||auth.user.companyId!==prepared.auth.user.companyId)throw mediaError('Sessão alterada.',403);prepareConversationMediaStream(auth.user.companyId,ids[1],ids[2]);});
-  await pipeMediaResponse(upstream,response,{...prepared.media,range,head:request.method==='HEAD',headers,...(cacheable?{cacheMaxBytes:conversationMediaCache.maxEntryBytes,onComplete:file=>conversationMediaCache.put(prepared.media.etag,file)}:{})});
+  upstream=prepared.cached||await prepared.media.open({range,signal:abort.signal});
+  if(!prepared.cached)await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{
+   const auth=authenticate(scopedRequest);
+   if(!auth||auth.user.id!==prepared.auth.user.id||auth.user.companyId!==prepared.auth.user.companyId)throw mediaError('Sessão alterada.',403);
+   const current=prepareConversationMediaStream(auth.user.companyId,ids[1],ids[2],{playback:prepared.playback});
+   if(current.etag!==prepared.media.etag)throw mediaError('A mídia foi alterada. Tente novamente.',409);
+  });
+  await pipeMediaResponse(upstream,response,{...prepared.media,range,head:request.method==='HEAD',headers,...(prepared.cacheable&&!prepared.cached?{cacheMaxBytes:conversationMediaCache.maxEntryBytes,onComplete:file=>conversationMediaCache.put(prepared.media.etag,file)}:{})});
  }catch(error){if(!response.headersSent)await upstream?.body?.cancel().catch(()=>{});throw error;}
  finally{abort.abort();response.removeListener?.('close',disconnect);}
 }
@@ -705,7 +724,7 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
       // Scheduled follow-ups run first; share one budget with pending AI work.
       const deadline=Date.now()+100_000;
       const workflow=await withDatabase(()=>({events:flushWorkflowEvents({limit:200}),sla:checkWorkflowSlas()}));
-      const result=await processScheduledMessages(null,{inboundResult:{processed:0,failed:0,results:[]},withDatabase});
+      const result=await processScheduledMessages(null,{inboundResult:{processed:0,failed:0,results:[]},withDatabase,recordHealth:false});
       result.workflow=workflow;
       if(Date.now()+65_000<deadline){
         try {
@@ -718,7 +737,7 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
       }
       if(Date.now()+25_000<deadline){const read=callback=>withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},callback);try{result.revenue=await processRevenueExports({read,write:withDatabase,deadline:Math.min(deadline-5000,Date.now()+35000)});if(Date.now()+15000<deadline)result.revenue.enrichment=await enrichRevenueAds({read,write:withDatabase,deadline:deadline-5000});await withDatabase(()=>{const day=new Date().toISOString().slice(0,10);if(get('SELECT value FROM settings WHERE key=?',['revenue-retention-last-run'])?.value!==day){pruneRevenueData();pruneWorkflowData();run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',['revenue-retention-last-run',day]);}});}catch(error){console.error('[revenue] falha no executor:',error.code||'REVENUE_PROCESSING_FAILED');result.revenue={error:true};}}
       if(Date.now()+25_000<deadline){const inbound=await processPendingInboundMessagesWithDatabase(null,null,deadline,withDatabase);result.processed+=inbound.processed;result.failed+=inbound.failed;result.inbound=inbound;}
-      await withDatabase(()=>run('UPDATE automation_health SET last_run_at=?,result=? WHERE id=1',[now(),JSON.stringify({processed:result.processed,failed:result.failed})]));
+      await withDatabase(()=>run('INSERT INTO automation_health(id,last_run_at,result) VALUES (1,?,?) ON CONFLICT(id) DO UPDATE SET last_run_at=excluded.last_run_at,result=excluded.result',[now(),JSON.stringify({processed:result.processed,failed:result.failed})]));
       return sendJson(response,200,result);
     }catch(error){
       if(error.code==='SNAPSHOT_BUSY')return sendJson(response,200,{processed:0,sent:0,failed:0,skipped:'database_busy'});

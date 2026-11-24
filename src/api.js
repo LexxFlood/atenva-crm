@@ -532,7 +532,7 @@ export function finishConversationAttachmentDelivery(input,sent){
   });
 }
 
-export async function processScheduledMessages(companyId = null, { inboundResult = null, withDatabase = null } = {}) {
+export async function processScheduledMessages(companyId = null, { inboundResult = null, withDatabase = null, recordHealth = true } = {}) {
   const deadline=Date.now()+90_000;
   // Each phase owns a short database reservation. The provider request runs
   // between phases, so a slow WhatsApp API cannot block the whole CRM.
@@ -605,7 +605,7 @@ export async function processScheduledMessages(companyId = null, { inboundResult
   const inbound=inboundResult||await processPendingInboundMessages(companyId,null,deadline);
   const cadences=await processCadences(companyId,deadline,withDatabase);
   const result={processed:results.length+cadences.processed+inbound.processed,sent:results.filter(item=>item.status==='sent').length+cadences.sent,simulated:results.filter(item=>item.status==='simulated').length,created:cadences.created,failed:results.filter(item=>item.status==='failed').length+cadences.failed+inbound.failed,results,cadences,inbound};
-  if(companyId===null)await phase(()=>run('INSERT INTO automation_health(id,last_run_at,result) VALUES (1,?,?) ON CONFLICT(id) DO UPDATE SET last_run_at=excluded.last_run_at,result=excluded.result',[now(),JSON.stringify({processed:result.processed,failed:result.failed})]));
+  if(companyId===null&&recordHealth)await phase(()=>run('INSERT INTO automation_health(id,last_run_at,result) VALUES (1,?,?) ON CONFLICT(id) DO UPDATE SET last_run_at=excluded.last_run_at,result=excluded.result',[now(),JSON.stringify({processed:result.processed,failed:result.failed})]));
   return result;
 }
 
@@ -895,7 +895,7 @@ export function prepareConversationMediaStream(companyId,conversationId,messageI
  const type=message.type==='audio'?'audio':media?.type||attachment?.type;
  if(!Object.hasOwn(mediaLimits,type||''))throw mediaError('Arquivo não disponibilizado nesta conversa.',404);
  const local=type==='audio'?metadata.audio_data:attachment?.data;
- const fingerprint=createHash('sha256').update(JSON.stringify([companyId,conversationId,messageId,type,playback,media||null,local||null])).digest('hex');
+ const fingerprint=createHash('sha256').update(JSON.stringify([companyId,conversationId,messageId,type,playback,metadata.provider,metadata.phone_number_id,media||null,local||null])).digest('hex');
  const filename=attachment?.filename||media?.filename||`${type==='video'?'video':type==='audio'?'audio':'arquivo'}.${type==='video'?'mp4':type==='audio'?'ogg':type==='sticker'?'webp':'jpg'}`;
  let open;
  if(local){

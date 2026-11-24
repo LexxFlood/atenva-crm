@@ -60,6 +60,7 @@ import { createPollingPolicy } from './polling-policy.js';
 import { singleFlight, recoverSession, transientSessionError } from './session-recovery.js?v=20261107.3';
 import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261110.3';
 import { createRequestPool } from './request-pool.js?v=20261108.1';
+import {readMessageSendProgress} from './assets/message-send-progress.js';
 import { dateFromUtc } from './date-utils.js';
 import { bindSidebarHover } from './assets/sidebar.js?v=20261109.3';
 
@@ -535,19 +536,20 @@ async function apiRequest(path, options = {}) {
     const context=workflowContext(),prepared=await prepareWorkflowMutation(Number(workflowMutation[1]),options.body);if(!context.isCurrent())throw Object.assign(new Error('A sessão foi alterada.'),{staleRequest:true});options={...options,body:prepared,headers:{...options.headers,'Idempotency-Key':options.headers?.['Idempotency-Key']||crypto.randomUUID()}};
   }
   const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),Number(options.timeoutMs)||12_000);
-  const {timeoutMs,dedupe,fresh,_authRetried=false,suppressSessionExpiry=false,...fetchOptions}=options;
+  const {timeoutMs,dedupe,fresh,_authRetried=false,suppressSessionExpiry=false,onProviderAccepted,...fetchOptions}=options;
   const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
   const initialUser=state.user,initialCsrf=csrfToken;
   const handoff=typeof window==='undefined'?null:takeInitialAuthResponse({target:window,path,method,headers:options.headers,user:state.user,signal,isCurrent:()=>state.user===initialUser&&csrfToken===initialCsrf});
   let response;
   let payload;
+  let status;
   try{response=await(handoff?handoff.response:fetch(path, {
     ...fetchOptions,
     credentials:'same-origin',
     signal,
     headers: { 'Content-Type': 'application/json', ...companyRequestHeaders(), ...(csrfToken && !['GET', 'HEAD'].includes(method) ? { 'X-CSRF-Token': csrfToken } : {}), ...(options.headers || {}) },
     body: options.body && typeof options.body !== 'string' ? JSON.stringify(options.body) : options.body
-  }));payload=await response.json().catch(()=>null);handoff?.assertCurrent();if(response.ok&&!payload)throw Object.assign(new Error('O servidor retornou uma resposta incompleta.'),{status:502});}catch(error){if(error.name==='AbortError' && !options.signal?.aborted){const timeoutError=new Error('A conexão demorou demais. Tente novamente.');timeoutError.status=408;throw timeoutError;}throw error;}finally{clearTimeout(timeout);handoff?.release();}
+  }));status=response.status;if(onProviderAccepted&&response.headers.get('content-type')?.startsWith('application/x-ndjson'))({payload,status}=await readMessageSendProgress(response.body,onProviderAccepted));else payload=await response.json().catch(()=>null);handoff?.assertCurrent();if(status>=200&&status<300&&!payload)throw Object.assign(new Error('O servidor retornou uma resposta incompleta.'),{status:502});}catch(error){if(error.name==='AbortError' && !options.signal?.aborted){const timeoutError=new Error('A conexão demorou demais. Tente novamente.');timeoutError.status=408;throw timeoutError;}throw error;}finally{clearTimeout(timeout);handoff?.release();}
   if (response.status === 401 && !suppressSessionExpiry && path !== '/api/auth/login' && path !== '/api/auth/me') {
     if (!_authRetried) {
       try {
@@ -564,9 +566,9 @@ async function apiRequest(path, options = {}) {
     showLogin(error.message);
     throw error;
   }
-  if (!response.ok) {
-    const error = new Error(payload?.error || `Erro ${response.status}`);
-    error.status = response.status;
+  if (status<200 || status>=300) {
+    const error = new Error(payload?.error || `Erro ${status}`);
+    error.status = status;
     error.code = payload?.code;
     error.retryable = payload?.retryable;
     const retryAfter=response.headers.get('Retry-After');
@@ -1252,7 +1254,9 @@ function renderChat(c) {
 }
 
 function messageDeliveryStatus(message){
- if(message.status==='pending')return '<span class="message-delivery pending" role="status">◷ Enviando…</span>';
+ if(message.status==='pending')return `<span class="message-delivery pending" role="status">◷ ${message.metadata?.provider_accepted?'Aceita pelo WhatsApp · salvando…':'Enviando…'}</span>`;
+ if(message.status==='unconfirmed'&&message.metadata?.provider_accepted)return '<span class="message-delivery pending" role="status">Aceita pelo WhatsApp · histórico pendente</span>';
+ if(message.status==='unconfirmed'&&message.metadata?.delivery_error?.code==='WHATSAPP_WINDOW_CLOSED')return '<span class="message-delivery failed" role="status">Janela de atendimento encerrada</span>';
  if(message.status==='unconfirmed')return '<span class="message-delivery failed" title="Confira o histórico do WhatsApp antes de reenviar">Envio não confirmado</span>';
  const info=message.metadata?.simulated?['Simulação','','simulated']:({queued:['Na fila','◷','queued'],sent:['Enviada','✓','sent'],delivered:['Entregue','✓✓','delivered'],read:['Lida','✓✓','read'],failed:['Falha no envio','!','failed']})[message.status]||['Status indisponível','','unknown'];
  let reason='';if(message.status==='failed'){try{const detail=typeof message.metadata?.delivery_error==='string'?JSON.parse(message.metadata.delivery_error):message.metadata?.delivery_error;if(detail)reason=`WhatsApp ${detail.code||''}: ${detail.message||'Envio recusado pelo provedor.'}`;}catch{}}
@@ -1562,7 +1566,17 @@ async function sendMessage(event) {
  const scroll=document.querySelector('#message-scroll');
  if(!conversation.message_filter&&scroll){scroll.insertAdjacentHTML('beforeend',renderMessage(temporary,conversation));scroll.scrollTop=scroll.scrollHeight;}
  try{
-  const {message}=await api(`/api/conversations/${id}/messages`,{method:'POST',headers:companyRequestHeaders(),body:{content,...(reply?{reply_to_id:reply.id}:{})},timeoutMs:35000});
+  const progress=conversation.channel==='instagram'?{}:{
+   onProviderAccepted:()=>{
+    if(!sameScope())return;
+    temporary.metadata.provider_accepted=true;
+    if(!activeChat())return;
+    const delivery=document.querySelector(`[data-message-id="${temporary.id}"] .message-delivery`);
+    if(delivery)delivery.outerHTML=messageDeliveryStatus(temporary);
+   },
+   headers:{...companyRequestHeaders(),Accept:'application/x-ndjson'}
+  };
+  const {message}=await api(`/api/conversations/${id}/messages`,{method:'POST',headers:companyRequestHeaders(),body:{content,...(reply?{reply_to_id:reply.id}:{})},timeoutMs:35000,...progress});
   if(!sameScope())return;
   const outstanding=(pendingTextByConversation.get(key)||[]).filter(item=>item.id!==temporary.id);
   if(outstanding.length)pendingTextByConversation.set(key,outstanding);else pendingTextByConversation.delete(key);
@@ -1584,9 +1598,9 @@ async function sendMessage(event) {
   else if(!chat.message_filter&&!confirmed)redrawMessageHistory();
   syncConversationMode();
  }catch(error){
-  temporary.status='unconfirmed';temporary.metadata.delivery_error={message:error.message};
+  temporary.status='unconfirmed';temporary.metadata.delivery_error={message:error.message,code:error.code};
   const current=activeChat();
-  if(current){const node=document.querySelector(`[data-message-id="${temporary.id}"]`);if(node)node.outerHTML=renderMessage(temporary,current);toast('Envio não confirmado',`${error.message} Confira o histórico antes de reenviar.`,'error');}
+  if(current){const node=document.querySelector(`[data-message-id="${temporary.id}"]`);if(node)node.outerHTML=renderMessage(temporary,current);if(temporary.metadata.provider_accepted)toast('Histórico pendente','O WhatsApp aceitou a mensagem. Confira o histórico do WhatsApp antes de reenviar.','error');else if(error.code==='WHATSAPP_WINDOW_CLOSED')toast('Janela de atendimento encerrada',error.message,'error');else toast('Envio não confirmado',`${error.message} Confira o histórico antes de reenviar.`,'error');}
  }
 }
 
