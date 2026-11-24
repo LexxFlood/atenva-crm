@@ -156,6 +156,21 @@ function publicUser(user) {
   };
 }
 
+export function companyActivationUser(actor, companyId) {
+  const user = userWithCompany(actor.id, companyId);
+  if (!user?.context_company_id || user.company_deleted_at) {
+    throw Object.assign(new Error('Cliente não encontrado.'), { statusCode: 404 });
+  }
+  if (!user.is_active || (!actor.isMaster && (!user.company_role || !companyAccessIsActive(user)))) {
+    throw Object.assign(new Error('Você não possui acesso a esta empresa.'), { statusCode: 403 });
+  }
+  return user;
+}
+
+export function companyActivationSession(actor, companyId, csrfToken) {
+  return { user: publicUser(companyActivationUser(actor, companyId)), csrfToken };
+}
+
 export function login({ email, password, ip, userAgent, companySlug = '' }) {
   const normalizedEmail = String(email || '').trim().toLowerCase().slice(0, 254);
   const user = get('SELECT * FROM users WHERE lower(email)=?', [normalizedEmail]);

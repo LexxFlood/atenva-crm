@@ -67,7 +67,7 @@ import { inboundAudioText, transcribeAudio } from './audio-transcription.js';
 import { persistDatabaseSnapshot } from './remote-snapshot.js';
 import { validateAgentConfig } from './automation-policy.js';
 import { runStageAutomations } from './pipeline-automation.js';
-import { hashPassword, requireRole, verifyPassword } from './auth.js';
+import { companyActivationSession, companyActivationUser, hashPassword, requireRole, verifyPassword } from './auth.js';
 import { activateMetaLeadRetrieval, companyForMetaIdentifiers, companyForMetaPage, completeWhatsAppEmbeddedSignup, fetchMetaLead, metaAdAccounts, metaAdCampaigns, metaAdsInsights, metaAuthorizationUrl, metaBusinesses, metaIsConfigured, metaLeadForms, metaFormLeadIds, metaOauthStatus, saveOwnMetaApplication, disconnectOwnMetaApplication, metaPages, publicMetaConfig, saveMetaConfig, selectMetaBusiness, selectWhatsAppNumber, syncMetaAnalytics, syncMetaMarketing, testMetaConnection } from './integrations.js';
 import { qualificationConfig, recalculateContactQualification, recalculateQualifications, saveQualificationConfig } from './qualification.js';
 import { approvedTemplates, campaignDetail, campaignList, cancelCampaign, importCampaign, startCampaign, syncApprovedTemplates, updateCampaignDelivery } from './campaigns.js';
@@ -2204,14 +2204,15 @@ async function routeApiHandler(request, response, url, body, context) {
     run('UPDATE company_profiles SET status=?,plan=?,max_users=?,updated_at=? WHERE id=?',[status,plan,maxUsers,now(),companyId]);
     const updated=get('SELECT * FROM company_profiles WHERE id=?',[companyId]);return {...updated,access_url:companyAccessUrl(request,updated)};
   }
-  let companySwitch=path.match(/^\/api\/companies\/(\d+)\/activate$/);
-  if (method === 'POST' && companySwitch) {
-    const companyId=parseId(companySwitch[1]);
-    if(!get('SELECT id FROM company_profiles WHERE id=? AND deleted_at IS NULL',[companyId]))throw Object.assign(new Error('Cliente não encontrado.'),{statusCode:404});
-    const allowed=context.user.isMaster||get(`SELECT 1 FROM user_company_memberships m JOIN company_profiles c ON c.id=m.company_id
-      WHERE m.company_id=? AND m.user_id=? AND m.is_active=1 AND (c.status='active' OR (c.status='trial' AND (c.trial_ends_at IS NULL OR c.trial_ends_at>?)))`,[companyId,context.user.id,now()]);
-    if(!allowed)throw Object.assign(new Error('Você não possui acesso a esta empresa.'),{statusCode:403});
-    run('UPDATE users SET active_company_id=? WHERE id=?',[companyId,context.user.id]); return {active_company_id:companyId};
+  const companySwitch=path.match(/^\/api\/companies\/(\d+)\/activate$/);
+  if (companySwitch && (method === 'GET' || method === 'POST')) {
+    const companyId = parseId(companySwitch[1]);
+    if (method === 'GET') return companyActivationSession(context.user, companyId, context.csrfToken);
+    const user = companyActivationUser(context.user, companyId);
+    if (Number(user.active_company_id) !== companyId) {
+      run('UPDATE users SET active_company_id=? WHERE id=?',[companyId,context.user.id]);
+    }
+    return { active_company_id: companyId };
   }
   if (method === 'GET' && path === '/api/invitations') {
     if (!canAdminCompany(context)) throw Object.assign(new Error('Você não tem permissão para visualizar convites.'), { statusCode: 403 });

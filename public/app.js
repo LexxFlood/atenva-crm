@@ -505,8 +505,12 @@ function companyRequestHeaders() {
 async function refreshSession() {
   if(typeof window!=='undefined')discardInitialAuth(window);
   if (!sessionRefreshPromise) {
+    const scope = scopedPreference('session-refresh'), token = csrfToken;
     sessionRefreshPromise = recoverSession(timeoutMs => apiRequest('/api/auth/me', {timeoutMs, suppressSessionExpiry:true}), {timeouts:[20_000,35_000]})
       .then(payload => {
+        if (scope !== scopedPreference('session-refresh') || token !== csrfToken) {
+          throw Object.assign(new Error('A sessão mudou durante a atualização.'), { staleRequest: true });
+        }
         csrfToken = payload.csrfToken;
         state.user = payload.user;
         return payload;
@@ -750,6 +754,23 @@ document.querySelector('#notification-panel').addEventListener('click', event =>
 document.addEventListener('click', event => { if (!event.target.closest('.notification-wrap')) closeNotifications(); });
 document.addEventListener('keydown', event => { if (event.key === 'Escape') closeNotifications(); });
 
+let companySelectionWrite = Promise.resolve();
+let companySwitchInProgress = false;
+
+function saveCompanySelection(path, headers, userId, sessionToken) {
+  companySelectionWrite = companySelectionWrite.catch(() => {}).then(async () => {
+    const isCurrent = () => state.user?.id === userId && csrfToken === sessionToken && path === `/api/companies/${state.user.companyId}/activate`;
+    if (!isCurrent()) return;
+    try {
+      await apiRequest(path, { method: 'POST', headers, body: {}, keepalive: true, timeoutMs: 45000, suppressSessionExpiry: true });
+    } catch {
+      if (isCurrent()) {
+        toast('Perfil aberto', 'Não foi possível salvar este perfil como o último acessado.', 'error');
+      }
+    }
+  });
+}
+
 async function loadCompanySwitcher(read=()=>api('/api/companies')) {
   try {
     const identity=`${state.user?.id}:${state.user?.companyId}`,companies=await read();
@@ -765,29 +786,42 @@ async function loadCompanySwitcher(read=()=>api('/api/companies')) {
     bindCompanyAvatarFallbacks(host);
     host.querySelectorAll('[data-company-switch]').forEach(button => button.addEventListener('click', async event => {
       event.stopPropagation();
+      if (!state.user || companySwitchInProgress) return;
       const companyId = Number(button.dataset.companySwitch);
-      const company = state.companies.find(item => Number(item.id) === companyId);
       if (companyId === Number(state.user?.companyId)) {
         syncCompanyAddress(state.user);
-        document.querySelector('#profile-popover').hidden = true;
+        closeProfilePopover();
         return;
       }
       if(state.view==='deal'&&dealWorkspaceController&&!dealWorkspaceController.canLeave())return;
+      const userId = state.user.id, previousCompanyId = state.user.companyId, sessionToken = csrfToken;
+      const headers = { ...companyRequestHeaders(), 'X-CSRF-Token': sessionToken };
+      const path = `/api/companies/${companyId}/activate`;
+      const isSourceCurrent = () => state.user?.id === userId && state.user?.companyId === previousCompanyId && csrfToken === sessionToken;
+      companySwitchInProgress = true;
       button.disabled = true;
+      button.setAttribute('aria-busy', 'true');
+      let session;
       try {
-        await api(`/api/companies/${companyId}/activate`, { method: 'POST', body: {} });
-        if (company?.slug) syncCompanyAddress({companySlug:company.slug});
-        const session = await api('/api/auth/me', { headers: { 'X-Atenva-Company': company?.slug || '' } });
-        csrfToken = session.csrfToken;
-        resetCompanyScopedState();
-        showApp(session.user);
-        await navigate(state.view || 'overview');
-        document.querySelector('#profile-popover').hidden = true;
-        toast('Perfil trocado', `Você está no perfil ${company?.name || 'selecionado'}.`);
+        session = await api(path, { headers, dedupe: false, suppressSessionExpiry: true });
+        if (!isSourceCurrent()) return;
+        if (Number(session.user?.companyId) !== companyId || session.user?.id !== userId || session.csrfToken !== sessionToken) {
+          throw new Error('A sessão mudou durante a troca de perfil.');
+        }
       } catch (error) {
-        toast('Não foi possível trocar o perfil', error.message, 'error');
+        if (isSourceCurrent()) toast('Não foi possível trocar o perfil', error.message, 'error');
+        return;
+      } finally {
+        companySwitchInProgress = false;
         button.disabled = false;
+        button.removeAttribute('aria-busy');
       }
+      resetCompanyScopedState();
+      showApp(session.user);
+      closeProfilePopover();
+      toast('Perfil trocado', `Você está no perfil ${session.user.companyName || 'selecionado'}.`);
+      void navigate(state.view || 'overview');
+      saveCompanySelection(path, headers, userId, sessionToken);
     }));
   }
   catch { /* perfis são opcionais para usuários sem permissão */ }
