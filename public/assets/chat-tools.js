@@ -52,7 +52,7 @@ export function bindChatTools({root,api,conversationId,isCurrent,onSent,onError,
   if(tag){const media=document.createElement(tag);media.src=data;if(tag!=='img')media.controls=true;area.append(media);}
   const requestId=crypto.randomUUID(),audio=mime.startsWith('audio/');d.querySelector('form label').hidden=audio;
   on(d.querySelector('form'),'submit',async event=>{event.preventDefault();if(busy||!isCurrent())return;busy=true;const button=d.querySelector('[type=submit]'),status=d.querySelector('[role=status]');button.disabled=true;button.textContent='Enviando…';status.textContent='';
-   try{const delivery=await api(`/api/conversations/${conversationId}/${audio?'audio':'attachments'}`,{method:'POST',body:{data_base64:data.split(',')[1],mime_type:mime,filename:file.name,...(audio?{voice_note:false,client_request_id:requestId}:{}),caption:d.querySelector('textarea').value},timeoutMs:90000});d.close();if(isCurrent())onSent(delivery);}
+   try{const delivery=await api(`/api/conversations/${conversationId}/${audio?'audio':'attachments'}`,{method:'POST',body:{data_base64:data.split(',')[1],mime_type:mime,filename:file.name,...(audio?{voice_note:false,client_request_id:requestId}:{}),caption:d.querySelector('textarea').value},timeoutMs:90000,...(!audio?{headers:{Accept:'application/x-ndjson'},onProviderAccepted:()=>{if(d.isConnected){button.textContent='Enviado';status.textContent='Arquivo aceito pelo WhatsApp. Salvando histórico…';}}}:{})});d.close();if(isCurrent())onSent(delivery);}
    catch(error){if(d.isConnected){status.textContent=error.message+' Confira o histórico antes de tentar novamente.';button.disabled=false;button.textContent='Tentar novamente';}}finally{busy=false;}
   });
  }

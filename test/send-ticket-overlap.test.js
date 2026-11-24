@@ -65,12 +65,12 @@ for(const kind of ['text','attachment','audio'])test(`${kind}: the next provider
  }finally{state.allowProvider.resolve();state.allowRelease.resolve();await Promise.allSettled([first.done,second?.done,third?.done].filter(Boolean));cleanup();}
 });
 
-test('failed durability keeps the next provider behind cleanup and never acknowledges success',async()=>{
+test('accepted text releases the next provider but failed durability never acknowledges history success',async()=>{
  const state=snapshotFixture('failed-durability','text',{failPut:true}),first=request('/api/conversations/1/messages',{content:'First'});let second;
  try{
   await within(state.firstProvider.promise,'first provider did not start');second=request('/api/conversations/1/messages',{content:'Second'});await registeredWaiters();state.allowProvider.resolve();
   await within(state.releasing.promise,'failed commit cleanup did not start');await registeredWaiters();
-  assert.equal(first.result.headersSent,false);assert.equal(second.result.headersSent,false);assert.deepEqual(state.providers,['first']);
+  assert.equal(first.result.headersSent,false);assert.equal(second.result.headersSent,false);assert.deepEqual(state.providers,['first','second']);
   state.allowRelease.resolve();assert.equal((await first.done).status,503);assert.equal((await second.done).status,200);assert.deepEqual(state.providers,['first','second']);
   assert.equal(get("SELECT COUNT(*) n FROM messages WHERE whatsapp_message_id='wamid.failed-durability-first'").n,0);
  }finally{state.allowProvider.resolve();state.allowRelease.resolve();await Promise.allSettled([first.done,second?.done].filter(Boolean));cleanup();}

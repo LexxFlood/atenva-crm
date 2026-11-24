@@ -77,3 +77,13 @@ test('tracking, source totals and the business cohort share the Sao Paulo date a
  const report=await api('GET','/api/insights/dashboard?start=2026-11-21&end=2026-11-21');assert.ok(report.tracking.deals.some(row=>row.id===deal.id));assert.ok(report.sources.some(row=>row.source==='Site'));assert.ok(report.portfolio.count>0);assert.ok(report.overview.win_rate.total>0);
  assert.equal((await api('GET','/api/insights/dashboard?start=2026-11-22&end=2026-11-22')).tracking.deals.some(row=>row.id===deal.id),false);
 });
+
+test('encrypted legacy campaign evidence is projected without exposing click identifiers',async()=>{
+ const id=person(),deal=await create(id);
+ recordAttribution({companyId:1,contactId:id,dealId:deal.id,source:'meta_ads',metadata:{evidence:'whatsapp_referral',campaign_id:'encrypted-campaign',adset_id:'encrypted-set',ad_id:'encrypted-ad',utm_term:'sushi',ctwa_clid:'private-click-never-return'}});
+ // Simulate historical evidence without the newer normalized revenue ledger.
+ run("DELETE FROM revenue_attributions WHERE company_id=1 AND contact_id=?",[id]);
+ const record=await api('GET',`/api/deals/${deal.id}`),origin=record.origin_attribution;
+ assert.equal(origin.campaign_id,'encrypted-campaign');assert.equal(origin.adset_id,'encrypted-set');assert.equal(origin.ad_id,'encrypted-ad');assert.equal(origin.keyword,'sushi');
+ assert.ok(!JSON.stringify(origin).includes('private-click-never-return'));assert.ok(!JSON.stringify(origin).includes('secure_identifiers'));
+});

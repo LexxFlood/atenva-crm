@@ -35,8 +35,8 @@ const file={mime_type:'application/pdf',data_base64:Buffer.from('%PDF-1.4 fixtur
 function startRequest(method,url,body,headers={}){
  const req=Readable.from(body?[Buffer.from(JSON.stringify(body))]:[]);
  Object.assign(req,{method,url,headers:{host:'atenva.test',origin:'https://atenva.test','x-forwarded-proto':'https',cookie:auth.cookie.split(';')[0],'x-csrf-token':auth.csrfToken,...headers},socket:{remoteAddress:'attachment-test'}});
- const result={headersSent:false,statusCode:200,headers:{}},ended=Promise.withResolvers();
- const res={get headersSent(){return result.headersSent;},setHeader(name,value){result.headers[name]=value;},getHeader(name){return result.headers[name];},writeHead(status){result.statusCode=status;result.headersSent=true;},end(body){result.body=JSON.parse(body);ended.resolve(result);}};
+ const result={headersSent:false,statusCode:200,headers:{},chunks:[]},ended=Promise.withResolvers();
+ const res={get headersSent(){return result.headersSent;},setHeader(name,value){result.headers[name]=value;},getHeader(name){return result.headers[name];},writeHead(status){result.statusCode=status;result.headersSent=true;},write(chunk){result.chunks.push(chunk);},end(body){const parsed=JSON.parse(body);if(headers.accept==='application/x-ndjson'){result.statusCode=parsed.status;result.body=parsed.payload;}else result.body=parsed;ended.resolve(result);}};
  const done=handler(req,res).then(()=>result);
  return {result,done,ended:ended.promise};
 }
@@ -272,4 +272,15 @@ test('provider and persistence failures do not acknowledge success or retry a pr
   return remote(input,options);
  };
  try{const result=await request('POST','/api/conversations/1/attachments',file);assert.equal(result.statusCode,503);assert.equal(result.body.message,undefined);assert.equal(providers,2);}finally{clearRemote();globalThis.fetch=originalFetch;}
+});
+
+test('attachment progress acknowledges provider acceptance before slow history persistence',async()=>{
+ const committing=Promise.withResolvers(),allowCommit=Promise.withResolvers();
+ const remote=remoteFixture({put:async()=>{committing.resolve();await allowCommit.promise;},messageId:'wamid.attachment-progress'});globalThis.fetch=remote;
+ const sending=startRequest('POST','/api/conversations/1/attachments',file,{accept:'application/x-ndjson'});
+ try{
+  await within(committing.promise,'history persistence did not begin');
+  assert.equal(sending.result.headersSent,true);assert.deepEqual(sending.result.chunks.map(s=>JSON.parse(s).type),['provider_accepted']);assert.equal(sending.result.body,undefined);
+  allowCommit.resolve();const result=await sending.done;assert.equal(result.statusCode,200);assert.equal(result.body.provider_message_id,'wamid.attachment-progress');assert.ok(get('SELECT id FROM messages WHERE whatsapp_message_id=?',['wamid.attachment-progress']));
+ }finally{allowCommit.resolve();await sending.done;clearRemote();globalThis.fetch=originalFetch;}
 });

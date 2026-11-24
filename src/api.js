@@ -1,3 +1,4 @@
+import {salesAutomationApi,processSalesAutomation} from './sales-automation.js';
 import {pipelineWorkflowApi,isWorkflowPath} from './pipeline-workflow-api.js';
 import {receivedMessageSql,receivedSortMsSql} from './received-message-policy.js';
 import {withContactReceivedOrder} from './received-order.js';
@@ -541,6 +542,7 @@ export async function processScheduledMessages(companyId = null, { inboundResult
     await persistDatabaseSnapshot(databasePath,db);
     return result;
   });
+  const sales=await phase(()=>processSalesAutomation({companyId}));
   const due=await phase(()=>{
   run(`UPDATE scheduled_messages SET status='failed',last_error='Execução interrompida; confira o envio antes de tentar novamente.'
     WHERE status='scheduled' AND claimed_at IS NOT NULL AND datetime(claimed_at)<datetime('now','-10 minutes') AND conversation_id IN
@@ -604,7 +606,7 @@ export async function processScheduledMessages(companyId = null, { inboundResult
   // O executor HTTP pode processar a fila da IA em fases com reservas curtas.
   const inbound=inboundResult||await processPendingInboundMessages(companyId,null,deadline);
   const cadences=await processCadences(companyId,deadline,withDatabase);
-  const result={processed:results.length+cadences.processed+inbound.processed,sent:results.filter(item=>item.status==='sent').length+cadences.sent,simulated:results.filter(item=>item.status==='simulated').length,created:cadences.created,failed:results.filter(item=>item.status==='failed').length+cadences.failed+inbound.failed,results,cadences,inbound};
+  const result={sales,processed:results.length+cadences.processed+inbound.processed,sent:results.filter(item=>item.status==='sent').length+cadences.sent,simulated:results.filter(item=>item.status==='simulated').length,created:cadences.created,failed:results.filter(item=>item.status==='failed').length+cadences.failed+inbound.failed,results,cadences,inbound};
   if(companyId===null&&recordHealth)await phase(()=>run('INSERT INTO automation_health(id,last_run_at,result) VALUES (1,?,?) ON CONFLICT(id) DO UPDATE SET last_run_at=excluded.last_run_at,result=excluded.result',[now(),JSON.stringify({processed:result.processed,failed:result.failed})]));
   return result;
 }
@@ -688,6 +690,8 @@ function persistInbound({ phone, name, content, whatsappId, externalId, timestam
   }
   const latestDeal=resolveWorkflowDeal(companyId,contact.id,conversation.id);if(latestDeal&&!get('SELECT 1 FROM workflow_conversation_deals WHERE company_id=? AND conversation_id=? AND is_primary=1',[companyId,conversation.id]))bindWorkflowDeal(companyId,conversation.id,latestDeal.id);if(latestDeal&&!latestDeal.lead_source_id&&!get('SELECT lead_source_manual FROM deals WHERE id=?',[latestDeal.id]).lead_source_manual){const source=sourceByCode(companyId,'whatsapp');if(source)run('UPDATE deals SET lead_source_id=? WHERE id=?',[source.id,latestDeal.id]);}
   captureLeadEvidence({companyId,contactId:contact.id,dealId:latestDeal?.id||null,content,referral,messageId:externalId||null});
+  processSalesAutomation({companyId});
+  Object.assign(conversation,get('SELECT * FROM conversations WHERE id=?',[conversation.id]));
   recordRevenueConversation(companyId,contact.id,conversation.id);
   const delay=Math.max(0,(Date.now()-Date.parse(timestamp))/1000);if(externalId)run('INSERT OR IGNORE INTO revenue_webhook_receipts(company_id,provider_message_id,phone_number_id,contact_id,delay_seconds) VALUES(?,?,?,?,?)',[companyId,externalId,phoneNumberId,contact.id,delay]);revenueMetric(companyId,'provider_webhook_delay',delay);
   stopCadencesForContact(companyId,contact.id,'reply_received',true);
@@ -1067,6 +1071,7 @@ async function routeApiHandler(request, response, url, body, context) {
     }
     return {schema:1,company_id:context.user.companyId,user_id:context.user.id,reads};
   }
+  if(path==='/api/sales-automation')return salesAutomationApi(method,body,context);
   if(isWorkflowPath(path))return pipelineWorkflowApi(method,path,body,context,url,request);
   if(path.startsWith('/api/revenue/'))return revenueApi(method,path,body,context,url,request);
   if(path.startsWith('/api/padock/'))return padockApi(method,path,body,context,url);
@@ -2407,7 +2412,7 @@ export async function routeApi(...args){
  const result=await routeApiHandler(...args),method=args[0].method,path=String(args[2]?.pathname||'');
  if(['POST','PATCH','PUT','DELETE'].includes(method)){
   const companyId=args[4]?.user?.companyId||null;
-  flushWorkflowEvents({companyId});flushRevenueDomainEvents({companyId});
+  flushWorkflowEvents({companyId});processSalesAutomation({companyId});flushRevenueDomainEvents({companyId});
   const business=path.match(/^\/api\/conversations\/(\d+)\/business-fields$/);
   if(business&&companyId&&method==='PATCH')return conversationBusinessFields(companyId,Number(business[1]));
   if(companyId&&method==='PATCH'&&/^\/api\/deals\/\d+$/.test(path)&&result?.workflow_uuid){
@@ -2431,3 +2436,4 @@ export async function routeApi(...args){
  }
  return result;
 }
+

@@ -441,6 +441,8 @@ async function handleConversationTextRequest(request,response,url){
 }
 
 async function handleConversationAttachmentRequest(request,response,url){
+ let streaming=false;
+ const finish=(status,payload)=>streaming?response.end(JSON.stringify({type:'result',status,payload})+'\n'):sendJson(response,status,payload);
  try{
   if(!sameOrigin(request))return sendJson(response,403,{error:'Origem da solicitação recusada.'});
   if(!allowRate(`global:${clientIp(request)}`,240,60_000))return sendJson(response,429,{error:'Aguarde um momento antes de enviar outro arquivo.'});
@@ -448,19 +450,26 @@ async function handleConversationAttachmentRequest(request,response,url){
   try{body=JSON.parse(raw.toString('utf8'));}catch{return sendJson(response,400,{error:'JSON inválido.'});}
   const id=Number(url.pathname.match(/^\/api\/conversations\/(\d+)\/attachments$/)[1]);
   const timing=(name,duration)=>recordDatabaseTiming(response,name,duration);
-  await withConversationSend(request,id,auth=>prepareConversationAttachmentDelivery(auth.user.companyId,auth.user,id,body),async(input,auth,{completeTicket,writeHistory})=>{
+  await withConversationSend(request,id,auth=>prepareConversationAttachmentDelivery(auth.user.companyId,auth.user,id,body),async(input,auth,{completeTicket,handOffToNextSender,writeHistory})=>{
    const providerStart=performance.now();
    const sent=await input.send().finally(()=>timing('message_provider',performance.now()-providerStart));
+   if(!sent.simulated){
+    if(request.headers.accept==='application/x-ndjson'){
+     response.writeHead(200,{...securityHeaders('application/x-ndjson; charset=utf-8'),'Cache-Control':'no-store','Vary':'Accept'});streaming=true;
+     response.write('{"type":"provider_accepted"}\n');
+    }
+    await handOffToNextSender();
+   }
    return writeHistory(()=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot,onTiming:timing},async()=>{
     const payload=finishConversationAttachmentDelivery(input,sent),persistStart=performance.now();
     await persistDatabaseSnapshot(databasePath,db).finally(()=>timing('message_commit',performance.now()-persistStart));
     completeTicket();
-    return sendJson(response,200,payload);
+    return finish(200,payload);
    }));
   },timing);
  }catch(error){
   console.error('[attachment-send]',JSON.stringify({code:error.code||'ATTACHMENT_SEND_ERROR',status:error.statusCode||503}));
-  if(!response.headersSent)return sendJson(response,error.statusCode||503,{error:error.message||'Não foi possível confirmar o envio do arquivo. Confira o histórico antes de reenviar.',code:error.code||'ATTACHMENT_SEND_ERROR'});
+  if(!response.writableEnded&&(streaming||!response.headersSent))return finish(error.statusCode||503,streaming?{error:'O WhatsApp aceitou o arquivo, mas o histórico não foi confirmado.',code:'ATTACHMENT_HISTORY_UNCONFIRMED'}:{error:error.message||'Não foi possível confirmar o envio do arquivo. Confira o histórico antes de reenviar.',code:error.code||'ATTACHMENT_SEND_ERROR'});
  }
 }
 
@@ -784,6 +793,7 @@ function shutdown() {
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+
 
 
 
