@@ -338,7 +338,10 @@ function entryProfile() {
   return null;
 }
 
+const defaultDocumentTitle = document.title;
+
 async function applyEntryProfileBranding() {
+  const entryPath = location.pathname;
   const profile = entryProfile();
   if (!profile) return;
   if (profile.dynamic) {
@@ -351,7 +354,7 @@ async function applyEntryProfileBranding() {
       }
     } catch { /* a tela de login continua disponível com a marca Atenva */ }
   }
-  if (!profile.title) return;
+  if (state.user || location.pathname !== entryPath || !profile.title) return;
   document.title = `${profile.title} · Atenva`;
   const title = document.querySelector('#login-title');
   const description = document.querySelector('#login-description');
@@ -672,6 +675,7 @@ function updateAgentNavigation(config) {
 }
 
 function applyCompanyBrand(user=state.user){
+  document.title = user?.companyName ? `${user.companyName} · Atenva` : defaultDocumentTitle;
   const root=document.documentElement;const primary=user?.companyPrimaryColor||'#103923';const accent=user?.companyAccentColor||'#a8ee32';
   root.style.setProperty('--green-950',primary);root.style.setProperty('--lime',accent);
   const defaultBrandSrc=(document.querySelector('link[data-default-brand]')||document.querySelector('link[rel="icon"]'))?.getAttribute?.('href')||'/assets/atenva-mark-green.png';
