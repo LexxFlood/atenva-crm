@@ -21,7 +21,18 @@ test('the actual scope transport guards requests, results and notices across ide
  }
 });
 test('workspace wrappers overlap exact local reads with imports and never invoke a stale renderer',async()=>{
- for(const view of ['agent','administration']){const f=fixture(view),render=runInNewContext('('+line('async function '+(view==='agent'?'renderAgent':'renderAdministration')+'()')+')',f.context),pending=render();assert.equal(f.calls.length,view==='agent'?1:3);if(view==='agent')assert.equal(f.calls[0].path,'/api/agent/workspace?');else assert.deepEqual(f.calls.map(c=>c.path),['/api/companies','/api/company/profile','/api/invitation-email/status']);f.context.csrfToken='new-session';let paints=0;f.code.resolve({render:()=>paints++});f.data.reject(new Error('A failed prefetch is observed'));await pending;assert.equal(paints,0);}
+ for(const view of ['agent','administration']){const f=fixture(view),render=runInNewContext('('+line('async function '+(view==='agent'?'renderAgent':'renderAdministration')+'()')+')',f.context),pending=render();assert.equal(f.calls.length,1);assert.equal(f.calls[0].path,view==='agent'?'/api/agent/workspace?':'/api/administration/workspace');f.context.csrfToken='new-session';let paints=0;f.code.resolve({render:()=>paints++});f.data.reject(new Error('A failed prefetch is observed'));await pending;assert.equal(paints,0);}
+});
+test('the Administration wrapper passes its already-started observed read to the loaded renderer',async()=>{
+ for(const failed of [false,true]){
+  const f=fixture('administration'),render=runInNewContext('('+line('async function renderAdministration()')+')',f.context),pending=render();let initialRead,renders=0;
+  assert.equal(f.calls.length,1);assert.equal(f.calls[0].path,'/api/administration/workspace');
+  f.code.resolve({render:options=>{renders++;initialRead=options.initialRead;return initialRead;}});await new Promise(resolve=>setImmediate(resolve));assert.equal(renders,1,'code can mount before the local read settles');
+  if(failed)f.data.reject(new Error('Administration unavailable'));else f.data.resolve({companies:[],profile:{name:'Current company'},email:{configured:false}});
+  await pending;const observed=await initialRead;
+  if(failed)assert.match(observed.error.message,/Administration unavailable/);else assert.equal(observed.value.profile.name,'Current company');
+  assert.equal(f.calls.length,1,'the renderer receives the same read instead of starting legacy prefetches');
+ }
 });
 test('workspace wrappers render once after code is ready and preserve explicit Agent session queries',async()=>{
  const f=fixture();f.context.state.agentCommandSessionId=7;let renders=0;const render=runInNewContext('('+line('async function renderAgent()')+')',f.context),pending=render();assert.equal(f.calls[0].path,'/api/agent/workspace?session_id=7');f.code.resolve({render:()=>{renders++;}});f.data.resolve({});await pending;assert.equal(renders,1);

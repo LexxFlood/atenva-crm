@@ -10,6 +10,8 @@ import {insightPresentationModels} from '../public/assets/dashboard-presentation
 import {workspaceWarmReads} from '../public/assets/workspace-performance.js';
 
 const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+const sourceLine=prefix=>source.split('\n').find(line=>line.startsWith(prefix));
+const companyHeaders=source.slice(source.indexOf('function companyRequestHeaders()'),source.indexOf('\nasync function refreshSession()'));
 // Only import resolution is injected; the complete render executor is unchanged.
 const executor=source.slice(source.indexOf('async function renderQualification()'),source.indexOf('\nasync function renderPipelineAutomations()')).replaceAll('import(','loadModule(');
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
@@ -20,13 +22,16 @@ function fixture({configMode='slow',loadReport=async()=>report(),revenue=false}=
  const reads=[],layouts=[],filters=[],reports=[],revenueBindings=[],morphs=[],storage=new Map(),stage={style:{setProperty(){}}};
  const controls=['vertical','horizontal'].map(funnelOrientation=>({dataset:{funnelOrientation},events:[],classList:{toggle(){}},setAttribute(){},addEventListener(_event,fn){this.events.push(fn);}}));
  const host={markup:'',set innerHTML(value){this.markup=String(value);controls.forEach(control=>control.events=[]);},get innerHTML(){return this.markup;},insertAdjacentHTML(_position,value){this.markup+=value;},querySelector(){return null;},querySelectorAll(){return [];}};
- const context={qualificationRequestVersion:0,qualificationLayoutController:null,qualificationRevenueController:null,scope:'company1:user3',csrfToken:'session-one',state:{view:'qualification',user:{id:3,companyId:1},qualification:null},
-  localStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,String(value))},scopedPreference:key=>context.scope+':'+key,companyRequestHeaders:()=>({'X-Atenva-Company':'company1'}),setLoading(){},
+ const context={qualificationRequestVersion:0,qualificationLayoutController:null,qualificationRevenueController:null,csrfToken:'session-one',navigationToken:1,state:{view:'qualification',user:{id:3,companyId:1,companySlug:'company1',role:'admin',companyRole:'owner',permissions:{}},qualification:null},
+  localStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,String(value))},entryProfile:()=>null,setLoading(){},
   normalizeReportFilter,insightFunnelOrientation,reportFunnelMarkup,funnelStageShape,funnelBarPercent,insightPresentationModels,URLSearchParams,
   icon:()=>'<svg></svg>',escapeHtml:String,money:String,lossReasonReport:()=>'<p>Motivos de perda</p>',canManageLossReasons:()=>false,canUse:(_user,key)=>revenue&&key.startsWith('revenue.'),decorateInsights(){},bindLossReasonControls(){},morphFunnel:(...args)=>morphs.push(args),openDealDetail(){},toast(){},
   document:{querySelector:selector=>selector.includes('.dynamic-funnel')?stage:host,querySelectorAll:selector=>selector.includes('.dynamic-funnel article')?[stage]:selector==='[data-funnel-orientation]'?controls:[]},
   api:async(path,options)=>{reads.push({path,options});if(path==='/api/qualification/config'){if(configMode==='failure')throw new Error('Qualification unavailable');return new Promise(()=>{});}return loadReport(path);},
   loadModule:async path=>path.includes('insights-dashboard')?{insightsReports:data=>{reports.push(data);return '<div>Blocos do relatório</div>';},bindInsightsReportFilters:options=>filters.push(options)}:path.includes('insights-layout')?{bindInsightsLayout:options=>{const controller={options,destroyed:false,shown:0,destroy(){this.destroyed=true;},showFunnel(){this.shown++;}};layouts.push(controller);return controller;}}:{revenueInsightCards:()=>'<div>Receita autorizada</div>',bindRevenueInsightBlocks:options=>{revenueBindings.push(options);return {onVisibilityChange(){},destroy(){}};}}};
+ context.scopedPreference=runInNewContext('('+sourceLine('function scopedPreference(')+')',context);
+ context.companyRequestHeaders=runInNewContext('('+companyHeaders+')',context);
+ context.lazyWorkspaceContext=runInNewContext('('+sourceLine('function lazyWorkspaceContext(')+')',context);
  const render=runInNewContext('('+executor+')',context);
  return {context,render,reads,layouts,filters,reports,revenueBindings,morphs,storage,controls,host,stage};
 }
@@ -45,22 +50,23 @@ test('filters still persist, issue the exact scoped report query and recreate th
  f.filters[0].onApply({start:'2026-10-01',end:'2026-10-31',period:'custom',owner:'7',pipeline:'4'});await tick();
  assert.equal(f.reads.length,2);const query=new URL('http://local'+f.reads[1].path).searchParams;
  assert.equal(query.get('start'),'2026-10-01');assert.equal(query.get('end'),'2026-10-31');assert.equal(query.get('owner'),'7');assert.equal(query.get('pipeline'),'4');assert.equal(query.has('period'),false);
- assert.equal(first.destroyed,true);assert.equal(f.layouts.length,2);assert.equal(f.layouts[1].options.key,'company1:user3:insights-layout');
- assert.equal(JSON.parse(f.storage.get('company1:user3:insights-report-filters')).owner,'7');
+ assert.equal(first.destroyed,true);assert.equal(f.layouts.length,2);assert.equal(f.layouts[1].options.key,'atenva:insights-layout:1:3');
+ assert.equal(JSON.parse(f.storage.get('atenva:insights-report-filters:1:3')).owner,'7');
 });
 
 test('funnel orientation and authorized revenue blocks keep their report bindings',async()=>{
  const f=fixture({revenue:true});await f.render();f.controls[0].events[0]();
- assert.equal(f.storage.get('company1:user3:reports-funnel-orientation'),'vertical');assert.equal(f.layouts[0].shown,1);assert.equal(f.morphs[0][0],f.stage);assert.equal(f.morphs[0][1],'vertical');
+ assert.equal(f.storage.get('atenva:reports-funnel-orientation:1:3'),'vertical');assert.equal(f.layouts[0].shown,1);assert.equal(f.morphs[0][0],f.stage);assert.equal(f.morphs[0][1],'vertical');
  assert.equal(f.revenueBindings.length,1);assert.equal(f.revenueBindings[0].permissions.view,true);assert.equal(f.revenueBindings[0].isCurrent(),true);
- f.context.scope='company2:user3';assert.equal(f.layouts[0].options.isCurrent(),false);assert.equal(f.revenueBindings[0].isCurrent(),false);
+ await f.revenueBindings[0].api('/api/revenue/analytics');assert.equal(f.reads[1].options.headers['X-Atenva-Company'],'company1');assert.equal(f.reads[1].options.headers['X-CSRF-Token'],'session-one');
+ f.context.state.user.companyId=2;assert.equal(f.layouts[0].options.isCurrent(),false);assert.equal(f.revenueBindings[0].isCurrent(),false);
  assert.throws(()=>f.revenueBindings[0].api('/api/revenue/analytics'),/empresa ativa mudou/);
 });
 
-test('late report data cannot render after changing tenant, user or navigation',async()=>{
- for(const invalidate of [f=>{f.context.scope='company2:user3';},f=>{f.context.scope='company1:user4';},f=>{f.context.state.view='tasks';}]){
+test('late report data cannot render after changing tenant, user, session, navigation or permissions',async()=>{
+ for(const invalidate of [f=>{f.context.state.user.companyId=2;},f=>{f.context.state.user.id=4;},f=>{f.context.csrfToken='session-two';},f=>{f.context.navigationToken++;},f=>{f.context.state.user.permissions={'revenue.view':false};},f=>{f.context.state.user.role='agent';},f=>{f.context.state.view='tasks';}]){
   const response=deferred(),f=fixture({loadReport:()=>response.promise}),pending=f.render();await tick();invalidate(f);response.resolve(report());await pending;
-  assert.equal(f.host.innerHTML,'');assert.equal(f.layouts.length,0);assert.equal(f.filters.length,0);
+  assert.equal(f.host.innerHTML,'');assert.equal(f.layouts.length,0);assert.equal(f.filters.length,0);assert.equal(f.context.state.insights,undefined);
  }
 });
 

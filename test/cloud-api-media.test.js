@@ -13,8 +13,15 @@ const {richMessageBody}=await import('../public/assets/chat-media.js');
 function tenant(slug){const id=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES (?,?,'active')",[slug,slug]).lastInsertRowid);run('INSERT INTO company_agent_config(company_id,enabled,autonomy_level) VALUES (?,0,0)',[id]);return id;}
 const own=tenant('media-own'),other=tenant('media-other');
 saveMetaConfig({access_token:'meta-fixture',phone_number_id:'123456',business_account_id:'98765',app_secret:'secret'},own);
-function payload(type,id){return {entry:[{id:'98765',changes:[{field:'messages',value:{metadata:{phone_number_id:'123456'},contacts:[{wa_id:'5561888800000',profile:{name:'Ana',profile_picture_url:'https://example.test/ana.jpg'}}],messages:[{from:'5561888800000',id,timestamp:'1794435000',type,[type]:{id:'77777',mime_type:type==='audio'?'audio/ogg':'image/jpeg',caption:'Uma foto'}}]}}]}]};}
+function payload(type,id){return {entry:[{id:'98765',changes:[{field:'messages',value:{metadata:{phone_number_id:'123456'},contacts:[{wa_id:'5561888800000',profile:{name:'Ana',profile_picture_url:'https://example.test/ana.jpg'}}],messages:[{from:'5561888800000',id,timestamp:'1794435000',type,[type]:{id:type==='audio'?'77776':'77777',mime_type:type==='audio'?'audio/ogg':'image/jpeg',caption:'Uma foto'}}]}}]}]};}
 let image,audio;
+// A Meta media ID identifies one immutable resource. Different metadata scenarios
+// need distinct IDs so the process-local location cache cannot mix test fixtures.
+function mediaVariant(message,mediaId){
+ const metadata=JSON.parse(message.metadata);metadata.media.id=mediaId;
+ const result=run('INSERT INTO messages(conversation_id,direction,sender_type,type,content,status,metadata) SELECT conversation_id,direction,sender_type,type,content,status,? FROM messages WHERE id=?',[JSON.stringify(metadata),message.id]);
+ return get('SELECT * FROM messages WHERE id=?',[Number(result.lastInsertRowid)]);
+}
 test('Cloud API keeps image/audio references and provided avatar even with SDR disabled',async()=>{
  await processWebhook(payload('image','wamid.meta-image'),{deferAgent:true});await processWebhook(payload('audio','wamid.meta-audio'),{deferAgent:true});
  image=get('SELECT * FROM messages WHERE whatsapp_message_id=?',['wamid.meta-image']);audio=get('SELECT * FROM messages WHERE whatsapp_message_id=?',['wamid.meta-audio']);
@@ -28,8 +35,8 @@ test('media access checks tenant ownership before any network request and hides 
  try{
   assert.throws(()=>prepareConversationMedia(other,image.conversation_id,image.id),error=>error.statusCode===404);assert.equal(calls,0);
   const download=prepareConversationMedia(own,image.conversation_id,image.id);assert.equal(calls,0);const file=await download();assert.match(file.data,/^data:image\/jpeg;base64,/);assert.equal(calls,2);assert.ok(!JSON.stringify(file).includes('meta-fixture'));
-  globalThis.fetch=async()=>Response.json({url:'https://evil.example/private',file_size:3});await assert.rejects(()=>download(),/inválido/);
-  globalThis.fetch=async()=>Response.json({url:'https://lookaside.fbsbx.com/file',file_size:4*1024*1024});await assert.rejects(()=>download(),error=>error.statusCode===413);
+  const invalid=mediaVariant(image,'77778');globalThis.fetch=async()=>Response.json({url:'https://evil.example/private',file_size:3});await assert.rejects(()=>prepareConversationMedia(own,invalid.conversation_id,invalid.id)(),/inválido/);
+  const oversized=mediaVariant(image,'77779');globalThis.fetch=async()=>Response.json({url:'https://lookaside.fbsbx.com/file',file_size:4*1024*1024});await assert.rejects(()=>prepareConversationMedia(own,oversized.conversation_id,oversized.id)(),error=>error.statusCode===413);
  }finally{globalThis.fetch=original;}
 });
 test('voice playback and on-demand transcription work without enabling automatic responses',async()=>{
@@ -60,8 +67,11 @@ test('native playback bypasses the buffered preview cap and keeps tenant validat
  const original=globalThis.fetch;let calls=0;
  globalThis.fetch=async(url)=>{calls++;return String(url).includes('graph.facebook.com')?Response.json({url:'https://lookaside.fbsbx.com/large',file_size:2*1024*1024*1024}):new Response('file',{headers:{'content-type':'image/jpeg'}});};
  try{
-  assert.throws(()=>prepareConversationMediaStream(other,image.conversation_id,image.id),error=>error.statusCode===404);assert.equal(calls,0);
-  const media=prepareConversationMediaStream(own,image.conversation_id,image.id);assert.equal(media.maxBytes,Infinity);
+  const large=mediaVariant(image,'77780');
+  assert.throws(()=>prepareConversationMediaStream(other,large.conversation_id,large.id),error=>error.statusCode===404);assert.equal(calls,0);
+  await assert.rejects(()=>prepareConversationMedia(own,large.conversation_id,large.id)(),error=>error.statusCode===413);assert.equal(calls,1,'Buffered preview rejects oversized metadata before downloading');
+  assert.throws(()=>prepareConversationMediaStream(other,large.conversation_id,large.id),error=>error.statusCode===404);assert.equal(calls,1,'A warm location never bypasses tenant authorization');
+  const media=prepareConversationMediaStream(own,large.conversation_id,large.id);assert.equal(media.maxBytes,Infinity);
   const response=await media.open();assert.equal(await response.text(),'file');assert.equal(calls,2);
  }finally{globalThis.fetch=original;}
 });
