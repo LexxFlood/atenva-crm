@@ -1,9 +1,52 @@
+export function applyWorkflowContextSchema(database){
+ const version='workflow-context-schema:v1';
+ if(database.prepare('SELECT 1 FROM settings WHERE key=?').get(version))return false;
+ database.exec('SAVEPOINT workflow_context_schema');
+ try{
+  database.exec(`CREATE TABLE IF NOT EXISTS workflow_context_jobs(
+   id INTEGER PRIMARY KEY,
+   company_id INTEGER NOT NULL REFERENCES company_profiles(id) ON DELETE CASCADE,
+   event_id INTEGER NOT NULL UNIQUE REFERENCES workflow_events(id) ON DELETE CASCADE,
+   deal_id INTEGER NOT NULL REFERENCES deals(id) ON DELETE CASCADE,
+   deal_uuid TEXT NOT NULL,
+   conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+   trigger_message_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+   pipeline_id INTEGER NOT NULL REFERENCES pipelines(id) ON DELETE CASCADE,
+   pipeline_revision INTEGER NOT NULL,
+   expected_version INTEGER NOT NULL,
+   expected_stage_id INTEGER NOT NULL REFERENCES pipeline_stages(id) ON DELETE CASCADE,
+   status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN('pending','processing','completed','failed','skipped')),
+   attempts INTEGER NOT NULL DEFAULT 0,
+   claim_token TEXT,
+   claimed_at TEXT,
+   available_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+   error TEXT,
+   result TEXT NOT NULL DEFAULT '{}',
+   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE INDEX IF NOT EXISTS idx_workflow_context_due ON workflow_context_jobs(status,available_at,company_id,id);
+  CREATE INDEX IF NOT EXISTS idx_workflow_context_deal ON workflow_context_jobs(company_id,deal_uuid,pipeline_revision,expected_version,status,id);
+  CREATE TRIGGER IF NOT EXISTS workflow_context_audio_transcribed AFTER UPDATE OF content,metadata ON messages
+  WHEN NEW.direction='inbound' AND NEW.sender_type='contact' AND NEW.type='audio' AND NEW.status NOT IN('failed','queued')
+   AND NEW.content IS NOT OLD.content AND json_valid(NEW.metadata) AND json_extract(NEW.metadata,'$.transcribed')=1
+   AND COALESCE(CASE WHEN json_valid(OLD.metadata) THEN json_extract(OLD.metadata,'$.transcribed') END,0)!=1
+  BEGIN
+   INSERT INTO workflow_native_outbox(company_id,contact_id,conversation_id,event_type,source,source_event_id,evidence)
+   SELECT ct.company_id,c.contact_id,c.id,'MESSAGE_RECEIVED','WHATSAPP','transcription:'||NEW.id,json_object('message_id',NEW.id)
+   FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=NEW.conversation_id;
+  END;`);
+  database.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run(version,'1');
+  database.exec('RELEASE SAVEPOINT workflow_context_schema');return true;
+ }catch(error){database.exec('ROLLBACK TO SAVEPOINT workflow_context_schema; RELEASE SAVEPOINT workflow_context_schema');throw error;}
+}
+
 export function applyPipelineWorkflowSchema(database){
  // Bump this key whenever this migration changes. Snapshots already contain
  // the tables/triggers, and new businesses are initialized by those triggers.
  // Re-scanning every business after each snapshot refresh delays all pages.
  const version='pipeline-workflow-schema:v2';
- if(database.prepare('SELECT 1 FROM settings WHERE key=?').get(version))return false;
+ if(database.prepare('SELECT 1 FROM settings WHERE key=?').get(version))return applyWorkflowContextSchema(database);
  database.exec('SAVEPOINT workflow_schema_migration');
  try{
  const columns=new Set(database.prepare('PRAGMA table_info(deals)').all().map(column=>column.name));
@@ -64,6 +107,6 @@ export function applyPipelineWorkflowSchema(database){
  FROM deals d JOIN contacts c ON c.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=c.company_id WHERE NOT EXISTS(SELECT 1 FROM workflow_stage_history h WHERE h.company_id=c.company_id AND h.deal_uuid=d.workflow_uuid);`);
  database.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run(version,'1');
  database.exec('RELEASE SAVEPOINT workflow_schema_migration');
- return true;
+ applyWorkflowContextSchema(database);return true;
  }catch(error){database.exec('ROLLBACK TO SAVEPOINT workflow_schema_migration; RELEASE SAVEPOINT workflow_schema_migration');throw error;}
 }

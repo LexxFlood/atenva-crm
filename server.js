@@ -45,6 +45,8 @@ import { runWithRequestContext } from './src/request-context.js';
 import { createStaticAssetHandler } from './src/static-assets.js';
 import { managedWhatsAppChallenge } from './src/whatsapp-verification.js';
 import { registerBackgroundTask } from './src/background-task.js';
+import {setWorkflowContextJobListener} from './src/workflow-context-queue.js';
+import {processWorkflowContextJobs} from './src/workflow-context.js';
 import { createConversationSendQueue } from './src/conversation-send-queue.js';
 import { createAcceptedMessageWrites } from './src/accepted-message-writes.js';
 import { createWhatsAppWebhookBatch } from './src/whatsapp-webhook-batch.js';
@@ -62,6 +64,25 @@ if(process.env.NODE_ENV==='production')logRecentAudioDeliveryFailures();
 const rateBuckets = new Map();
 const unsafeMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 let nextRateBucketCleanup = 0;
+
+const workflowContextRuns=new Map();
+setWorkflowContextJobListener(job=>{
+  if(process.env.NODE_ENV==='test')return;
+  const companyId=job.company_id;
+  if(workflowContextRuns.has(companyId))return;
+  const task=(async()=>{
+    // Let the incoming message batch and its snapshot finish before claiming.
+    await new Promise(resolve=>setTimeout(resolve,250));
+    const withDatabase=callback=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{
+      const result=callback();await persistDatabaseSnapshot(databasePath,db);return result;
+    });
+    try{await processWorkflowContextJobs({companyId,withDatabase,deadline:Date.now()+60_000});}
+    catch{console.error('[workflow-context] trabalho pendente será recuperado pelo executor.');}
+    finally{workflowContextRuns.delete(companyId);}
+  })();
+  workflowContextRuns.set(companyId,task);
+  registerBackgroundTask(()=>task);
+});
 
 function securityHeaders(contentType = '') {
   const headers = {
@@ -738,6 +759,10 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
       const workflow=await withDatabase(()=>({events:flushWorkflowEvents({limit:200}),sla:checkWorkflowSlas()}));
       const result=await processScheduledMessages(null,{inboundResult:{processed:0,failed:0,results:[]},withDatabase,recordHealth:false});
       result.workflow=workflow;
+      if(Date.now()+22_000<deadline){
+        result.context=await processWorkflowContextJobs({withDatabase,deadline:Math.min(deadline-5000,Date.now()+45_000),limit:2});
+        result.processed+=result.context.processed;result.failed+=result.context.failed;
+      }
       if(Date.now()+65_000<deadline){
         try {
           const read=callback=>withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},callback);

@@ -15,6 +15,9 @@ import {classifyContact} from './contact-classification.js';
 import {commercialContactSql} from './contact-lifecycle-policy.js';
 import {commercialDealSql} from './contact-reporting-policy.js';
 import {pipelineReportSelection,pipelineDealFilter} from './report-pipeline-scope.js';
+import {enqueueWorkflowContextEvent,validateWorkflowContextSnapshot,readWorkflowContextMessage,latestWorkflowContextMessageId} from './workflow-context-queue.js';
+import {validateWorkflowContextDecision} from './workflow-context-model.js';
+import {validTaskType} from './task-types.js';
 
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const fail=workflowFail;
@@ -59,6 +62,7 @@ export function workflowAgentPolicy(companyId,contactId,conversationId){const de
 function priority(source,type){return source==='INTEGRATION'&&type==='PAYMENT_CONFIRMED'?1000:source==='INTEGRATION'&&type==='CONTRACT_SIGNED'?900:source==='INTEGRATION'?800:source==='HUMAN'?700:['CRM','TASK','CALENDAR'].includes(source)?600:source==='AI'?100:200;}
 export function recordWorkflowEvent(input){return transaction(()=>{
  const {companyId,eventType,source='CRM',sourceEventId,actorId=null}=input;if(!Object.hasOwn(workflowEventLabels,eventType)||!['CRM','TASK','CALENDAR','WHATSAPP','HUMAN','AI','INTEGRATION'].includes(source))throw fail('Evento comercial inválido.');
+ if(eventType==='CONTEXT_MATCHED'&&source!=='AI')throw fail('Um contexto só pode ser confirmado pela análise da regra configurada.');
  const evidence=input.evidence&&typeof input.evidence==='object'&&!Array.isArray(input.evidence)?input.evidence:{};
  if(JSON.stringify(evidence).length>16000)throw fail('Use evidências com até 16 KB.');if(!sourceEventId||String(sourceEventId).length>200)throw fail('Informe um identificador único para o evento.');
  let contactId=Number(input.contactId)||null,deal=input.dealId?workflowDeal(companyId,input.dealId):null;
@@ -71,12 +75,17 @@ export function recordWorkflowEvent(input){return transaction(()=>{
  const payload={contactId,dealId:deal?.id||null,conversationId,eventType,evidence,confidence,occurredAt:input.occurredAt||null};const signature=hash(payload),prior=get('SELECT * FROM workflow_events WHERE company_id=? AND source=? AND event_type=? AND source_event_id=?',[companyId,source,eventType,String(sourceEventId)]);
  if(prior){if(prior.payload_hash!==signature)throw fail('Este evento já foi recebido com dados diferentes.',409);return {...prior,duplicate:true};}
  if(source==='INTEGRATION'&&eventType==='PAYMENT_CONFIRMED'&&evidence.transaction_id){const payment=get("SELECT id,deal_id FROM workflow_events WHERE company_id=? AND source='INTEGRATION' AND event_type='PAYMENT_CONFIRMED' AND json_extract(evidence,'$.transaction_id')=?",[companyId,String(evidence.transaction_id)]);if(payment)throw fail('Esta transação já foi vinculada a um evento comercial.',409);}
- if(source==='AI'){
+ if(source==='AI'&&eventType==='CONTEXT_MATCHED'){
+  const job=get("SELECT * FROM workflow_context_jobs WHERE id=? AND company_id=? AND status='processing' AND claim_token=?",[Number(evidence.context_job_id),companyId,input.contextClaimToken||'']);
+  if(!job||!deal||job.deal_id!==deal.id||job.deal_uuid!==deal.workflow_uuid||job.expected_version!==deal.workflow_version||job.expected_stage_id!==deal.stage_id||job.conversation_id!==conversationId)throw fail('A análise não corresponde ao trabalho ativo deste negócio.',409);
+  const pipeline=workflowPipeline(companyId,deal.pipeline_id),rule=pipeline.rules.find(item=>item.id===Number(evidence.rule_id));
+  if(!pipeline.enabled||pipeline.config.context_analysis_enabled!==true||pipeline.revision!==job.pipeline_revision||evidence.pipeline_revision!==pipeline.revision||!rule||rule.event_type!=='CONTEXT_MATCHED'||rule.from_stage_id!==deal.stage_id||!rule.natural_context?.trim())throw fail('A regra de contexto foi alterada ou desativada.',409);
+ }else if(source==='AI'){
   const message=get("SELECT * FROM messages WHERE id=? AND conversation_id=? AND direction='inbound' AND sender_type='contact'",[Number(evidence.message_id),conversationId]),quote=safeText(evidence.quote,2000);
   if(!deal||!message||quote.length<4||!String(message.content).toLocaleLowerCase().includes(quote.toLocaleLowerCase()))throw fail('A interpretação precisa citar uma mensagem real desta conversa.');
  }
  const result=run('INSERT INTO workflow_events(company_id,contact_id,deal_id,conversation_id,event_type,source,source_event_id,priority,confidence,evidence,payload_hash,deal_uuid,expected_version,expected_stage_id,actor_id,occurred_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',[companyId,contactId,deal?.id||null,conversationId,eventType,source,String(sourceEventId),priority(source,eventType),confidence,JSON.stringify(evidence),signature,deal?.workflow_uuid||null,input.expectedVersion??deal?.workflow_version??null,deal?.stage_id||null,actorId,occurredAt]);
- return get('SELECT * FROM workflow_events WHERE id=?',[Number(result.lastInsertRowid)]);
+ const saved=get('SELECT * FROM workflow_events WHERE id=?',[Number(result.lastInsertRowid)]);enqueueWorkflowContextEvent(saved);return saved;
 });}
 
 function fieldValue(object,path){let value=object;for(const part of path.split('.')){if(['__proto__','prototype','constructor'].includes(part)||value===null||typeof value!=='object'||!Object.hasOwn(value,part))return undefined;value=value[part];}return value;}
@@ -95,6 +104,13 @@ function trustedCritical(event,to,evidence){
 }
 function ruleFailure(companyId,deal,from,to,rule,event,{human=false,override=false}={}){
  const evidence=asJson(event.evidence,{}),facts=stageFacts(companyId,deal,evidence);
+ const contextual=event.event_type==='CONTEXT_MATCHED';
+ if(contextual){
+  if(event.source!=='AI'||!rule||rule.id!==evidence.rule_id||rule.event_type!=='CONTEXT_MATCHED'||!rule.natural_context?.trim()||!from.workflow.enabled||from.workflow.config.context_analysis_enabled!==true||from.workflow.revision!==evidence.pipeline_revision)return 'O contexto ou a regra foi alterado. Aguarde uma nova análise.';
+  if(activeHold(deal,'AI'))return 'A automação deste negócio está pausada por uma pessoa.';
+  if(!to||to.local_position<=from.local_position||deal.status!=='open')return 'O contexto permite apenas avançar um negócio aberto.';
+  const latest=latestWorkflowContextMessageId(event.conversation_id);if(Number(latest||0)!==Number(evidence.last_message_id||0))return 'Uma mensagem mais recente exige uma nova análise.';
+ }
  if(!to||!to.is_visible||from.pipeline_id!==to.pipeline_id)return 'Etapa de destino indisponível neste funil.';
  if(!override&&!rule)return 'Não há uma transição autorizada entre estas etapas.';
  if(!override&&to.local_position>from.local_position+1&&!rule.allow_skip)return 'Salto de etapas não autorizado.';
@@ -104,12 +120,13 @@ function ruleFailure(companyId,deal,from,to,rule,event,{human=false,override=fal
  if(!human&&(!from.policy.automatic_transition_enabled||!to.policy.automatic_transition_enabled))return 'O avanço automático está desativado nesta etapa.';
  if(!human&&activeHold(deal,event.source)&&!rule.allow_hold_override)return 'A automação deste negócio está pausada por uma pessoa.';
  if(event.source==='INTEGRATION'&&event.event_type==='PAYMENT_CONFIRMED'&&(evidence.currency!==deal.currency||!Number.isSafeInteger(evidence.value_cents)||evidence.value_cents<deal.value_cents))return 'O pagamento confirmado não cobre o valor do negócio na mesma moeda.';
- if(event.source==='AI'){
+ if(event.source==='AI'&&!contextual){
   const agent=get('SELECT enabled,autonomy_level FROM company_agent_config WHERE company_id=?',[companyId]);
   if(!agent||agent.enabled===0||agent.autonomy_level===0||!from.policy.ai_enabled||!from.policy.ai_can_classify)return 'A análise por IA está desativada.';
   const conversation=get('SELECT status FROM conversations WHERE id=?',[event.conversation_id]);if(!conversation||conversation.status==='closed')return 'Conversa encerrada.';
   if(event.confidence<from.policy.suggestion_threshold)return 'Confiança insuficiente para sugerir uma mudança.';
  }
+ if(contextual&&event.confidence<from.policy.suggestion_threshold)return 'Confiança insuficiente para sugerir uma mudança.';
  return null;
 }
 function addAlert(companyId,deal,historyId,kind,title,description='',severity='warning',ownerId=deal.owner_id){run('INSERT OR IGNORE INTO workflow_alerts(company_id,contact_id,deal_id,history_id,assigned_to,kind,severity,title,description) VALUES(?,?,?,?,?,?,?,?,?)',[companyId,deal.contact_id,deal.id,historyId,ownerId,kind,severity,title,description]);}
@@ -125,7 +142,7 @@ function runAction(companyId,deal,stage,history,action){
  const conversationId=dealConversation(deal);
  switch(action.action){
  case 'ASSIGN_OWNER':return {owner_id:assignStageOwner(companyId,deal,stage,action)};
- case 'CREATE_TASK':{const owner=get('SELECT owner_id FROM deals WHERE id=?',[deal.id]).owner_id;return {task_id:Number(run("INSERT INTO tasks(company_id,contact_id,deal_id,conversation_id,assigned_to,title,description,due_at,type,created_by) VALUES(?,?,?,?,?,?,?,?,?,'system')",[companyId,deal.contact_id,deal.id,conversationId,owner,action.title,`Etapa ${stage.name}; histórico ${history.id}.`,new Date(Date.now()+action.due_in_minutes*60000).toISOString(),action.type]).lastInsertRowid)};}
+ case 'CREATE_TASK':{if(!validTaskType(companyId,action.type))return {skipped:'O tipo de tarefa não está mais disponível nesta empresa.'};const owner=get('SELECT owner_id FROM deals WHERE id=?',[deal.id]).owner_id;return {task_id:Number(run("INSERT INTO tasks(company_id,contact_id,deal_id,conversation_id,assigned_to,title,description,due_at,type,created_by) VALUES(?,?,?,?,?,?,?,?,?,'system')",[companyId,deal.contact_id,deal.id,conversationId,owner,action.title,`Etapa ${stage.name}; histórico ${history.id}.`,new Date(Date.now()+action.due_in_minutes*60000).toISOString(),action.type]).lastInsertRowid)};}
  case 'SEND_NOTIFICATION':addAlert(companyId,deal,history.id,'stage_action',action.title);return {notified:true};
  case 'DISABLE_AI_REPLIES':if(conversationId)run("UPDATE conversations SET mode='human',updated_at=? WHERE id=?",[now(),conversationId]);return {conversation_id:conversationId};
  case 'ENABLE_AI_REPLIES':{const control=get('SELECT * FROM workflow_deal_controls WHERE deal_id=?',[deal.id]);if(conversationId&&stage.policy.ai_enabled&&stage.policy.ai_can_reply&&!activeHold(deal,'AI')&&!control?.updated_by&&get('SELECT enabled,autonomy_level FROM company_agent_config WHERE company_id=?',[companyId])?.enabled===1)run("UPDATE conversations SET mode='autopilot',updated_at=? WHERE id=? AND mode!='human'",[now(),conversationId]);return {human_handoff_preserved:true};}
@@ -191,20 +208,40 @@ function processEvent(event){
  if(!get('SELECT 1 FROM approved_deals WHERE id=?',[event.deal_id]))return {status:'ignored',reason:'Negócio retirado do funil pela classificação do contato.'};
  const deal=workflowDeal(event.company_id,event.deal_id);if(event.deal_uuid!==deal.workflow_uuid||event.expected_version!==deal.workflow_version||event.expected_stage_id!==deal.stage_id)return {status:'stale',reason:'O estado do negócio mudou após o evento.'};
  const from=workflowStage(event.company_id,deal.stage_id),pipeline=from.workflow;if(!pipeline.enabled)return {status:'recorded',reason:'Avanço por eventos desativado neste funil.'};
- const rules=pipeline.rules.filter(rule=>rule.from_stage_id===deal.stage_id&&rule.event_type===event.event_type&&rule.mode!=='manual');let blocked='Nenhuma transição corresponde a este evento.';
+ const rules=pipeline.rules.filter(rule=>rule.from_stage_id===deal.stage_id&&rule.event_type===event.event_type&&rule.mode!=='manual'&&(event.event_type!=='CONTEXT_MATCHED'||rule.id===Number(asJson(event.evidence,{}).rule_id)));let blocked='Nenhuma transição corresponde a este evento.';
  for(const rule of rules){const to=workflowStage(event.company_id,rule.to_stage_id),reason=ruleFailure(event.company_id,deal,from,to,rule,event);if(reason){blocked=reason;continue;}
-  const suggestion=rule.mode==='suggest'||event.source==='AI'&&(!from.policy.ai_can_move_deal||event.confidence<from.policy.confidence_threshold||['MEETING_SCHEDULED','MEETING_COMPLETED','PROPOSAL_CREATED','PROPOSAL_SENT','CONTRACT_SENT','PAYMENT_CREATED'].includes(event.event_type))||((isCritical(to)||workflowCriticalEvents.includes(event.event_type))&&!trustedCritical(event,to,asJson(event.evidence,{})));
+  const suggestion=rule.mode==='suggest'||event.source==='AI'&&(event.event_type==='CONTEXT_MATCHED'?event.confidence<from.policy.confidence_threshold:!from.policy.ai_can_move_deal||event.confidence<from.policy.confidence_threshold||['MEETING_SCHEDULED','MEETING_COMPLETED','PROPOSAL_CREATED','PROPOSAL_SENT','CONTRACT_SENT','PAYMENT_CREATED'].includes(event.event_type))||((isCritical(to)||workflowCriticalEvents.includes(event.event_type))&&!trustedCritical(event,to,asJson(event.evidence,{})));
   const explanation=`${workflowEventLabels[event.event_type]}: ${safeText(asJson(event.evidence,{}).reason||asJson(event.evidence,{}).quote||`critérios da regra ${rule.id} atendidos`,500)}`;
   if(suggestion){run('INSERT OR IGNORE INTO workflow_suggestions(company_id,contact_id,deal_id,event_id,rule_id,rule_revision,from_stage_id,to_stage_id,expected_version,confidence,reason) VALUES(?,?,?,?,?,?,?,?,?,?,?)',[event.company_id,deal.contact_id,deal.id,event.id,rule.id,pipeline.revision,deal.stage_id,to.id,deal.workflow_version,event.confidence,explanation]);return {status:'suggested',reason:explanation};}
   moveWorkflowDeal(event.company_id,deal.id,event.actor_id,{to_stage_id:to.id,expected_version:workflowEtag(deal),reason:explanation,evidence:asJson(event.evidence,{})},{event,rule,human:false});return {status:'applied',reason:explanation};
  }
  return {status:'ignored',reason:blocked};
 }
+export function applyWorkflowContextDecision(prepared,input){return transaction(()=>{
+ const snapshot=validateWorkflowContextSnapshot(prepared);if(!snapshot.valid)return {status:'stale',reason:snapshot.reason};
+ let decision;try{decision=validateWorkflowContextDecision(input);}catch{return {status:'invalid_evidence',reason:'A análise não retornou uma decisão válida.'};}
+ if(decision.rule_id===null)return {status:'no_match',reason:decision.reason};
+ const rule=prepared.rules.find(item=>item.id===decision.rule_id);
+ if(!rule||rule.event_type!=='CONTEXT_MATCHED'||rule.mode==='manual')return {status:'invalid_evidence',reason:'A decisão não corresponde a uma das regras analisadas.'};
+ const companyId=prepared.job.company_id,conversationId=prepared.job.conversation_id;
+ const history=new Map(prepared.history.map(message=>[message.id,message]));
+ for(const citation of decision.evidence){
+  const supplied=history.get(citation.message_id),actual=readWorkflowContextMessage(citation.message_id,conversationId);
+  const speaker=actual?.direction==='inbound'&&actual.sender_type==='contact'?'contact':actual?.direction==='outbound'&&['human','ai'].includes(actual.sender_type)&&['sent','delivered','read'].includes(actual.status)?'team':null;
+  if(!supplied||!actual||speaker!==citation.speaker||actual.content!==supplied.content||!String(actual.content||'').includes(citation.quote)||actual.status==='failed'||['reaction','internal','system','unsupported'].includes(actual.type)||asJson(actual.metadata,{}).audio_pending===true)return {status:'invalid_evidence',reason:'O trecho citado não corresponde à mensagem e ao autor da conversa.'};
+ }
+ const eventProof=decision.event_id!==null&&decision.event_id===prepared.event.id&&!['MESSAGE_RECEIVED','MESSAGE_SENT'].includes(prepared.event.event_type);
+ if(decision.event_id!==null&&!eventProof||!decision.evidence.length&&!eventProof)return {status:'invalid_evidence',reason:'A análise precisa citar mensagens reais ou o evento confirmado desta avaliação.'};
+ const evidence={context_job_id:prepared.job.id,rule_id:rule.id,pipeline_revision:prepared.pipeline.revision,last_message_id:prepared.last_message_id||0,citations:decision.evidence,supporting_event_id:eventProof?prepared.event.id:null,reason:decision.reason};
+ const event=recordWorkflowEvent({companyId,contactId:prepared.deal.contact_id,dealId:prepared.deal.id,conversationId,eventType:'CONTEXT_MATCHED',source:'AI',sourceEventId:`context:${prepared.job.id}:rule:${rule.id}:revision:${prepared.pipeline.revision}`,confidence:decision.confidence,evidence,expectedVersion:prepared.job.expected_version,contextClaimToken:prepared.job.claim_token});
+ flushWorkflowEvents({companyId});const saved=get('SELECT status,last_error FROM workflow_events WHERE id=? AND company_id=?',[event.id,companyId]);
+ return {status:saved.status,reason:saved.last_error||decision.reason,event_id:event.id,rule_id:rule.id};
+});}
 export function recordWorkflowAnalysis(companyId,conversationId,message,analysis,expectedEtag){
  const conversation=get('SELECT contact_id FROM conversations WHERE id=?',[conversationId]);if(!conversation)return null;const context=workflowAgentPolicy(companyId,conversation.contact_id,conversationId);if(!context.enabled||!context.policy.ai_enabled||!context.policy.ai_can_classify||!analysis?.stage_id)return null;
  if(context.etag!==expectedEtag)return {status:'stale'};
  if(get("SELECT 1 FROM workflow_events WHERE company_id=? AND conversation_id=? AND deal_uuid=? AND source='AI' AND json_extract(evidence,'$.message_id')=?",[companyId,conversationId,context.deal.workflow_uuid,message.id]))return {status:'already_analyzed'};
- const pipeline=workflowPipeline(companyId,context.deal.pipeline_id),rule=pipeline.rules.find(rule=>rule.from_stage_id===context.deal.stage_id&&rule.to_stage_id===Number(analysis.stage_id)&&rule.mode!=='manual');if(!rule)return null;
+ const pipeline=workflowPipeline(companyId,context.deal.pipeline_id),rule=pipeline.rules.find(rule=>rule.from_stage_id===context.deal.stage_id&&rule.to_stage_id===Number(analysis.stage_id)&&rule.mode!=='manual'&&rule.event_type!=='CONTEXT_MATCHED');if(!rule)return null;
  try{const event=recordWorkflowEvent({companyId,contactId:context.deal.contact_id,dealId:context.deal.id,conversationId,eventType:rule.event_type,source:'AI',sourceEventId:`message:${message.id}:rule:${rule.id}`,confidence:analysis.confidence,evidence:{message_id:message.id,quote:analysis.stage_evidence,reason:'Interpretação da mensagem recebida; fatos externos exigem confirmação.'}});flushWorkflowEvents({companyId});return {id:event.id,status:get('SELECT status FROM workflow_events WHERE id=?',[event.id]).status};}catch(error){if(error.statusCode&&error.statusCode<500)return {status:'invalid_evidence'};throw error;}
 }
 let processing=false;
@@ -215,7 +252,7 @@ export function flushWorkflowEvents({companyId=null,limit=100}={}){
   for(const native of all(`SELECT * FROM workflow_native_outbox ${companyId?'WHERE company_id=?':''} ORDER BY id LIMIT ?`,[...(companyId?[companyId]:[]),limit]))transaction(()=>{
    // Disabled funnels retain their existing behavior without growing a second message ledger.
    if(!get('SELECT 1 FROM workflow_pipeline_policies WHERE company_id=? AND enabled=1 LIMIT 1',[native.company_id])){run('DELETE FROM workflow_native_outbox WHERE id=?',[native.id]);return;}
-   try{recordWorkflowEvent({companyId:native.company_id,contactId:native.contact_id,dealId:native.deal_id,conversationId:native.conversation_id,eventType:native.event_type,source:native.source,sourceEventId:native.source_event_id,evidence:asJson(native.evidence,{}),occurredAt:native.occurred_at});}catch(error){if(!error.statusCode||error.statusCode>=500)throw error;if(error.statusCode!==404)run("INSERT OR IGNORE INTO workflow_events(company_id,contact_id,event_type,source,source_event_id,evidence,status,last_error,processed_at) VALUES(?,?,?,?,?,?,'rejected',?,?)",[native.company_id,native.contact_id,native.event_type,native.source,native.source_event_id,native.evidence,safeText(error.message),now()]);}run('DELETE FROM workflow_native_outbox WHERE id=?',[native.id]);
+   try{recordWorkflowEvent({companyId:native.company_id,contactId:native.contact_id,dealId:native.deal_id,conversationId:native.conversation_id,eventType:native.event_type,source:native.source,sourceEventId:native.source_event_id,evidence:{...asJson(native.evidence,{}),source_outbox_id:native.id},occurredAt:native.occurred_at});}catch(error){if(!error.statusCode||error.statusCode>=500)throw error;if(error.statusCode!==404)run("INSERT OR IGNORE INTO workflow_events(company_id,contact_id,event_type,source,source_event_id,evidence,status,last_error,processed_at) VALUES(?,?,?,?,?,?,'rejected',?,?)",[native.company_id,native.contact_id,native.event_type,native.source,native.source_event_id,native.evidence,safeText(error.message),now()]);}run('DELETE FROM workflow_native_outbox WHERE id=?',[native.id]);
   });
   for(const event of all(`SELECT * FROM workflow_events WHERE status='pending' AND datetime(available_at)<=datetime('now') ${companyId?'AND company_id=?':''} ORDER BY priority DESC,id LIMIT ?`,[...(companyId?[companyId]:[]),limit])){
    try{transaction(()=>{const outcome=processEvent(event);run('UPDATE workflow_events SET status=?,last_error=?,attempts=attempts+1,processed_at=? WHERE id=?',[outcome.status,outcome.reason,now(),event.id]);});}catch(error){const attempts=event.attempts+1,permanent=error.statusCode&&error.statusCode<500;run('UPDATE workflow_events SET status=?,attempts=?,last_error=?,available_at=?,processed_at=? WHERE id=?',[permanent?'rejected':attempts>=5?'dead':'pending',attempts,safeText(error.message),new Date(Date.now()+Math.min(3600000,30000*2**attempts)).toISOString(),permanent||attempts>=5?now():null,event.id]);}processed++;
