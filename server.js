@@ -45,6 +45,7 @@ import { runWithRequestContext } from './src/request-context.js';
 import { createStaticAssetHandler } from './src/static-assets.js';
 import { managedWhatsAppChallenge } from './src/whatsapp-verification.js';
 import { registerBackgroundTask } from './src/background-task.js';
+import { createConversationSendQueue } from './src/conversation-send-queue.js';
 
 export const config = { maxDuration:120 };
 
@@ -383,39 +384,7 @@ async function handleAgentModelRequest(request, response, url) {
   }
 }
 
-const textSendQueues=new Map();
-async function withConversationSend(request,conversationId,prepare,callback,onTiming=()=>{}){
- const slot=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot,onTiming},()=>{
-  const auth=authenticateConversationSend(request),key=`${auth.user.companyId}:${conversationId}`,previous=textSendQueues.get(key);
-  // Preparation is synchronous. Reserve the position before leaving this
-  // read, but only after validation succeeds when the conversation is idle.
-  // No provider work or predecessor Promise is awaited while SQLite is held.
-  const input=previous?null:prepare(auth);
-  let complete;const done=new Promise(resolve=>{complete=resolve;});
-  textSendQueues.set(key,done);
-  return {auth,key,previous,input,done,complete};
- });
- let ticketComplete=false;
- // Once accepted durably, the next provider call can overlap lease cleanup.
- // The HTTP operation and global writer queue still await that cleanup.
- const completeTicket=()=>{
-  if(ticketComplete)return;
-  ticketComplete=true;slot.complete();
-  if(textSendQueues.get(slot.key)===slot.done)textSendQueues.delete(slot.key);
- };
- try{
-  if(slot.previous){
-   await slot.previous;
-   slot.input=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot,onTiming},()=>{
-    const auth=authenticateConversationSend(request,slot.auth);
-    return prepare(auth);
-   });
-  }
-  return await callback(slot.input,slot.auth,completeTicket);
- }finally{
-  completeTicket();
- }
-}
+const withConversationSend=createConversationSendQueue({withSynchronizedDatabase,reloadDatabaseFromSnapshot,authenticateConversationSend});
 function keepConversationSendAlive(operation){
  registerBackgroundTask(()=>operation);
  return operation;
@@ -429,6 +398,7 @@ function authenticateConversationSend(request,expected=null){
 
 async function handleConversationTextRequest(request,response,url){
  let streaming=false;
+ const started=performance.now(),phases={};
  const finish=(status,payload)=>streaming
   ? response.end(JSON.stringify({type:'result',status,payload})+'\n')
   : sendJson(response,status,payload);
@@ -437,30 +407,36 @@ async function handleConversationTextRequest(request,response,url){
   if(!allowRate(`global:${clientIp(request)}`,240,60_000))return sendJson(response,429,{error:'Aguarde um momento antes de enviar outra mensagem.'});
   const raw=await readBody(request);let body;try{body=JSON.parse(raw.toString('utf8'));}catch{return sendJson(response,400,{error:'Mensagem inválida.'});}
   const id=Number(url.pathname.match(/^\/api\/conversations\/(\d+)\/messages$/)[1]);
-  const timing=(name,duration)=>recordDatabaseTiming(response,name,duration);
-  await withConversationSend(request,id,auth=>prepareConversationTextDelivery(auth.user.companyId,auth.user,id,body),async(input,auth,completeTicket)=>{
+  const timing=(name,duration)=>{phases[name]=Math.round((phases[name]||0)+duration);recordDatabaseTiming(response,name,duration);};
+  await withConversationSend(request,id,auth=>prepareConversationTextDelivery(auth.user.companyId,auth.user,id,body),async(input,auth,{completeTicket,handOffToNextSender,writeHistory})=>{
    const providerStart=performance.now();
+   phases.before_provider=Math.round(providerStart-started);
    const sent=await input.send().finally(()=>timing('message_provider',performance.now()-providerStart));
-   if(!sent.simulated&&sent.provider!=='instagram'&&request.headers.accept==='application/x-ndjson'){
+   const isWhatsApp=!sent.simulated&&sent.provider!=='instagram';
+   if(isWhatsApp&&request.headers.accept==='application/x-ndjson'){
     response.writeHead(200,{...securityHeaders('application/x-ndjson; charset=utf-8'),'Cache-Control':'no-store','Vary':'Accept'});
     streaming=true;
     response.write('{"type":"provider_accepted"}\n');
    }
-   return withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot,onTiming:timing},async()=>{
+   if(isWhatsApp)await handOffToNextSender();
+   return writeHistory(()=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot,onTiming:timing},async()=>{
     const payload=finishConversationTextDelivery(input,sent);
     const persistStart=performance.now();
-    await persistDatabaseSnapshot(databasePath,db).finally(()=>recordDatabaseTiming(response,'message_commit',performance.now()-persistStart));
+    await persistDatabaseSnapshot(databasePath,db).finally(()=>timing('message_commit',performance.now()-persistStart));
     completeTicket();
     // The message is durable now. Keep the request alive for lease cleanup
     // without making the browser wait for that additional network round trip.
     return finish(200,payload);
-   });
+   }));
   },timing);
  }catch(error){
   console.error('[text-send]',JSON.stringify({code:error.code||'TEXT_SEND_ERROR',status:error.statusCode||503}));
   if(!response.writableEnded&&(streaming||!response.headersSent))return finish(error.statusCode||503,streaming
    ? {error:'O WhatsApp aceitou a mensagem, mas o Atenva não confirmou a gravação no histórico.',code:'TEXT_HISTORY_UNCONFIRMED'}
    : {error:error.message||'Não foi possível confirmar o envio. Confira o histórico antes de reenviar.',code:error.code||'TEXT_SEND_ERROR'});
+ }finally{
+  const total=Math.round(performance.now()-started);
+  if(total>=1500)console.info('[text-send-timing]',JSON.stringify({total_ms:total,...phases}));
  }
 }
 
@@ -472,15 +448,15 @@ async function handleConversationAttachmentRequest(request,response,url){
   try{body=JSON.parse(raw.toString('utf8'));}catch{return sendJson(response,400,{error:'JSON inválido.'});}
   const id=Number(url.pathname.match(/^\/api\/conversations\/(\d+)\/attachments$/)[1]);
   const timing=(name,duration)=>recordDatabaseTiming(response,name,duration);
-  await withConversationSend(request,id,auth=>prepareConversationAttachmentDelivery(auth.user.companyId,auth.user,id,body),async(input,auth,completeTicket)=>{
+  await withConversationSend(request,id,auth=>prepareConversationAttachmentDelivery(auth.user.companyId,auth.user,id,body),async(input,auth,{completeTicket,writeHistory})=>{
    const providerStart=performance.now();
    const sent=await input.send().finally(()=>timing('message_provider',performance.now()-providerStart));
-   return withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot,onTiming:timing},async()=>{
+   return writeHistory(()=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot,onTiming:timing},async()=>{
     const payload=finishConversationAttachmentDelivery(input,sent),persistStart=performance.now();
     await persistDatabaseSnapshot(databasePath,db).finally(()=>timing('message_commit',performance.now()-persistStart));
     completeTicket();
     return sendJson(response,200,payload);
-   });
+   }));
   },timing);
  }catch(error){
   console.error('[attachment-send]',JSON.stringify({code:error.code||'ATTACHMENT_SEND_ERROR',status:error.statusCode||503}));
@@ -494,14 +470,14 @@ async function handleConversationAudioRequest(request,response,url){
   if(!allowRate(`global:${clientIp(request)}`,240,60_000))return sendJson(response,429,{error:'Aguarde um momento antes de enviar outro áudio.'});
   const raw=await readBody(request,{maxBytes:MAX_CHAT_UPLOAD_REQUEST_BYTES});let body;try{body=JSON.parse(raw.toString('utf8'));}catch{return sendJson(response,400,{error:'Arquivo de áudio inválido.'});}
   const conversationId=Number(url.pathname.match(/^\/api\/conversations\/(\d+)\/audio$/)[1]);
-  await withConversationSend(request,conversationId,auth=>prepareConversationAudioInput(auth.user.companyId,auth.user.id,conversationId,body),async(input,auth,completeTicket)=>{
-   const write=callback=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{
+  await withConversationSend(request,conversationId,auth=>prepareConversationAudioInput(auth.user.companyId,auth.user.id,conversationId,body),async(input,auth,{completeTicket,writeHistory})=>{
+   const write=callback=>writeHistory(()=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{
     const result=await callback();await persistDatabaseSnapshot(databasePath,db);
     // Final acceptance is durable; lease cleanup continues before this queued
     // operation resolves, without adding its network latency to the HTTP ACK.
     if(result?.message&&result.delivery_pending===false){completeTicket();sendJson(response,200,result);}
     return result;
-   });
+   }));
    const authorize=()=>authenticateConversationSend(request,auth);
    const result=await deliverConversationAudio(input,{write,authorize});
    if(!response.headersSent){if(result.delivery_pending===false)completeTicket();return sendJson(response,200,result);}
@@ -737,7 +713,17 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
       }
       if(Date.now()+25_000<deadline){const read=callback=>withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},callback);try{result.revenue=await processRevenueExports({read,write:withDatabase,deadline:Math.min(deadline-5000,Date.now()+35000)});if(Date.now()+15000<deadline)result.revenue.enrichment=await enrichRevenueAds({read,write:withDatabase,deadline:deadline-5000});await withDatabase(()=>{const day=new Date().toISOString().slice(0,10);if(get('SELECT value FROM settings WHERE key=?',['revenue-retention-last-run'])?.value!==day){pruneRevenueData();pruneWorkflowData();run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',['revenue-retention-last-run',day]);}});}catch(error){console.error('[revenue] falha no executor:',error.code||'REVENUE_PROCESSING_FAILED');result.revenue={error:true};}}
       if(Date.now()+25_000<deadline){const inbound=await processPendingInboundMessagesWithDatabase(null,null,deadline,withDatabase);result.processed+=inbound.processed;result.failed+=inbound.failed;result.inbound=inbound;}
-      await withDatabase(()=>run('INSERT INTO automation_health(id,last_run_at,result) VALUES (1,?,?) ON CONFLICT(id) DO UPDATE SET last_run_at=excluded.last_run_at,result=excluded.result',[now(),JSON.stringify({processed:result.processed,failed:result.failed})]));
+      const summary=JSON.stringify({processed:result.processed,failed:result.failed});
+      const healthNeedsWrite=()=>{
+        const previous=get('SELECT last_run_at,result FROM automation_health WHERE id=1');
+        return previous?.result!==summary||!(Date.now()-Date.parse(previous.last_run_at)<5*60_000);
+      };
+      // An unchanged heartbeat does not need a distributed write every minute.
+      if(await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},healthNeedsWrite)){
+        await withDatabase(()=>{
+          if(healthNeedsWrite())run('INSERT INTO automation_health(id,last_run_at,result) VALUES (1,?,?) ON CONFLICT(id) DO UPDATE SET last_run_at=excluded.last_run_at,result=excluded.result',[now(),summary]);
+        });
+      }
       return sendJson(response,200,result);
     }catch(error){
       if(error.code==='SNAPSHOT_BUSY')return sendJson(response,200,{processed:0,sent:0,failed:0,skipped:'database_busy'});

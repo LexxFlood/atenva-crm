@@ -1292,7 +1292,10 @@ function renderChat(c) {
 }
 
 function messageDeliveryStatus(message){
- if(message.status==='pending')return `<span class="message-delivery pending" role="status">◷ ${message.metadata?.provider_accepted?'Aceita pelo WhatsApp · salvando…':'Enviando…'}</span>`;
+ if(message.status==='pending'){
+  if(message.metadata?.provider_accepted)return '<span class="message-delivery message-status status-sent" role="status" title="Recebida pelo WhatsApp para envio"><span>Enviada</span><span class="message-status-mark" aria-hidden="true">✓</span></span>';
+  return '<span class="message-delivery pending" role="status">◷ Enviando…</span>';
+ }
  if(message.status==='unconfirmed'&&message.metadata?.provider_accepted)return '<span class="message-delivery pending" role="status">Aceita pelo WhatsApp · histórico pendente</span>';
  if(message.status==='unconfirmed'&&message.metadata?.delivery_error?.code==='WHATSAPP_WINDOW_CLOSED')return '<span class="message-delivery failed" role="status">Janela de atendimento encerrada</span>';
  if(message.status==='unconfirmed')return '<span class="message-delivery failed" title="Confira o histórico do WhatsApp antes de reenviar">Envio não confirmado</span>';
