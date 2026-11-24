@@ -681,8 +681,30 @@ export async function processInboundMessageWithDatabase(conversationId,triggerMe
   return driveInboundMessage(conversationId,triggerMessageId,withDatabase);
 }
 
+function inboundMessageNeedsWork(conversationId,messageId) {
+  const conversation=get(`SELECT c.*,ct.company_id,ct.consent_status FROM conversations c
+    JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=?`,[conversationId]);
+  if(!conversation)return false;
+  const config=companyAgentConfig(conversation.company_id);
+  if(config.enabled===0)return false;
+  // Manual text conversations do not need a claim, run and completion write.
+  // Keep audio transcription and explicitly enabled workflow analysis working.
+  const audio=get(`SELECT id FROM messages WHERE conversation_id=? AND id<=? AND type='audio'
+    AND direction='inbound' AND sender_type='contact'
+    AND json_extract(COALESCE(metadata,'{}'),'$.audio_pending')=1 LIMIT 1`,[conversationId,messageId]);
+  if(!audio){
+    if(conversation.status==='closed'||conversation.consent_status==='revoked'||config.autonomy_level===0)return false;
+    const workflow=workflowAgentPolicy(conversation.company_id,conversation.contact_id,conversationId);
+    if(workflow.enabled&&!workflow.policy.ai_enabled)return false;
+    const analysis=workflow.enabled&&workflow.policy.ai_can_classify;
+    if(conversation.mode==='human'&&!analysis)return false;
+    if(workflow.enabled&&!workflow.policy.ai_can_reply&&!analysis)return false;
+  }
+  return true;
+}
+
 export function queueInboundMessage(conversationId,messageId) {
-  return queueAgentInbound(conversationId,messageId);
+  return inboundMessageNeedsWork(conversationId,messageId)&&queueAgentInbound(conversationId,messageId);
 }
 
 async function processPendingInboundJobs(companyId,onlyMessageId,deadline,withDatabase,locked) {
@@ -694,11 +716,20 @@ async function processPendingInboundJobs(companyId,onlyMessageId,deadline,withDa
   run(`UPDATE inbound_agent_jobs SET status='failed',error='Execução interrompida; confira o envio antes de reprocessar.',updated_at=?
     WHERE status='processing' AND datetime(claimed_at)<datetime('now','-10 minutes') AND conversation_id IN
     (SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE (? IS NULL OR ct.company_id=?))`,[now(),companyId,companyId]);
-  return all(`SELECT j.* FROM inbound_agent_jobs j JOIN conversations c ON c.id=j.conversation_id JOIN contacts ct ON ct.id=c.contact_id
+  const candidates=all(`SELECT j.* FROM inbound_agent_jobs j JOIN conversations c ON c.id=j.conversation_id JOIN contacts ct ON ct.id=c.contact_id
     WHERE j.status='pending' AND datetime(j.next_attempt_at)<=datetime('now') AND (? IS NULL OR ct.company_id=?) AND (? IS NULL OR j.message_id=?)
     AND NOT EXISTS (SELECT 1 FROM inbound_agent_jobs active WHERE active.conversation_id=j.conversation_id AND active.status='processing')
     AND NOT EXISTS (SELECT 1 FROM inbound_agent_jobs newer WHERE newer.conversation_id=j.conversation_id AND newer.status='pending' AND newer.message_id>j.message_id)
-    ORDER BY j.message_id LIMIT 10`,[companyId,companyId,onlyMessageId,onlyMessageId]);
+    ORDER BY j.message_id LIMIT 200`,[companyId,companyId,onlyMessageId,onlyMessageId]);
+  const ready=[];
+  for(const job of candidates){
+    if(inboundMessageNeedsWork(job.conversation_id,job.message_id)){
+      if(ready.length<10)ready.push(job);
+    }else{
+      run("UPDATE inbound_agent_jobs SET status='completed',error=NULL,updated_at=? WHERE conversation_id=? AND message_id<=? AND status='pending'",[now(),job.conversation_id,job.message_id]);
+    }
+  }
+  return ready;
   });
   const results=[];
   for(const job of jobs){

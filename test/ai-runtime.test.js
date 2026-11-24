@@ -58,6 +58,42 @@ function useModel(hook) {
   };
 }
 
+test('manual text and disabled agents do not create background write jobs',()=>{
+  const f=fixture();const message=inbound(f,'Olá');
+  run("UPDATE conversations SET mode='human' WHERE id=?",[f.conversationId]);
+  assert.equal(queueInboundMessage(f.conversationId,message),false);
+  assert.equal(get('SELECT COUNT(*) n FROM inbound_agent_jobs WHERE message_id=?',[message]).n,0);
+  run("UPDATE conversations SET mode='autopilot' WHERE id=?",[f.conversationId]);
+  run('UPDATE company_agent_config SET enabled=0 WHERE company_id=1');
+  assert.equal(queueInboundMessage(f.conversationId,message),false);
+  run('UPDATE company_agent_config SET enabled=1,autonomy_level=0 WHERE company_id=1');
+  assert.equal(queueInboundMessage(f.conversationId,message),false);
+});
+
+test('manual audio keeps its transcription job without enabling automatic replies',()=>{
+  const f=fixture();const message=inbound(f,'Áudio pendente');
+  run("UPDATE conversations SET mode='human' WHERE id=?",[f.conversationId]);
+  run("UPDATE messages SET type='audio',metadata=? WHERE id=?",[JSON.stringify({audio_pending:true}),message]);
+  assert.equal(queueInboundMessage(f.conversationId,message),true);
+  assert.equal(get('SELECT status FROM inbound_agent_jobs WHERE message_id=?',[message]).status,'pending');
+  assert.equal(get('SELECT mode FROM conversations WHERE id=?',[f.conversationId]).mode,'human');
+});
+
+test('obsolete manual jobs are retired together without individual claims',async()=>{
+  const f=fixture();const older=inbound(f,'Primeiro texto');
+  assert.equal(queueInboundMessage(f.conversationId,older),true);
+  const message=inbound(f,'Texto antigo');
+  assert.equal(queueInboundMessage(f.conversationId,message),true);
+  run("UPDATE conversations SET mode='human' WHERE id=?",[f.conversationId]);
+  run("UPDATE inbound_agent_jobs SET next_attempt_at=datetime('now','-1 minute') WHERE message_id=?",[message]);
+  let writes=0;
+  const result=await processPendingInboundMessagesWithDatabase(1,message,Date.now()+90000,async callback=>{writes++;return callback();});
+  assert.equal(writes,1);
+  assert.equal(result.processed,0);
+  assert.equal(get('SELECT status FROM inbound_agent_jobs WHERE message_id=?',[message]).status,'completed');
+  assert.equal(get('SELECT status FROM inbound_agent_jobs WHERE message_id=?',[older]).status,'completed');
+});
+
 test('resposta estruturada recusa tipos, confiança e etapas inválidas antes de executar ações',()=>{
   for (const value of [null,[],{response:5},{response:' '},{response:'Olá',analysis:{intent:'produto',confidence:'1'}},{response:'Olá',analysis:{intent:'produto',confidence:2}},{response:'Olá',analysis:{intent:'produto',confidence:.9,stage_id:1.5}}]) assert.throws(()=>validateLeadResponse(value),/inválida/);
   const result=validateLeadResponse({response:' Olá ',contact_updates:[{field:'company_id',value:'2',evidence:'2'},{field:'need',value:'vendas',evidence:'vendas'}]});

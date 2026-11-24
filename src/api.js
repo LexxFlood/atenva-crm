@@ -806,7 +806,11 @@ async function processWebhook(payload, {resolveCompany = companyForMetaIdentifie
       companyId,phoneNumberId:event.phoneNumberId
     });
     if (!incoming.duplicate) {
-      queueInboundMessage(incoming.conversation.id,incoming.messageId);
+      const queued=queueInboundMessage(incoming.conversation.id,incoming.messageId);
+      if(!queued){
+        outcomes.push({kind:'message',conversationId:incoming.conversation.id,agent:{status:'skipped'}});
+        continue;
+      }
       if(deferAgent){
         onAgentQueued?.({companyId,conversationId:incoming.conversation.id,messageId:incoming.messageId,nextAttemptAt:get('SELECT next_attempt_at FROM inbound_agent_jobs WHERE message_id=?',[incoming.messageId])?.next_attempt_at});
         outcomes.push({kind:'message',conversationId:incoming.conversation.id,agent:{status:'queued'}});
