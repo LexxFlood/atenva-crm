@@ -46,6 +46,7 @@ import { createStaticAssetHandler } from './src/static-assets.js';
 import { managedWhatsAppChallenge } from './src/whatsapp-verification.js';
 import { registerBackgroundTask } from './src/background-task.js';
 import { createConversationSendQueue } from './src/conversation-send-queue.js';
+import { createAcceptedMessageWrites } from './src/accepted-message-writes.js';
 
 export const config = { maxDuration:120 };
 
@@ -396,6 +397,12 @@ function authenticateConversationSend(request,expected=null){
  return auth;
 }
 
+const recordAcceptedText=createAcceptedMessageWrites({
+ withWrite:(callback,timing)=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot,onTiming:timing},callback),
+ finish:finishConversationTextDelivery,
+ persist:()=>persistDatabaseSnapshot(databasePath,db)
+});
+
 async function handleConversationTextRequest(request,response,url){
  let streaming=false;
  const started=performance.now(),phases={};
@@ -419,15 +426,9 @@ async function handleConversationTextRequest(request,response,url){
     response.write('{"type":"provider_accepted"}\n');
    }
    if(isWhatsApp)await handOffToNextSender();
-   return writeHistory(()=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot,onTiming:timing},async()=>{
-    const payload=finishConversationTextDelivery(input,sent);
-    const persistStart=performance.now();
-    await persistDatabaseSnapshot(databasePath,db).finally(()=>timing('message_commit',performance.now()-persistStart));
-    completeTicket();
-    // The message is durable now. Keep the request alive for lease cleanup
-    // without making the browser wait for that additional network round trip.
-    return finish(200,payload);
-   }));
+   const payload=await writeHistory(()=>recordAcceptedText(input,sent,timing));
+   completeTicket();
+   return finish(200,payload);
   },timing);
  }catch(error){
   console.error('[text-send]',JSON.stringify({code:error.code||'TEXT_SEND_ERROR',status:error.statusCode||503}));
