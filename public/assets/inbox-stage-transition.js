@@ -1,4 +1,4 @@
-import {workflowMoveFields} from './workflow-move.js';
+import {workflowMoveFields,workflowMoveGuard} from './workflow-move.js';
 const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export async function lossFields(api,isCurrent){
  const reasons=await api('/api/loss-reasons');if(!isCurrent())return null;
@@ -7,11 +7,18 @@ export async function lossFields(api,isCurrent){
  document.body.append(dialog);dialog.showModal();
  return new Promise(resolve=>{let result=null;const timer=setInterval(()=>{if(!dialog.isConnected||!isCurrent()){clearInterval(timer);dialog.close();}},300);dialog.querySelectorAll('[data-cancel]').forEach(button=>button.onclick=()=>dialog.close());dialog.querySelector('form').onsubmit=event=>{event.preventDefault();if(!isCurrent())return dialog.close();const data=Object.fromEntries(new FormData(event.currentTarget));result={lost_reason_id:Number(data.lost_reason_id),recovery_strategy:data.recovery_strategy};dialog.close();};dialog.addEventListener('close',()=>{clearInterval(timer);dialog.remove();resolve(result);},{once:true});});
 }
-export async function prepareInboxStageChange({api,deal,stageId,payload,isCurrent=()=>true,canOverride=false}){
- const detail=await api(`/api/deals/${deal.id}/workflow`,{fresh:true});if(!isCurrent())return null;
- if(detail.deal.workflow_uuid!==deal.workflow_uuid||detail.etag!==`${deal.workflow_uuid}:${deal.workflow_version}`)throw new Error('O negócio mudou. Reabra os dados antes de alterar a etapa.');
- const target=detail.stages.find(stage=>stage.id===stageId);if(!target)throw new Error('Esta etapa não está disponível no funil do negócio.');
- const values=workflowMoveFields({detail,toStageId:stageId,isCurrent});if(!values)return null;
- const result={...payload,...values};
- return isCurrent()?result:null;
+export async function prepareInboxStageChange({api,deal,stages,stageId,payload,isCurrent=()=>true}){
+ if(!isCurrent())return null;
+ let guarded=workflowMoveGuard(deal,payload),detail;
+ // The open editor already owns the selected business version. The mutation
+ // validates it atomically; another read cannot make that version safer.
+ if(guarded)detail={deal,etag:guarded.workflow_expected_version,stages};
+ else{
+  detail=await api(`/api/deals/${deal.id}/workflow`,{fresh:true});if(!isCurrent())return null;
+  if(Number(detail.deal?.id)!==Number(deal.id)||deal.workflow_uuid&&detail.deal.workflow_uuid!==deal.workflow_uuid)throw new Error('O negócio mudou. Reabra os dados antes de alterar a etapa.');
+  guarded=workflowMoveGuard(detail.deal,payload);
+  if(!guarded||detail.etag!==guarded.workflow_expected_version)throw new Error('O negócio mudou. Reabra os dados antes de alterar a etapa.');
+ }
+ const values=Array.isArray(detail.stages)?workflowMoveFields({detail,toStageId:stageId,isCurrent}):null;
+ return isCurrent()?{...guarded,...(values||{})}:null;
 }

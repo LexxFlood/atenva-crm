@@ -5,7 +5,7 @@ import {savePipelineOutcomes,configuredOutcomeTarget,createOutcomeFollowup,pipel
 import {attachConversationBusinesses,updateConversationBusiness,conversationBusinessFields} from './inbox-business.js';
 import {ensureLeadSources} from './lead-source-schema.js';
 import {workflowEnabled,workflowStage,workflowReplyAllowed,snapshotWorkflowVersion,bumpWorkflowStructure,workflowPipeline} from './pipeline-workflow-policy.js';
-import {flushWorkflowEvents,moveWorkflowDeal,workflowEtag,resolveWorkflowDeal,bindWorkflowDeal,registerWorkflowOutcomeHandler,workflowIdempotent} from './pipeline-workflow.js';
+import {flushWorkflowEvents,moveWorkflowDeal,workflowEtag,workflowDetail,resolveWorkflowDeal,bindWorkflowDeal,registerWorkflowOutcomeHandler,workflowIdempotent} from './pipeline-workflow.js';
 import {revenueApi} from './revenue-api.js';
 import {recordRevenueConversation,flushRevenueDomainEvents,revenueMetric} from './revenue-ledger.js';
 import {captureLeadEvidence,trackingLinks,saveTrackingLink,archiveTrackingLink,editTrackingLink} from './lead-tracking.js';
@@ -55,7 +55,7 @@ import {assertCanManageAccess,isGeneralAdmin,requireGeneralAdmin,primaryAdminEma
 import { integrationSummary } from './integration-summary.js';
 import { deleteCompanyProfile, restoreCompanyProfile } from './company-lifecycle.js';
 import { agendaNotices } from './agenda-notices.js';
-import { contactBrowser, contactRecord, searchRecords, dealRecord, taskRecord } from './record-browser.js';
+import { contactBrowser, contactRecord, searchRecords, dealRecord, dealRecords, taskRecord } from './record-browser.js';
 import {contactTransferApi} from './contact-transfer.js';
 import {businessImportApi} from './business-import.js';
 import {instagramStatus,instagramAccounts,connectInstagram,disconnectInstagram,instagramBinding,prepareInstagramTextDelivery,configureInstagramWebhook,processInstagramWebhook} from './instagram.js';
@@ -1500,11 +1500,11 @@ async function routeApiHandler(request, response, url, body, context) {
     const input=body?.ids;if(!Array.isArray(input)||!input.length||input.length>500||input.some(id=>!Number.isSafeInteger(id)||id<1))throw Object.assign(new Error('Selecione de 1 a 500 negócios.'),{statusCode:400});
     const ids=[...new Set(input)],action=body.action;if(!['stage','owner','won','lost','delete','classify'].includes(action))throw Object.assign(new Error('Ação inválida.'),{statusCode:400});
     const pipelineId=parseId(body.pipeline_id);if(!get('SELECT id FROM pipelines WHERE id=? AND company_id=?',[pipelineId,context.user.companyId]))throw Object.assign(new Error('Funil não encontrado.'),{statusCode:404});
-    const rows=all(`SELECT d.id,d.contact_id,d.status,d.admission_status FROM deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.id IN (${ids.map(()=>'?').join(',')}) AND ct.company_id=? AND s.pipeline_id=?`,[...ids,context.user.companyId,pipelineId]);
+    const rows=all(`SELECT d.id,d.contact_id,d.status,d.admission_status,d.workflow_uuid FROM deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.id IN (${ids.map(()=>'?').join(',')}) AND ct.company_id=? AND s.pipeline_id=?`,[...ids,context.user.companyId,pipelineId]);
     if(rows.length!==ids.length)throw Object.assign(new Error('Há negócios indisponíveis neste funil. Atualize a lista.'),{statusCode:409});
     if(rows.some(row=>row.admission_status!=='approved'))throw Object.assign(new Error('Esta ação exige negócios aprovados.'),{statusCode:409});
     const change=action==='stage'?{stage_id:parseId(body.stage_id)}:action==='owner'?{owner_id:body.owner_id===null?null:parseId(body.owner_id)}:action==='lost'?{status:'lost',lost_reason:body.lost_reason,lost_reason_id:body.lost_reason_id,recovery_strategy:body.recovery_strategy}:action==='won'?{status:'won'}:{};
-    const execute=()=>transaction(()=>{if(action==='classify'){for(const id of new Set(rows.map(row=>row.contact_id)))classifyContact(context.user.companyId,context.user.id,id,body.commercial_type);}else for(const id of ids)mutateDealTransaction(action==='delete'?'DELETE':'PATCH',id,{...change,workflow_expected_version:body.workflow_versions?.[id],workflow_reason:body.workflow_reason,workflow_override:body.workflow_override},{...context,workflowIdempotencyKey:request.headers?.['idempotency-key']});return {updated:ids.length,ids};});return execute();};return request.headers?.['idempotency-key']?workflowIdempotent(context.user.companyId,path,request.headers['idempotency-key'],body,null,executeBulk):executeBulk();
+    const execute=()=>transaction(()=>{if(action==='classify'){for(const id of new Set(rows.map(row=>row.contact_id)))classifyContact(context.user.companyId,context.user.id,id,body.commercial_type);}else for(const id of ids)mutateDealTransaction(action==='delete'?'DELETE':'PATCH',id,{...change,workflow_expected_version:body.workflow_versions?.[id],workflow_reason:body.workflow_reason,workflow_override:body.workflow_override},{...context,workflowIdempotencyKey:request.headers?.['idempotency-key']});return {updated:ids.length,ids,...(body.return_deals===true&&['stage','won','lost'].includes(action)?{deals:ids.map(id=>({id,workflow_uuid:rows.find(row=>row.id===id).workflow_uuid}))}:{})};});return execute();};return request.headers?.['idempotency-key']?workflowIdempotent(context.user.companyId,path,request.headers['idempotency-key'],body,null,executeBulk):executeBulk();
   }
   match = path.match(/^\/api\/deals\/(\d+)$/);
   if(match&&['PATCH','DELETE'].includes(method))return mutateDeal(method,parseId(match[1]),body,{...context,workflowIdempotencyKey:request.headers?.['idempotency-key'],workflowExpectedVersion:request.headers?.['if-match']});
@@ -2390,4 +2390,31 @@ export { processMetaLeadWebhook, processWebhook };
 
 
 registerWorkflowOutcomeHandler(({companyId,deal,outcome,actorId})=>{const target=configuredOutcomeTarget(companyId,deal.pipeline_id,outcome);if(target)createOutcomeFollowup(deal,target,outcome,actorId);});
-export async function routeApi(...args){const result=await routeApiHandler(...args);if(['POST','PATCH','PUT','DELETE'].includes(args[0].method)){const companyId=args[4]?.user?.companyId||null;flushWorkflowEvents({companyId});flushRevenueDomainEvents({companyId});const business=String(args[2]?.pathname||'').match(/^\/api\/conversations\/(\d+)\/business-fields$/);if(business&&companyId&&args[0].method==='PATCH')return conversationBusinessFields(companyId,Number(business[1]));if(result?.workflow_uuid){const current=get('SELECT d.*,s.pipeline_id,COALESCE(ps.display_name,s.display_name,s.name) AS stage_name FROM deals d JOIN pipeline_stages s ON s.id=d.stage_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=? WHERE d.id=?',[companyId,result.id]);if(current&&current.workflow_uuid===result.workflow_uuid&&current.workflow_version!==result.workflow_version)Object.assign(result,current);}const ordered=[result?.workflow_uuid?result:null,result?.deal?.workflow_uuid?result.deal:null].filter(Boolean);if(ordered.length)withContactReceivedOrder(companyId,ordered,{sort:false}).forEach((row,index)=>Object.assign(ordered[index],row));}return result;}
+export async function routeApi(...args){
+ const result=await routeApiHandler(...args),method=args[0].method,path=String(args[2]?.pathname||'');
+ if(['POST','PATCH','PUT','DELETE'].includes(method)){
+  const companyId=args[4]?.user?.companyId||null;
+  flushWorkflowEvents({companyId});flushRevenueDomainEvents({companyId});
+  const business=path.match(/^\/api\/conversations\/(\d+)\/business-fields$/);
+  if(business&&companyId&&method==='PATCH')return conversationBusinessFields(companyId,Number(business[1]));
+  if(companyId&&method==='PATCH'&&/^\/api\/deals\/\d+$/.test(path)&&result?.workflow_uuid){
+   return dealRecords(companyId,[{id:result.id,workflow_uuid:result.workflow_uuid}])[0]||result;
+  }
+  if(companyId&&method==='POST'&&path==='/api/deals/bulk'&&Array.isArray(result?.deals)){
+   result.deals=dealRecords(companyId,result.deals);return result;
+  }
+  const moved=method==='POST'&&/^\/api\/deals\/\d+\/(?:move|reopen)$/.test(path),approved=method==='POST'&&/^\/api\/pipeline-workflow\/suggestions\/\d+$/.test(path)&&args[3]?.action==='approve';
+  if(companyId&&(moved||approved)&&result?.deal?.workflow_uuid){
+   const current=get('SELECT d.workflow_uuid FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE d.id=? AND ct.company_id=?',[result.deal.id,companyId]);
+   if(current?.workflow_uuid===result.deal.workflow_uuid){
+    const detail=workflowDetail(companyId,result.deal.id);
+    if(moved)Object.assign(result,{deal:detail.deal,etag:detail.etag,workflow_detail:detail});
+    else Object.assign(result,detail);
+   }
+  }
+  if(result?.workflow_uuid){const current=get('SELECT d.*,s.pipeline_id,COALESCE(ps.display_name,s.display_name,s.name) AS stage_name FROM deals d JOIN pipeline_stages s ON s.id=d.stage_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=? WHERE d.id=?',[companyId,result.id]);if(current&&current.workflow_uuid===result.workflow_uuid&&current.workflow_version!==result.workflow_version)Object.assign(result,current);}
+  const ordered=[result?.workflow_uuid?result:null,result?.deal?.workflow_uuid?result.deal:null].filter(Boolean);
+  if(ordered.length)withContactReceivedOrder(companyId,ordered,{sort:false}).forEach((row,index)=>Object.assign(ordered[index],row));
+ }
+ return result;
+}

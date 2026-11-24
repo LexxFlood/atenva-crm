@@ -8,6 +8,7 @@
 .deal-stage-ribbon button{min-height:42px;padding:8px 12px;gap:8px;font-size:13px;white-space:nowrap}
 .deal-stage-ribbon button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.deal-stage-ribbon i{width:21px;height:21px}
 .deal-stage-ribbon .current button{box-shadow:inset 0 0 0 1px var(--green-700)}
+.deal-workspace button.is-saving{cursor:progress;opacity:1}.deal-workspace button.is-saving::after{content:"";display:inline-block;flex:0 0 13px;width:13px;height:13px;margin-left:5px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:deal-save-spin .7s linear infinite}.deal-stage-ribbon button.is-saving{border-style:dashed;box-shadow:0 0 0 2px var(--line)}@keyframes deal-save-spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.deal-workspace button.is-saving::after{animation:none}}
 .deal-outcome-actions>button{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:42px;padding:10px 14px;border:1px solid transparent;border-radius:10px;font:inherit;font-size:13px;font-weight:700;white-space:nowrap;cursor:pointer}
 .deal-outcome-actions>button svg{width:17px;height:17px;flex-shrink:0}.deal-outcome-actions>button:disabled{cursor:default;opacity:.45}
 .deal-outcome-actions>button span{color:inherit;font-size:inherit}

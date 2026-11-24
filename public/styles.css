@@ -417,6 +417,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .ai-summary strong { font-size: 0.5rem; color: var(--green-700); }
 
 .pipeline-board { display: grid; grid-template-columns: repeat(5, minmax(220px, 1fr)); gap: 12px; overflow-x: auto; padding-bottom: 14px; }
+.deal-item[aria-busy="true"] { cursor: progress; border-color: var(--green, #3c8d68); }
+.pipeline-move-pending { display: block; color: var(--green, #3c8d68); font-size: 12px; font-weight: 600; margin-top: 8px; }
 .stage-column { min-height: 540px; background: #f0f3ed; border: 1px solid rgba(101,168,116,.55); border-radius: 15px; padding: 12px; }
 .stage-header { display: flex; align-items: center; padding: 5px 3px 12px; }
 .stage-dot { width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; }

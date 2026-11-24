@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
-import {workflowMoveFields} from '../public/assets/workflow-move.js';
+import {workflowMoveFields,workflowMoveGuard} from '../public/assets/workflow-move.js';
 import {prepareInboxStageChange} from '../public/assets/inbox-stage-transition.js';
 
 const deal={id:7,stage_id:10,status:'open',workflow_uuid:'fixture-deal',workflow_version:3};
@@ -30,19 +30,18 @@ test('manual movement metadata is immediate for every stage and preserves versio
 test('the real Inbox preparer moves to open, won and lost without opening a dialog or requesting loss reasons',async()=>{
  for(const enabled of [true,false])for(const stageId of [11,12,13,14]){
   const reads=[],payload={deal_id:7,stage_id:stageId,deal_title:'Same business'},result=await prepareInboxStageChange({deal,stageId,payload,api:async(path,options)=>{reads.push({path,options});return detail(enabled);}});
-  assert.deepEqual(reads,[{path:'/api/deals/7/workflow',options:{fresh:true}}]);
+  assert.deepEqual(reads,[]);
   assert.equal(result.workflow_expected_version,'fixture-deal:3');assert.equal(result.deal_title,payload.deal_title);
   assert.equal(Object.hasOwn(result,'workflow_reason'),false);assert.equal(Object.hasOwn(result,'workflow_override'),false);
   assert.equal(Object.hasOwn(result,'lost_reason_id'),false);
  }
- const stale=detail();stale.etag='fixture-deal:4';
- await assert.rejects(()=>prepareInboxStageChange({deal,stageId:11,payload:{},api:async()=>stale}),/mudou/);
- let current=true;assert.equal(await prepareInboxStageChange({deal,stageId:11,payload:{},isCurrent:()=>current,api:async()=>{current=false;return detail();}}),null);
+ const incomplete={...deal,workflow_version:undefined};let current=true;
+ assert.equal(await prepareInboxStageChange({deal:incomplete,stageId:11,payload:{},isCurrent:()=>current,api:async()=>{current=false;return detail();}}),null);
 });
 
 function apiFixture({workflowEnabled=true,currentDetail=detail(),cachedDeal=deal}={}){
  const calls=[],reads=[],state={user:{id:3,companyId:1},pipeline:{workflow_enabled:workflowEnabled,deals:[{...cachedDeal},{...deal,id:8,workflow_uuid:'other-deal',workflow_version:4}]}};
- const context={state,csrfToken:'session-one',workflowMoveFields,AbortController,AbortSignal,crypto,setTimeout,clearTimeout,
+ const context={state,csrfToken:'session-one',workflowMoveFields,workflowMoveGuard,AbortController,AbortSignal,crypto,setTimeout,clearTimeout,
   workflowContext:()=>({api:async(path,options)=>{reads.push({path,options});return currentDetail;},isCurrent:()=>true}),
   companyRequestHeaders:()=>({'X-Atenva-Company':'fixture'}),invalidateViewData(){},
   confirm:()=>assert.fail('Movement cannot ask for confirmation'),document:{createElement:()=>assert.fail('Movement cannot create a dialog')},
@@ -52,19 +51,25 @@ function apiFixture({workflowEnabled=true,currentDetail=detail(),cachedDeal=deal
 }
 test('the actual global PATCH preparation moves directly with captured version and idempotency',async()=>{
  const f=apiFixture();await f.context.request('/api/deals/7',{method:'PATCH',body:{stage_id:11}});
- assert.equal(f.calls.length,1);assert.equal(f.reads.length,1);assert.equal(f.calls[0].body.workflow_expected_version,'fixture-deal:3');
+ assert.equal(f.calls.length,1);assert.equal(f.reads.length,0);assert.equal(f.calls[0].body.workflow_expected_version,'fixture-deal:3');
  assert.equal(f.calls[0].body.stage_id,11);assert.equal(f.calls[0].body.status,'open');assert.ok(f.calls[0].options.headers['Idempotency-Key']);
  assert.equal(Object.hasOwn(f.calls[0].body,'workflow_reason'),false);assert.equal(Object.hasOwn(f.calls[0].body,'workflow_override'),false);
- const changed=detail();changed.etag='fixture-deal:4';const conflict=apiFixture({currentDetail:changed});
- await assert.rejects(()=>conflict.context.request('/api/deals/7',{method:'PATCH',body:{stage_id:11}}),/mudou/);assert.equal(conflict.calls.length,0);
+ const conflict=apiFixture();conflict.context.fetch=async()=>Response.json({error:'O negócio mudou. Atualize a lista.'},{status:409});
+ await assert.rejects(()=>conflict.context.request('/api/deals/7',{method:'PATCH',body:{stage_id:11}}),error=>error.status===409);assert.equal(conflict.reads.length,0);
+ const fallback=apiFixture({cachedDeal:{...deal,workflow_version:undefined}});await fallback.context.request('/api/deals/7',{method:'PATCH',body:{stage_id:11}});assert.equal(fallback.reads.length,1);assert.equal(fallback.calls.length,1);assert.equal(fallback.calls[0].body.workflow_expected_version,'fixture-deal:3');
 });
 test('the actual stage preparation reopens an eligible closed business even in the same normal stage',async()=>{
  for(const workflowEnabled of [true,false]){
   const closed={...deal,status:'lost'},currentDetail={...detail(workflowEnabled),deal:closed},f=apiFixture({workflowEnabled,currentDetail,cachedDeal:closed});
   await f.context.request('/api/deals/7',{method:'PATCH',body:{stage_id:deal.stage_id}});
-  assert.equal(f.reads.length,1);assert.equal(f.calls.length,1);assert.equal(f.calls[0].body.status,'open');assert.equal(f.calls[0].body.reopen,true);
+  assert.equal(f.reads.length,0);assert.equal(f.calls.length,1);assert.equal(f.calls[0].body.status,'open');assert.equal(f.calls[0].body.reopen,true);
   assert.equal(f.calls[0].body.workflow_expected_version,'fixture-deal:3');
  }
+});
+test('a cached direct move cannot post after the captured login is replaced',async()=>{
+ const f=apiFixture();let current=true;f.context.workflowContext=()=>({isCurrent:()=>current});
+ const pending=f.context.request('/api/deals/7',{method:'PATCH',body:{stage_id:11}});current=false;
+ await assert.rejects(pending,error=>error.staleRequest===true);assert.equal(f.calls.length,0);assert.equal(f.reads.length,0);
 });
 test('the actual bulk preparation has no confirmation and retains each version even without workflow',async()=>{
  for(const workflowEnabled of [true,false])for(const action of ['stage','won','lost']){

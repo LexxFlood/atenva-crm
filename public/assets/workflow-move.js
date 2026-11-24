@@ -1,4 +1,13 @@
 // Manual moves carry concurrency metadata without requesting confirmation.
+export function workflowMoveGuard(deal,body={}){
+ const uuid=deal?.workflow_uuid,rawVersion=deal?.workflow_version,version=Number(rawVersion);
+ if(typeof uuid!=='string'||!uuid.trim()||!['number','string'].includes(typeof rawVersion)||String(rawVersion).trim()===''||!Number.isSafeInteger(version)||version<0)return null;
+ const expected=`${uuid}:${version}`,unquote=value=>String(value).replace(/^"|"$/g,'');
+ if(body.expected_deal_uuid!==undefined&&body.expected_deal_uuid!==uuid||body.expected_version!==undefined&&unquote(body.expected_version)!==expected||body.workflow_expected_version!==undefined&&unquote(body.workflow_expected_version)!==expected)throw new Error('O negócio mudou. Atualize os dados antes de mover.');
+ const status=body.status||(body.stage_id?'open':null);
+ return {...body,expected_deal_uuid:uuid,expected_version:expected,workflow_expected_version:expected,...(status?{status}:{}),...(body.stage_id?{reopen:deal.status!=='open'&&status==='open'}:{})};
+}
+
 export function workflowMoveFields({detail,toStageId=null,status,isCurrent=()=>true}){
  if(!isCurrent())return null;
  if(!detail?.deal||!detail.etag)throw new Error('Atualize os dados do negócio antes de mover.');

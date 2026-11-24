@@ -9,7 +9,8 @@ import {padockIcons,companyProductTour} from './assets/padock-tour.js';
 import {workspaceReadTimeouts,recoverWorkspaceRead} from './assets/workspace-read-recovery.js';
 import {createWorkspaceBootstrapReads} from './assets/workspace-bootstrap.js';
 import {takeInitialAuthResponse,discardInitialAuth,initialAuthRevision} from './assets/auth-handoff.js';
-import {workflowMoveFields} from './assets/workflow-move.js';
+import {workflowMoveGuard} from './assets/workflow-move.js';
+import {mergePipelineMovement} from './assets/pipeline-movement.js';
 import {taskActivityPresentation} from './assets/task-activity.js';
 import {openRelatedTaskPanel} from './assets/related-tasks.js';
 import {bindTaskLinks} from './assets/task-links.js';
@@ -531,7 +532,7 @@ async function apiRequest(path, options = {}) {
   if(method==='POST'&&path==='/api/deals/bulk'&&state.pipeline?.deals&&['stage','won','lost'].includes(options.body?.action)&&!options.body.workflow_versions){options={...options,headers:{...options.headers,'Idempotency-Key':options.headers?.['Idempotency-Key']||crypto.randomUUID()},body:{...options.body,workflow_versions:Object.fromEntries(options.body.ids.map(id=>{const deal=state.pipeline.deals.find(d=>d.id===id);if(!deal?.workflow_uuid||!Number.isSafeInteger(Number(deal.workflow_version)))throw new Error('Atualize a lista de negócios antes de mover.');return [id,`${deal.workflow_uuid}:${deal.workflow_version}`];}))}};}
   const workflowMutation=method==='PATCH'&&path.match(/^\/api\/deals\/(\d+)$/);
   if(workflowMutation&&options.body&&typeof options.body==='object'&&(options.body.stage_id||options.body.status)&&!options.body.workflow_expected_version){
-    const prepared=await prepareWorkflowMutation(Number(workflowMutation[1]),options.body);options={...options,body:prepared,headers:{...options.headers,'Idempotency-Key':options.headers?.['Idempotency-Key']||crypto.randomUUID()}};
+    const context=workflowContext(),prepared=await prepareWorkflowMutation(Number(workflowMutation[1]),options.body);if(!context.isCurrent())throw Object.assign(new Error('A sessão foi alterada.'),{staleRequest:true});options={...options,body:prepared,headers:{...options.headers,'Idempotency-Key':options.headers?.['Idempotency-Key']||crypto.randomUUID()}};
   }
   const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),Number(options.timeoutMs)||12_000);
   const {timeoutMs,dedupe,fresh,_authRetried=false,suppressSessionExpiry=false,...fetchOptions}=options;
@@ -1597,6 +1598,22 @@ async function toggleConversationMode() {
 }
 
 let pipelineSelected=new Set(),pipelineRenderVersion=0,pipelineDataKey=null,pipelinePaginationKey=null,pipelineListVisible=50;
+const pipelineMoving=new Set();
+function applyPipelineMovement(updates,{paint=true}={}){
+ const deals=mergePipelineMovement(state.pipeline,updates,pipelineFilter);if(!deals)return false;
+ const restore=paint?capturePipelineView():null;state.pipeline.deals=deals;
+ if(paint){for(const row of updates){document.querySelector(`#view-pipeline [data-deal="${row.id}"]`)?.remove();document.querySelector(`#view-pipeline [data-deal-list-row="${row.id}"]`)?.remove();}reconcilePipelineOrder();restore();}
+ return true;
+}
+async function movePipelineDeal(id,body,{node=null,target=null}={}){
+ const context=workflowContext(),view=pipelineLiveContext(),renderVersion=pipelineRenderVersion,navigation=navigationToken,key=`${pipelineWriteScope()}:${id}`,old=state.pipeline?.deals.find(deal=>deal.id===id);
+ if(!old||pipelineMoving.has(key))return;pipelineMoving.add(key);
+ const sameView=()=>context.isCurrent()&&state.view==='pipeline'&&view===pipelineLiveContext()&&navigation===navigationToken,current=()=>sameView()&&renderVersion===pipelineRenderVersion,parent=node?.parentElement,next=node?.nextElementSibling,controls=node?[...node.querySelectorAll('button,input,select')].map(control=>[control,control.disabled]):[],draggable=node?.draggable;let accepted=false;
+ const pending=node?document.createElement('small'):null;if(node){node.setAttribute('aria-busy','true');node.draggable=false;controls.forEach(([control])=>control.disabled=true);pending.className='pipeline-move-pending';pending.setAttribute('role','status');pending.textContent='Movendo…';node.append(pending);if(target)target.insertBefore(node,target.querySelector('[data-load-pipeline-stage]'));}
+ try{const updated=await context.api(`/api/deals/${id}`,{method:'PATCH',body});accepted=true;if(!current())return;toast('Funil atualizado','A movimentação foi salva.');if(!applyPipelineMovement([updated]))await renderPipeline({preserve:true,fresh:true});}
+ catch(error){if(!(accepted?sameView():current()))return;if(accepted){toast('Movimentação salva',`Não foi possível atualizar o funil. Atualize os dados para ver a mudança. ${error.message}`,'error');return;}if(node?.isConnected&&parent?.isConnected)parent.insertBefore(node,next?.parentElement===parent?next:parent.querySelector('[data-load-pipeline-stage]'));const select=node?.querySelector('[data-deal-stage]');if(select)select.value=String(old.stage_id);reconcilePipelineOrder();toast('Movimentação não confirmada',`${error.message} Atualize o funil antes de tentar novamente.`,'error');}
+ finally{pipelineMoving.delete(key);pending?.remove();if(node){node.removeAttribute('aria-busy');node.draggable=draggable;controls.forEach(([control,disabled])=>control.disabled=disabled);}}
+}
 function pipelineLiveContext(){return JSON.stringify([scopedPreference('pipeline-live'),pipelineReadPath(),state.user?.role,state.user?.companyRole,state.user?.isMaster,state.user?.isGeneralAdmin,state.user?.permissions,pipelineSession]);}
 function capturePipelineView(){
  const root=document.querySelector('#view-pipeline'),active=root.contains(document.activeElement)?document.activeElement:null,attributes=['data-select-deal','data-deal-owner','data-deal-stage','data-deal-source','data-deal-temperature','data-load-pipeline-stage','data-load-pipeline-list'];
@@ -1724,8 +1741,9 @@ function bindPipelineBulk(){
  action.onchange=async()=>{fields();if(action.value==='lost'){try{const reasons=await api('/api/loss-reasons');toolbar.querySelector('#deal-bulk-reason').innerHTML='<option value="">Não informado</option>'+reasons.map(reason=>`<option value="${reason.id}">${escapeHtml(reason.name)}</option>`).join('');}catch(error){toast('Não foi possível carregar os motivos',error.message,'error');}}};
  apply.onclick=async()=>{if(busy||!pipelineSelected.size||!action.value)return;const selectedAction=action.value,body={ids:[...pipelineSelected],pipeline_id:state.selectedPipelineId,action:selectedAction};if(selectedAction==='classify')body.commercial_type=toolbar.querySelector('#deal-bulk-contact-type').value;if(selectedAction==='stage')body.stage_id=Number(toolbar.querySelector('#deal-bulk-stage').value);if(selectedAction==='owner')body.owner_id=Number(toolbar.querySelector('#deal-bulk-owner').value);if(selectedAction==='lost'){const reason=toolbar.querySelector('#deal-bulk-reason').value;if(reason)body.lost_reason_id=Number(reason);body.recovery_strategy=toolbar.querySelector('#deal-bulk-recovery').value||'arquivar';}
  const labels={stage:'alterar a etapa de',owner:'alterar o responsável de',won:'marcar como ganho',lost:'marcar como perdido',delete:'excluir',classify:'classificar os contatos de'};if(!['stage','won','lost'].includes(selectedAction)&&!confirm(`Confirma ${labels[selectedAction]} ${body.ids.length} negócio(s) selecionado(s)?${selectedAction==='delete'?' Os contatos serão mantidos.':''}`))return;
- busy=true;toolbar.dataset.busy='true';const scope=scopedPreference('pipeline-bulk');toolbar.querySelectorAll('button,select').forEach(el=>el.disabled=true);inputs.forEach(input=>input.disabled=true);master.disabled=true;
- try{const result=await api('/api/deals/bulk',{method:'POST',body,timeoutMs:90000});if(scope!==scopedPreference('pipeline-bulk'))return;toast('Ação concluída',`${result.updated} negócio(s) atualizado(s).`);await renderPipeline();}catch(error){if(scope!==scopedPreference('pipeline-bulk'))return;toast('Não foi possível executar a ação',error.message,'error');busy=false;delete toolbar.dataset.busy;toolbar.querySelectorAll('button,select').forEach(el=>el.disabled=false);inputs.forEach(input=>input.disabled=false);master.disabled=false;sync();}
+ if(['stage','won','lost'].includes(selectedAction))body.return_deals=true;
+ busy=true;toolbar.dataset.busy='true';const scope=scopedPreference('pipeline-bulk'),view=pipelineLiveContext(),context=workflowContext(),renderVersion=pipelineRenderVersion,navigation=navigationToken,sameView=()=>context.isCurrent()&&scope===scopedPreference('pipeline-bulk')&&state.view==='pipeline'&&view===pipelineLiveContext()&&navigation===navigationToken,current=()=>sameView()&&renderVersion===pipelineRenderVersion;let accepted=false;toolbar.querySelectorAll('button,select').forEach(el=>el.disabled=true);inputs.forEach(input=>input.disabled=true);master.disabled=true;apply.textContent='Executando…';
+ try{const result=await context.api('/api/deals/bulk',{method:'POST',body,timeoutMs:90000});accepted=true;if(!current())return;const reused=Array.isArray(result.deals)&&result.deals.length===body.ids.length&&applyPipelineMovement(result.deals,{paint:false});pipelineSelected.clear();toast('Ação concluída',`${result.updated} negócio(s) atualizado(s).`);await renderPipeline(reused?{reuse:true,preserve:true}:{preserve:true,fresh:true});}catch(error){if(!(accepted?sameView():current()))return;toast(accepted?'Ação salva':'Não foi possível executar a ação',accepted?`Não foi possível atualizar o funil. Atualize os dados para ver a mudança. ${error.message}`:error.message,'error');if(!toolbar.isConnected)return;busy=false;delete toolbar.dataset.busy;toolbar.querySelectorAll('button,select').forEach(el=>el.disabled=false);inputs.forEach(input=>input.disabled=false);master.disabled=false;apply.textContent='Executar ação';sync();}
  };
  sync();
 }
@@ -1759,14 +1777,19 @@ async function openPipelineEditor(){
 
 function workflowContext(){const scope=scopedPreference('pipeline-workflow'),user=state.user,session=csrfToken,headers={...companyRequestHeaders(),'X-CSRF-Token':session};const current=()=>scope===scopedPreference('pipeline-workflow')&&state.user===user&&csrfToken===session;return {api:async(path,options={})=>{if(!current())throw Object.assign(new Error('A sessão foi alterada.'),{staleRequest:true});const value=await api(path,{...options,headers:{...headers,...options.headers}});if(!current())throw Object.assign(new Error('A sessão foi alterada.'),{staleRequest:true});return value;},isCurrent:current};}
 async function prepareWorkflowMutation(id,body){
- const cached=state.pipeline?.deals?.find(deal=>deal.id===id);if(cached&&(cached.status==='open'||!body.stage_id)&&Number(body.stage_id||cached.stage_id)===cached.stage_id&&(!body.status||body.status===cached.status))return body;
- if(cached&&state.pipeline.workflow_enabled===false&&(cached.status==='open'||!body.stage_id))return body;
+ const cached=state.pipeline?.deals?.find(deal=>deal.id===id),guarded=workflowMoveGuard(cached,body);if(guarded)return guarded;
  const context=workflowContext(),detail=await context.api(`/api/deals/${id}/workflow`,{fresh:true});if(!context.isCurrent())throw new Error('A empresa selecionada mudou.');
- if(cached&&`${cached.workflow_uuid}:${cached.workflow_version}`!==detail.etag)throw new Error('O negócio mudou. Atualize a lista antes de mover.');
- const values=workflowMoveFields({...context,detail,toStageId:Number(body.stage_id)||null,status:body.status});
- if(!values)throw Object.assign(new Error('A empresa selecionada mudou.'),{staleRequest:true});return {...body,...values};
+ if(cached?.workflow_uuid&&cached.workflow_uuid!==detail.deal?.workflow_uuid)throw new Error('O negócio mudou. Atualize a lista antes de mover.');
+ const values=workflowMoveGuard(detail.deal,body);if(!values)throw new Error('Atualize os dados do negócio antes de mover.');return values;
 }
-async function openBusinessWorkflow(dealId){const context=workflowContext();try{const {openDealWorkflow}=await import('./assets/pipeline-workflow.js');if(!context.isCurrent())return;closeModals();await openDealWorkflow({...context,dealId,canEdit:canUse(state.user,'deals.edit'),canOverride:canUse(state.user,'pipelines.override'),onChange:()=>{if(state.view==='pipeline')void renderPipeline();else if(state.view==='inbox')void refreshInboxLive();}});}catch(error){toast('Não foi possível abrir o histórico',error.message,'error');}}
+async function openBusinessWorkflow(dealId){const context=workflowContext();try{const {openDealWorkflow}=await import('./assets/pipeline-workflow.js');if(!context.isCurrent())return;closeModals();await openDealWorkflow({...context,dealId,canEdit:canUse(state.user,'deals.edit'),canOverride:canUse(state.user,'pipelines.override'),onChange:detail=>{
+ const row=detail?.deal,cached=state.pipeline?.deals.find(deal=>deal.id===dealId);
+ if(state.view==='pipeline'){
+  const simple=row?.status==='open'&&!row.commercial_excluded&&cached&&['contact_id','workflow_uuid','owner_id','lead_source_id','lead_temperature'].every(field=>row[field]===cached[field]);
+  if(!simple||!applyPipelineMovement([{...cached,...row,pipeline_id:row.pipeline_id||state.pipeline.pipeline.id}]))void renderPipeline({preserve:true,fresh:true}).catch(error=>toast('Não foi possível atualizar',error.message,'error'));
+ }else if(state.view==='inbox')void refreshInboxLive();
+ else if(state.view==='deal'&&state.activeDealId===dealId)void dealWorkspaceController?.refreshMovement?.();
+ }});}catch(error){toast('Não foi possível abrir o histórico',error.message,'error');}}
 async function openPipelineWorkflow(pipelineId){const context=workflowContext();try{const {openWorkflowEditor}=await import('./assets/pipeline-workflow.js');if(!context.isCurrent())return;await openWorkflowEditor({...context,pipelineId,loadResources:async()=>{const [users,templates]=await Promise.all([context.api('/api/users?scope=team'),context.api('/api/message-templates')]);return {users:users.filter(user=>user.is_active!==0),templates};},onChange:()=>{toast('Regras atualizadas','O avanço automático por etapas foi atualizado.');if(state.view==='automations')void renderPipelineAutomations();}});}catch(error){toast('Não foi possível abrir as regras',error.message,'error');}}
 
 document.querySelector('#add-pipeline-stage').addEventListener('click', () => {
@@ -1831,26 +1854,21 @@ document.querySelector('#deal-contact').addEventListener('change',toggleDealCont
 function bindDragAndDrop() {
   let dragged; let moved = false;
   document.querySelectorAll('.deal-item').forEach(item => {
-    item.ondragstart = event => { dragged = item; moved = true; item.classList.add('dragging'); document.body.classList.add('pipeline-drag-active'); event.dataTransfer.effectAllowed='move'; event.dataTransfer.setData('text/plain',item.dataset.deal); };
+    item.ondragstart = event => { if(item.getAttribute('aria-busy')==='true'){event.preventDefault();return;}dragged = item; moved = true; item.classList.add('dragging'); document.body.classList.add('pipeline-drag-active'); event.dataTransfer.effectAllowed='move'; event.dataTransfer.setData('text/plain',item.dataset.deal); };
     item.ondragend = () => { item.classList.remove('dragging'); document.body.classList.remove('pipeline-drag-active'); document.querySelectorAll('.stage-column,[data-deal-drop]').forEach(c=>c.classList.remove('dragover')); setTimeout(()=>{moved=false;},40); };
-    item.onclick = event => { if (!moved && !event.target.closest('button,select,label')) { const deal=state.pipeline.deals.find(entry=>entry.id===Number(item.dataset.deal)); if(deal&&deal.status!=='deleted')openDealEditor(deal); } };
+    item.onclick = event => { if (item.getAttribute('aria-busy')!=='true'&&!moved && !event.target.closest('button,select,label')) { const deal=state.pipeline.deals.find(entry=>entry.id===Number(item.dataset.deal)); if(deal&&deal.status!=='deleted')openDealEditor(deal); } };
   });
   document.querySelectorAll('.stage-column').forEach(column => {
     column.ondragover = event => { event.preventDefault(); column.classList.add('dragover'); };
     column.ondragleave = () => column.classList.remove('dragover');
     column.ondrop = async event => {
       event.preventDefault(); column.classList.remove('dragover'); if (!dragged) return;
-      const previous = dragged.parentElement; column.insertBefore(dragged,column.querySelector('[data-load-pipeline-stage]')); dragged.classList.add('just-moved');
-      const scope=pipelineLiveContext();
-      try { const updated=await api(`/api/deals/${dragged.dataset.deal}`, { method: 'PATCH', body: { stage_id: Number(column.dataset.stage) } });if(scope!==pipelineLiveContext()||state.view!=='pipeline')return;const cached=state.pipeline.deals.find(deal=>deal.id===updated.id);if(cached)Object.assign(cached,updated);reconcilePipelineOrder();toast('Funil atualizado', 'A oportunidade foi movida para a nova etapa.'); }
-      catch(error){ if(scope!==pipelineLiveContext()||state.view!=='pipeline')return;previous.insertBefore(dragged,previous.querySelector('[data-load-pipeline-stage]'));reconcilePipelineOrder();if(error.code!=='WORKFLOW_CANCELLED')toast('Não foi possível mover',error.message,'error'); }
-      finally { setTimeout(()=>dragged?.classList.remove('just-moved'),350); }
+      const node=dragged,id=Number(node.dataset.deal),cached=state.pipeline.deals.find(deal=>deal.id===id);if(cached?.status==='open'&&cached.stage_id===Number(column.dataset.stage))return;
+      await movePipelineDeal(id,{stage_id:Number(column.dataset.stage)},{node,target:column});
     };
   });
   document.querySelectorAll('[data-deal-stage]').forEach(select => select.onchange = async () => {
-    select.disabled=true;const scope=pipelineLiveContext();
-    try{const updated=await api(`/api/deals/${select.dataset.dealStage}`,{method:'PATCH',body:{stage_id:Number(select.value)}});if(scope!==pipelineLiveContext()||state.view!=='pipeline')return;const deal=state.pipeline.deals.find(item=>item.id===updated.id);if(deal)Object.assign(deal,updated);reconcilePipelineOrder();toast('Funil atualizado','A oportunidade foi movida para a nova etapa.');}
-    catch(error){if(scope===pipelineLiveContext())toast('Não foi possível mover',error.message,'error');}finally{select.disabled=false;}
+    await movePipelineDeal(Number(select.dataset.dealStage),{stage_id:Number(select.value)},{node:select.closest('[data-deal]'),target:document.querySelector(`#view-pipeline [data-stage="${Number(select.value)}"]`)});
   });
   document.querySelectorAll('[data-deal-owner]').forEach(select=>select.onchange=async event=>{
     event.stopPropagation();select.disabled=true;const scope=pipelineLiveContext();
@@ -1866,8 +1884,8 @@ function bindDragAndDrop() {
     zone.ondragover=event=>{event.preventDefault();event.stopPropagation();zone.classList.add('dragover');};
     zone.ondragleave=()=>zone.classList.remove('dragover');
     zone.ondrop=async event=>{event.preventDefault();event.stopPropagation();zone.classList.remove('dragover');if(!dragged)return;const id=Number(dragged.dataset.deal);document.body.classList.remove('pipeline-drag-active');
-      if(zone.dataset.dealDrop==='won'){try{await api(`/api/deals/${id}`,{method:'PATCH',body:{status:'won'}});toast('Negócio ganho','O contato foi enviado para clientes.');await renderPipeline();}catch(error){toast('Não foi possível concluir',error.message,'error');}}
-      if(zone.dataset.dealDrop==='lost')await openLossDialog(id);
+      if(zone.dataset.dealDrop==='won')await movePipelineDeal(id,{status:'won'},{node:dragged});
+      if(zone.dataset.dealDrop==='lost')await movePipelineDeal(id,{status:'lost'},{node:dragged});
       if(zone.dataset.dealDrop==='delete'&&confirm('Excluir este negócio do funil? Ele ficará na lista de excluídos e o contato continuará salvo.')){try{await api(`/api/deals/${id}`,{method:'DELETE'});toast('Negócio excluído','O card foi removido e o contato foi mantido.');await renderPipeline();}catch(error){toast('Não foi possível excluir',error.message,'error');}}
     };
   });
@@ -1887,7 +1905,7 @@ async function manageLossReasons(){
   }});
  }catch(error){toast('Não foi possível abrir os motivos',error.message,'error');}
 }
-async function openLossDialog(dealId){try{await api(`/api/deals/${dealId}`,{method:'PATCH',body:{status:'lost'}});toast('Perda registrada','O negócio foi marcado como perdido.');await renderPipeline();}catch(error){toast('Não foi possível encerrar',error.message,'error');}}
+async function openLossDialog(dealId){return movePipelineDeal(dealId,{status:'lost'},{node:document.querySelector(`#view-pipeline [data-deal="${dealId}"]`)});}
 
 function openDealDetail(id,loadedDeal=null){return openDealPage(id,loadedDeal);}
 function openDealEditor(deal){if(deal)return openDealPage(deal.id,deal);}
@@ -1895,17 +1913,13 @@ function openDealPage(id,record=null){closeModals();return navigate('deal',{deal
 let dealWorkspaceController=null;
 async function renderDealPage(payload={}){
  const dealId=Number(payload?.dealId||dealIdFromHash(location.hash)||state.activeDealId);if(!Number.isSafeInteger(dealId)||dealId<1)throw new Error('Negócio não encontrado.');state.activeDealId=dealId;
- const scope=scopedPreference('deal-page'),token=navigationToken,headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken},isCurrent=()=>scope===scopedPreference('deal-page')&&token===navigationToken&&state.view==='deal'&&state.activeDealId===dealId;
+ const scope=scopedPreference('deal-page'),token=navigationToken,user=state.user,session=csrfToken,headers={...companyRequestHeaders(),'X-CSRF-Token':session},isCurrent=()=>scope===scopedPreference('deal-page')&&token===navigationToken&&state.view==='deal'&&state.activeDealId===dealId&&state.user===user&&csrfToken===session;
  const scopedApi=(path,options={})=>{if(!isCurrent())throw Object.assign(new Error('A visualização mudou.'),{staleRequest:true});return api(path,{...options,headers:{...headers,...options.headers}});};
  const {renderDealWorkspace}=await import('./assets/deal-workspace.js');if(!isCurrent())return;
  const controller=await renderDealWorkspace(document.querySelector('#view-deal'),{dealId,api:scopedApi,isCurrent,canEdit:canUse(state.user,'deals.edit'),canDelete:canUse(state.user,'deals.delete'),icon,notify:toast,
   prepareMutation:async(deal,body)=>{
-   if(!body.stage_id&&!body.status)return body;const cancelled=()=>Object.assign(new Error('Movimentação cancelada.'),{code:'WORKFLOW_CANCELLED'}),detail=await scopedApi(`/api/deals/${deal.id}/workflow`,{fresh:true});
-   if(!isCurrent())throw cancelled();if(detail.deal.workflow_uuid!==deal.workflow_uuid||detail.etag!==`${deal.workflow_uuid}:${deal.workflow_version}`)throw new Error('O negócio mudou. Atualize a página antes de mover.');
-   const target=body.stage_id?detail.stages.find(stage=>Number(stage.id)===Number(body.stage_id)):null;let prepared={...body,workflow_expected_version:detail.etag};
-   if(target?.type==='WON')prepared.status='won';else if(['LOST','ARCHIVED'].includes(target?.type))prepared.status='lost';
-   const values=workflowMoveFields({isCurrent,detail,toStageId:Number(body.stage_id)||null,status:prepared.status});if(!values||!isCurrent())throw cancelled();
-   return {...prepared,...values};
+   if(!body.stage_id&&!body.status)return body;if(!isCurrent())throw Object.assign(new Error('A visualização mudou.'),{staleRequest:true});
+   const prepared=workflowMoveGuard(deal,body);if(!prepared)throw new Error('Atualize os dados do negócio antes de mover.');return prepared;
   },
   onBack:deal=>{state.selectedPipelineId=deal.pipeline_id;void navigate('pipeline',{refresh:true});},onDeleted:deal=>{if(isCurrent()){state.selectedPipelineId=deal.pipeline_id;void navigate('pipeline',{refresh:true});}},onConversation:deal=>void navigate('inbox',deal.conversation_id),onTasks:deal=>void openContextTasks({deal}),onWorkflow:deal=>void openBusinessWorkflow(deal.id),onIntegrations:()=>void navigate('meta'),onSaved:()=>{state.inboxListVersion='';recentViews.delete('pipeline');recentViews.delete('contacts');}});
  if(isCurrent())dealWorkspaceController=controller;else controller?.close();
