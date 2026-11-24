@@ -2440,15 +2440,16 @@ let qualificationRequestVersion=0;
 let qualificationLayoutController=null;
 let qualificationRevenueController=null;
 async function renderQualification() {
-  const requestVersion=++qualificationRequestVersion,filterScope=scopedPreference('insights-report-filters');
+  const requestVersion=++qualificationRequestVersion,filterScope=scopedPreference('insights-report-filters'),context=lazyWorkspaceContext('qualification');
+  if(!context.isCurrent())return;
   qualificationLayoutController?.destroy();qualificationLayoutController=null;
   qualificationRevenueController?.destroy();qualificationRevenueController=null;
   setLoading('#view-qualification');
   let reportFilters={};try{reportFilters=JSON.parse(localStorage.getItem(scopedPreference('insights-report-filters'))||'{}')||{};}catch{}
   reportFilters=normalizeReportFilter(reportFilters);
   const reportQuery=new URLSearchParams(Object.entries(reportFilters).filter(([key,value])=>['start','end','owner','pipeline'].includes(key)&&value));
-  const [{insightsReports,bindInsightsReportFilters},{bindInsightsLayout},{revenueInsightCards,bindRevenueInsightBlocks},report]=await Promise.all([import('./assets/insights-dashboard.js?v=20261111.2'),import('./assets/insights-layout.js?v=20261111.4'),import('./assets/insights-revenue.js'),api(`/api/insights/dashboard?${reportQuery}`).catch(error=>({error:error.message,range:reportFilters}))]);
-  if(requestVersion!==qualificationRequestVersion||filterScope!==scopedPreference('insights-report-filters')||state.view!=='qualification')return;
+  const [{insightsReports,bindInsightsReportFilters},{bindInsightsLayout},{revenueInsightCards,bindRevenueInsightBlocks},report]=await Promise.all([import('./assets/insights-dashboard.js?v=20261111.2'),import('./assets/insights-layout.js?v=20261111.4'),import('./assets/insights-revenue.js'),context.api(`/api/insights/dashboard?${reportQuery}`).catch(error=>({error:error.message,range:reportFilters}))]);
+  if(requestVersion!==qualificationRequestVersion||!context.isCurrent())return;
   state.insights=report.overview||{stages:[],loss_reasons:[],recovery:[],win_rate:{won:0,total:0,percentage:0}};
   const totals=report.overview?.totals||{lead:0,mql:0,sql:0,customer:0};
   const funnelOrientationKey=scopedPreference('reports-funnel-orientation'),funnelOrientation=insightFunnelOrientation(localStorage,funnelOrientationKey);
@@ -2546,7 +2547,7 @@ async function openClientOnboarding() {
 let administrationWorkspace;
 const loadAdministrationWorkspace=()=>import('./assets/administration-workspace.js');
 function getAdministrationWorkspace(){return administrationWorkspace||= loadAdministrationWorkspace().then(({createAdministrationWorkspace})=>createAdministrationWorkspace({state,api,applyCompanyBrand,canUse,closeModals,companyRequestHeaders,creationPayload,document,escapeHtml,icon,initials,loadCompanySwitcher,manageCompanyTaskTypes,manageLeadSources,manageLossReasons,openModal,openTextSizeSettings,relativeTime,scopedPreference,submitCompanyOnce,toast,captureContext:lazyWorkspaceContext,get csrfToken(){return csrfToken;},get navigationToken(){return navigationToken;}})).catch(error=>{administrationWorkspace=null;throw error;});}
-async function renderAdministration(){const context=lazyWorkspaceContext('administration');if(!context.isCurrent())return;for(const path of ['/api/companies','/api/company/profile','/api/invitation-email/status'])void context.api(path).catch(()=>{});try{const workspace=await getAdministrationWorkspace();if(context.isCurrent())return await workspace.render();}catch(error){if(context.isCurrent())throw error;}}
+async function renderAdministration(){const context=lazyWorkspaceContext('administration');if(!context.isCurrent())return;const initialRead=context.api('/api/administration/workspace').then(value=>({value}),error=>({error}));try{const workspace=await getAdministrationWorkspace();if(context.isCurrent())return await workspace.render({initialRead});}catch(error){if(context.isCurrent())throw error;}}
 
 async function completeTask(id, completed = true) { await api(`/api/tasks/${id}`, { method: 'PATCH', body: { status: completed ? 'completed' : 'pending' } }); toast(completed?'Tarefa concluída':'Tarefa reaberta', 'O histórico e o calendário foram atualizados.'); await refreshTaskSurfaces(); }
 
@@ -2643,7 +2644,7 @@ async function navigate(view, payload, {force=false,fromHistory=false}={}) {
   if(reusable){if(view==='meta-ads')integrationsWorkspace?.animateMetrics(target);if(view==='pipeline'){pipelinePolling.activity();schedulePipelineLive(0);}target.classList.remove('view-enter');requestAnimationFrame(()=>{if(token===navigationToken)target.classList.add('view-enter');});scheduleWorkspaceCodeWarmup(view,token);return;}
   if(view!=='tasks')setLoading(`#view-${view}`);
   try {
-    if(payload)await renderers[view](payload);
+    if(payload||['qualification','administration','meta-ads'].includes(view))await renderers[view](payload);
     else await viewLoads.run(`${scopedPreference('view-load')}:${view}`,()=>renderers[view]());
     if(token===navigationToken)recentViews.set(view,Date.now());
     if (token !== navigationToken) return;
@@ -2656,7 +2657,7 @@ async function navigate(view, payload, {force=false,fromHistory=false}={}) {
       toast('Não foi possível carregar', error.message, 'error');
     }
   } finally {
-    target?.classList.remove('is-loading');
+    if (token === navigationToken || state.view !== view) target?.classList.remove('is-loading');
     if (token === navigationToken && target) {
       target.classList.remove('view-enter');
       requestAnimationFrame(() => { if(token === navigationToken) target.classList.add('view-enter'); });
@@ -2685,7 +2686,6 @@ function warmWorkspace(view){
  const jobs=(workspaceWarmReads[view]||[]).map(path=>api(path,workspaceWarmReadOptions(path)).catch(()=>{}));
  const warm=path=>jobs.push(api(path).catch(()=>{}));
  if(view==='pipeline')warm(pipelineReadPath());
- if(view==='administration')warm(state.user.isMaster?'/api/platform/users':'/api/users');
  if(view==='contacts')warm(`/api/contacts/page?${contactReadQuery().initialQuery}`);
  if(view==='agent'){const params=new URLSearchParams();if(state.agentCommandSessionId)params.set('session_id',state.agentCommandSessionId);warm(`/api/agent/workspace?${params}`);}
  if(view==='qualification'){let filters={};try{filters=JSON.parse(localStorage.getItem(scopedPreference('insights-report-filters'))||'{}')||{};}catch{}filters=normalizeReportFilter(filters);warm('/api/insights/dashboard?'+new URLSearchParams(Object.entries(filters).filter(([key,value])=>['start','end','owner','pipeline'].includes(key)&&value)));}

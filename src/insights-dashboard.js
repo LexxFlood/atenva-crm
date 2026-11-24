@@ -42,7 +42,7 @@ export function insightsDashboard(companyId,url){
  const originDeals=decorateDealSources(companyId,all(`SELECT d.id,d.title,d.lead_source_id,d.lead_source_manual,d.created_at,ct.name AS contact_name,ct.whatsapp_profile_name
  FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ${scope} AND ${createdDate('d.created_at')} BETWEEN ? AND ? ORDER BY d.updated_at DESC,d.id DESC LIMIT 50`,range));
  const tracking={...originSummary,untracked:Number(originSummary.total)-Number(originSummary.tracked||0),deals:originDeals,limit:50};
- let stages=all(`SELECT s.id,COALESCE(ps.display_name,s.display_name,s.name) AS name,COUNT(*) AS count,
+ const stages=pipelineId!==null?null:all(`SELECT s.id,COALESCE(ps.display_name,s.display_name,s.name) AS name,COUNT(*) AS count,
  SUM(date(d.updated_at)<date('now','-7 days')) AS stale,COALESCE(SUM(CASE WHEN d.currency='BRL' THEN d.value_cents ELSE 0 END),0) AS value
  FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=ct.company_id
  WHERE ${scope} AND d.status='open' AND ${createdDate('d.created_at')} BETWEEN ? AND ? GROUP BY s.id ORDER BY count DESC LIMIT 12`,range);
@@ -58,9 +58,9 @@ export function insightsDashboard(companyId,url){
  SUM(c.mode='human') AS human FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=? AND ${pipelineId===null?commercialContactSql('ct'):'1=1'} AND ${pipelineConversationFilter(companyId,pipelineId,'c')} AND (? IS NULL OR c.assigned_to=?) AND c.status IN ('open','waiting') AND ${createdDate('c.created_at')} BETWEEN ? AND ?`,range);
  const months=[];let cursor=new Date(`${start.slice(0,7)}-01T12:00:00Z`);while(cursor.toISOString().slice(0,7)<=end.slice(0,7)){months.push(cursor.toISOString().slice(0,7));cursor.setUTCMonth(cursor.getUTCMonth()+1);}
  const overview=filteredOverview(companyId,{start,end,owner,pipelineId,selectedPipeline:selection.selected});
- if(pipelineId!==null)stages=overview.stages.map(stage=>({id:stage.id,name:stage.label,count:stage.current_value,stale:stage.stale,value:stage.amount}));
+ const reportStages=stages??overview.stages.map(stage=>({id:stage.id,name:stage.label,count:stage.current_value,stale:stage.stale,value:stage.amount}));
  const workflowUrl=new URL(url);workflowUrl.searchParams.set('start',start);workflowUrl.searchParams.set('end',end);
- return {workflow:workflowAnalytics(companyId,workflowUrl),overview,range:{start,end,owner,pipeline:pipelineId},pipelines:selection.pipelines,members,currency:'BRL',closed:{...closed,win_rate:closed.total?Number(closed.won||0)/closed.total*100:0},portfolio,tasks,service,team,sources,stages,tracking,
+ return {workflow:workflowAnalytics(companyId,workflowUrl),overview,range:{start,end,owner,pipeline:pipelineId},pipelines:selection.pipelines,members,currency:'BRL',closed:{...closed,win_rate:closed.total?Number(closed.won||0)/closed.total*100:0},portfolio,tasks,service,team,sources,stages:reportStages,tracking,
  monthly_started:months.map(month=>({month,total:0,open:0,won:0,lost:0,...monthlyStarted.find(row=>row.month===month)})),
  monthly_revenue:months.map(month=>({month,value:0,count:0,...monthlyRevenue.find(row=>row.month===month)})),forecast};
 }
@@ -71,13 +71,20 @@ function selectedPipelineOverview(companyId,{start,end,owner,pipelineId,selected
  FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=s.company_id
  LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=s.company_id
  WHERE s.company_id=? AND s.pipeline_id=? AND COALESCE(ps.is_visible,1)=1 ORDER BY position,s.id`,[companyId,pipelineId]);
- const rows=all(`SELECT d.id,d.contact_id,d.stage_id,d.status,d.currency,d.value_cents,d.historical_commercial_won,
- date(d.updated_at)<date('now','-7 days') AS stale
+ const rows=all(`SELECT d.stage_id,COUNT(*) AS total,
+ COALESCE(SUM(d.status='won' AND d.historical_commercial_won=1),0) AS won,
+ COALESCE(SUM(d.status='open'),0) AS open_count,
+ COALESCE(SUM(d.status='open' AND date(d.updated_at)<date('now','-7 days')),0) AS stale,
+ COALESCE(SUM(CASE WHEN d.status='open' AND d.currency='BRL' THEN d.value_cents ELSE 0 END),0) AS amount
  FROM deals d JOIN contacts ct ON ct.id=d.contact_id
  WHERE ct.company_id=? AND (? IS NULL OR d.owner_id=?) AND ${pipelineDealFilter(companyId,pipelineId,'d')}
  AND (EXISTS(SELECT 1 FROM approved_deals eligible WHERE eligible.id=d.id) OR (d.status='won' AND ${historicalSalesSql('d','ct')}))
- AND ${createdDate('d.created_at')} BETWEEN ? AND ?`,[companyId,owner,owner,start,end]);
- const stages=raw.map(stage=>{const current=rows.filter(deal=>deal.stage_id===stage.id),open=current.filter(deal=>deal.status==='open');return {...stage,value:current.length,current_value:open.length,stale:open.filter(deal=>deal.stale).length,amount:open.reduce((sum,deal)=>sum+(deal.currency==='BRL'?deal.value_cents:0),0)};});
+ AND ${createdDate('d.created_at')} BETWEEN ? AND ? GROUP BY d.stage_id`,[companyId,owner,owner,start,end]);
+ const byStage=new Map(rows.map(row=>[row.stage_id,row]));
+ const stages=raw.map(stage=>{
+  const row=byStage.get(stage.id);
+  return {...stage,value:row?.total??0,current_value:row?.open_count??0,stale:row?.stale??0,amount:row?.amount??0};
+ });
  const totals=get(`SELECT COALESCE(SUM(ct.qualification='lead'),0) AS lead,COALESCE(SUM(ct.qualification='mql'),0) AS mql,
  COALESCE(SUM(ct.qualification='sql'),0) AS sql,COALESCE(SUM(ct.qualification='customer'),0) AS customer
  FROM contacts ct WHERE ct.company_id=? AND ${pipelineContactFilter(companyId,pipelineId,'ct')} AND ${createdDate('ct.created_at')} BETWEEN ? AND ?
@@ -87,9 +94,9 @@ function selectedPipelineOverview(companyId,{start,end,owner,pipelineId,selected
  const recovery=all(`SELECT COALESCE(d.recovery_strategy,'arquivar') AS label,COUNT(*) AS value FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id
  WHERE ct.company_id=? AND (? IS NULL OR d.owner_id=?) AND ${pipelineDealFilter(companyId,pipelineId,'d')} AND ${commercialDealSql('d','ct')}
  AND d.status='lost' AND ${createdDate('d.closed_at')} BETWEEN ? AND ? GROUP BY label`,[companyId,owner,owner,start,end]);
- const won=rows.filter(row=>row.status==='won'&&row.historical_commercial_won===1).length;
+ const won=rows.reduce((sum,row)=>sum+row.won,0),total=rows.reduce((sum,row)=>sum+row.total,0);
  return {pipeline:{id:selectedPipeline.id,name:selectedPipeline.name},stages,totals,loss_reasons,recovery,
- win_rate:{won,total:rows.length,percentage:rows.length?won/rows.length*100:0},stage_basis:'current_business_stage'};
+ win_rate:{won,total,percentage:total?won/total*100:0},stage_basis:'current_business_stage'};
 }
 
 function filteredOverview(companyId,{start,end,owner,pipelineId=null,selectedPipeline=null}){

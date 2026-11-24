@@ -1,5 +1,5 @@
 import {channelMetricHeading} from './channel-card-icons.js';
-import {createReportReads,animateMetrics as animateChannelMetrics} from './meta-report-controls.js';
+import {createReportReads,bindReportSelects,animateMetrics,bindMetricOrder} from './meta-report-controls.js';
 import {readIntegrationSummary} from './provider-status.js';
 import {createReadCache} from './read-cache.js';
 import {reportPresetRange,validReportRange,reportPeriodOptions,bindReportPeriodFields} from './report-periods.js';
@@ -17,7 +17,7 @@ async function renderChannels({accountsRead=null}={}){
   if(navigation!==getNavigationToken()||paint!==channelPaintVersion||state.view!=='meta-ads'||scope!==scopedPreference('channels')+JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions])||!root.isConnected)return;
   channelProvider=provider;root.querySelectorAll('[data-channel-provider]').forEach(button=>{const selected=button.dataset.channelProvider===provider;button.setAttribute('aria-selected',String(selected));button.tabIndex=selected?0:-1;if(selected&&focus)button.focus();});
   root.querySelector('#channel-panel-meta').hidden=provider!=='meta';root.querySelector('#channel-panel-google').hidden=provider!=='google';
-  if(loaded.has(provider)){if(provider==='meta')animateChannelMetrics(root.querySelector('#channels-meta-content'));return;}loaded.add(provider);await(provider==='meta'?renderMetaAds(accountsRead):renderGoogleChannel());accountsRead=null;
+  if(loaded.has(provider)){if(provider==='meta')animateMetrics(root.querySelector('#channels-meta-content'));return;}loaded.add(provider);await(provider==='meta'?renderMetaAds(accountsRead):renderGoogleChannel());accountsRead=null;
  };
  root.querySelectorAll('[data-channel-provider]').forEach(button=>{button.onclick=()=>choose(button.dataset.channelProvider);button.onkeydown=event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();choose(event.key==='Home'?'meta':event.key==='End'?'google':button.dataset.channelProvider==='meta'?'google':'meta',true);};});
  await choose(channelProvider);
@@ -56,13 +56,16 @@ async function renderMetaAds(accountsRead=null) {
   const defaultRange=reportPresetRange('last30');
   const start=localStorage.getItem(scopedPreference('meta-start'))||defaultRange.start;const end=localStorage.getItem(scopedPreference('meta-end'))||defaultRange.end;
   const savedCampaign=localStorage.getItem(scopedPreference('meta-campaign'))||'';
-  const reportFor=campaign=>read(`/api/meta/ads/insights?account_id=${encodeURIComponent(selected)}&start=${start}&end=${end}${campaign?`&campaign_id=${encodeURIComponent(campaign)}`:''}`);
-  const [campaigns,initialReport]=await Promise.all([read(`/api/meta/ads/campaigns?account_id=${encodeURIComponent(selected)}`).catch(()=>[]),reportFor(savedCampaign).then(value=>({value}),error=>({error}))]);
-  const selectedCampaign=campaigns.some(item=>String(item.id)===savedCampaign)?savedCampaign:'';
-  let report;try{if(selectedCampaign!==savedCampaign)report=await reportFor(selectedCampaign);else{if(initialReport.error)throw initialReport.error;report=initialReport.value;}}catch(error){if(!current())return;host.removeAttribute('aria-busy');if(existing){const status=host.querySelector('.meta-report-status');if(status)status.textContent='Não foi possível atualizar. Os indicadores exibidos pertencem ao filtro anterior. Tente aplicar os filtros novamente.';toast('Campanha não atualizada',error.message,'error');return;}host.innerHTML=`<div class="section-head"><div><h2>Meta Ads</h2><p>Métricas de mídia paga e funil em uma visão única.</p></div></div><div class="empty-state"><h3>Permissão de anúncios necessária</h3><p>${escapeHtml(error.message)}</p><button class="ghost-button" data-view-link="meta">Revisar integração</button></div>`;bindViewLinks();return;}
+  const reportQuery=new URLSearchParams({account_id:selected,start,end,include_campaigns:'1',...(savedCampaign?{campaign_id:savedCampaign}:{})});
+  const reportView=import('./meta-report-view.js').then(value=>({value}),error=>({error}));
+  let report;
+  try{report=await read(`/api/meta/ads/insights?${reportQuery}`);}catch(error){if(!current())return;host.removeAttribute('aria-busy');if(existing){const status=host.querySelector('.meta-report-status');if(status)status.textContent='Não foi possível atualizar. Os indicadores exibidos pertencem ao filtro anterior. Tente aplicar os filtros novamente.';toast('Campanha não atualizada',error.message,'error');return;}host.innerHTML=`<div class="section-head"><div><h2>Meta Ads</h2><p>Métricas de mídia paga e funil em uma visão única.</p></div></div><div class="empty-state"><h3>Permissão de anúncios necessária</h3><p>${escapeHtml(error.message)}</p><button class="ghost-button" data-view-link="meta">Revisar integração</button></div>`;bindViewLinks();return;}
   if(!current())return;
-  const [{metaReportMarkup},{bindReportSelects,animateMetrics,bindMetricOrder}]=await Promise.all([import('./meta-report-view.js'),import('./meta-report-controls.js')]);
+  const view=await reportView;
   if(!current())return;
+  if(view.error)throw view.error;
+  const {metaReportMarkup}=view.value;
+  const campaigns=report.campaigns||[],selectedCampaign=report.campaign_id||'';
   const {html,definitions,visible,preferenceKey}=metaReportMarkup({report,campaigns,accounts,selected,selectedCampaign,start,end,getPreference:key=>localStorage.getItem(scopedPreference(key)),escapeHtml,icon});
   const previousFocus=host.querySelector('.meta-select-trigger:focus')?.getAttribute('aria-label');
   metaReportCleanup();host.innerHTML=html;host.removeAttribute('aria-busy');
@@ -331,5 +334,5 @@ function openWhatsAppDirectConnect() {
 }
 
 
-return {renderMeta,renderChannels,animateMetrics:animateChannelMetrics,reset(){channelScope='';channelProvider='meta';channelPaintVersion++;googleChannelPaintVersion++;metaAdsPaintVersion++;integrationPaintToken++;integrationDetailReads.clear();metaReportCleanup();metaReportCleanup=()=>{};}};
+return {renderMeta,renderChannels,animateMetrics,reset(){channelScope='';channelProvider='meta';channelPaintVersion++;googleChannelPaintVersion++;metaAdsPaintVersion++;integrationPaintToken++;integrationDetailReads.clear();metaReportCleanup();metaReportCleanup=()=>{};}};
 }

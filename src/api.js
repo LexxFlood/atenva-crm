@@ -137,6 +137,26 @@ function canAdminCompany(context) {
   return Boolean(user?.isMaster || (user?.companyRole ? ['owner', 'admin'].includes(user.companyRole) : user?.role === 'admin'));
 }
 
+function accessibleCompanyProfiles(request,user) {
+    if (user.isMaster) return all(`SELECT c.*,COALESCE(SUM(CASE WHEN u.is_master=0 THEN 1 ELSE 0 END),0) AS member_count FROM company_profiles c
+      LEFT JOIN user_company_memberships m ON m.company_id=c.id AND m.is_active=1
+      LEFT JOIN users u ON u.id=m.user_id WHERE c.deleted_at IS NULL GROUP BY c.id ORDER BY c.name`)
+      .filter(company=>privateCompanyAllowed(company.id,user))
+      .map(company => ({ ...company, access_url: companyAccessUrl(request, company) }));
+    return all(`SELECT c.*, m.role AS membership_role FROM company_profiles c
+      JOIN user_company_memberships m ON m.company_id=c.id WHERE m.user_id=? AND m.is_active=1 AND c.deleted_at IS NULL ORDER BY c.name`, [user.id])
+      .filter(company=>privateCompanyAllowed(company.id,user))
+      .map(company => ({ ...company, access_url: companyAccessUrl(request, company) }));
+}
+
+function activeCompanyProfile(companyId) {
+  return get('SELECT id,name,slug,logo_url,primary_color,accent_color,theme_mode FROM company_profiles WHERE id=?',[companyId]);
+}
+
+function invitationEmailStatus() {
+  return {configured:Boolean(process.env.RESEND_API_KEY),provider:'resend',from:process.env.EMAIL_FROM||'Atenva <convites@atenva.com.br>'};
+}
+
 function assertActiveWhatsAppCompany(companyId) {
   if(!get("SELECT id FROM company_profiles WHERE id=? AND (status='active' OR (status='trial' AND (trial_ends_at IS NULL OR trial_ends_at>?)))",[companyId,new Date().toISOString()]))throw Object.assign(new Error('Empresa Atenva não encontrada ou inativa.'),{statusCode:404});
 }
@@ -2090,20 +2110,12 @@ async function routeApiHandler(request, response, url, body, context) {
   if(method==='GET'&&path==='/api/companies/deleted'){if(!context.user.isMaster)throw Object.assign(new Error('Acesso restrito ao Onboarding Manager.'),{statusCode:403});return all('SELECT id,name,slug,deleted_at FROM company_profiles WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC').filter(company=>privateCompanyAllowed(company.id,context.user));}
   const profileDelete=path.match(/^\/api\/companies\/(\d+)$/);if(method==='DELETE'&&profileDelete)return deleteCompanyProfile(context,parseId(profileDelete[1]),body);
   const profileRestore=path.match(/^\/api\/companies\/(\d+)\/restore$/);if(method==='POST'&&profileRestore)return restoreCompanyProfile(context,parseId(profileRestore[1]));
-  if (method === 'GET' && path === '/api/companies') {
-    if (context.user.isMaster) return all(`SELECT c.*,COALESCE(SUM(CASE WHEN u.is_master=0 THEN 1 ELSE 0 END),0) AS member_count FROM company_profiles c
-      LEFT JOIN user_company_memberships m ON m.company_id=c.id AND m.is_active=1
-      LEFT JOIN users u ON u.id=m.user_id WHERE c.deleted_at IS NULL GROUP BY c.id ORDER BY c.name`)
-      .filter(company=>privateCompanyAllowed(company.id,context.user))
-      .map(company => ({ ...company, access_url: companyAccessUrl(request, company) }));
-    return all(`SELECT c.*, m.role AS membership_role FROM company_profiles c
-      JOIN user_company_memberships m ON m.company_id=c.id WHERE m.user_id=? AND m.is_active=1 AND c.deleted_at IS NULL ORDER BY c.name`, [context.user.id])
-      .filter(company=>privateCompanyAllowed(company.id,context.user))
-      .map(company => ({ ...company, access_url: companyAccessUrl(request, company) }));
+  if(method==='GET'&&path==='/api/administration/workspace'){
+    if(!canAdminCompany(context))throw Object.assign(new Error('Acesso restrito à administração.'),{statusCode:403});
+    return {companies:accessibleCompanyProfiles(request,context.user),profile:activeCompanyProfile(context.user.companyId),email:invitationEmailStatus()};
   }
-  if(method==='GET'&&path==='/api/company/profile'){
-    return get('SELECT id,name,slug,logo_url,primary_color,accent_color,theme_mode FROM company_profiles WHERE id=?',[context.user.companyId]);
-  }
+  if(method==='GET'&&path==='/api/companies')return accessibleCompanyProfiles(request,context.user);
+  if(method==='GET'&&path==='/api/company/profile')return activeCompanyProfile(context.user.companyId);
   if(method==='PATCH'&&path==='/api/company/profile'){
     if(!canAdminCompany(context))throw Object.assign(new Error('Somente administradores podem personalizar a conta.'),{statusCode:403});
     const current=get('SELECT * FROM company_profiles WHERE id=?',[context.user.companyId]);
@@ -2243,7 +2255,7 @@ async function routeApiHandler(request, response, url, body, context) {
   }
   if(method==='GET'&&path==='/api/invitation-email/status'){
     if(!canAdminCompany(context))throw Object.assign(new Error('Acesso restrito à administração.'),{statusCode:403});
-    return {configured:Boolean(process.env.RESEND_API_KEY),provider:'resend',from:process.env.EMAIL_FROM||'Atenva <convites@atenva.com.br>'};
+    return invitationEmailStatus();
   }
   let revokeMatch = path.match(/^\/api\/invitations\/(\d+)\/revoke$/);
   if (method === 'POST' && revokeMatch) {
