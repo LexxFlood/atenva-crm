@@ -47,6 +47,7 @@ import { managedWhatsAppChallenge } from './src/whatsapp-verification.js';
 import { registerBackgroundTask } from './src/background-task.js';
 import { createConversationSendQueue } from './src/conversation-send-queue.js';
 import { createAcceptedMessageWrites } from './src/accepted-message-writes.js';
+import { createWhatsAppWebhookBatch } from './src/whatsapp-webhook-batch.js';
 
 export const config = { maxDuration:120 };
 
@@ -160,7 +161,7 @@ function readBody(request,{maxBytes=3_000_000}={}) {
 
 const serveStatic = createStaticAssetHandler(publicDir, securityHeaders);
 
-async function handleRequest(request, response) {
+async function handleRequest(request, response, deferWebhookResponse) {
   const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
   const ip = clientIp(request);
   try {
@@ -321,6 +322,7 @@ async function handleRequest(request, response) {
       }
 
       const payload = await routeApi(request, response, url, body, auth);
+      if (deferWebhookResponse) { deferWebhookResponse(payload); return; }
       if (unsafeMethods.has(request.method)) await persistDatabaseSnapshot(databasePath, db);
       return sendJson(response, 200, payload);
     }
@@ -606,6 +608,25 @@ async function handleGoogleReadRequest(request,response,url) {
   }
 }
 
+const receiveWhatsAppWebhook=createWhatsAppWebhookBatch({
+ withWrite:callback=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},callback),
+ stage:async(process,index)=>{
+  const savepoint=`incoming_whatsapp_${index}`;
+  db.exec(`SAVEPOINT ${savepoint}`);
+  try{
+   const result=await process();
+   if(!result)db.exec(`ROLLBACK TO ${savepoint}`);
+   return result;
+  }catch(error){
+   db.exec(`ROLLBACK TO ${savepoint}`);
+   throw error;
+  }finally{
+   db.exec(`RELEASE ${savepoint}`);
+  }
+ },
+ persist:()=>persistDatabaseSnapshot(databasePath,db)
+});
+
 const requestHandler = (request, response) => runWithRequestContext(request, async () => {
   const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
   if (!url.pathname.startsWith('/api/')) return handleRequest(request, response);
@@ -668,7 +689,11 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
     request.deferInboundAgent=true;
     request.deferredInboundJobs=[];
     try{
-      await withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},()=>handleRequest(request,response));
+      await receiveWhatsAppWebhook(async()=>{
+        let accepted;
+        await handleRequest(request,response,payload=>{accepted={payload};});
+        return accepted;
+      },result=>sendJson(response,200,result.payload));
       if(!response.headersSent || response.statusCode>=400)return;
       const jobs=[...new Map(request.deferredInboundJobs.map(job=>[job.conversationId,job])).values()];
       if(!jobs.length)return;
