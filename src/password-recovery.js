@@ -35,8 +35,8 @@ export function preparePasswordRecovery({email,companySlug=''}={}){
   const user=currentUser(address);if(!eligibleUser(user))return null;
   const company=chooseCompany(user,slug);if(!company)return null;
   prunePasswordRecoveries({limit:100});
-  const recent=get("SELECT COUNT(*) AS total,MAX(created_at) AS latest FROM password_recoveries WHERE user_id=? AND julianday(created_at)>julianday('now','-1 hour')",[user.id]);
-  if(recent.total>=3||recent.latest&&Date.now()-Date.parse(recent.latest)<60_000)return null;
+  const recent=get("SELECT COUNT(*) AS total,MAX(julianday(created_at))>julianday('now','-60 seconds') AS cooling_down FROM password_recoveries WHERE user_id=? AND julianday(created_at)>julianday('now','-1 hour')",[user.id]);
+  if(recent.total>=3||recent.cooling_down)return null;
   const id=randomUUID(),temporaryPassword=`ATV-${randomBytes(24).toString('base64url')}`,createdAt=now(),expiresAt=new Date(Date.now()+30*60_000).toISOString();
   run('INSERT INTO password_recoveries(id,user_id,company_id,email,temporary_hash,base_password_hash,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?)',[id,user.id,company.id,address,hashPassword(temporaryPassword),user.password_hash,createdAt,expiresAt]);
   audit(user.id,'password_recovery_requested',{id,company_id:company.id},'prepared');
@@ -47,10 +47,10 @@ export function preparePasswordRecovery({email,companySlug=''}={}){
 export function finishPasswordRecovery(prepared,{sent=false,id=null,reason=null}={}){
  if(!prepared||typeof prepared.id!=='string')return false;
  return transaction(()=>{
-  const record=get("SELECT * FROM password_recoveries WHERE id=? AND status='pending'",[prepared.id]);if(!record)return false;
+  const record=get("SELECT *,julianday(expires_at)>julianday('now') AS unexpired FROM password_recoveries WHERE id=? AND status='pending'",[prepared.id]);if(!record)return false;
   const user=get('SELECT * FROM users WHERE id=?',[record.user_id]);
   const confirmed=sent===true&&typeof id==='string'&&id.trim().length>0&&id.length<=200;
-  const unexpired=Date.parse(record.expires_at)>Date.now(),eligible=validRecordUser(record,user);
+  const unexpired=Boolean(record.unexpired),eligible=validRecordUser(record,user);
   if(confirmed&&get("SELECT 1 FROM password_recoveries WHERE user_id=? AND status='sent' AND julianday(created_at)>julianday(?) LIMIT 1",[record.user_id,record.created_at])){run("UPDATE password_recoveries SET status='failed',failure_code='superseded' WHERE id=? AND status='pending'",[record.id]);audit(record.user_id,'password_recovery_mail_failed',record,'superseded');return false;}
   if(!confirmed||!unexpired||!eligible){const code=!unexpired?'expired':!eligible?'eligibility_changed':safeFailure(reason);run("UPDATE password_recoveries SET status='failed',failure_code=? WHERE id=? AND status='pending'",[code,record.id]);audit(record.user_id,'password_recovery_mail_failed',record,code);return false;}
   run("UPDATE password_recoveries SET status='revoked' WHERE user_id=? AND status='sent' AND id!=?",[record.user_id,record.id]);
