@@ -29,8 +29,8 @@ test('the actual API wrapper transports the captured company and nonce even when
 });
 
 test('a late startup agent configuration cannot overwrite the next company or logged-out navigation',async()=>{
- const node={dataset:{},classList:{toggle(){}},style:{},querySelector(){return node;}},state={};let finish,painted=0;
- const context={state,inboxPolling:{activity(){}},document:{querySelector:()=>node,querySelectorAll:()=>[]},
+ const node={dataset:{},classList:{toggle(){}},style:{},querySelector(){return node;}},state={};let finish,painted=0,recoveryClears=0;
+ const context={state,clearPasswordRecovery(){recoveryClears++;},inboxPolling:{activity(){}},document:{querySelector:()=>node,querySelectorAll:()=>[]},
   configurePadockNavigation(){},syncCompanyAddress(){},applyCompanyBrand(){},loadTextSizePreference(){},applySidebarState(){},
   companyAvatar:()=>'',escapeHtml:value=>value,bindCompanyAvatarFallbacks(){},initials:()=>'',sidebarOrderController:null,
   applyPermissionControls(){},loadCompanySwitcher(){},refreshNotifications(){},loadHealth(){},clearInterval(){},scheduledMessageHeartbeat:null,csrfToken:'session-one',createWorkspaceBootstrapReads,
@@ -40,9 +40,9 @@ test('a late startup agent configuration cannot overwrite the next company or lo
  const showApp=runInNewContext(`(${appFunction('showApp')})`,context);
  const payload=(company,name)=>({schema:1,user_id:8,company_id:company,reads:[{path:'/api/agent/config',status:200,data:{name}}]});
  const settled=()=>new Promise(resolve=>setImmediate(resolve));
- showApp({id:8,companyId:1,name:'First',role:'admin'});await Promise.resolve();state.user={id:8,companyId:2,name:'Second',role:'admin'};finish(payload(1,'Old company'));await settled();assert.equal(painted,0);assert.equal(state.agentConfig,undefined);
- showApp(state.user);await Promise.resolve();finish(payload(2,'Current company'));await settled();assert.equal(painted,1);assert.equal(state.agentConfig.name,'Current company');
- showApp(state.user);await Promise.resolve();state.user=null;finish(payload(2,'Logged out'));await settled();assert.equal(painted,1);assert.equal(state.agentConfig.name,'Current company');
+ showApp({id:8,companyId:1,name:'First',role:'admin'});assert.equal(recoveryClears,1,'A verified startup discards pre-authentication recovery state');await Promise.resolve();state.user={id:8,companyId:2,name:'Second',role:'admin'};finish(payload(1,'Old company'));await settled();assert.equal(painted,0);assert.equal(state.agentConfig,undefined);
+ showApp(state.user);assert.equal(recoveryClears,2);await Promise.resolve();finish(payload(2,'Current company'));await settled();assert.equal(painted,1);assert.equal(state.agentConfig.name,'Current company');
+ showApp(state.user);assert.equal(recoveryClears,3);await Promise.resolve();state.user=null;finish(payload(2,'Logged out'));await settled();assert.equal(painted,1);assert.equal(state.agentConfig.name,'Current company');
 });
 
 test('late health successes and failures cannot paint another company or a logged-out account',async()=>{

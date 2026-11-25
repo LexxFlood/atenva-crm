@@ -22,3 +22,29 @@ export async function sendInvitationEmail({ to, inviteUrl, inviterName, companyN
   const id=payload.id||payload.data?.id;if(!id)throw Object.assign(new Error('O serviço de e-mail não confirmou o envio. Tente reenviar o convite.'),{statusCode:502});
   return { sent: true, id };
 }
+
+export async function sendPasswordRecoveryEmail({to,name,company_name,temporaryPassword,expiresAt,id,company_slug=''}){
+ const apiKey=process.env.RESEND_API_KEY;
+ if(!apiKey)return {sent:false,reason:'email_provider_not_configured'};
+ let loginUrl;
+ try{
+  const base=new URL(process.env.PUBLIC_URL||'https://atenva.com.br');
+  const local=['127.0.0.1','localhost','[::1]'].includes(base.hostname)&&process.env.NODE_ENV!=='production';
+  if(base.username||base.password||base.search||base.hash||base.protocol!=='https:'&&!(local&&base.protocol==='http:'))return {sent:false,reason:'email_send_failed'};
+  loginUrl=new URL(company_slug?`/${encodeURIComponent(company_slug)}`:'/',base).href;
+ }catch{return {sent:false,reason:'email_send_failed'};}
+ if(typeof id!=='string'||!/^[a-f0-9-]{36}$/i.test(id)||!/^ATV-[A-Za-z0-9_-]{32}$/.test(temporaryPassword||'')||!Number.isFinite(Date.parse(expiresAt)))return {sent:false,reason:'email_send_failed'};
+ try{
+  const response=await fetch('https://api.resend.com/emails',{
+   method:'POST',signal:AbortSignal.timeout(8000),
+   headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json','Idempotency-Key':`atenva-password-recovery-${id}`},
+   body:JSON.stringify({from:process.env.EMAIL_FROM||'Atenva <convites@atenva.com.br>',to:[to],subject:'Sua senha temporária da Atenva',
+    text:`Olá, ${name||'pessoa usuária'}.\n\nVocê solicitou a recuperação de acesso à ${company_name||'Atenva'}.\nSenha temporária: ${temporaryPassword}\n\nEla expira em 30 minutos. Acesse ${loginUrl} com seu e-mail e essa senha temporária para escolher uma nova senha. Sua senha atual continua válida até a conclusão.\n\nSe você não solicitou a recuperação, ignore este e-mail.`,
+    html:`<!doctype html><html><body style="font-family:Arial,sans-serif;color:#10261a"><div style="max-width:560px;margin:32px auto;padding:32px;border:1px solid #dce8dd;border-radius:16px"><h1>Atenva</h1><h2>Recupere seu acesso</h2><p>Olá, ${escapeHtml(name||'pessoa usuária')}. Você solicitou a recuperação de acesso à <strong>${escapeHtml(company_name||'Atenva')}</strong>.</p><p>Sua senha temporária:</p><p style="font-family:monospace;font-size:20px;font-weight:bold;overflow-wrap:anywhere;word-break:break-all">${escapeHtml(temporaryPassword)}</p><p>Ela expira em <strong>30 minutos</strong>. Entre com seu e-mail e essa senha temporária para escolher uma nova senha.</p><p><a href="${escapeHtml(loginUrl)}">Acessar a Atenva</a></p><p>Sua senha atual continua válida até você concluir a alteração. Se não solicitou a recuperação, ignore este e-mail.</p></div></body></html>`})
+  });
+  const payload=await response.json().catch(()=>null),providerId=payload?.id||payload?.data?.id;
+  if(!response.ok)return {sent:false,reason:'email_send_failed'};
+  if(typeof providerId!=='string'||!providerId.trim()||providerId.length>200)return {sent:false,reason:'email_send_unconfirmed'};
+  return {sent:true,id:providerId.trim()};
+ }catch(error){return {sent:false,reason:error?.name==='TimeoutError'||error?.name==='AbortError'?'email_timeout':'email_send_failed'};}
+}

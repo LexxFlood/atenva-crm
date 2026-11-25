@@ -48,21 +48,22 @@ test('the envelope identity is checked and arbitrary reads are never loaded',asy
 const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const showApp=source.match(/function showApp\([^]*?\n}/)[0];
 function appFixture(){
- const pending=Promise.withResolvers(),calls=[],values=[],reads=[],user={id:7,companyId:3,companySlug:'synthetic',name:'Synthetic User',role:'agent',permissions:{'menu.organize':false}};
+ const pending=Promise.withResolvers(),calls=[],values=[],reads=[],recoveryClears=[],user={id:7,companyId:3,companySlug:'synthetic',name:'Synthetic User',role:'agent',permissions:{'menu.organize':false}};
  const elements=new Map(),element=selector=>{if(!elements.has(selector))elements.set(selector,{hidden:false,textContent:'',innerHTML:'',classList:{toggle(){}}});return elements.get(selector);};
  const consume=(name,read)=>{const promise=read().then(value=>values.push({name,value}),error=>values.push({name,error}));reads.push(promise);return promise;};
  const context={state:{user},user,csrfToken:'session-a',CONTENT_APPROVAL_COMPANY_SLUG:'other-synthetic',createWorkspaceBootstrapReads,JSON,Boolean,Intl,clearInterval,scheduledMessageHeartbeat:null,
-  inboxPolling:{activity(){}},scopedPreference:key=>`${key}:${context.state.user?.companyId}:${context.state.user?.id}`,
+  clearPasswordRecovery:()=>recoveryClears.push({companyId:context.state.user?.companyId}),inboxPolling:{activity(){}},scopedPreference:key=>`${key}:${context.state.user?.companyId}:${context.state.user?.id}`,
   api:async(path,options)=>{calls.push({path,options});return pending.promise;},
   configurePadockNavigation(){},syncCompanyAddress(){},applyCompanyBrand(){},loadTextSizePreference(){},applySidebarState(){},applyPermissionControls(){},initials:()=> 'SU',companyAvatar:()=>'',escapeHtml:value=>value,bindCompanyAvatarFallbacks(){},
   document:{querySelector:element,querySelectorAll:()=>[]},
   sidebarOrderController:{load:(current,read)=>consume('sidebar',read)},loadCompanySwitcher:read=>consume('companies',read),
   refreshNotifications:(render,read)=>consume('notifications',read),loadHealth:read=>consume('connection',read),updateAgentNavigation:config=>values.push({name:'agent',value:config})};
  runInNewContext(`${showApp}\nthis.show=showApp;`,context);
- return {context,user,pending,calls,values,reads};
+ return {context,user,pending,calls,values,reads,recoveryClears};
 }
 test('the real application startup supplies all navigation chrome with one request',async()=>{
  const f=appFixture();f.context.show(f.user);await Promise.resolve();
+ assert.deepEqual(f.recoveryClears,[{companyId:3}],'Opening the authenticated workspace clears any pre-login recovery challenge exactly once');
  assert.deepEqual(f.calls.map(item=>item.path),['/api/workspace/bootstrap']);
  f.pending.resolve(envelope());await Promise.all(f.reads);await Promise.resolve();
  assert.deepEqual(f.values.map(item=>item.name).sort(),['agent','companies','connection','notifications','sidebar']);
@@ -70,7 +71,7 @@ test('the real application startup supplies all navigation chrome with one reque
 });
 test('the real startup discards a response after session, company or permission changes',async()=>{
  for(const change of [f=>f.context.csrfToken='session-b',f=>f.user.companyId++,f=>f.user.role='manager',f=>f.user.permissions['menu.organize']=true,f=>f.context.state.user={...f.user}]){
-  const f=appFixture();f.context.show(f.user);await Promise.resolve();change(f);f.pending.resolve(envelope());await Promise.all(f.reads);await Promise.resolve();
+  const f=appFixture();f.context.show(f.user);await Promise.resolve();assert.equal(f.recoveryClears.length,1);change(f);f.pending.resolve(envelope());await Promise.all(f.reads);await Promise.resolve();
   assert.ok(f.values.every(item=>item.error?.staleRequest));assert.equal(f.context.state.agentConfig,undefined);
  }
 });
@@ -78,7 +79,7 @@ test('the real connection consumer ignores obsolete bootstrap failures without r
  for(const fail of [false,true]){
   const f=appFixture(),label=f.context.document.querySelector('#connection-label');label.textContent='Current connection';
   f.context.loadHealth=runInNewContext(`(async ${source.match(/function loadHealth\([^]*?\n}/)[0]})`,f.context);
-  f.context.show(f.user);await Promise.resolve();f.context.csrfToken='new-session';
+  f.context.show(f.user);await Promise.resolve();assert.equal(f.recoveryClears.length,1);f.context.csrfToken='new-session';
   if(fail)f.pending.reject(Error('Old connection failed'));else f.pending.resolve(envelope());
   await Promise.all(f.reads);await new Promise(resolve=>setImmediate(resolve));
   assert.equal(label.textContent,'Current connection');

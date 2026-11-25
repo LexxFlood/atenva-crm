@@ -45,6 +45,8 @@ import { runWithRequestContext } from './src/request-context.js';
 import { createStaticAssetHandler } from './src/static-assets.js';
 import { managedWhatsAppChallenge } from './src/whatsapp-verification.js';
 import { registerBackgroundTask } from './src/background-task.js';
+import {preparePasswordRecovery,finishPasswordRecovery,verifyPasswordRecovery,completePasswordRecovery,passwordRecoveryEmailConfigured} from './src/password-recovery.js';
+import {sendPasswordRecoveryEmail} from './src/email.js';
 import {setWorkflowContextJobListener} from './src/workflow-context-queue.js';
 import {processWorkflowContextJobs} from './src/workflow-context.js';
 import { createConversationSendQueue } from './src/conversation-send-queue.js';
@@ -228,6 +230,7 @@ async function handleRequest(request, response, deferWebhookResponse) {
 
       if (url.pathname === '/api/auth/login' && request.method === 'POST') {
         if (!allowRate(`login:${ip}`, 8, 15 * 60_000)) return sendJson(response, 429, { error: 'Muitas tentativas. Tente novamente em 15 minutos.' }, { 'Retry-After': '900' });
+        if(String(body.password||'').startsWith('ATV-')&&verifyPasswordRecovery({email:body.email,temporaryPassword:body.password,companySlug:body.company_slug}))return sendJson(response,200,{passwordResetRequired:true});
         const result = login({ email: body.email, password: body.password, companySlug: body.company_slug, ip, userAgent: request.headers['user-agent'] });
         if (!result || result.locked || result.tenantDenied) {
           const status = result?.locked ? 423 : result?.tenantDenied ? 403 : 401;
@@ -653,6 +656,41 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
   if (!url.pathname.startsWith('/api/')) return handleRequest(request, response);
   if (isUnknownWebhookPath(url.pathname)) {
     return sendJson(response,404,{error:'Webhook não encontrado.'});
+  }
+  if(request.method==='POST'&&['/api/auth/forgot-password','/api/auth/reset-password'].includes(url.pathname)){
+    if(!sameOrigin(request))return sendJson(response,403,{error:'Origem da solicitação recusada.'});
+    const forgot=url.pathname==='/api/auth/forgot-password',ip=clientIp(request);
+    if(!allowRate(`password-${forgot?'request':'complete'}:${ip}`,forgot?5:8,15*60_000))return sendJson(response,429,{error:'Muitas tentativas. Aguarde 15 minutos para tentar novamente.'},{'Retry-After':'900'});
+    let body;
+    try{body=JSON.parse((await readBody(request,{maxBytes:4096})).toString('utf8'));}
+    catch(error){return sendJson(response,error.statusCode||400,{error:error.statusCode===413?'Requisição muito grande.':'Informe os dados da recuperação.'});}
+    if(!body||typeof body!=='object'||Array.isArray(body)||typeof body.email!=='string'||body.email.trim().length>254||!/^\S+@\S+\.\S+$/.test(body.email.trim())||body.company_slug!==undefined&&(typeof body.company_slug!=='string'||body.company_slug.length>100))return sendJson(response,400,{error:'Informe um e-mail válido para recuperar o acesso.'});
+    const withDatabase=callback=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{
+      const result=callback();await persistDatabaseSnapshot(databasePath,db);return result;
+    });
+    try{
+      if(!forgot){
+        if(typeof body.temporary_password!=='string'||body.temporary_password.length>256||typeof body.password!=='string')return sendJson(response,400,{error:'Dados de recuperação inválidos. Solicite uma nova senha temporária.'});
+        const result=await withDatabase(()=>completePasswordRecovery({email:body.email,temporaryPassword:body.temporary_password,password:body.password,companySlug:body.company_slug}));
+        return sendJson(response,200,result,{'Set-Cookie':clearCookie()});
+      }
+      // Availability is independent of the submitted address. Never report that
+      // an inactive or unknown login exists, and never rotate its current secret.
+      if(!passwordRecoveryEmailConfigured())return sendJson(response,503,{error:'A recuperação por e-mail está temporariamente indisponível. Tente novamente mais tarde.'});
+      const prepared=await withDatabase(()=>preparePasswordRecovery({email:body.email,companySlug:body.company_slug}));
+      if(prepared){
+        let delivery;
+        try{delivery=await sendPasswordRecoveryEmail(prepared);}
+        catch{delivery={sent:false,reason:'email_delivery_failed'};}
+        const accepted=await withDatabase(()=>finishPasswordRecovery(prepared,delivery));
+        if(!delivery.sent||!accepted)console.error('[password-recovery] envio não confirmado:',delivery.sent?'RECOVERY_CHANGED':'RECOVERY_EMAIL_FAILED');
+      }
+      return sendJson(response,200,{accepted:true,message:'Se houver um acesso ativo para este e-mail, você receberá uma senha temporária.'});
+    }catch(error){
+      const invalid=error.statusCode===400||error.statusCode===401;
+      if(!invalid)console.error('[password-recovery] solicitação não concluída:',error.code||'RECOVERY_UNAVAILABLE');
+      return sendJson(response,invalid?400:503,{error:invalid?error.message:'Não foi possível concluir a recuperação agora. Tente novamente mais tarde.'});
+    }
   }
   if (request.method==='POST' && url.pathname==='/api/content-media/upload') {
     try {

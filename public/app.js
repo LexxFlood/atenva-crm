@@ -420,6 +420,22 @@ async function applyEntryProfileBranding() {
 }
 
 let csrfToken = '';
+let passwordRecoveryController=null,passwordRecoveryPromise=null,authScreenRevision=0;
+function passwordRecoveryScope(){return JSON.stringify([location.host,location.pathname,entryProfile()?.slug||'',authScreenRevision,state.user?.id||null,csrfToken]);}
+function clearPasswordRecovery(){authScreenRevision++;passwordRecoveryController?.clear();for(const id of ['forgot-password-form','reset-password-form']){const form=document.querySelector('#'+id);if(form)form.hidden=true;}const success=document.querySelector('#login-success');if(success)success.hidden=true;}
+function discardPasswordRecoveryOnPageHide(){
+ if(state.user||document.querySelector('#login-screen')?.hidden)return;
+ const active=['forgot-password-form','reset-password-form'].map(id=>document.querySelector('#'+id)).find(form=>form&&!form.hidden);if(!active)return;
+ const email=active.querySelector('[name=email]')?.value||'';clearPasswordRecovery();const login=document.querySelector('#login-form');login.hidden=false;login.querySelector('[name=email]').value=email;login.querySelector('[name=password]').value='';
+}
+window.addEventListener('pagehide',discardPasswordRecoveryOnPageHide);
+async function getPasswordRecovery(){
+ if(!passwordRecoveryPromise)passwordRecoveryPromise=import('./assets/password-recovery.js').then(({createPasswordRecovery})=>passwordRecoveryController=createPasswordRecovery({document,api,getScope:passwordRecoveryScope,getCompanySlug:()=>entryProfile()?.slug||'',isAvailable:()=>!state.user&&!document.querySelector('#login-screen').hidden,
+  onBack:email=>{showLogin();document.querySelector('#login-form input[name=email]').value=email;document.querySelector('#login-form input[name=password]').value='';document.querySelector('#login-form input[name=password]').focus();},
+  onComplete:email=>{showLogin();document.querySelector('#login-form input[name=email]').value=email;document.querySelector('#login-form input[name=password]').value='';const success=document.querySelector('#login-success');success.textContent='Senha atualizada. Entre com sua nova senha.';success.hidden=false;document.querySelector('#login-form input[name=password]').focus();}
+ })).catch(error=>{passwordRecoveryPromise=null;throw error;});
+ return passwordRecoveryPromise;
+}
 
 const icons = {
   play:'<path d="m8 5 11 7-11 7z"/>',
@@ -644,6 +660,7 @@ async function apiRequest(path, options = {}) {
 }
 
 function showLogin(message = '') {
+  clearPasswordRecovery();
   if(typeof window!=='undefined')discardInitialAuth(window);
   resetCompanyScopedState();
   clearInterval(scheduledMessageHeartbeat);scheduledMessageHeartbeat=null;
@@ -692,6 +709,7 @@ function syncCompanyAddress(user = state.user) {
 }
 
 function showApp(user) {
+  clearPasswordRecovery();
   inboxPolling.activity();
   state.user = user;
   const appScope=scopedPreference('app-session');
@@ -3356,6 +3374,7 @@ document.querySelector('#toggle-password').addEventListener('click', event => {
 let activeInviteToken = '';
 
 async function showInvitation(token) {
+  clearPasswordRecovery();
   activeInviteToken = token;
   state.user = null;
   csrfToken = '';
@@ -3402,7 +3421,8 @@ document.querySelector('#back-to-login').addEventListener('click', () => {
   showLogin();
 });
 
-document.querySelector('#open-register').addEventListener('click',()=>{
+document.querySelector('#open-register')?.addEventListener('click',()=>{
+  clearPasswordRecovery();
   document.querySelector('#login-form').hidden=true;document.querySelector('#register-form').hidden=false;
   document.querySelector('#register-error').hidden=true;document.querySelector('#register-form input[name=company_name]').focus();
 });
@@ -3416,11 +3436,20 @@ document.querySelector('#register-form').addEventListener('submit',async event=>
   finally{button.disabled=false;button.innerHTML=`Criar conta ${icon('arrow')}`;}
 });
 
+document.querySelector('#open-password-recovery').addEventListener('click',async()=>{
+ if(state.user||document.querySelector('#login-form').hidden)return;
+ clearPasswordRecovery();const scope=passwordRecoveryScope(),email=document.querySelector('#login-form input[name=email]').value;document.querySelector('#login-form input[name=password]').value='';
+ try{const recovery=await getPasswordRecovery();if(scope===passwordRecoveryScope()&&!state.user)recovery.openForgot(email);}
+ catch(error){if(scope===passwordRecoveryScope()){const box=document.querySelector('#login-error');box.textContent=error.message;box.hidden=false;}}
+});
+
 document.querySelector('#login-form').addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.currentTarget;
   const button = form.querySelector('[type=submit]');
   const errorBox = document.querySelector('#login-error');
+  if(button.disabled||form.hidden)return;
+  authScreenRevision++;const attempt=authScreenRevision,scope=passwordRecoveryScope();const success=document.querySelector('#login-success');if(success)success.hidden=true;
   button.disabled = true;
   button.textContent = 'A verificar…';
   errorBox.hidden = true;
@@ -3428,16 +3457,23 @@ document.querySelector('#login-form').addEventListener('submit', async event => 
     const loginBody = Object.fromEntries(new FormData(form));
     loginBody.company_slug = entryProfile()?.slug || '';
     const result = await api('/api/auth/login', { method: 'POST', body: loginBody });
+    if(scope!==passwordRecoveryScope()||form.hidden||state.user)return;
+    if(result.passwordResetRequired===true){
+      form.elements.password.value='';form.elements.password.type='password';document.querySelector('#toggle-password').textContent='Mostrar';
+      try{const recovery=await getPasswordRecovery();if(scope===passwordRecoveryScope()&&!form.hidden&&!state.user)recovery.requireReset({email:loginBody.email,temporaryPassword:loginBody.password});}
+      finally{loginBody.password='';}
+      return;
+    }
     csrfToken = result.csrfToken;
     state.user = result.user;
     await applyEntryProfile();
+    if(authScreenRevision!==attempt||!state.user)return;
     startupRetryDelay=5_000;
     showApp(state.user);
     await navigate(rememberedWorkspaceView());
     // O tour continua disponível no cabeçalho, sem interromper o primeiro cadastro.
   } catch (error) {
-    errorBox.textContent = error.message;
-    errorBox.hidden = false;
+    if(authScreenRevision===attempt&&!form.hidden){errorBox.textContent=error.message;errorBox.hidden=false;}
   } finally {
     button.disabled = false;
     button.innerHTML = `Entrar com segurança ${icon('arrow')}`;

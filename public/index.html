@@ -77,11 +77,32 @@
           <h2 id="login-title">Bem-vindo de volta</h2>
           <p id="login-description">Entre para acompanhar suas conversas e oportunidades.</p>
           <div class="login-error" id="login-error" hidden></div>
+          <div class="login-success" id="login-success" role="status" hidden></div>
           <label>E-mail ou usuário<input type="text" name="email" autocomplete="username" required /></label>
           <label>Senha<span class="password-field"><input type="password" name="password" autocomplete="current-password" required /><button type="button" id="toggle-password" aria-label="Mostrar senha">Mostrar</button></span></label>
           <button type="submit" class="login-button">Entrar com segurança <i data-icon="arrow"></i></button>
-          <button type="button" class="link-button" id="open-register">Criar minha conta</button>
+          <button type="button" class="link-button login-recovery-link" id="open-password-recovery">Esqueci minha senha</button>
           <small class="demo-hint" id="demo-hint" hidden>Credenciais de demonstração preenchidas automaticamente.</small>
+        </form>
+        <form class="login-card login-recovery-card" id="forgot-password-form" hidden>
+          <p class="overline">Recuperar acesso</p><h2>Esqueceu sua senha?</h2>
+          <p>Informe seu e-mail de acesso. Se houver um acesso ativo, enviaremos uma senha temporária para você entrar e definir uma nova senha.</p>
+          <div class="login-error" id="forgot-password-error" role="alert" hidden></div>
+          <div class="login-success" id="forgot-password-success" role="status" hidden></div>
+          <label>E-mail de acesso<input name="email" type="email" maxlength="254" autocomplete="username" required /></label>
+          <button type="submit" class="login-button">Enviar senha temporária <i data-icon="arrow"></i></button>
+          <button type="button" class="link-button login-recovery-link" id="forgot-password-back">Voltar para o login</button>
+        </form>
+        <form class="login-card login-recovery-card" id="reset-password-form" hidden>
+          <p class="overline">Nova senha</p><h2>Defina sua nova senha</h2>
+          <p>Sua senha temporária foi validada. Crie uma senha pessoal para concluir o acesso.</p>
+          <div class="login-error" id="reset-password-error" role="alert" hidden></div>
+          <label>E-mail de acesso<input name="email" type="email" autocomplete="username" readonly /></label>
+          <label>Nova senha<input name="password" type="password" minlength="10" maxlength="256" autocomplete="new-password" required /></label>
+          <small class="login-password-help">Use de 10 a 256 caracteres, com letra maiúscula, minúscula e número.</small>
+          <label>Confirmar nova senha<input name="password_confirmation" type="password" minlength="10" maxlength="256" autocomplete="new-password" required /></label>
+          <button type="submit" class="login-button">Salvar nova senha <i data-icon="arrow"></i></button>
+          <button type="button" class="link-button login-recovery-link" id="reset-password-back">Voltar para o login</button>
         </form>
         <form class="login-card" id="register-form" hidden>
           <p class="overline">Comece agora</p><h2>Crie sua conta</h2><p>Abra seu ambiente Atenva com 14 dias para testar.</p>

@@ -23,6 +23,25 @@ Senha:  VerdeDemo!2026
 
 Esta senha é aceita somente como padrão de desenvolvimento. Em produção, o servidor exige `ADMIN_PASSWORD` e `SESSION_SECRET` exclusivos.
 
+## Recuperação de senha
+
+Na tela de login, **Esqueci minha senha** solicita uma senha temporária por e-mail.
+Ela expira em 30 minutos e serve apenas para definir uma nova senha; não abre uma
+sessão no CRM. A senha atual permanece válida até a conclusão. Depois da troca,
+as sessões anteriores e as demais senhas temporárias são revogadas.
+
+O envio exige `RESEND_API_KEY`, um `EMAIL_FROM` autorizado no Resend e `PUBLIC_URL`
+com a origem HTTPS da Atenva. Configure os valores diretamente no ambiente de
+produção da Vercel. A persistência do banco também precisa aceitar gravações:
+nenhuma senha temporária é enviada antes de o pedido estar salvo. Sem provedor
+configurado, a tela informa indisponibilidade e não simula envio.
+
+Só acessos ativos e com vínculo válido com a empresa podem recuperar a senha.
+As permissões de administradores globais e do ambiente privado são preservadas.
+A resposta pública não revela se o e-mail está cadastrado; os limites são de
+cinco pedidos por IP em 15 minutos e três por usuário por hora. O banco armazena
+apenas o hash da senha temporária, nunca seu texto.
+
 ## O que já funciona
 
 - Dashboard personalizável por período, com indicadores, gráficos de conversas e funil.
