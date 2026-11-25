@@ -87,7 +87,9 @@ export function createSnapshotServer({ store, key, company }) {
         store.head(lease);
         const encoding = String(request.headers['content-encoding'] || 'identity').trim().toLowerCase();
         if (encoding !== 'identity' && encoding !== 'gzip') return json(response, 415, { error: 'Codificação de snapshot não suportada.' });
-        if (activeUploads >= 2) return json(response, 503, { error: 'Aguarde para gravar.' });
+        // Bound wire buffers and decompression to one upload. A rejected
+        // attempt has not read or saved any bytes and can safely be retried.
+        if (activeUploads >= 1) return json(response, 503, { error: 'Aguarde para gravar.' });
         activeUploads++;
         try {
           const wire = await readBody(request, store.maximumBytes);

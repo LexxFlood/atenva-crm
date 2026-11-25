@@ -310,7 +310,7 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden){stopInboxL
 window.addEventListener('offline',()=>{stopInboxLive();stopPipelineLive();reportsSync.stop();});
 window.addEventListener('online',()=>{inboxPolling.activity();pipelinePolling.activity();scheduleInboxLive(0);schedulePipelineLive(0);reportsSync.schedule(0);});
 window.addEventListener('focus',()=>reportsSync.schedule(0));
-for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=>{if(state.view==='inbox'){inboxPolling.activity();if(!inboxLivePending)scheduleInboxLive();}else if(state.view==='pipeline'){pipelinePolling.activity();if(!pipelineLivePending)schedulePipelineLive();}},{passive:true});
+for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=>{if(state.view==='inbox'){if(!inboxLivePending&&inboxLiveTimer===null)scheduleInboxLive();}else if(state.view==='pipeline'){if(!pipelineLivePending&&pipelineLiveTimer===null)schedulePipelineLive();}},{passive:true});
 
 function resetCompanyScopedState() {
   closeInboxMessageHover();

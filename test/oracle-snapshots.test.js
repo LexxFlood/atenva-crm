@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
+import { request as httpRequest } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { initializeSnapshotStore, SnapshotStore, backupSnapshotStore, exportSnapshot, digest } from '../deploy/oracle-snapshots/store.mjs';
@@ -181,7 +182,7 @@ test('snapshot service starts and restarts through the deployment current symlin
   }
 });
 
-test('expanded Oracle capacity persists data above 15 MB through the app, restart and backup', async t => {
+test('expanded Oracle capacity persists data above 30 MB through the app, restart and compacted backup', async t => {
   const f = await fixture(t);
   const names = ['ORACLE_SNAPSHOT_URL', 'ORACLE_SNAPSHOT_KEY', 'SNAPSHOT_COMPANY'];
   const original = Object.fromEntries(names.map(name => [name, process.env[name]]));
@@ -203,7 +204,7 @@ test('expanded Oracle capacity persists data above 15 MB through the app, restar
     await adapter.withSynchronizedDatabase({ write: true, reload: token => adapter.hydrateDatabaseFile(worker, token) }, async () => {
       const db = new DatabaseSync(worker);
       try {
-        db.exec('CREATE TABLE capacity_fixture(payload BLOB); INSERT INTO capacity_fixture VALUES (zeroblob(16000000));');
+        db.exec('CREATE TABLE capacity_fixture(payload BLOB); INSERT INTO capacity_fixture VALUES (zeroblob(30500000));');
         assert.equal(await adapter.persistDatabaseSnapshot(worker, db), true);
       } finally { db.close(); }
     });
@@ -211,33 +212,72 @@ test('expanded Oracle capacity persists data above 15 MB through the app, restar
     globalThis.fetch = originalFetch;
   }
   assert.ok(wireBytes > 0 && wireBytes < 500_000);
-  assert.ok(f.store.head().size > 15_000_000);
+  assert.ok(f.store.head().size > 30_000_000);
   const saved = f.store.head();
   const lease = (await f.acquire()).lease;
-  const oversized = await f.request('', { method: 'PUT', headers: { 'x-atenva-snapshot-lease': lease }, body: Buffer.alloc(30_000_001) });
+  const oversized = await f.request('', { method: 'PUT', headers: { 'x-atenva-snapshot-lease': lease }, body: Buffer.alloc(50_000_001) });
   assert.equal(oversized.status, 413); await oversized.arrayBuffer();
   const compressedHeaders = { 'x-atenva-snapshot-lease': lease, 'content-encoding': 'gzip' };
-  const inflated = await f.request('', { method: 'PUT', headers: compressedHeaders, body: gzipSync(Buffer.alloc(30_000_001)) });
+  const inflated = await f.request('', { method: 'PUT', headers: compressedHeaders, body: gzipSync(Buffer.alloc(50_000_001)) });
   assert.equal(inflated.status, 413);
   const invalid = await f.request('', { method: 'PUT', headers: compressedHeaders, body: Buffer.from('invalid gzip') });
   assert.equal(invalid.status, 400);
   assert.equal(f.store.head().digest, saved.digest);
   await f.restart();
   const response = await f.request();
-  assert.equal(response.headers.get('x-atenva-snapshot-max-bytes'), '30000000');
+  assert.equal(response.headers.get('x-atenva-snapshot-max-bytes'), '50000000');
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), readFileSync(worker));
   const conditional = await f.request('', { headers: { 'if-none-match': saved.etag } });
   assert.equal(conditional.status, 304);
-  assert.equal(conditional.headers.get('x-atenva-snapshot-max-bytes'), '30000000');
+  assert.equal(conditional.headers.get('x-atenva-snapshot-max-bytes'), '50000000');
   assert.equal(conditional.headers.get('x-atenva-snapshot-upload-encoding'), 'gzip');
+  // Simulate free pages retained by previous large snapshots. Backup must
+  // compact its private destination, not modify this authoritative store.
+  f.store.db.exec('CREATE TABLE backup_free_pages(value BLOB); INSERT INTO backup_free_pages VALUES(zeroblob(35000000)); DELETE FROM backup_free_pages; PRAGMA wal_checkpoint(TRUNCATE);');
+  const liveBytes=statSync(f.path).size,liveHash=digest(readFileSync(f.path)),liveRow={...f.store.db.prepare('SELECT company,size,version,digest,updated_at,lease_token,lease_holder,lease_expires FROM snapshots').get()};
+  assert.ok(liveBytes>64_000_000);
   const report = await backupSnapshotStore({ path: f.path, company: f.company, directory: join(f.root, 'expanded-backups') });
   assert.ok(report.bytes < 64_000_000);
+  assert.ok(report.bytes<liveBytes);assert.equal(statSync(f.path).size,liveBytes);assert.equal(digest(readFileSync(f.path)),liveHash);
+  assert.equal(report.counts.contacts,1);assert.equal(report.counts.messages,1);
+  t.diagnostic(`synthetic snapshot=${saved.size}B, gzip=${wireBytes}B, backup ${liveBytes}B -> ${report.bytes}B; live file/lease unchanged`);
+  assert.deepEqual({...f.store.db.prepare('SELECT company,size,version,digest,updated_at,lease_token,lease_holder,lease_expires FROM snapshots').get()},liveRow);
+  const copy=new DatabaseSync(report.file,{readOnly:true});try{assert.deepEqual({...copy.prepare('SELECT company,size,version,digest,updated_at,lease_token,lease_holder,lease_expires FROM snapshots').get()},liveRow);assert.equal(copy.prepare('PRAGMA freelist_count').get().freelist_count,0);}finally{copy.close();}
+  assert.equal(f.store.head(lease).digest,saved.digest);
   const restored = join(f.root, 'expanded-restored.sqlite');
   exportSnapshot({ path: report.file, company: f.company, destination: restored });
   const db = new DatabaseSync(restored, { readOnly: true });
   try {
     assert.equal(db.prepare('PRAGMA quick_check').get().quick_check, 'ok');
-    assert.equal(db.prepare('SELECT length(payload) AS bytes FROM capacity_fixture').get().bytes, 16_000_000);
+    assert.equal(db.prepare('SELECT length(payload) AS bytes FROM capacity_fixture').get().bytes, 30_500_000);
     assert.equal(db.prepare('SELECT value FROM contacts WHERE id=1').get().value, 'original');
   } finally { db.close(); }
+});
+
+test('a 50 MB capable client still honors an older server advertising only 30 MB',async t=>{
+ const f=await fixture(t,{maximumBytes:30_000_000}),names=['ORACLE_SNAPSHOT_URL','ORACLE_SNAPSHOT_KEY','SNAPSHOT_COMPANY'],original=Object.fromEntries(names.map(name=>[name,process.env[name]]));
+ t.after(()=>{for(const name of names)original[name]===undefined?delete process.env[name]:process.env[name]=original[name];});
+ Object.assign(process.env,{ORACLE_SNAPSHOT_URL:f.base+'/snapshot',ORACLE_SNAPSHOT_KEY:f.key,SNAPSHOT_COMPANY:f.company});
+ const adapter=await import('../src/remote-snapshot.js?legacy-thirty-capacity'),worker=join(f.root,'legacy-worker.sqlite'),before=f.store.head();
+ await assert.rejects(()=>adapter.withSynchronizedDatabase({write:true,reload:token=>adapter.hydrateDatabaseFile(worker,token)},async()=>{
+  const db=new DatabaseSync(worker);try{db.exec('CREATE TABLE capacity_fixture(payload BLOB); INSERT INTO capacity_fixture VALUES(zeroblob(30500000));');await adapter.persistDatabaseSnapshot(worker,db);}finally{db.close();}
+ }),error=>error.code==='SNAPSHOT_TOO_LARGE'&&error.statusCode===507);
+ assert.equal(f.store.head().digest,before.digest);assert.equal(f.store.head().version,before.version);const read=await f.request();assert.equal(read.headers.get('x-atenva-snapshot-max-bytes'),'30000000');await read.arrayBuffer();
+});
+
+test('one slow upload reserves decoding and a rejected concurrent attempt can retry without changing the lease',{timeout:15000},async t=>{
+ const f=await fixture(t),lease=(await f.acquire()).lease,bytes=f.changedBytes(),received=Promise.withResolvers();
+ const checked=Promise.withResolvers(),head=f.store.head.bind(f.store);f.store.head=value=>{const result=head(value);if(value===lease)checked.resolve();return result;};
+ let first;
+ const firstResponse=new Promise((resolve,reject)=>{
+  first=httpRequest(f.base+'/snapshot?company='+f.company,{method:'PUT',headers:{'x-atenva-sync-key':f.key,'x-atenva-snapshot-lease':lease,'content-length':bytes.length}},response=>{
+   const chunks=[];response.on('data',chunk=>chunks.push(chunk));response.on('end',()=>resolve({status:response.statusCode,data:JSON.parse(Buffer.concat(chunks))}));
+  });
+  first.once('error',reject);first.write(bytes.subarray(0,100),()=>received.resolve());
+ });
+ t.after(()=>first?.destroy());await received.promise;await checked.promise;
+ const rejected=await f.request('',{method:'PUT',headers:{'x-atenva-snapshot-lease':lease},body:bytes});assert.equal(rejected.status,503);await rejected.arrayBuffer();assert.equal(f.store.head(lease).version,7);
+ first.end(bytes.subarray(100));const accepted=await firstResponse;assert.equal(accepted.status,200);assert.equal(accepted.data.version,8);
+ const retry=await f.request('',{method:'PUT',headers:{'x-atenva-snapshot-lease':lease,'content-encoding':'gzip'},body:gzipSync(bytes)});assert.equal(retry.status,200);assert.equal((await retry.json()).version,8);assert.equal(f.store.head(lease).digest,digest(bytes));
+ assert.equal((await f.request('release',{method:'DELETE',headers:{'x-atenva-snapshot-lease':lease}})).status,200);
 });

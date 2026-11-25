@@ -74,8 +74,8 @@ O upload exige checksum remoto, nome exclusivo e If-None-Match: *.
 Após upload confirmado, conserva sete cópias locais. Configurar no bucket privado
 a expiração de snapshots/ após 90 dias, autorizando somente as permissões de
 inspeção/leitura de bucket e inspeção/exclusão de objetos ao serviço regional de
-lifecycle. O tamanho máximo de backup é 64 MB, considerando páginas livres do
-wrapper; a janela diária de 90 dias fica abaixo da franquia Standard verificada.
+lifecycle. O tamanho máximo de backup é 64 MB após compactar somente a nova
+cópia do wrapper; a janela diária de 90 dias fica abaixo da franquia Standard verificada.
 Restaurar uma cópia baixada do bucket em caminho novo com Node 24 e manage.mjs;
 o SQLite antigo de alguns Cloud Shells não suporta o esquema STRICT.
 
@@ -90,11 +90,11 @@ que sessão e edição vêm da persistência remota. Também exige zero chamadas
 endpoint Supabase de teste. Não mede as integrações reais ou disponibilidade
 ilimitada da VM gratuita.
 
-## Ampliação de 15 para 30 MB
+## Ampliação de 30 para 50 MB
 
-O limite era de **15.000.000 bytes**, no cliente, no serviço e no Caddy;
+O limite Oracle era de **30.000.000 bytes**, no cliente, no serviço e no Caddy;
 atingi-lo produz `SNAPSHOT_TOO_LARGE` (507) mesmo com disco livre. A versão
-ampliada admite **30.000.000 bytes**, sem apagar registros. O servidor anuncia
+ampliada admite **50.000.000 bytes**, sem apagar registros. O servidor anuncia
 `x-atenva-snapshot-max-bytes` em GET/304 autenticados. O cliente mantém 15 MB
 até receber esse anúncio, permitindo publicar a aplicação antes do servidor.
 Supabase e servidores antigos conservam o limite anterior.
@@ -110,12 +110,12 @@ Não alterar credenciais, banco autoritativo, sessões, timers ou integrações.
    `deploy/oracle-snapshots/server.mjs`, `src/snapshot-capacity.js` e as demais
    dependências existentes. Validar sintaxe e testes em ambiente isolado. Manter
    `/var/lib/atenva/snapshot-store.sqlite` e os arquivos de ambiente existentes.
-3. Instalar o Caddyfile desta versão (`max_size 30MB`) no caminho informado por
+3. Instalar o Caddyfile desta versão (`max_size 50MB`) no caminho informado por
    `systemctl cat caddy`, validar com `caddy validate` usando o ambiente existente
    e recarregar Caddy. Conferir HTTPS e `/healthz`.
 4. Ativar a release e reiniciar `atenva-snapshots.service` de forma controlada.
    As reservas permanecem no SQLite. Conferir estado do serviço, saúde, recusa
-   sem credencial e anúncio de 30000000 no GET autenticado pela URL pública.
+   sem credencial e anúncio de 50000000 no GET autenticado pela URL pública.
 5. Sob uma reserva adquirida pelo protocolo normal, baixar o snapshot atual e
    reenviar **exatamente os mesmos bytes**, conferir resposta e hash e liberar
    a reserva em `finally`. Não reutilizar um arquivo baixado antes da reserva.
@@ -125,8 +125,15 @@ Não alterar credenciais, banco autoritativo, sessões, timers ou integrações.
    próximos webhooks, sem enviar mensagens de teste a contatos. Conferir backup
    e restauração em diretório isolado. Só então marcar o incidente resolvido.
 
-O teto do backup externo continua em 64 MB para o wrapper SQLite; acompanhar
-seu tamanho e o resultado do timer. Esta ampliação é limitada, não elimina a
+O teto do backup externo continua em 64 MB para o wrapper SQLite. O comando
+de backup usa a API nativa SQLite e compacta somente o arquivo novo de destino,
+conferindo linha, versão, digest, reserva, integridade e contagens antes de
+gerar o relatório de upload. Não compacta nem modifica o armazenamento ativo.
+O arquivo compactado continua sujeito ao teto de 64 MB; não se ampliam o
+orçamento nem as credenciais do bucket. Acompanhar seu tamanho e o resultado
+do timer. O serviço admite apenas um upload/decodificação por vez; uma tentativa
+simultânea recebe 503 antes de gravar e pode ser repetida sob a mesma reserva.
+Esta ampliação é limitada, não elimina a
 necessidade de acompanhar crescimento, disco, memória e latência. Não voltar ao
-serviço antigo de 15 MB após confirmar snapshots maiores; um rollback deve
+serviço antigo de 30 MB após confirmar snapshots maiores; um rollback deve
 preservar o protocolo ampliado e os dados autoritativos atuais.

@@ -139,6 +139,16 @@ export async function backupSnapshotStore({ path, company, directory }) {
     if (existsSync(destination)) throw new Error('Destino de backup já existe.');
     await backup(store.db, destination);
     chmodSync(destination, 0o600);
+    // The wrapper retains old BLOB pages as snapshots grow. Compact only this
+    // new, offline backup; never VACUUM or change a lease in the live store.
+    const copy = new DatabaseSync(destination);
+    try {
+      const state = () => copy.prepare('SELECT company,size,version,digest,updated_at,lease_token,lease_holder,lease_expires FROM snapshots ORDER BY company').all();
+      const before = JSON.stringify(state());
+      copy.exec('VACUUM');
+      if (JSON.stringify(state()) !== before || copy.prepare('PRAGMA quick_check').get().quick_check !== 'ok') throw new Error('A compactação alterou a integridade do backup.');
+    } finally { copy.close(); }
+    if (statSync(destination).size > 64_000_000) throw new Error('Backup excede o limite verificado de 64 MB.');
     const restored = new SnapshotStore({ path: destination, company, readOnly: true });
     try {
       const snapshot = restored.read();
