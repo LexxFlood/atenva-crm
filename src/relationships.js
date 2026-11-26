@@ -34,28 +34,33 @@ function relationshipSegment(item, now){
   return 'novo';
 }
 
+const relationshipContactDetails='ct.name,ct.phone,ct.email,ct.company,ct.source,ct.consent_status,ct.created_at,ct.updated_at';
+const relationshipDealDetails=`d.value_cents,COALESCE(s.display_name,s.name) AS stage_name,p.name AS pipeline_name,
+  (SELECT e.campaign FROM contact_attribution_events e WHERE e.company_id=ct.company_id AND e.contact_id=ct.id AND e.campaign IS NOT NULL ORDER BY e.occurred_at LIMIT 1) AS first_campaign`;
+const relationshipDealJoins='LEFT JOIN pipeline_stages s ON s.id=d.stage_id LEFT JOIN pipelines p ON p.id=s.pipeline_id';
+
 export function relationshipOverview(companyId,options={}){
-  const rows=all(`WITH scoped AS (SELECT id,company_id,name,phone,email,company,source,lifecycle,consent_status,created_at,updated_at,last_seen_at FROM contacts ct WHERE company_id=? AND ${commercialContactSql('ct')}),
+  const paginated = options.limit !== undefined;
+  const rows=all(`WITH scoped AS (SELECT id,company_id,lifecycle,updated_at,last_seen_at${paginated?'':',name,phone,email,company,source,consent_status,created_at'} FROM contacts ct WHERE company_id=? AND ${commercialContactSql('ct')}),
     won AS (SELECT d.contact_id,COUNT(*) AS won_count,COALESCE(SUM(d.value_cents),0) AS ltv_cents FROM deals d JOIN scoped ct ON ct.id=d.contact_id WHERE d.status='won' AND ${salesPipelineSql('d','ct')} GROUP BY d.contact_id),
     latest AS (SELECT d.contact_id,MAX(d.id) AS id FROM approved_deals d JOIN scoped ct ON ct.id=d.contact_id WHERE ${salesPipelineSql('d','ct')} GROUP BY d.contact_id),
     interactions AS (SELECT c.contact_id,MAX((SELECT MAX(m.created_at) FROM messages m WHERE m.conversation_id=c.id)) AS last_interaction_at FROM conversations c JOIN scoped ct ON ct.id=c.contact_id GROUP BY c.contact_id),
     enrolled AS (SELECT contact_id,COUNT(*) AS count FROM relationship_cadence_enrollments WHERE company_id=? AND status='active' GROUP BY contact_id)
-    SELECT ct.id,ct.name,ct.phone,ct.email,ct.company,ct.source,ct.lifecycle,ct.consent_status,ct.created_at,ct.updated_at,
+    SELECT ct.id,ct.lifecycle,
     COALESCE(i.last_interaction_at,ct.last_seen_at,ct.updated_at) AS last_interaction_at,COALESCE(w.won_count,0) AS won_count,COALESCE(w.ltv_cents,0) AS ltv_cents,
-    d.id AS deal_id,d.status AS deal_status,d.value_cents,COALESCE(s.display_name,s.name) AS stage_name,p.name AS pipeline_name,
-    (SELECT e.campaign FROM contact_attribution_events e WHERE e.company_id=ct.company_id AND e.contact_id=ct.id AND e.campaign IS NOT NULL ORDER BY e.occurred_at LIMIT 1) AS first_campaign,
-    COALESCE(en.count,0) AS active_cadences FROM scoped ct LEFT JOIN won w ON w.contact_id=ct.id LEFT JOIN latest l ON l.contact_id=ct.id LEFT JOIN deals d ON d.id=l.id
+    d.id AS deal_id,d.status AS deal_status,COALESCE(en.count,0) AS active_cadences
+    ${paginated?'':`,${relationshipContactDetails},${relationshipDealDetails}`}
+    FROM scoped ct LEFT JOIN won w ON w.contact_id=ct.id LEFT JOIN latest l ON l.contact_id=ct.id LEFT JOIN deals d ON d.id=l.id
     LEFT JOIN interactions i ON i.contact_id=ct.id LEFT JOIN enrolled en ON en.contact_id=ct.id
-    LEFT JOIN pipeline_stages s ON s.id=d.stage_id LEFT JOIN pipelines p ON p.id=s.pipeline_id
+    ${paginated?'':relationshipDealJoins}
     ORDER BY last_interaction_at DESC,ct.id DESC`,[companyId,companyId]);
   const now = Date.now();
-  const paginated = options.limit !== undefined;
   const segment = paginated && options.segment && options.segment !== 'all' ? options.segment : null;
   const limit = Math.max(1,Math.min(100,Number(options.limit)||100));
   const offset = Math.max(0,Math.floor(Number(options.offset)||0));
   const end = Math.floor(offset+limit); // Array.slice truncated a fractional end index.
   const summary = {total:rows.length,novo:0,em_negociacao:0,cliente_ativo:0,em_risco:0,inativo:0,customers:0,ltv_cents:0,active_cadences:0};
-  const contacts = [];
+  const page = [];
   let total = 0;
   for (const item of rows) {
     const relationship_segment = relationshipSegment(item, now);
@@ -66,11 +71,22 @@ export function relationshipOverview(companyId,options={}){
     if (segment && segment!==relationship_segment) continue;
     const index = total++;
     if (paginated && (index<offset || index>=end)) continue;
+    page.push({...item,relationship_segment});
+  }
+  // Totals and segment membership depend on every scoped contact. Contact
+  // details and attribution are only needed for the rows being returned.
+  const details = paginated && page.length ? new Map(all(`WITH page(contact_id,deal_id) AS (VALUES ${page.map(()=>'(?,?)').join(',')})
+    SELECT ct.id,${relationshipContactDetails},${relationshipDealDetails}
+    FROM page JOIN contacts ct ON ct.id=page.contact_id AND ct.company_id=?
+    LEFT JOIN deals d ON d.id=page.deal_id AND d.contact_id=ct.id
+    ${relationshipDealJoins}`,[...page.flatMap(item=>[item.id,item.deal_id]),companyId]).map(item=>[item.id,item])) : null;
+  const contacts = page.map(row=>{
+    const item = details ? {...row,...details.get(row.id)} : row;
     const destination = item.pipeline_name
       ? (item.stage_name ? `${item.pipeline_name} · ${item.stage_name}` : item.pipeline_name)
       : (item.lifecycle==='customer' ? 'Base de clientes' : 'Base de contatos');
-    contacts.push({...item,source_label:sourceLabels[item.source]||item.source||'Não informado',relationship_segment,destination});
-  }
+    return {...item,source_label:sourceLabels[item.source]||item.source||'Não informado',destination};
+  });
   return paginated ? {contacts,summary,total,offset,limit} : {contacts,summary};
 }
 

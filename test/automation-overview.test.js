@@ -13,3 +13,25 @@ test('indexed interaction lookups match the complete message-history aggregate a
  for(const [conversation,date,type] of [[a,'2025-06-01 10:00:00','text'],[a,'2025-06-01T09:00:00Z','reaction'],[b,'2025-05-01T10:00:00Z','text']])run("INSERT INTO messages(conversation_id,direction,sender_type,type,content,created_at) VALUES(?,'inbound','contact',?,'Fixture',?)",[conversation,type,date]);
  const overview=relationshipOverview(1);for(const id of ids){const reference=get(`SELECT COALESCE((SELECT MAX(m.created_at) FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.contact_id=ct.id),ct.last_seen_at,ct.updated_at) AS last_interaction_at FROM contacts ct WHERE ct.id=?`,[id]);assert.equal(overview.contacts.find(row=>row.id===id).last_interaction_at,reference.last_interaction_at);}
 });
+
+test('paginated overview keeps contact, deal and first campaign details for the selected segment',()=>{
+ const pipeline=get("SELECT id FROM pipelines WHERE company_id=1 AND kind='sales' LIMIT 1");
+ const stage=Number(run("INSERT INTO pipeline_stages(name,position,color,company_id,pipeline_id) VALUES('Fixture stage',1,'#123456',1,?)",[pipeline.id]).lastInsertRowid);
+ const contact=Number(run("INSERT INTO contacts(company_id,name,phone,email,source) VALUES(1,'Campaign contact','fixture-campaign','campaign@example.invalid','meta_ads')").lastInsertRowid);
+ const deal=Number(run("INSERT INTO deals(contact_id,stage_id,title,status,value_cents,admission_status) VALUES(?,?,'Fixture deal','open',12345,'approved')",[contact,stage]).lastInsertRowid);
+ for(const [campaign,date] of [[null,'2026-01-01'],['Later','2026-01-03'],['First','2026-01-02']]){
+  run("INSERT INTO contact_attribution_events(company_id,contact_id,event_type,campaign,occurred_at) VALUES(1,?,'touch',?,?)",[contact,campaign,date]);
+ }
+ const full=relationshipOverview(1);
+ const filtered=full.contacts.filter(row=>row.relationship_segment==='em_negociacao');
+ const offset=filtered.findIndex(row=>row.id===contact);
+ assert.ok(offset>=0);
+ const page=relationshipOverview(1,{limit:1,offset,segment:'em_negociacao'});
+ assert.deepEqual(page.contacts,[filtered[offset]]);
+ assert.deepEqual(page.summary,full.summary);
+ assert.equal(page.total,filtered.length);
+ assert.equal(page.contacts[0].deal_id,deal);
+ assert.equal(page.contacts[0].first_campaign,'First');
+ assert.equal(page.contacts[0].email,'campaign@example.invalid');
+ assert.equal(page.contacts[0].value_cents,12345);
+});
