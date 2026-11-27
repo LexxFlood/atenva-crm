@@ -13,8 +13,81 @@ const allowedMethods: Record<string, string> = {
   head: "GET", baseline: "GET", acquire: "POST", release: "DELETE", blocks: "POST", stage: "POST", commit: "POST"
 };
 const maxBody = 5_650_000;
+const upstreamBudgetMs = 10_000;
 
-async function upstreamFailure(response: Response, action: string, requestedBlocks: number | null, started: number) {
+function upstreamDeadline(request: Request) {
+  const controller = new AbortController();
+  const unavailable = () => new Error("Persistência indisponível");
+  const abort = () => controller.abort();
+  const timer = setTimeout(abort, upstreamBudgetMs);
+  request.signal.addEventListener("abort", abort, { once: true });
+  if (request.signal.aborted) abort();
+  const signal = controller.signal;
+  const check = () => { if (signal.aborted) throw unavailable(); };
+  const finish = () => {
+    clearTimeout(timer);
+    request.signal.removeEventListener("abort", abort);
+  };
+  async function wait<T>(operation: Promise<T>, cancel?: () => void): Promise<T> {
+    let stopped: (() => void) | undefined;
+    const aborted = new Promise<never>((_resolve, reject) => {
+      stopped = () => { reject(unavailable()); try { cancel?.(); } catch { /* Cancellation is best effort. */ } };
+      signal.addEventListener("abort", stopped, { once: true });
+      if (signal.aborted) stopped();
+    });
+    try { return await Promise.race([operation, aborted]); }
+    finally { if (stopped) signal.removeEventListener("abort", stopped); }
+  }
+  async function upstream(url: string, options: RequestInit) {
+    check();
+    return await wait(fetch(url, { ...options, signal }));
+  }
+  function stream(body: ReadableStream<Uint8Array>) {
+    const reader = body.getReader();
+    let ended = false;
+    let stop: () => void;
+    const close = () => {
+      if (ended) return;
+      ended = true;
+      signal.removeEventListener("abort", stop);
+      reader.releaseLock();
+      finish();
+    };
+    return new ReadableStream<Uint8Array>({
+      start(output) {
+        stop = () => {
+          if (ended) return;
+          void reader.cancel().catch(() => {});
+          close();
+          output.error(unavailable());
+        };
+        signal.addEventListener("abort", stop, { once: true });
+        if (signal.aborted) stop();
+      },
+      async pull(output) {
+        if (ended) return;
+        try {
+          const part = await wait(reader.read());
+          if (ended) return;
+          if (part.done) { close(); output.close(); }
+          else output.enqueue(part.value);
+        } catch {
+          if (!ended) { void reader.cancel().catch(() => {}); close(); output.error(unavailable()); }
+        }
+      },
+      cancel() {
+        if (ended) return;
+        void reader.cancel().catch(() => {});
+        close();
+        controller.abort();
+      }
+    });
+  }
+  return { upstream, wait, stream, finish, check };
+}
+type UpstreamDeadline = ReturnType<typeof upstreamDeadline>;
+
+async function upstreamFailure(response: Response, action: string, requestedBlocks: number | null, started: number, upstream: UpstreamDeadline) {
   const elapsed = Math.max(0, Math.round(performance.now() - started));
   let code: string | null = null;
   const declared = response.headers.get("content-length");
@@ -26,7 +99,7 @@ async function upstreamFailure(response: Response, action: string, requestedBloc
     const decoder = new TextDecoder();
     try {
       while (true) {
-        const part = await Promise.race([reader.read(), deadline]);
+        const part = await upstream.wait(Promise.race([reader.read(), deadline]), () => { void reader.cancel().catch(() => {}); });
         if (!part) break;
         if (part.done) {
           const value = JSON.parse(text + decoder.decode());
@@ -40,10 +113,10 @@ async function upstreamFailure(response: Response, action: string, requestedBloc
     } catch { /* Diagnostic parsing must never expose an upstream body. */ }
     finally {
       if (timer !== undefined) clearTimeout(timer);
-      await reader.cancel().catch(() => {});
+      void reader.cancel().catch(() => {});
       reader.releaseLock();
     }
-  } else await response.body?.cancel();
+  } else void response.body?.cancel().catch(() => {});
   console.error("[snapshot-upstream]", JSON.stringify({ action, requested_blocks: requestedBlocks, status: response.status, code, elapsed_ms: elapsed }));
   return code;
 }
@@ -53,18 +126,18 @@ async function credentialHash(key: string) {
   return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
 }
 
-async function authorized(hash: string, company: string, action: string) {
+async function authorized(hash: string, company: string, action: string, upstream: UpstreamDeadline) {
   const credentialId = company === "mais-tracao-production" ? "vercel-primary" : company;
   const started = performance.now();
-  const response = await fetch(
+  const response = await upstream.upstream(
     project + "/rest/v1/app_sync_credentials?select=id&limit=1&id=eq." + credentialId + "&secret_hash=eq." + hash,
     { headers: serviceHeaders }
   );
-  if (!response.ok) { await upstreamFailure(response, action, null, started); throw new Error("Falha na verificação da credencial"); }
-  return (await response.json()).length > 0;
+  if (!response.ok) { await upstreamFailure(response, action, null, started, upstream); throw new Error("Falha na verificação da credencial"); }
+  return (await readJson(response, Infinity, false, upstream)).length > 0;
 }
 
-async function readJson(request: Request, limit = maxBody, allowEmpty = false) {
+async function readJson(request: Request | Response, limit = maxBody, allowEmpty = false, upstream?: UpstreamDeadline) {
   if (Number(request.headers.get("content-length")) > limit) throw new Error();
   if (!request.body) {
     if (allowEmpty) return {};
@@ -73,16 +146,29 @@ async function readJson(request: Request, limit = maxBody, allowEmpty = false) {
   const decoder = new TextDecoder();
   let size = 0;
   let value = "";
-  for await (const chunk of request.body) {
-    size += chunk.length;
-    if (size > limit) throw new Error();
-    value += decoder.decode(chunk, { stream: true });
+  const reader = request.body.getReader();
+  let complete = false;
+  try {
+    while (true) {
+      const reading = reader.read();
+      const part = upstream ? await upstream.wait(reading, () => { void reader.cancel().catch(() => {}); }) : await reading;
+      if (part.done) { complete = true; break; }
+      size += part.value.length;
+      if (size > limit) throw new Error();
+      value += decoder.decode(part.value, { stream: true });
+    }
+  } finally {
+    if (!complete) void reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
   const text = value + decoder.decode();
+  upstream?.check();
   return allowEmpty && !text.trim() ? {} : JSON.parse(text);
 }
 
 Deno.serve(async request => {
+  const upstream = upstreamDeadline(request);
+  let streamed = false;
   try {
     const parameters = new URL(request.url).searchParams;
     const action = parameters.get("action") || "head";
@@ -102,7 +188,7 @@ Deno.serve(async request => {
     let owner: string | null = null;
     if (action === "acquire") {
       let body: unknown;
-      try { body = await readJson(request, 1024, true); } catch { return result({ error: "Corpo inválido" }, 400); }
+      try { body = await readJson(request, 1024, true, upstream); } catch { upstream.check(); return result({ error: "Corpo inválido" }, 400); }
       if (!body || typeof body !== "object" || Array.isArray(body)) return result({ error: "Corpo inválido" }, 400);
       if (Object.hasOwn(body, "owner")) {
         const value = (body as { owner: unknown }).owner;
@@ -120,26 +206,27 @@ Deno.serve(async request => {
     if (action === "blocks" && request.headers.get("accept")?.includes("application/octet-stream")) {
       // Hashes are a tiny bounded request. The RPC verifies this company's
       // credential before it reads any block, eliminating a second HTTP query.
-      try { payload = await readJson(request, 2048); } catch { return result({ error: "Corpo inválido" }, 400); }
+      try { payload = await readJson(request, 2048, false, upstream); } catch { upstream.check(); return result({ error: "Corpo inválido" }, 400); }
       if (!Array.isArray(payload) || payload.length < 1 || payload.length > 8 ||
           payload.some(value => typeof value !== "string" || !/^[a-f0-9]{64}$/.test(value))) {
         return result({ error: "Blocos inválidos" }, 400);
       }
       const binaryStarted = performance.now();
-      const binary = await fetch(project + "/rest/v1/rpc/atenva_snapshot_delta_blocks", {
+      const binary = await upstream.upstream(project + "/rest/v1/rpc/atenva_snapshot_delta_blocks", {
         method: "POST", headers: { ...serviceHeaders, accept: "application/octet-stream" },
         body: JSON.stringify({ p_company: company, p_secret_hash: hash, p_hashes: payload })
       });
       if (binary.ok) {
         if (!binary.body || !binary.headers.get("content-type")?.includes("application/octet-stream") ||
             Number(binary.headers.get("content-length")) > payload.length * 524288) {
-          await binary.body?.cancel();
+          void binary.body?.cancel().catch(() => {});
           return result({ error: "Blocos indisponíveis" }, 503);
         }
-        return new Response(binary.body, { headers: { "cache-control": "no-store", "content-type": "application/octet-stream" } });
+        streamed = true;
+        return new Response(upstream.stream(binary.body), { headers: { "cache-control": "no-store", "content-type": "application/octet-stream" } });
       }
       // Allow a staggered SQL/Edge rollout without changing the old JSON path.
-      const errorCode = await upstreamFailure(binary, action, payload.length, binaryStarted);
+      const errorCode = await upstreamFailure(binary, action, payload.length, binaryStarted, upstream);
       const missing = binary.status === 404 && errorCode === "PGRST202";
       if (!missing) {
         return result({ error: "Operação de persistência recusada" }, binary.status === 403 ? 403 : binary.status < 500 ? 422 : 503);
@@ -147,38 +234,41 @@ Deno.serve(async request => {
     }
     if (["blocks", "stage", "commit"].includes(action)) {
       // Authenticate before buffering the potentially large block payload.
-      if (!await authorized(hash, company, action)) return result({ error: "Acesso negado" }, 403);
-      try { payload ??= await readJson(request); } catch { return result({ error: "Corpo inválido" }, 400); }
+      if (!await authorized(hash, company, action, upstream)) return result({ error: "Acesso negado" }, 403);
+      try { payload ??= await readJson(request, maxBody, false, upstream); } catch { upstream.check(); return result({ error: "Corpo inválido" }, 400); }
       rpc = "atenva_snapshot_delta";
       args = { ...operation, p_payload: payload };
     }
     const started = performance.now();
-    const response = await fetch(project + "/rest/v1/rpc/" + rpc, {
+    const response = await upstream.upstream(project + "/rest/v1/rpc/" + rpc, {
       method: "POST", headers: serviceHeaders, body: JSON.stringify(args)
     });
     if (!response.ok) {
-      await upstreamFailure(response, action, Array.isArray(payload) ? payload.length : null, started);
+      await upstreamFailure(response, action, Array.isArray(payload) ? payload.length : null, started, upstream);
       return result({ error: "Operação de persistência recusada" }, response.status < 500 ? 422 : 503);
     }
     // Block RPCs return only {blocks: ...}; forward the validated response stream
     // instead of parsing and serializing several megabytes again in the worker.
     if (action === "blocks") {
-      return new Response(response.body, {
+      if (!response.body) return result({ error: "Blocos indisponíveis" }, 503);
+      streamed = true;
+      return new Response(upstream.stream(response.body), {
         status: 200,
         headers: { "cache-control": "no-store", "content-type": "application/json" }
       });
     }
-    const data = await response.json();
+    const data = await readJson(response, Infinity, false, upstream);
     if (data.status === 403) return result({ error: "Acesso negado" }, 403);
     if (data.status) return result({ error: "Snapshot indisponível para esta operação" }, data.status);
     if (action === "baseline") {
       const fileStarted = performance.now();
-      const file = await fetch(project + "/storage/v1/object/authenticated/atenva-crm-snapshots/" + data.path, {
+      const file = await upstream.upstream(project + "/storage/v1/object/authenticated/atenva-crm-snapshots/" + data.path, {
         headers: {apikey: serviceRole, authorization: "Bearer " + serviceRole}
       });
-      if (!file.ok) { await upstreamFailure(file, action, null, fileStarted); return result({error:"Base de leitura indisponível"},503); }
+      if (!file.ok) { await upstreamFailure(file, action, null, fileStarted, upstream); return result({error:"Base de leitura indisponível"},503); }
       if (!file.body) return result({error:"Base de leitura indisponível"},503);
-      return new Response(file.body,{headers:{"cache-control":"no-store","content-type":"application/octet-stream"}});
+      streamed = true;
+      return new Response(upstream.stream(file.body),{headers:{"cache-control":"no-store","content-type":"application/octet-stream"}});
     }
     if (action === "head") {
       const etag = '"delta-' + data.version + '-' + data.sha256.slice(0,16) + '"';
@@ -194,5 +284,7 @@ Deno.serve(async request => {
     return result(data);
   } catch {
     return result({ error: "Persistência indisponível" }, 503);
+  } finally {
+    if (!streamed) upstream.finish();
   }
 });

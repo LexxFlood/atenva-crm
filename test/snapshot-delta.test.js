@@ -168,7 +168,7 @@ test('a SQLite snapshot above the former 50 MB limit round-trips with only two d
 const edgeSource=transformSync(readFileSync(new URL('../supabase/functions/database-snapshot-delta/index.ts',import.meta.url),'utf8'),{loader:'ts',format:'esm',target:'es2022'}).code;
 function edge(fetch,logs=[]){
  let handler;
- runInNewContext(edgeSource,{URL,Request,Response,Headers,TextEncoder,TextDecoder,performance,setTimeout,clearTimeout,console:{error:(prefix,entry)=>logs.push({prefix,entry:JSON.parse(entry)})},crypto:webcrypto,fetch,Deno:{env:{get:key=>({SUPABASE_URL:'https://project.invalid',SUPABASE_SERVICE_ROLE_KEY:'private-service-role-key'})[key]},serve:value=>{handler=value;}}});
+ runInNewContext(edgeSource,{URL,Request,Response,Headers,TextEncoder,TextDecoder,ReadableStream,AbortController,performance,setTimeout,clearTimeout,console:{error:(prefix,entry)=>logs.push({prefix,entry:JSON.parse(entry)})},crypto:webcrypto,fetch,Deno:{env:{get:key=>({SUPABASE_URL:'https://project.invalid',SUPABASE_SERVICE_ROLE_KEY:'private-service-role-key'})[key]},serve:value=>{handler=value;}}});
  return handler;
 }
 const company='snapshot-test-012345abcdef',key='synthetic-sync-key-with-32-characters-only';

@@ -79,9 +79,36 @@ async function readBinaryBlocks(response, hashes, lengths) {
   return blocks;
 }
 
-export async function readDeltaBytes({ head, cached, request, loadBaseline }) {
+export async function readDeltaBytes({ head, cached, request, loadBaseline, verifiedBlocks }) {
   validateDeltaHead(head);
-  if (!cached && loadBaseline && Number.isSafeInteger(head.baseline?.size) &&
+  if (verifiedBlocks !== undefined && !(verifiedBlocks instanceof Map)) throw new Error('Cache dos blocos persistentes inválido.');
+  const blocks = new Map();
+  const lengths = new Map();
+  for (const [index,hash] of head.hashes.entries()) {
+    const length = Math.min(deltaBlockBytes,head.size-index*deltaBlockBytes);
+    if (lengths.has(hash) && lengths.get(hash) !== length) throw new Error('Manifesto do banco persistente inválido.');
+    lengths.set(hash,length);
+  }
+  // Partial progress is only an optimization: validate every retained byte
+  // against this freshly authenticated head and discard anything else.
+  for (const [hash,block] of verifiedBlocks || []) {
+    if (!lengths.has(hash) || !Buffer.isBuffer(block) || block.length !== lengths.get(hash) || snapshotDigest(block) !== hash) {
+      verifiedBlocks.delete(hash);
+      continue;
+    }
+    const retained = Buffer.from(block);
+    verifiedBlocks.set(hash,retained);
+    blocks.set(hash,retained);
+  }
+  const retain = (hash,block) => {
+    if (block.length !== lengths.get(hash)) throw new Error('Tamanho dos blocos persistentes inválido.');
+    // Own only this block's bytes, rather than keeping an obsolete frame alive
+    // through a subarray. The map is bounded by the current head's references.
+    const retained = verifiedBlocks ? Buffer.from(block) : block;
+    blocks.set(hash,retained);
+    verifiedBlocks?.set(hash,retained);
+  };
+  if (!cached && blocks.size === 0 && loadBaseline && Number.isSafeInteger(head.baseline?.size) &&
       head.baseline.size >= 100 && head.baseline.size <= baselineMaxBytes &&
       validHash.test(head.baseline.sha256)) {
     try {
@@ -89,7 +116,10 @@ export async function readDeltaBytes({ head, cached, request, loadBaseline }) {
       if (baseline.ok) {
         const bytes = Buffer.from(await baseline.arrayBuffer());
         if (bytes.length === head.baseline.size) {
-          if (head.sha256 === head.baseline.sha256 && snapshotDigest(bytes) === head.sha256) return bytes;
+          if (head.sha256 === head.baseline.sha256 && snapshotDigest(bytes) === head.sha256) {
+            verifiedBlocks?.clear();
+            return bytes;
+          }
           const { manifest } = snapshotBlocks(bytes);
           if (manifest.sha256 === head.baseline.sha256) cached = { bytes, head: manifest };
         }
@@ -97,13 +127,6 @@ export async function readDeltaBytes({ head, cached, request, loadBaseline }) {
         await baseline.body?.cancel();
       }
     } catch { /* The authoritative manifest remains sufficient to recover. */ }
-  }
-  const blocks = new Map();
-  const lengths=new Map();
-  for(const [index,hash]of head.hashes.entries()){
-    const length=Math.min(deltaBlockBytes,head.size-index*deltaBlockBytes);
-    if(lengths.has(hash)&&lengths.get(hash)!==length)throw new Error('Manifesto do banco persistente inválido.');
-    lengths.set(hash,length);
   }
   const missing = [];
   const reusable = new Map();
@@ -114,7 +137,9 @@ export async function readDeltaBytes({ head, cached, request, loadBaseline }) {
     }
   }
   for (const hash of new Set(head.hashes)) {
-    if (reusable.has(hash)) blocks.set(hash, reusable.get(hash));
+    if (blocks.has(hash)) continue;
+    const reused = reusable.get(hash);
+    if (reused && reused.length === lengths.get(hash) && snapshotDigest(reused) === hash) retain(hash,reused);
     else missing.push(hash);
   }
   const parts = batches(missing);
@@ -122,7 +147,7 @@ export async function readDeltaBytes({ head, cached, request, loadBaseline }) {
     await Promise.all(parts.slice(offset, offset + batchConcurrency).map(async hashes => {
       const response=await request('blocks',hashes);
       if(response.ok&&response.headers.get('content-type')?.includes('application/octet-stream')){
-        for(const [hash,block]of await readBinaryBlocks(response,hashes,lengths))blocks.set(hash,block);
+        for(const [hash,block]of await readBinaryBlocks(response,hashes,lengths))retain(hash,block);
         return;
       }
       const reply = await requireJson(response);
@@ -130,7 +155,7 @@ export async function readDeltaBytes({ head, cached, request, loadBaseline }) {
         if (typeof reply.blocks?.[hash] !== 'string') throw new Error('Bloco do banco persistente ausente.');
         const block = Buffer.from(reply.blocks[hash], 'base64');
         if (snapshotDigest(block) !== hash) throw new Error('Checksum do bloco persistente inválido.');
-        blocks.set(hash, block);
+        retain(hash, block);
       }
     }));
   }
@@ -139,6 +164,7 @@ export async function readDeltaBytes({ head, cached, request, loadBaseline }) {
   if (length !== head.size) throw new Error('Tamanho do banco persistente inválido.');
   const bytes = Buffer.concat(pieces, length);
   if (snapshotDigest(bytes) !== head.sha256) throw new Error('Checksum do banco persistente inválido.');
+  verifiedBlocks?.clear();
   return bytes;
 }
 

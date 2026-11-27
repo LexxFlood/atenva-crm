@@ -16,7 +16,7 @@ const otherOwner = '98765432-10ab-4cde-8fab-0123456789ab';
 function edge(fetch, logs = []) {
   let handler;
   runInNewContext(source, {
-    URL, Request, Response, Headers, TextEncoder, TextDecoder, performance, setTimeout, clearTimeout,
+    URL, Request, Response, Headers, TextEncoder, TextDecoder, ReadableStream, AbortController, performance, setTimeout, clearTimeout,
     crypto: webcrypto, fetch, console: { error: (...args) => logs.push(args) },
     Deno: {
       env: { get: name => ({ SUPABASE_URL: 'https://project.invalid', SUPABASE_SERVICE_ROLE_KEY: 'private-service-role-key' })[name] },

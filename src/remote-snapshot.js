@@ -103,6 +103,30 @@ const downloadedDigests = new Map();
 const snapshotCapacities = new Map();
 const gzipUploads = new Set();
 let deltaCache = null;
+// Keep only cryptographically verified chunks from interrupted restores. A
+// fresh authenticated head is still required before any chunk can be reused.
+const partialDeltaRestores = new Map();
+const partialDeltaScopes = 2;
+
+function deltaRestoreProgress(identity,config,head){
+  validateDeltaHead(head);
+  const credentialIdentity=createHash('sha256').update(JSON.stringify([config.key,config.anonKey])).digest('hex');
+  const scope=JSON.stringify([identity,credentialIdentity]),signature=JSON.stringify([head.size,head.sha256,head.hashes]);
+  const previous=partialDeltaRestores.get(scope),wanted=new Set(head.hashes);
+  // A different manifest receives a different Map, so late responses from an
+  // older failed restore cannot put obsolete hashes back into the new cache.
+  const blocks=previous?.signature===signature?previous.blocks:new Map([...(previous?.blocks||[])].filter(([hash])=>wanted.has(hash)));
+  for(const hash of blocks.keys())if(!wanted.has(hash))blocks.delete(hash);
+  const entry={blocks,size:head.size,signature};
+  partialDeltaRestores.delete(scope);
+  let reserved=[...partialDeltaRestores.values()].reduce((sum,value)=>sum+value.size,0);
+  while(partialDeltaRestores.size&&(partialDeltaRestores.size>=partialDeltaScopes||reserved+head.size>deltaMaxBytes)){
+    const oldest=partialDeltaRestores.keys().next().value,removed=partialDeltaRestores.get(oldest);
+    reserved-=removed.size;removed.blocks.clear();partialDeltaRestores.delete(oldest);
+  }
+  partialDeltaRestores.set(scope,entry);
+  return {scope,entry};
+}
 
 function deltaRequest(config, leaseToken = '') {
   return (action, payload) => fetchWithRetry(`${config.endpoint}?company=${encodeURIComponent(config.company)}&action=${action}`, {
@@ -193,10 +217,12 @@ export async function hydrateDatabaseFile(databasePath, leaseToken = '', {before
     if (!known || deltaHead.etag!==known || !existsSync(databasePath)) throw new Error('Versão persistente não confirmada.');
     return false;
   }
+  const progress=deltaHead?deltaRestoreProgress(identity,config,deltaHead):null;
   const bytes = deltaHead
     ? await readDeltaBytes({
       head:deltaHead,
       cached:deltaCache?.identity===identity?deltaCache:null,
+      verifiedBlocks:progress.entry.blocks,
       request:deltaRequest(config,leaseToken),
       loadBaseline:()=>fetchWithRetry(`${config.endpoint}?company=${encodeURIComponent(config.company)}&action=baseline`, {
         headers:headers(config),signal:AbortSignal.timeout(8000)
@@ -206,6 +232,7 @@ export async function hydrateDatabaseFile(databasePath, leaseToken = '', {before
   if (bytes.length < 100 || bytes.subarray(0, 15).toString() !== 'SQLite format 3') throw new Error('Snapshot persistente inválido');
   beforeReplace();
   writeFileSync(databasePath, bytes);
+  if(progress){progress.entry.blocks.clear();if(partialDeltaRestores.get(progress.scope)===progress.entry)partialDeltaRestores.delete(progress.scope);}
   if(deltaHead)deltaCache={identity,head:deltaHead,bytes};
   const etag=deltaHead?.etag || response.headers.get('etag');
   downloadedDigests.set(identity,{digest:fingerprint(bytes),etag});
