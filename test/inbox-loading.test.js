@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {sortInboundActivity} from '../public/assets/inbound-order.js';
+import {createReadCache} from '../public/assets/read-cache.js';
 const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 function inboxLoader(){
  const state={user:{id:1,companyId:1},view:'inbox',inboxRequestId:0,conversations:[],conversationsLoadedAt:0,selectedConversation:null},paints=[],reads=[],toasts=[];let scope='company-a:user-a',resolve;
- const context={state,Date,URLSearchParams,sortInboundActivity,csrfToken:'current-session',navigationToken:1,inboxSelectionDismissed:false,window:{matchMedia:()=>({matches:false})},scopedPreference:()=>scope,conversationReads:{get:()=>undefined},conversationReadKey:id=>String(id),document:{querySelector:()=>null},paintInbox:(...args)=>paints.push(args),api:(path,options)=>{reads.push({path,options});return new Promise(done=>{resolve=done;});},rememberConversation:()=>{},acknowledgeInboxRead:()=>{},contactDetailsAreOpen:()=>false,toast:(...args)=>toasts.push(args)};
+ const context={state,Date,URLSearchParams,sortInboundActivity,csrfToken:'current-session',navigationToken:1,inboxDetailPending:null,scheduleInboxLive:()=>{},inboxSelectionDismissed:false,window:{matchMedia:()=>({matches:false})},scopedPreference:()=>scope,structuredClone,refreshingConversationSnapshots:new WeakSet(),conversationSnapshot:()=>undefined,conversationReads:{get:()=>undefined},conversationReadKey:id=>String(id),document:{querySelector:()=>null},paintInbox:(...args)=>paints.push(args),api:(path,options)=>{reads.push({path,options});return new Promise(done=>{resolve=done;});},rememberConversation:()=>{},acknowledgeInboxRead:()=>{},contactDetailsAreOpen:()=>false,toast:(...args)=>toasts.push(args)};
  runInNewContext(app.slice(app.indexOf('async function renderInbox('),app.indexOf('async function previewInboxConversation('))+';this.load=renderInbox;',context);
  return {state,context,paints,reads,toasts,load:context.load,scope:value=>scope=value,finish:value=>resolve(value)};
 }
@@ -27,3 +28,63 @@ test('unchanged polls refresh relative times and expired mute marks without repl
  const time={dataset:{inboxTime:'2026-11-22T10:00:00Z'},textContent:'há 1 minuto'},mute={dataset:{inboxMutedUntil:'2020-01-01T00:00:00Z'},textContent:'🔕'},list={querySelectorAll:selector=>selector==='[data-inbox-time]'?[time]:[mute]};
  const context={Date,relativeTime:()=> 'há 2 minutos'};runInNewContext(app.slice(app.indexOf('function refreshInboxListClock('),app.indexOf('function updateInboxList('))+';this.refresh=refreshInboxListClock;',context);context.refresh(list);assert.equal(time.textContent,'há 2 minutos');assert.equal(mute.textContent,'');assert.equal(list.querySelectorAll('[data-inbox-time]')[0],time);
 });
+
+test('a cached conversation paints synchronously before a delayed network refresh',async()=>{
+ const subject=inboxLoader(),old={id:7,name:'Contato',messages:[{id:10,content:'Histórico disponível'}]};
+ subject.state.conversations=[{id:7,last_message_id:11}];subject.state.conversationsLoadedAt=Date.now();
+ subject.context.conversationSnapshot=()=>old;
+ subject.context.inboxChatPage=id=>`/api/conversations/${id}?message_limit=24&with_summary=0`;
+ subject.context.conversationReads.load=(_key,loader)=>loader();
+ const acknowledged=[];subject.context.acknowledgeInboxRead=conversation=>acknowledged.push(conversation);
+ const pending=subject.load(7);
+ assert.equal(subject.paints.length,1,'paint happens before the network promise resolves');
+ assert.equal(subject.paints[0][0],7);assert.equal(subject.state.selectedConversation.messages[0].content,'Histórico disponível');
+ assert.equal(subject.context.refreshingConversationSnapshots.has(subject.state.selectedConversation),true);
+ assert.equal(acknowledged.length,0,'stale history must not mark unseen incoming messages as read');
+ const fresh={...old,messages:[...old.messages,{id:11,content:'Nova mensagem'}]};
+ subject.finish(fresh);await pending;
+ assert.equal(subject.state.selectedConversation,fresh);assert.equal(acknowledged[0],fresh);assert.equal(subject.paints.length,2);
+});
+test('fresh cached conversations need no detail request to open',async()=>{
+ const subject=inboxLoader(),conversation={id:7,messages:[{id:10}]};
+ subject.state.conversations=[{id:7}];subject.state.conversationsLoadedAt=Date.now();
+ subject.context.conversationReads.get=()=>conversation;
+ subject.context.scheduleInboxLive=()=>{};
+ await subject.load(7);
+ assert.equal(subject.paints.length,1);assert.equal(subject.reads.length,0);assert.equal(subject.state.selectedConversation.id,7);
+});
+
+function snapshotFixture(){
+ const context={state:{user:{id:1,companyId:1,role:'agent',permissions:{}},view:'inbox',conversations:[{id:7,last_message_id:10}]},csrfToken:'session-a',structuredClone,refreshingConversationSnapshots:new WeakSet(),conversationSnapshotRevision:0,conversationPrefetches:new Map(),conversationReads:createReadCache(),conversationSnapshots:createReadCache(),navigator:{},document:{hidden:false},inboxChatPage:id=>`/api/conversations/${id}`,scopedPreference:()=>`${context.state.user.companyId}:${context.state.user.id}`};
+ runInNewContext(app.slice(app.indexOf('function conversationReadPrefix('),app.indexOf('function preloadVisibleConversations('))+';this.remember=rememberConversation;this.snapshot=conversationSnapshot;this.prefetch=prefetchConversation;',context);return context;
+}
+test('instant histories never cross companies, users, permissions or renewed sessions',()=>{
+ for(const change of [c=>c.state.user.companyId++,c=>c.state.user.id++,c=>c.state.user.role='admin',c=>c.state.user.permissions={'conversations.edit':false},c=>c.csrfToken='session-b',c=>c.state.user.isMaster=true]){
+  const c=snapshotFixture();c.remember({id:7,messages:[{id:10}]});assert.equal(c.snapshot(7).id,7);change(c);assert.equal(c.snapshot(7),undefined);
+ }
+});
+test('stale visible histories are not promoted into fresh cache when switching away',()=>{
+ const c=snapshotFixture(),old={id:7,messages:[{id:9}]};
+ c.refreshingConversationSnapshots.add(old);c.remember(old);assert.equal(c.snapshot(7),undefined);
+});
+test('a late prefetch cannot resurrect a conversation after history invalidation',async()=>{
+ const c=snapshotFixture(),gate=Promise.withResolvers();c.api=()=>gate.promise;
+ const pending=c.prefetch(7);await Promise.resolve();
+ c.conversationReads.clear();c.conversationSnapshots.clear();c.conversationSnapshotRevision++;
+ gate.resolve({id:7,messages:[{id:10}]});await pending;
+ assert.equal(c.snapshot(7),undefined);
+});
+
+test('network errors keep the instant history, but revoked access removes it',async()=>{
+ for(const status of [503,403,404]){
+  const subject=inboxLoader(),old={id:7,messages:[{id:10}]},cleared=[];
+  subject.state.conversations=[{id:7}];subject.state.conversationsLoadedAt=Date.now();
+  Object.assign(subject.context,{conversationSnapshot:()=>old,conversationReadPrefix:id=>String(id),conversationSnapshots:{invalidatePrefix:key=>cleared.push(key)},conversationSnapshotRevision:0,inboxChatPage:id=>`/api/conversations/${id}`});
+  subject.context.conversationReads.invalidatePrefix=()=>{};
+  subject.context.conversationReads.load=()=>Promise.reject(Object.assign(Error('Read unavailable'),{status}));
+  await subject.load(7);
+  if(status===503){assert.equal(subject.state.selectedConversation.id,7);assert.equal(subject.paints.length,1);assert.equal(cleared.length,0);}
+  else{assert.equal(subject.state.selectedConversation,null);assert.equal(subject.paints.at(-1)[0],null);assert.deepEqual(cleared,['7']);}
+ }
+});
+
