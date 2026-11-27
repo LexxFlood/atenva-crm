@@ -55,7 +55,7 @@ function fixture({messages=[],rendered=messages,conversation={},row={}}={}){
   renderMessage:item=>{calls.rendered.push(item.id);renderedMessages.set(item.id,plain(item));return `<div data-message-id="${item.id}"></div>`;},
   renderInbox:forbid,paintInbox:forbid,redrawMessageHistory:forbid,api:()=>{throw Error('A delivery callback must not fetch the workspace.');},
   bindVoiceRecorder:options=>{captured.audio=options;return ()=>{};},bindChatTools:options=>{captured.attachment=options;return ()=>{};},
-  toast:(...args)=>calls.toasts.push(args)};
+  rememberConversation:conversation=>{calls.remembered=plain(conversation);},toast:(...args)=>calls.toasts.push(args)};
  runInNewContext(`${scopeHelper}\n${statusRenderer}\n${previewHelper}\n${helper}\nthis.apply=applyMediaDelivery;${bindings.join('\n')}`,context);
  return {context,state,selected,summary,history,nodes,preview,list,composer,form,calls,captured,apply:delivery=>context.apply(delivery,7,captured.audio.isCurrent)};
 }
@@ -147,7 +147,19 @@ test('the actual text sender confirms an HTTP-success acknowledgement with a mou
   await f.context.send({preventDefault:()=>prevented++,currentTarget:form});
   assert.equal(prevented,1);assert.equal(requests.length,1);assert.equal(requests[0].path,'/api/conversations/7/messages');assert.equal(requests[0].options.method,'POST');assert.equal(requests[0].options.body.content,'Resposta ainda não enviada');assert.equal(requests[0].options.headers['X-Atenva-Company'],'company-1');
   assert.equal(f.selected.messages.length,1);assert.equal(f.selected.messages[0],confirmed);assert.equal(f.selected.messages[0].status,status);assert.deepEqual(f.nodes.map(node=>node.id),[20]);assert.equal(f.nodes[0].renderedMessage.status,status);assert.deepEqual(f.calls.replacements,['pending-local-text']);assert.equal(pending.size,0);assert.equal(f.preview.textContent,'Resposta ainda não enviada');assert.equal(f.summary.last_message_id,20);assert.equal(f.calls.toasts.length,0,'a successful send must not be mislabeled Envio não confirmado');assert.equal(f.calls.paint,0);assert.equal(f.context.document.querySelector('#message-form'),form);assert.equal(form.elements.content,composer);assert.equal(f.context.document.activeElement,composer);assert.equal(composer.value,'');assert.equal(focused,1);
+  assert.equal(f.calls.remembered.messages.at(-1).id,20,'switching back reuses the confirmed history');
  }
+});
+
+test('a text sent while switching chats refreshes its own cache without repainting the new chat',async()=>{
+ const f=fixture(),gate=Promise.withResolvers();
+ Object.assign(f.context,{crypto:{randomUUID:()=> 'background-text'},pendingTextByConversation:new Map(),messageDrafts:new Map(),replyTargets:new Map(),draftKey:id=>`draft:${id}`,companyRequestHeaders:()=>({'X-Atenva-Company':'company-1'}),updateReplyPreview:()=>{},api:()=>gate.promise});
+ f.composer.focus=()=>{};runInNewContext(`${textSender}\nthis.send=sendMessage;`,f.context);
+ const sending=f.context.send({preventDefault(){},currentTarget:f.form});
+ const next={id:8,messages:[]};f.state.selectedConversation=next;f.composer.value='Rascunho da outra conversa';
+ gate.resolve({message:message(20,{type:'text',content:'Mensagem confirmada'})});await sending;
+ assert.equal(f.state.selectedConversation,next);assert.equal(f.composer.value,'Rascunho da outra conversa');assert.equal(f.calls.paint,0);
+ assert.equal(f.calls.remembered.id,7);assert.equal(f.calls.remembered.messages.at(-1).id,20);assert.deepEqual(f.calls.replacements,[]);
 });
 
 test('late text success or failure cannot change a new session for the same user and company',async()=>{
@@ -167,3 +179,4 @@ test('late text success or failure cannot change a new session for the same user
   assert.deepEqual(f.calls.replacements,[]);assert.equal(f.calls.toasts.length,0);assert.equal(f.calls.mode,0);
  }
 });
+

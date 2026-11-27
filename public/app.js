@@ -62,6 +62,7 @@ import { createPollingPolicy } from './polling-policy.js';
 import { singleFlight, recoverSession, transientSessionError } from './session-recovery.js?v=20261107.3';
 import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261110.3';
 import { createRequestPool } from './request-pool.js?v=20261108.1';
+import {createChatImageCache} from './assets/chat-image-cache.js';
 import {readMessageSendProgress} from './assets/message-send-progress.js';
 import { dateFromUtc } from './date-utils.js';
 import { bindSidebarHover } from './assets/sidebar.js?v=20261109.3';
@@ -70,7 +71,7 @@ bindMobileViewport();
 const requestPool = createRequestPool();
 const viewLoads=createViewLoads();
 const conversationReads=createReadCache({ttl:45000,maxEntries:16});
-const chatImagePreviews=createReadCache({ttl:30000,maxEntries:12});
+const chatImagePreviews=createChatImageCache();
 const conversationPrefetches=new Map();
 let inboxPreloadTimer=null;
 const inboxChatPage=id=>`/api/conversations/${id}?message_limit=24&with_summary=0`;
@@ -1718,6 +1719,7 @@ function applyMediaDelivery(delivery,conversationId,isCurrent){
   if(next)next.insertAdjacentHTML('beforebegin',renderMessage(confirmed,conversation));else scroll.insertAdjacentHTML('beforeend',renderMessage(confirmed,conversation));
   voicePlayersCleanup=bindVoicePlayers(document.querySelector('#view-inbox'));if(atBottom)scroll.scrollTop=scroll.scrollHeight;
  }
+ rememberConversation(conversation);
  syncConversationMode();return confirmed;
 }
 async function sendMessage(event) {
@@ -1760,6 +1762,7 @@ async function sendMessage(event) {
    const preview=list?.querySelector(`[data-inbox-row="${id}"] .inbox-row-preview p`);
    if(preview){preview.textContent=inboxMessagePreviewText(message.content,message.sender_type);delete preview.dataset.inboxPreviewMessage;}
   }
+  rememberConversation(chat);
   if(!current)return;
   const placeholder=document.querySelector(`[data-message-id="${temporary.id}"]`),confirmed=document.querySelector(`[data-message-id="${message.id}"]`);
   if(placeholder&&confirmed)placeholder.remove();
@@ -3613,4 +3616,5 @@ async function openManualConversation(){if(!canUse(state.user,'conversations.cre
 
 async function manageLeadSources(){const scope=scopedPreference('lead-sources'),headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken};const {openCompanyCatalog}=await import('./assets/company-catalog-editor.js');await openCompanyCatalog({title:'Origens',singular:'canal',description:'Configure os canais disponíveis nos negócios desta empresa.',defaultIcon:'flag',defaultColor:'#598176',permissions:Object.fromEntries(['create','edit','delete','reorder'].map(action=>[action,canUse(state.user,`lead_sources.${action}`)])),isCurrent:()=>scope===scopedPreference('lead-sources'),onChange:()=>window.dispatchEvent(new Event('lead-sources-updated')),load:()=>api('/api/lead-sources',{fresh:true,headers}),mutate:(action,body)=>api(action==='order'?'/api/lead-sources/order':action==='create'?'/api/lead-sources':`/api/lead-sources/${body.id}`,{method:{order:'PUT',create:'POST',edit:'PATCH',delete:'DELETE'}[action],body,headers,timeoutMs:90_000})});}
 async function manageLeadTracking(){try{const scope=scopedPreference('lead-tracking'),headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken};const {openLeadTracking}=await import('./assets/lead-tracking-ui.js');await openLeadTracking({api:(path,options={})=>{if(scope!==scopedPreference('lead-tracking'))throw Error('A empresa ativa mudou. Reabra o rastreamento nos Relatórios.');return api(path,{...options,headers:{...headers,...options.headers}});},isCurrent:()=>scope===scopedPreference('lead-tracking')});}catch(error){toast('Não foi possível abrir o rastreamento',error.message,'error');}}
+
 

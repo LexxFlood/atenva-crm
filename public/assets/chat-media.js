@@ -1,3 +1,4 @@
+import {createChatMediaQueue} from './chat-media-queue.js';
 import {linkifyMessageText} from './message-links.js';
 import {voicePlayerHtml,bindVoicePlayers,disposeVoicePlayers} from './voice-player.js?v=20261112.7';
 const escape=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
@@ -17,11 +18,13 @@ export function richMessageBody(message,enabled=false){
  return null;
 }
 export function bindChatMedia({root,scope,conversationId,api,mediaUrl,imagePreviews,imageScope=scope,isCurrent}){
- let stopped=false,running=0,scheduled=false;const queue=[],seen=new WeakSet(),dialogs=new Set(),voiceCleanup=[],pendingImages=new Map();
+ let stopped=false;const seen=new WeakSet(),dialogs=new Set(),voiceCleanup=[],pendingImages=new Map();
  const current=()=>!stopped&&isCurrent();
  function priority(node){if(node.dataset.playRequested==='true')return -Infinity;const view=root.querySelector('#message-scroll')?.getBoundingClientRect(),box=node.getBoundingClientRect();if(!view)return 0;if(box.bottom>=view.top&&box.top<=view.bottom)return 0;return Math.min(Math.abs(box.top-view.bottom),Math.abs(box.bottom-view.top))+1;}
- function drain(){if(scheduled)return;scheduled=true;queueMicrotask(()=>{scheduled=false;queue.sort((a,b)=>priority(a)-priority(b));while(current()&&running<3&&queue.length){running++;const job=queue.shift();load(job).finally(()=>{running--;drain();});}});}
- function enqueue(node,{play=false}={}){if(play)node.dataset.playRequested='true';if(seen.has(node)){if(play){const index=queue.indexOf(node);if(index>0){queue.splice(index,1);queue.unshift(node);}}return;}seen.add(node);if(play)queue.unshift(node);else queue.push(node);drain();}
+ const jobs=createChatMediaQueue({load,priority,isCurrent:current});
+ function enqueue(node,{play=false}={}){if(play)node.dataset.playRequested='true';if(seen.has(node)){if(play)jobs.drain();return;}seen.add(node);jobs.enqueue(node);}
+ const scrollRoot=root.querySelector('#message-scroll');
+ const reprioritize=()=>jobs.drain();scrollRoot?.addEventListener('scroll',reprioritize,{passive:true});
  async function load(node){
   if(!current()||!root.contains(node))return;
   node.setAttribute('aria-busy','true');
@@ -32,13 +35,13 @@ export function bindChatMedia({root,scope,conversationId,api,mediaUrl,imagePrevi
    const source=mediaUrl(conversationId,node.dataset.chatMedia,{playback:node.dataset.playbackFallback==='true'});
    disposeVoicePlayers(node);node.replaceChildren();
    if(type==='image'||type==='sticker'){
-    const cacheKey=node.dataset.mediaId?JSON.stringify([imageScope,source,node.dataset.mediaId]):null;
+    const cacheKey=JSON.stringify([imageScope,source,node.dataset.mediaId||'']);
     const cached=cacheKey?imagePreviews?.get(cacheKey):null;
     const reuse=Boolean(cached&&!cached.isConnected&&cached.complete&&cached.naturalWidth);
     const button=document.createElement('button'),img=reuse?cached:document.createElement('img');button.type='button';button.className='chat-image-button';button.setAttribute('aria-label',type==='sticker'?'Ampliar figurinha':'Ampliar imagem');img.alt=type==='sticker'?'Figurinha recebida':'Imagem recebida';img.decoding='async';img.fetchPriority=visible?'high':'low';
     button.append(img);node.append(button);
     if(reuse){node.classList.add('is-loaded');settle();}
-    else await new Promise(resolve=>{let timer;const finish=()=>{clearTimeout(timer);pendingImages.delete(node);img.onload=img.onerror=null;resolve();};const cancel=()=>{img.removeAttribute('src');finish();};pendingImages.set(node,cancel);img.onload=()=>{if(current()&&root.contains(node)){if(cacheKey&&img.naturalWidth*img.naturalHeight<=2_500_000)imagePreviews?.put(cacheKey,img);node.classList.add('is-loaded');settle();}finish();};img.onerror=()=>{showError(node);finish();};timer=setTimeout(()=>{showError(node);cancel();},30000);img.src=source;});
+    else await new Promise(resolve=>{let timer;const finish=()=>{clearTimeout(timer);pendingImages.delete(node);img.onload=img.onerror=null;resolve();};const cancel=()=>{img.removeAttribute('src');finish();};pendingImages.set(node,cancel);img.onload=()=>{if(current()&&root.contains(node)){imagePreviews?.put(cacheKey,img);node.classList.add('is-loaded');settle();}finish();};img.onerror=()=>{showError(node);finish();};timer=setTimeout(()=>{showError(node);cancel();},30000);img.src=source;});
     if(!current())return;
     button.addEventListener('click',()=>{if(!current())return;const dialog=document.createElement('dialog');dialog.className='chat-image-viewer';const close=document.createElement('button'),photo=document.createElement('img');close.type='button';close.textContent='×';close.setAttribute('aria-label','Fechar imagem');photo.src=source;photo.alt=img.alt;close.onclick=()=>dialog.close();dialog.append(close,photo);dialog.addEventListener('click',event=>{if(event.target===dialog)dialog.close();});dialog.addEventListener('close',()=>{dialogs.delete(dialog);dialog.remove();});document.body.append(dialog);dialogs.add(dialog);dialog.showModal();close.focus();});
    }else if(type==='audio'){
@@ -65,7 +68,8 @@ export function bindChatMedia({root,scope,conversationId,api,mediaUrl,imagePrevi
   for(const [node,cancel] of pendingImages)if(!root.contains(node))cancel();
   for(const record of records)for(const node of record.addedNodes)if(node.nodeType===1&&root.contains(node))scan(node);
  });mutations.observe(root,{childList:true,subtree:true});scan();
- return ()=>{stopped=true;root.removeEventListener('voice-playback-error',recoverPlayback);queue.length=0;observer.disconnect();mutations.disconnect();for(const cancel of pendingImages.values())cancel();for(const cleanup of voiceCleanup)cleanup();for(const dialog of dialogs)dialog.close();for(const node of root.querySelectorAll('[data-chat-media] video,[data-chat-media] audio')){node.pause();node.removeAttribute('src');node.load();}};
+ return ()=>{stopped=true;root.removeEventListener('voice-playback-error',recoverPlayback);jobs.stop();scrollRoot?.removeEventListener('scroll',reprioritize);observer.disconnect();mutations.disconnect();for(const cancel of pendingImages.values())cancel();for(const cleanup of voiceCleanup)cleanup();for(const dialog of dialogs)dialog.close();for(const node of root.querySelectorAll('[data-chat-media] video,[data-chat-media] audio')){node.pause();node.removeAttribute('src');node.load();}};
 }
+
 
 
