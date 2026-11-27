@@ -75,6 +75,14 @@ Deno.serve(async request => {
       method: "POST", headers: serviceHeaders, body: JSON.stringify(args)
     });
     if (!response.ok) return result({ error: "Operação de persistência recusada" }, response.status < 500 ? 422 : 503);
+    // Block RPCs return only {blocks: ...}; forward the validated response stream
+    // instead of parsing and serializing several megabytes again in the worker.
+    if (action === "blocks") {
+      return new Response(response.body, {
+        status: 200,
+        headers: { "cache-control": "no-store", "content-type": "application/json" }
+      });
+    }
     const data = await response.json();
     if (data.status === 403) return result({ error: "Acesso negado" }, 403);
     if (data.status) return result({ error: "Snapshot indisponível para esta operação" }, data.status);
