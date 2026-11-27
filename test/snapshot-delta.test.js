@@ -94,9 +94,24 @@ test('binary blocks preserve request order, repeated hashes and the short final 
   return new Response(new ReadableStream({start(controller){for(let offset=0;offset<wire.length;offset+=65521)controller.enqueue(wire.subarray(offset,offset+65521));controller.close();}}),{headers:{'content-type':'application/octet-stream'}});
  };
  const restored=await readDeltaBytes({head:{...manifest,version:1},request});
- assert.ok(restored.equals(bytes));assert.equal(calls.length,1);
- assert.equal(calls[0].length,3,'the repeated full block is transferred once');
+ assert.ok(restored.equals(bytes));assert.equal(calls.length,2);
+ assert.equal(calls.flat().length,3,'the repeated full block is transferred once');
+ assert.ok(calls.every(hashes=>hashes.length<=2),'every read frame stays below the production work_mem');
  assert.equal(snapshotDigest(restored),manifest.sha256);
+});
+
+test('read and write frames each contain at most two blocks, including staging and commit payloads',async()=>{
+ const source=transport(),frames=[],bytes=randomBytes(deltaBlockBytes*4+123);
+ const request=async(action,payload)=>{
+  frames.push({action,count:action==='blocks'?payload.length:Object.keys(payload.blocks).length});
+  return source.request(action,payload);
+ };
+ const {head}=await writeDeltaBytes({bytes,request});
+ assert.ok((await readDeltaBytes({head,request})).equals(bytes));
+ assert.ok(frames.some(frame=>frame.action==='stage'));
+ assert.ok(frames.some(frame=>frame.action==='commit'));
+ assert.ok(frames.some(frame=>frame.action==='blocks'));
+ assert.ok(frames.every(frame=>frame.count<=2));
 });
 
 test('binary framing rejects missing, oversized, reordered and corrupted bodies before accepting a snapshot',async()=>{

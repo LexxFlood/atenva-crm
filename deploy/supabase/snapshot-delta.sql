@@ -57,11 +57,12 @@ begin
 
   if p_action = 'blocks' then
     if jsonb_typeof(p_payload) is distinct from 'array' or jsonb_array_length(p_payload) not between 1 and 8 then raise exception 'invalid block request'; end if;
-    return jsonb_build_object('blocks', coalesce((
-      select jsonb_object_agg(b.hash, encode(b.data,'base64'))
-      from jsonb_array_elements_text(p_payload) as wanted(hash)
-      join atenva_snapshot.blocks b on b.company=p_company and b.hash=wanted.hash
-    ), '{}'::jsonb));
+    candidate := '{}'::jsonb;
+    for item in select value as hash from jsonb_array_elements_text(p_payload) loop
+      select b.data into data from atenva_snapshot.blocks b where b.company=p_company and b.hash=item.hash;
+      if found then candidate := candidate || jsonb_build_object(item.hash,encode(data,'base64')); end if;
+    end loop;
+    return jsonb_build_object('blocks',candidate);
   end if;
 
   if p_action = 'baseline' then
@@ -215,8 +216,9 @@ security invoker
 set search_path = ''
 as $$
 declare
-  payload bytea;
-  found_blocks integer;
+  payload bytea := ''::bytea;
+  block_data bytea;
+  item record;
 begin
   if p_company is null or p_company !~ '^[a-z0-9-]{2,80}$' or not exists (
     select 1 from public.app_sync_credentials
@@ -226,14 +228,14 @@ begin
   if jsonb_typeof(p_hashes) is distinct from 'array' or jsonb_array_length(p_hashes) not between 1 and 8 then
     raise exception 'invalid block request';
   end if;
-  if exists(select 1 from jsonb_array_elements(p_hashes) item where jsonb_typeof(item) is distinct from 'string' or item#>>'{}' !~ '^[a-f0-9]{64}$') then
+  if exists(select 1 from jsonb_array_elements(p_hashes) as element(value) where jsonb_typeof(element.value) is distinct from 'string' or element.value#>>'{}' !~ '^[a-f0-9]{64}$') then
     raise exception 'invalid block hash';
   end if;
-  select count(*),string_agg(b.data,''::bytea order by wanted.position)
-  into found_blocks,payload
-  from jsonb_array_elements_text(p_hashes) with ordinality wanted(hash,position)
-  join atenva_snapshot.blocks b on b.company=p_company and b.hash=wanted.hash;
-  if found_blocks<>jsonb_array_length(p_hashes) then raise no_data_found using message='missing block'; end if;
+  for item in select value as hash from jsonb_array_elements_text(p_hashes) with ordinality wanted(value,position) order by position loop
+    select b.data into block_data from atenva_snapshot.blocks b where b.company=p_company and b.hash=item.hash;
+    if not found then raise no_data_found using message='missing block'; end if;
+    payload := payload || block_data;
+  end loop;
   return payload;
 end;
 $$;

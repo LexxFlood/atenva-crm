@@ -4,7 +4,9 @@ import { createHash } from 'node:crypto';
 export const deltaBlockBytes = 524288;
 export const deltaMaxBytes = 128_000_000;
 const baselineMaxBytes = 50_000_000;
-const batchSize = 6;
+// Keep each binary response near 1 MiB and JSON upload near 1.4 MiB. Larger
+// frames exceed the database's per-query work_mem and spill in PostgREST.
+const batchSize = 2;
 const batchConcurrency = 4;
 const validHash = /^[a-f0-9]{64}$/;
 export const snapshotDigest = bytes => createHash('sha256').update(bytes).digest('hex');
