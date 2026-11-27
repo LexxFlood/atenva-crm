@@ -90,3 +90,26 @@ test('successful JSON responses and validation exits leave no deadline work behi
  let calls=0;const f=fixture(()=>{calls++;return Promise.resolve(Response.json({lease:owner,version:1}));}),input=request(),listeners=trackAbort(input.signal),response=await f.handler(input);assert.equal(response.status,200);assert.equal(response.headers.get('x-atenva-snapshot-lease-owner'),'v1');assert.equal((await response.json()).lease,owner);assert.equal(f.clock.pending,0);assert.equal(listeners(),0);
  const invalid=new Request('https://edge.invalid?company=foreign&action=head',{headers:{'x-atenva-sync-key':key}}),invalidListeners=trackAbort(invalid.signal);assert.equal((await f.handler(invalid)).status,400);assert.equal(calls,1);assert.equal(f.clock.pending,0);assert.equal(invalidListeners(),0);
 });
+
+test('phase diagnostics identify a stalled head RPC without exposing the URL, credential, owner or thrown error',async()=>{
+ const f=fixture(()=>new Promise(()=>{})),pending=f.handler(request('head'));await until(()=>f.calls.length===1);await f.clock.advance(10000);await assertUnavailable(await pending);
+ assert.equal(f.logs.length,1);assert.equal(f.logs[0][0],'[snapshot-operation]');assert.deepEqual(JSON.parse(f.logs[0][1]),{action:'head',phase:'rpc-request',elapsed_ms:10000});for(const secret of ['https://',company,key,owner,'synthetic-private-role-key'])assert.ok(!JSON.stringify(f.logs).includes(secret));
+ const throwing=fixture(()=>{throw Error('PRIVATE ERROR '+company+' '+key);});await assertUnavailable(await throwing.handler(request('head')));assert.equal(throwing.logs.length,1);assert.deepEqual(Object.keys(JSON.parse(throwing.logs[0][1])).sort(),['action','elapsed_ms','phase']);assert.ok(!JSON.stringify(throwing.logs).includes('PRIVATE ERROR'));
+});
+
+test('diagnostics distinguish credential headers, credential body and the subsequent RPC body',async()=>{
+ for(const stage of ['credential-request','credential-body','rpc-body']){
+  const body=stream(),f=fixture((_url,_options,index)=>stage==='credential-request'?new Promise(()=>{}):stage==='credential-body'||index===2?Promise.resolve(new Response(body.body,{headers:{'content-type':'application/json'}})):Promise.resolve(Response.json([{id:company}]))),pending=f.handler(request('commit'));
+  await until(()=>stage==='rpc-body'?f.calls.length===2:stage==='credential-body'?body.body.locked:f.calls.length===1);await f.clock.advance(10000);await assertUnavailable(await pending);assert.equal(f.logs.length,1);assert.deepEqual(JSON.parse(f.logs[0][1]),{action:'commit',phase:stage,elapsed_ms:10000});if(stage!=='credential-request')await until(()=>body.cancelled===1);
+ }
+});
+
+test('baseline file request and streaming failures keep their own trusted phase after the response headers',async()=>{
+ const requestStall=fixture((_url,_options,index)=>index===1?Promise.resolve(Response.json({path:'PRIVATE_BASELINE_PATH'})):new Promise(()=>{})),pending=requestStall.handler(request('baseline'));await until(()=>requestStall.calls.length===2);await requestStall.clock.advance(10000);await assertUnavailable(await pending);assert.equal(requestStall.logs.length,1);assert.deepEqual(JSON.parse(requestStall.logs[0][1]),{action:'baseline',phase:'baseline-request',elapsed_ms:10000});assert.ok(!JSON.stringify(requestStall.logs).includes('PRIVATE_BASELINE_PATH'));
+ const file=stream(),f=fixture((_url,_options,index)=>Promise.resolve(index===1?Response.json({path:'PRIVATE_BASELINE_PATH'}):new Response(file.body,{headers:{'content-type':'application/octet-stream'}}))),response=await f.handler(request('baseline')),reader=response.body.getReader(),rejected=assert.rejects(reader.read());await f.clock.advance(10000);await rejected;reader.releaseLock();assert.equal(f.logs.length,1);assert.deepEqual(JSON.parse(f.logs[0][1]),{action:'baseline',phase:'baseline-body',elapsed_ms:10000});await until(()=>file.cancelled===1);
+});
+
+test('fast successes and invalid actions create no phase diagnostic traffic or untrusted action labels',async()=>{
+ const f=fixture(()=>Promise.resolve(Response.json({version:1,sha256:'a'.repeat(64)})));assert.equal((await f.handler(request('head'))).status,200);assert.deepEqual(f.logs,[]);
+ const invalid=new Request(`https://edge.invalid?company=${company}&action=PRIVATE_ACTION_LABEL`,{headers:{'x-atenva-sync-key':key}});assert.equal((await f.handler(invalid)).status,405);assert.deepEqual(f.logs,[]);
+});

@@ -14,11 +14,12 @@ const allowedMethods: Record<string, string> = {
 };
 const maxBody = 5_650_000;
 const upstreamBudgetMs = 10_000;
+type OperationPhase = "validate" | "request-body" | "credential-hash" | "credential-request" | "credential-body" | "rpc-request" | "rpc-body" | "baseline-request" | "baseline-body" | "worker-import" | "complete";
 
-function upstreamDeadline(request: Request) {
+function upstreamDeadline(request: Request, onFailure: () => void) {
   const controller = new AbortController();
   const unavailable = () => new Error("Persistência indisponível");
-  const abort = () => controller.abort();
+  const abort = () => { controller.abort(); onFailure(); };
   const timer = setTimeout(abort, upstreamBudgetMs);
   request.signal.addEventListener("abort", abort, { once: true });
   if (request.signal.aborted) abort();
@@ -72,7 +73,7 @@ function upstreamDeadline(request: Request) {
           if (part.done) { close(); output.close(); }
           else output.enqueue(part.value);
         } catch {
-          if (!ended) { void reader.cancel().catch(() => {}); close(); output.error(unavailable()); }
+          if (!ended) { onFailure(); void reader.cancel().catch(() => {}); close(); output.error(unavailable()); }
         }
       },
       cancel() {
@@ -126,13 +127,15 @@ async function credentialHash(key: string) {
   return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
 }
 
-async function authorized(hash: string, company: string, action: string, upstream: UpstreamDeadline) {
+async function authorized(hash: string, company: string, action: string, upstream: UpstreamDeadline, phase: (value: OperationPhase) => void) {
   const credentialId = company === "mais-tracao-production" ? "vercel-primary" : company;
   const started = performance.now();
+  phase("credential-request");
   const response = await upstream.upstream(
     project + "/rest/v1/app_sync_credentials?select=id&limit=1&id=eq." + credentialId + "&secret_hash=eq." + hash,
     { headers: serviceHeaders }
   );
+  phase("credential-body");
   if (!response.ok) { await upstreamFailure(response, action, null, started, upstream); throw new Error("Falha na verificação da credencial"); }
   return (await readJson(response, Infinity, false, upstream)).length > 0;
 }
@@ -167,7 +170,17 @@ async function readJson(request: Request | Response, limit = maxBody, allowEmpty
 }
 
 Deno.serve(async request => {
-  const upstream = upstreamDeadline(request);
+  const operationStarted = performance.now();
+  let operationAction = "unknown", operationPhase: OperationPhase = "validate";
+  let diagnosed = false;
+  const phase = (value: OperationPhase) => { operationPhase = value; };
+  const diagnostic = () => {
+    if (diagnosed) return;
+    diagnosed = true;
+    try { console.error("[snapshot-operation]", JSON.stringify({ action: operationAction, phase: operationPhase, elapsed_ms: Math.max(0, Math.round(performance.now() - operationStarted)) })); }
+    catch { /* Diagnostics must not affect persistence responses. */ }
+  };
+  const upstream = upstreamDeadline(request, diagnostic);
   let streamed = false;
   try {
     const parameters = new URL(request.url).searchParams;
@@ -175,6 +188,7 @@ Deno.serve(async request => {
     if (!Object.hasOwn(allowedMethods, action) || allowedMethods[action] !== request.method) {
       return result({ error: "Método inválido" }, 405);
     }
+    operationAction = action;
     const company = parameters.get("company") || "";
     if (!/^(mais-tracao-production|snapshot-test-[a-f0-9]{12})$/.test(company)) {
       return result({ error: "Empresa inválida" }, 400);
@@ -188,6 +202,7 @@ Deno.serve(async request => {
     let owner: string | null = null;
     if (action === "acquire") {
       let body: unknown;
+      phase("request-body");
       try { body = await readJson(request, 1024, true, upstream); } catch { upstream.check(); return result({ error: "Corpo inválido" }, 400); }
       if (!body || typeof body !== "object" || Array.isArray(body)) return result({ error: "Corpo inválido" }, 400);
       if (Object.hasOwn(body, "owner")) {
@@ -198,6 +213,7 @@ Deno.serve(async request => {
         owner = value.toLowerCase();
       }
     }
+    phase("credential-hash");
     const hash = await credentialHash(key);
     const runtime = (globalThis as typeof globalThis & { EdgeRuntime?: { waitUntil?: (work: Promise<unknown>) => void } }).EdgeRuntime;
     const canWarm = typeof runtime?.waitUntil === "function";
@@ -211,6 +227,7 @@ Deno.serve(async request => {
     if (action === "prepare-baseline") {
       if (!canWarm) return result({ error: "Preparação indisponível" }, 405);
       let input: unknown;
+      phase("request-body");
       try { input = await readJson(request, 1024, false, upstream); } catch { upstream.check(); return result({ error: "Corpo inválido" }, 400); }
       if (!input || typeof input !== "object" || Array.isArray(input)) return result({ error: "Corpo inválido" }, 400);
       const expected = Object.hasOwn(input, "expected") ? (input as { expected: unknown }).expected : input;
@@ -220,9 +237,11 @@ Deno.serve(async request => {
           !Number.isSafeInteger(proof.size) || proof.size < 100 || proof.size > 128_000_000) return result({ error: "Corpo inválido" }, 400);
       const started = performance.now();
       const owner = crypto.randomUUID();
+      phase("rpc-request");
       const response = await upstream.upstream(project + "/rest/v1/rpc/atenva_snapshot_baseline_cache", {
         method: "POST", headers: serviceHeaders, body: JSON.stringify({ p_company: company, p_secret_hash: hash, p_action: "begin", p_owner: owner, p_payload: { expected: proof } })
       });
+      phase("rpc-body");
       if (!response.ok) {
         const code = await upstreamFailure(response, action, null, started, upstream);
         if (response.status === 404 && code === "PGRST202") return result({ error: "Preparação indisponível" }, 405);
@@ -234,6 +253,7 @@ Deno.serve(async request => {
       if ((prepared.state === "ready" || prepared.state === "unsupported") && prepared.head) return headResult(prepared.head, false);
       if (prepared.status) return result({ error: "Preparação indisponível" }, [404, 409].includes(prepared.status) ? prepared.status : 503);
       if (prepared.state !== "claimed" || !prepared.job || prepared.job.owner !== owner) return result({ error: "Preparação indisponível" }, 503);
+      phase("worker-import");
       const { runBaselineWorker } = await upstream.wait(import("./baseline-worker.ts"));
       runtime!.waitUntil!(runBaselineWorker({ project, serviceRole, company, secretHash: hash, job: prepared.job }));
       return result({ warming: true }, 202, { "retry-after": "10" });
@@ -245,16 +265,19 @@ Deno.serve(async request => {
     if (action === "blocks" && request.headers.get("accept")?.includes("application/octet-stream")) {
       // Hashes are a tiny bounded request. The RPC verifies this company's
       // credential before it reads any block, eliminating a second HTTP query.
+      phase("request-body");
       try { payload = await readJson(request, 2048, false, upstream); } catch { upstream.check(); return result({ error: "Corpo inválido" }, 400); }
       if (!Array.isArray(payload) || payload.length < 1 || payload.length > 8 ||
           payload.some(value => typeof value !== "string" || !/^[a-f0-9]{64}$/.test(value))) {
         return result({ error: "Blocos inválidos" }, 400);
       }
       const binaryStarted = performance.now();
+      phase("rpc-request");
       const binary = await upstream.upstream(project + "/rest/v1/rpc/atenva_snapshot_delta_blocks", {
         method: "POST", headers: { ...serviceHeaders, accept: "application/octet-stream" },
         body: JSON.stringify({ p_company: company, p_secret_hash: hash, p_hashes: payload })
       });
+      phase("rpc-body");
       if (binary.ok) {
         if (!binary.body || !binary.headers.get("content-type")?.includes("application/octet-stream") ||
             Number(binary.headers.get("content-length")) > payload.length * 524288) {
@@ -273,15 +296,18 @@ Deno.serve(async request => {
     }
     if (["blocks", "stage", "commit"].includes(action)) {
       // Authenticate before buffering the potentially large block payload.
-      if (!await authorized(hash, company, action, upstream)) return result({ error: "Acesso negado" }, 403);
+      if (!await authorized(hash, company, action, upstream, phase)) return result({ error: "Acesso negado" }, 403);
+      phase("request-body");
       try { payload ??= await readJson(request, maxBody, false, upstream); } catch { upstream.check(); return result({ error: "Corpo inválido" }, 400); }
       rpc = "atenva_snapshot_delta";
       args = { ...operation, p_payload: payload };
     }
     const started = performance.now();
+    phase("rpc-request");
     const response = await upstream.upstream(project + "/rest/v1/rpc/" + rpc, {
       method: "POST", headers: serviceHeaders, body: JSON.stringify(args)
     });
+    phase("rpc-body");
     if (!response.ok) {
       await upstreamFailure(response, action, Array.isArray(payload) ? payload.length : null, started, upstream);
       return result({ error: "Operação de persistência recusada" }, response.status < 500 ? 422 : 503);
@@ -301,9 +327,11 @@ Deno.serve(async request => {
     if (data.status) return result({ error: "Snapshot indisponível para esta operação" }, data.status);
     if (action === "baseline") {
       const fileStarted = performance.now();
+      phase("baseline-request");
       const file = await upstream.upstream(project + "/storage/v1/object/authenticated/atenva-crm-snapshots/" + data.path, {
         headers: {apikey: serviceRole, authorization: "Bearer " + serviceRole}
       });
+      phase("baseline-body");
       if (!file.ok) { await upstreamFailure(file, action, null, fileStarted, upstream); return result({error:"Base de leitura indisponível"},503); }
       if (!file.body) return result({error:"Base de leitura indisponível"},503);
       streamed = true;
@@ -324,6 +352,7 @@ Deno.serve(async request => {
     }
     return result(data);
   } catch {
+    diagnostic();
     return result({ error: "Persistência indisponível" }, 503);
   } finally {
     if (!streamed) upstream.finish();
