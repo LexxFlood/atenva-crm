@@ -40,8 +40,9 @@ function fixture({configMode='slow',loadReport=async()=>report(),revenue=false,p
 }
 
 function installMutationTransport(f,{fetchResponse=async()=>Response.json({id:7,stage_id:11})}={}){
- const context=f.context;
+ const context=f.context,snapshotClears=[];f.snapshotClears=snapshotClears;
  Object.assign(context,{mutationAffectedViews,AbortController,AbortSignal,setTimeout,clearTimeout,crypto,
+  conversationSnapshots:{clear:()=>snapshotClears.push(true)},conversationSnapshotRevision:0,
   requestPool:{clearCache(){}},conversationReads:{clear(){}},viewLoads:{clear(){}},taskWindows:new Map(),taskLoads:new Map(),recentViews:new Map([['qualification',Date.now()]]),
   taskLoadVersion:0,taskRenderVersion:0,taskPaintFrame:null,cancelAnimationFrame(){},reportChanges:{publish(){}},fetch:fetchResponse});
  const invalidation=source.slice(source.indexOf('function invalidateViewData('),source.indexOf('\nfunction calendarCompanyKey('));
@@ -94,7 +95,9 @@ test('confirmed business mutations refresh the visible report once with the same
  const mutate=installMutationTransport(f,{fetchResponse:async()=>(await ack.promise).clone()}),pending=mutate();await tick();
  assert.equal(f.timers.size,0,'an unconfirmed write cannot announce new report facts');assert.equal(f.context.state.insights.totals.lead,3);
  count=8;ack.resolve(Response.json({id:7,stage_id:11}));await pending;
+ assert.equal(f.snapshotClears.length,1);assert.equal(f.context.conversationSnapshotRevision,1,'the committed business write clears conversation snapshots');
  await mutate('/api/conversations/44/business-fields',{commercial_type:'prospect'});
+ assert.equal(f.snapshotClears.length,2);assert.equal(f.context.conversationSnapshotRevision,2);
  assert.equal(f.context.reportsSync.isFresh(),false);assert.equal(f.context.recentViews.has('qualification'),false);assert.equal(f.timers.size,1);assert.equal(f.reads.length,1,'ACKs group before the next read');
  await f.runTimer();assert.equal(f.reads.length,2);assert.equal(f.reads[1].options.fresh,true);assert.equal(f.context.state.insights.totals.lead,8);assert.equal(f.context.reportsSync.isFresh(),true);
  const query=new URL('http://local'+f.reads[1].path).searchParams;assert.equal(query.get('owner'),'7');assert.equal(query.get('pipeline'),'4');assert.equal(query.get('start'),'2026-11-01');assert.equal(query.get('end'),'2026-11-20');
@@ -104,6 +107,7 @@ test('confirmed business mutations refresh the visible report once with the same
 test('a report read started before a confirmed write cannot replace the refreshed current facts',async()=>{
  const old=deferred();let reads=0;const f=fixture({loadReport:()=>++reads===1?old.promise:Promise.resolve(reportWithCount(8))}),initial=f.render();await tick();
  const mutate=installMutationTransport(f);await mutate();assert.equal(f.timers.size,1);await f.runTimer();
+ assert.equal(f.snapshotClears.length,1);assert.equal(f.context.conversationSnapshotRevision,1);
  assert.equal(f.context.state.insights.totals.lead,8);assert.equal(f.host.writes,1);assert.equal(f.layouts.length,1);
  old.resolve(reportWithCount(3));await initial;
  assert.equal(f.context.state.insights.totals.lead,8);assert.equal(f.host.writes,1);assert.equal(f.layouts.length,1);assert.equal(f.context.reportsSync.isFresh(),true);
@@ -112,6 +116,7 @@ test('a report read started before a confirmed write cannot replace the refreshe
 test('a rejected business mutation neither invalidates the report nor schedules invented metrics',async()=>{
  const f=fixture();await f.render();const revision=f.context.reportsSync.revision(),mutate=installMutationTransport(f,{fetchResponse:async()=>Response.json({error:'Conflict'},{status:409})});
  await assert.rejects(()=>mutate(),error=>error.status===409);assert.equal(f.context.reportsSync.revision(),revision);assert.equal(f.context.reportsSync.isFresh(),true);assert.equal(f.timers.size,0);assert.equal(f.reads.length,1);assert.equal(f.context.state.insights.totals.lead,3);
+ assert.equal(f.snapshotClears.length,0,'a rejected write cannot invalidate the usable conversation snapshots');assert.equal(f.context.conversationSnapshotRevision,0);
 });
 
 test('background failure preserves rendered facts and the existing usable layout controller',async()=>{

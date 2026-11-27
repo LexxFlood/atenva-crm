@@ -17,7 +17,7 @@ export function attachmentMessageHtml(message){
  else body=`<a class="attachment-document" href="${source}" download="${escape(a.filename)}">📄 ${escape(a.filename)} ↓</a>`;
  return body+(a.caption?`<p>${linkifyMessageText(a.caption)}</p>`:'');
 }
-export function bindChatTools({root,api,conversationId,isCurrent,onSent,onError,whatsapp=true}){
+export function bindChatTools({root,api,conversationId,isCurrent,onSent,onError,onReconcile,whatsapp=true}){
  const controller=new AbortController(),signal=controller.signal;const on=(el,event,fn)=>el?.addEventListener(event,fn,{signal});
  const emoji=root.querySelector('#emoji-picker'),menu=root.querySelector('#attachment-menu'),text=root.querySelector('#message-form textarea'),emojiButton=root.querySelector('#toggle-emoji'),clip=root.querySelector('#toggle-attachments'),fileInput=root.querySelector('#chat-file');
  if(!emoji||!text)return ()=>controller.abort();
@@ -50,10 +50,10 @@ export function bindChatTools({root,api,conversationId,isCurrent,onSent,onError,
   if(!data||disposed||!isCurrent())return;const d=createDialog('Prévia do anexo');const area=d.querySelector('.attachment-preview');const label=document.createElement('p');label.textContent=file.name;area.append(label);
   const tag=mime.startsWith('image/')?'img':mime.startsWith('video/')?'video':mime.startsWith('audio/')?'audio':null;
   if(tag){const media=document.createElement(tag);media.src=data;if(tag!=='img')media.controls=true;area.append(media);}
-  const requestId=crypto.randomUUID(),audio=mime.startsWith('audio/');d.querySelector('form label').hidden=audio;
-  on(d.querySelector('form'),'submit',async event=>{event.preventDefault();if(busy||!isCurrent())return;busy=true;const button=d.querySelector('[type=submit]'),status=d.querySelector('[role=status]');button.disabled=true;button.textContent='Enviando…';status.textContent='';
-   try{const delivery=await api(`/api/conversations/${conversationId}/${audio?'audio':'attachments'}`,{method:'POST',body:{data_base64:data.split(',')[1],mime_type:mime,filename:file.name,...(audio?{voice_note:false,client_request_id:requestId}:{}),caption:d.querySelector('textarea').value},timeoutMs:90000,...(!audio?{headers:{Accept:'application/x-ndjson'},onProviderAccepted:()=>{if(d.isConnected){button.textContent='Enviado';status.textContent='Arquivo aceito pelo WhatsApp. Salvando histórico…';}}}:{})});d.close();if(isCurrent())onSent(delivery);}
-   catch(error){if(d.isConnected){status.textContent=error.message+' Confira o histórico antes de tentar novamente.';button.disabled=false;button.textContent='Tentar novamente';}}finally{busy=false;}
+  const requestId=crypto.randomUUID(),audio=mime.startsWith('audio/');let providerAccepted=false;d.querySelector('form label').hidden=audio;
+  on(d.querySelector('form'),'submit',async event=>{event.preventDefault();if(busy||disposed||!d.isConnected||!isCurrent())return;if(providerAccepted){d.close();if(isCurrent())onReconcile?.();return;}busy=true;const button=d.querySelector('[type=submit]'),status=d.querySelector('[role=status]');button.disabled=true;button.textContent='Enviando…';status.textContent='';
+   try{const delivery=await api(`/api/conversations/${conversationId}/${audio?'audio':'attachments'}`,{method:'POST',body:{data_base64:data.split(',')[1],mime_type:mime,filename:file.name,...(audio?{voice_note:false,client_request_id:requestId}:{}),caption:d.querySelector('textarea').value},timeoutMs:90000,...(!audio?{headers:{Accept:'application/x-ndjson'},onProviderAccepted:()=>{providerAccepted=true;if(!disposed&&isCurrent()&&d.isConnected){button.textContent='Enviado';status.textContent='Arquivo aceito pelo WhatsApp. Salvando histórico…';}}}:{})});d.close();if(!disposed&&isCurrent())onSent(delivery);}
+   catch(error){if(!disposed&&isCurrent()&&d.isConnected){status.textContent=providerAccepted?'O WhatsApp aceitou o arquivo, mas a confirmação no histórico está pendente. Verifique a conversa antes de enviar outro arquivo.':error.message+' Confira o histórico antes de tentar novamente.';button.disabled=false;button.textContent=providerAccepted?'Ver histórico':'Tentar novamente';}}finally{busy=false;}
   });
  }
  async function camera(){

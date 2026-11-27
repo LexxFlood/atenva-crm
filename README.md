@@ -42,6 +42,31 @@ A resposta pública não revela se o e-mail está cadastrado; os limites são de
 cinco pedidos por IP em 15 minutos e três por usuário por hora. O banco armazena
 apenas o hash da senha temporária, nunca seu texto.
 
+## Persistência de produção no Supabase
+
+`ATENVA_SNAPSHOT_PROVIDER=supabase-delta` seleciona a persistência por blocos,
+com prioridade sobre a configuração Oracle. O estado atual fica nas tabelas
+privadas `atenva_snapshot.heads` e `atenva_snapshot.blocks`; `app_snapshots`
+pertence ao adaptador anterior e não representa a versão atual do banco.
+
+Configure `SUPABASE_DELTA_URL`, `SNAPSHOT_COMPANY`, `SNAPSHOT_SYNC_KEY` e
+`SUPABASE_ANON_KEY` no servidor. A integração aceita até 128.000.000 bytes por
+banco, em blocos de 512 KiB. A leitura negocia transporte binário e conserva a
+compatibilidade JSON, sempre verificando tamanho e SHA-256. As bases opcionais
+de leitura e o adaptador Oracle mantêm seus limites próprios de 50 MB.
+
+Publique nesta ordem: SQL de `deploy/supabase/snapshot-delta.sql`, função
+`supabase/functions/database-snapshot-delta/index.ts` e aplicação na Vercel.
+A função valida a chave de sincronização por namespace antes de acessar os
+blocos. Confirme a versão do manifesto e o fluxo completo após a publicação.
+Os namespaces `snapshot-test-<12 caracteres hexadecimais>` permitem testar o
+protocolo com dados sintéticos, sem alterar o banco dos clientes.
+
+O recebimento do WhatsApp confirma cada lote somente depois da persistência.
+Sobrecarga responde 503 para permitir a reentrega pelo provedor. Falha de
+confirmação de um anexo já aceito pelo WhatsApp oferece **Ver histórico**,
+preservando a distinção entre envio ao provedor e gravação no CRM.
+
 ## O que já funciona
 
 - Dashboard personalizável por período, com indicadores, gráficos de conversas e funil.

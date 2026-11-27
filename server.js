@@ -354,8 +354,20 @@ async function handleRequest(request, response, deferWebhookResponse) {
     if (request.method !== 'GET' && request.method !== 'HEAD') return sendJson(response, 405, { error: 'Método não permitido' });
     serveStatic(request, response, url.pathname);
   } catch (error) {
+    // A permanent provider rejection updates only this number's connection
+    // health. Save that state before returning the validation error so another
+    // worker does not keep reporting the expired credential as connected.
+    if (request.method === 'POST' && url.pathname === '/api/meta/test' &&
+        error.code === 'WHATSAPP_REAUTHORIZATION_REQUIRED' && error.integrationStatusUpdated === true) {
+      try { await persistDatabaseSnapshot(databasePath, db); }
+      catch (storageError) {
+        console.error('[whatsapp] connection health not persisted:', storageError.code || 'PERSISTENCE_UNAVAILABLE');
+        return sendJson(response,503,{error:'Não foi possível atualizar o estado da conexão. Tente novamente.',retryable:true});
+      }
+    }
     console.error(error);
-    sendJson(response, error.statusCode || 500, { error: error.message || 'Erro interno' });
+    sendJson(response, error.statusCode || 500, { error: error.message || 'Erro interno',
+      ...(error.code === 'WHATSAPP_REAUTHORIZATION_REQUIRED' ? {code:error.code,requires_reauthorization:true} : {}) });
   }
 }
 

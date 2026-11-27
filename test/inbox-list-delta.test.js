@@ -88,12 +88,20 @@ test('full responses replace fields, while canonical upserts remove stale local-
 });
 
 function livePoll(){
- const original=rows(),label={textContent:'Anterior',classList:{remove(){}}},success=[],timers=[];let resolve;
+ const original=rows(),label={textContent:'Anterior',classList:{remove(){}}},success=[],timers=[],reads=[];let resolve;
  const state={user:{id:1,companyId:1,role:'agent',permissions:{}},view:'inbox',inboxRequestId:1,conversations:original,inboxListVersion:'base',conversationsLoadedAt:10};
- const context={state,csrfToken:'session',navigationToken:1,inboxLivePending:false,navigator:{onLine:true},document:{hidden:false,querySelector:selector=>selector==='[data-inbox-live]'?label:selector==='#nav-unread'?{}:null},URLSearchParams,Date,mergeInboxListUpdate,scopedPreference:key=>`${key}:${state.user?.companyId}:${state.user?.id}`,inboxPolling:{success:value=>success.push(value),failure(){}},scheduleInboxLive:delay=>timers.push(delay),contactDetailsAreOpen:()=>false,syncInboxFunnelStages(){},refreshInboxTags(){},filteredInboxRows:()=>[],api:()=>new Promise(done=>resolve=done)};
+ const context={state,csrfToken:'session',navigationToken:1,inboxLivePending:false,inboxDetailPending:null,navigator:{onLine:true},document:{hidden:false,querySelector:selector=>selector==='[data-inbox-live]'?label:selector==='#nav-unread'?{}:null},URLSearchParams,Date,mergeInboxListUpdate,scopedPreference:key=>`${key}:${state.user?.companyId}:${state.user?.id}`,inboxPolling:{success:value=>success.push(value),failure(){}},scheduleInboxLive:delay=>timers.push(delay),contactDetailsAreOpen:()=>false,syncInboxFunnelStages(){},refreshInboxTags(){},filteredInboxRows:()=>[],api:(path,options)=>{reads.push({path,options});return new Promise(done=>resolve=done);}};
  const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');runInNewContext(app.slice(app.indexOf('async function refreshInboxLive('),app.indexOf("document.addEventListener('visibilitychange'"))+';this.poll=refreshInboxLive;',context);
- return {state,context,label,success,timers,original,poll:context.poll,finish:response=>resolve(response)};
+ return {state,context,label,success,timers,reads,original,poll:context.poll,finish:response=>resolve(response)};
 }
+
+test('live polling waits for the current detail load and still rejects a stale tenant after that load settles',async()=>{
+ const subject=livePoll();subject.context.inboxDetailPending=subject.state.inboxRequestId;
+ await subject.poll();assert.equal(subject.reads.length,0,'Current detail loading must not start a competing live read');assert.equal(subject.context.inboxLivePending,false);assert.equal(subject.timers.length,1);assert.equal(subject.state.conversations,subject.original);
+ subject.context.inboxDetailPending=null;const pending=subject.poll();assert.equal(subject.reads.length,1,'Polling resumes when the current detail request settles');assert.match(subject.reads[0].path,/^\/api\/inbox\/updates\?/);
+ subject.state.user.companyId++;subject.finish({conversations:changed(subject.original),list_version:'next',messages:[],statuses:[]});await pending;
+ assert.equal(subject.state.conversations,subject.original);assert.equal(subject.state.inboxListVersion,'base');assert.equal(subject.label.textContent,'Anterior');assert.deepEqual(subject.success,[]);assert.equal(subject.timers.length,2);
+});
 
 test('live polling rejects late user/session/permission/navigation responses before list or selected detail can change',async()=>{
  for(const invalidate of [subject=>subject.state.user.id++,subject=>subject.context.csrfToken='different',subject=>subject.state.user.permissions={'conversations.edit':false},subject=>subject.context.navigationToken++,subject=>subject.state.user.companyId++]){

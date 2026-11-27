@@ -18,6 +18,9 @@ create table if not exists atenva_snapshot.blocks (
   collectible_after timestamptz not null default now() + interval '2 hours',
   primary key (company, hash)
 );
+-- The foreground GC batch must seek its oldest candidates rather than sort
+-- every historical block while holding the head's write lock.
+create index if not exists blocks_collectible on atenva_snapshot.blocks(company,collectible_after,hash);
 
 create table if not exists atenva_snapshot.baselines (
   company text primary key references atenva_snapshot.heads(company),
@@ -87,8 +90,12 @@ begin
   if p_action = 'acquire' then
     if current_head.lease_until > clock_timestamp() then return jsonb_build_object('status',423); end if;
     p_lease := gen_random_uuid();
-    update atenva_snapshot.heads set lease=p_lease,lease_until=clock_timestamp()+interval '5 minutes' where company=p_company;
-    return jsonb_build_object('lease',p_lease,'version',current_head.version);
+    update atenva_snapshot.heads set lease=p_lease,lease_until=clock_timestamp()+interval '5 minutes' where company=p_company
+    returning * into current_head;
+    select jsonb_build_object('sha256',b.sha256,'size',b.size) into candidate
+    from atenva_snapshot.baselines b where b.company=p_company;
+    return jsonb_build_object('lease',p_lease,'version',current_head.version,'lease_until',current_head.lease_until,
+      'head',case when current_head.manifest is null then null else current_head.manifest || jsonb_build_object('version',current_head.version,'baseline',candidate) end);
   end if;
 
   if p_lease is null or current_head.lease is distinct from p_lease or current_head.lease_until <= clock_timestamp() then
@@ -123,7 +130,7 @@ begin
   if base_version is distinct from current_head.version then return jsonb_build_object('status',409); end if;
   current_size := (candidate->>'size')::integer;
   hashes := candidate->'hashes';
-  if current_size is null or current_size not between 100 and 50000000
+  if current_size is null or current_size not between 100 and 128000000
     or coalesce(candidate->>'sha256','') !~ '^[a-f0-9]{64}$'
     or jsonb_typeof(hashes) is distinct from 'array' then raise exception 'invalid manifest'; end if;
   block_count := (current_size+524287)/524288;
@@ -140,7 +147,8 @@ begin
 
   next_version := current_head.version+1;
   update atenva_snapshot.blocks b set collectible_after=clock_timestamp()+interval '2 hours'
-  where b.company=p_company and current_head.manifest->'hashes' ? b.hash and not (hashes ? b.hash);
+  from jsonb_array_elements_text(current_head.manifest->'hashes') as removed(hash)
+  where b.company=p_company and b.hash=removed.hash and not (hashes ? removed.hash);
   update atenva_snapshot.heads set version=next_version, manifest=candidate where company=p_company;
   -- Collect a small batch per commit to avoid blocking the foreground write lease.
   delete from atenva_snapshot.blocks b
@@ -166,7 +174,7 @@ create or replace function public.atenva_snapshot_delta_authorized(
 language plpgsql
 security invoker
 set search_path = ''
-as $
+as $$
 begin
   if p_action is null or p_action not in ('head', 'baseline', 'acquire', 'release') then
     return jsonb_build_object('status', 405);
@@ -182,9 +190,55 @@ begin
 
   return public.atenva_snapshot_delta(p_company, p_action, p_lease, null);
 end;
-$;
+$$;
 
 revoke all on function public.atenva_snapshot_delta_authorized(text,text,uuid,text) from public, anon, authenticated;
 grant execute on function public.atenva_snapshot_delta_authorized(text,text,uuid,text) to service_role;
 
+-- Optional binary read path. Authenticate in the same small RPC that reads the
+-- requested immutable blocks; do not encode megabytes of bytea as JSON/base64.
+-- PostgREST needs a domain media handler to return raw bytes rather than JSON.
+do $$
+begin
+  if not exists(select 1 from pg_type t join pg_namespace n on n.oid=t.typnamespace where n.nspname='public' and t.typname='application/octet-stream') then
+    create domain public."application/octet-stream" as bytea;
+  end if;
+end;
+$$;
+revoke all on type public."application/octet-stream" from public,anon,authenticated;
+grant usage on type public."application/octet-stream" to service_role;
+create or replace function public.atenva_snapshot_delta_blocks(
+  p_company text,p_secret_hash text,p_hashes jsonb
+) returns public."application/octet-stream"
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+declare
+  payload bytea;
+  found_blocks integer;
+begin
+  if p_company is null or p_company !~ '^[a-z0-9-]{2,80}$' or not exists (
+    select 1 from public.app_sync_credentials
+    where id=case when p_company='mais-tracao-production' then 'vercel-primary' else p_company end
+      and secret_hash=p_secret_hash
+  ) then raise insufficient_privilege using message='invalid credential'; end if;
+  if jsonb_typeof(p_hashes) is distinct from 'array' or jsonb_array_length(p_hashes) not between 1 and 8 then
+    raise exception 'invalid block request';
+  end if;
+  if exists(select 1 from jsonb_array_elements(p_hashes) item where jsonb_typeof(item) is distinct from 'string' or item#>>'{}' !~ '^[a-f0-9]{64}$') then
+    raise exception 'invalid block hash';
+  end if;
+  select count(*),string_agg(b.data,''::bytea order by wanted.position)
+  into found_blocks,payload
+  from jsonb_array_elements_text(p_hashes) with ordinality wanted(hash,position)
+  join atenva_snapshot.blocks b on b.company=p_company and b.hash=wanted.hash;
+  if found_blocks<>jsonb_array_length(p_hashes) then raise no_data_found using message='missing block'; end if;
+  return payload;
+end;
+$$;
+revoke all on function public.atenva_snapshot_delta_blocks(text,text,jsonb) from public,anon,authenticated;
+grant execute on function public.atenva_snapshot_delta_blocks(text,text,jsonb) to service_role;
+
+notify pgrst,'reload schema';
 commit;

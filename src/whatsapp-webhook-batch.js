@@ -1,45 +1,86 @@
-// A batch only stays open while it waits for the writer. The first webhook
-// never waits on a timer, and the batch confirms success only after persistence.
-export function createWhatsAppWebhookBatch({ withWrite, stage, persist, maxBatch = 12 }) {
-  let collecting = null;
+// A batch only stays open while it waits for the writer. Keep just one writer
+// ticket in flight: a burst must not start multiple admission clocks behind
+// the same snapshot upload. Nothing is acknowledged before durable persistence.
+export function createWhatsAppWebhookBatch({ withWrite, stage, persist, maxBatch = 12, maxPending = 48, maxWaitMs = 20_000, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
+  if (!Number.isSafeInteger(maxBatch) || maxBatch < 1 || !Number.isSafeInteger(maxPending) || maxPending < 1 || !Number.isSafeInteger(maxWaitMs) || maxWaitMs < 1) throw new TypeError('Limites de recebimento de webhook inválidos.');
+  let collecting = null, running = false, pending = 0;
+  const waiting = [];
+  const unavailable = code => Object.assign(new Error('Recebimento de mensagens ocupado. Tente novamente.'), { code, statusCode:503, retryable:true, phase:'webhook_queue' });
+  function settle(job, error) {
+    if (job.settled) return;
+    job.settled = true;
+    clearTimer(job.timer);
+    pending--;
+    if (error) job.reject(error); else job.resolve();
+  }
+  function expired(job) {
+    if (!job.settled && job.deadline <= now()) settle(job, unavailable('WEBHOOK_QUEUE_TIMEOUT'));
+    return job.settled;
+  }
+  function startNext() {
+    if (running) return;
+    const batch = [];
+    while (waiting.length && batch.length < maxBatch) {
+      const job = waiting.shift();
+      if (!expired(job)) batch.push(job);
+    }
+    if (!batch.length) return;
+    collecting = batch;
+    running = true;
+    void commit(batch);
+  }
 
   async function commit(batch) {
     try {
       await withWrite(async () => {
         if (collecting === batch) collecting = null;
+        // Once admitted under the write lease, persistence must finish. Only
+        // jobs still waiting can time out, never an already started mutation.
+        const admitted = batch.filter(job => !expired(job));
+        for (const job of admitted) clearTimer(job.timer);
         const accepted = [];
-        for (const [index, job] of batch.entries()) {
+        for (const [index, job] of admitted.entries()) {
           try {
             const result = await stage(job.process, index);
             if (result) accepted.push({ job, result });
           } catch (error) {
-            job.reject(error);
+            settle(job, error);
           }
         }
         if (!accepted.length) return;
         await persist();
         for (const { job, result } of accepted) {
           try { job.confirm(result); }
-          catch (error) { job.reject(error); }
+          catch (error) { settle(job, error); }
         }
       });
-      for (const job of batch) job.resolve();
+      for (const job of batch) settle(job);
     } catch (error) {
       if (collecting === batch) collecting = null;
-      for (const job of batch) job.reject(error);
+      for (const job of batch) settle(job, error);
+    } finally {
+      running = false;
+      startNext();
     }
   }
 
   return function receive(process, confirm) {
+    if (pending >= maxPending) return Promise.reject(unavailable('WEBHOOK_QUEUE_FULL'));
     const completion = Promise.withResolvers();
-    const job = { process, confirm, ...completion };
+    const job = { process, confirm, ...completion, settled:false, deadline:now()+maxWaitMs, timer:null };
+    pending++;
+    job.timer = setTimer(() => {
+      settle(job, unavailable('WEBHOOK_QUEUE_TIMEOUT'));
+      const index = waiting.indexOf(job);
+      if (index !== -1) waiting.splice(index, 1);
+    }, maxWaitMs);
+    job.timer?.unref?.();
     if (collecting && collecting.length < maxBatch) {
       collecting.push(job);
     } else {
-      const batch = [job];
-      collecting = batch;
-      void commit(batch);
+      waiting.push(job);
     }
+    startNext();
     return completion.promise;
   };
 }

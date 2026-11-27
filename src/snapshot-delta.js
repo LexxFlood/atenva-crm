@@ -2,7 +2,8 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 
 export const deltaBlockBytes = 524288;
-export const deltaMaxBytes = 50_000_000;
+export const deltaMaxBytes = 128_000_000;
+const baselineMaxBytes = 50_000_000;
 const batchSize = 6;
 const batchConcurrency = 4;
 const validHash = /^[a-f0-9]{64}$/;
@@ -43,10 +44,41 @@ async function requireJson(response) {
   return response.json();
 }
 
+async function readBinaryBlocks(response, hashes, lengths) {
+  const expected=hashes.reduce((sum,hash)=>sum+lengths.get(hash),0);
+  const declared=response.headers.get('content-length');
+  const encoded=response.headers.get('content-encoding');
+  if(declared!==null&&(!/^\d+$/.test(declared)||!Number.isSafeInteger(Number(declared))||
+      ((!encoded||encoded==='identity')&&Number(declared)!==expected))){
+    await response.body?.cancel();
+    throw new Error('Tamanho dos blocos persistentes inválido.');
+  }
+  const reader=response.body?.getReader();
+  if(!reader)throw new Error('Blocos do banco persistente ausentes.');
+  // The validated manifest bounds this allocation, never the remote header.
+  const bytes=Buffer.allocUnsafe(expected);let offset=0;
+  try{
+    while(true){
+      const {done,value}=await reader.read();if(done)break;
+      if(value.byteLength>expected-offset)throw new Error('Tamanho dos blocos persistentes inválido.');
+      bytes.set(value,offset);offset+=value.byteLength;
+    }
+    if(offset!==expected)throw new Error('Tamanho dos blocos persistentes inválido.');
+  }catch(error){await reader.cancel().catch(()=>{});throw error;}
+  finally{reader.releaseLock();}
+  const blocks=new Map();offset=0;
+  for(const hash of hashes){
+    const block=bytes.subarray(offset,offset+lengths.get(hash));offset+=block.length;
+    if(snapshotDigest(block)!==hash)throw new Error('Checksum do bloco persistente inválido.');
+    blocks.set(hash,block);
+  }
+  return blocks;
+}
+
 export async function readDeltaBytes({ head, cached, request, loadBaseline }) {
   validateDeltaHead(head);
   if (!cached && loadBaseline && Number.isSafeInteger(head.baseline?.size) &&
-      head.baseline.size >= 100 && head.baseline.size <= deltaMaxBytes &&
+      head.baseline.size >= 100 && head.baseline.size <= baselineMaxBytes &&
       validHash.test(head.baseline.sha256)) {
     try {
       const baseline = await loadBaseline();
@@ -63,6 +95,12 @@ export async function readDeltaBytes({ head, cached, request, loadBaseline }) {
     } catch { /* The authoritative manifest remains sufficient to recover. */ }
   }
   const blocks = new Map();
+  const lengths=new Map();
+  for(const [index,hash]of head.hashes.entries()){
+    const length=Math.min(deltaBlockBytes,head.size-index*deltaBlockBytes);
+    if(lengths.has(hash)&&lengths.get(hash)!==length)throw new Error('Manifesto do banco persistente inválido.');
+    lengths.set(hash,length);
+  }
   const missing = [];
   const reusable = new Map();
   if (cached?.head && cached?.bytes) {
@@ -78,7 +116,12 @@ export async function readDeltaBytes({ head, cached, request, loadBaseline }) {
   const parts = batches(missing);
   for (let offset = 0; offset < parts.length; offset += batchConcurrency) {
     await Promise.all(parts.slice(offset, offset + batchConcurrency).map(async hashes => {
-      const reply = await requireJson(await request('blocks', hashes));
+      const response=await request('blocks',hashes);
+      if(response.ok&&response.headers.get('content-type')?.includes('application/octet-stream')){
+        for(const [hash,block]of await readBinaryBlocks(response,hashes,lengths))blocks.set(hash,block);
+        return;
+      }
+      const reply = await requireJson(response);
       for (const hash of hashes) {
         if (typeof reply.blocks?.[hash] !== 'string') throw new Error('Bloco do banco persistente ausente.');
         const block = Buffer.from(reply.blocks[hash], 'base64');

@@ -18,7 +18,7 @@ function fixture({auto=true,view='inbox'}={}){
  const listen=(map,type,handler)=>map.set(type,[...(map.get(type)||[]),handler]);
  const classes=new Set(),label={textContent:'Pronto',classList:{add:value=>classes.add(value),remove:value=>classes.delete(value)}};
  const state={view,user:{id:1,companyId:1,role:'agent',permissions:{}},inboxRequestId:1,selectedConversation:null,conversations:[],inboxListVersion:'base'};
- const context={state,csrfToken:'session-one',navigationToken:1,inboxLiveTimer:null,inboxLivePending:false,pipelineLiveTimer:null,pipelineLivePending:false,URLSearchParams,mergeInboxListUpdate,
+ const context={state,csrfToken:'session-one',navigationToken:1,inboxLiveTimer:null,inboxLivePending:false,inboxDetailPending:null,pipelineLiveTimer:null,pipelineLivePending:false,URLSearchParams,mergeInboxListUpdate,
   Date:class extends Date{static now(){return clock;}},inboxPolling:createPollingPolicy(()=>clock),pipelinePolling:createPollingPolicy(()=>clock),
   navigator:{onLine:true},document:{hidden:false,addEventListener:(type,handler)=>listen(documentEvents,type,handler),querySelector:selector=>selector==='[data-inbox-live]'?label:selector==='#nav-unread'?{}:null},window:{addEventListener:(type,handler)=>listen(windowEvents,type,handler)},
   setTimeout:(callback,delay=0)=>{const id=++sequence;timers.set(id,{at:clock+Math.max(0,delay),callback});return id;},clearTimeout:id=>timers.delete(id),
@@ -53,6 +53,11 @@ test('activity neither resets Retry-After nor cancels exponential error backoff,
 test('typing, visibility recovery and explicit refresh cannot overlap a pending Inbox read',async()=>{
  const f=fixture({auto:false});f.context.scheduleInboxLive();await f.advance(2500);assert.equal(f.requests.length,1);await f.activity(10_000,25);assert.equal(f.requests.length,1);assert.equal(f.timers.size,0);
  f.context.scheduleInboxLive(0);await f.advance(25);assert.equal(f.requests.length,1);f.requests[0].resolve();await f.flush();assert.equal(f.maxActive(),1);assert.equal(f.timers.size,1);await f.advance(2500);assert.equal(f.requests.length,2);f.requests[1].resolve();await f.flush();
+});
+
+test('a pending conversation detail defers polling until that same detail load settles',async()=>{
+ const f=fixture();f.context.inboxDetailPending=f.state.inboxRequestId;f.context.scheduleInboxLive(0);await f.advance(25);assert.equal(f.requests.length,0);assert.equal(f.timers.size,1);
+ await f.activity(5000);assert.equal(f.requests.length,0);f.context.inboxDetailPending=null;await f.advance(2500);assert.equal(f.requests.length,1);assert.equal(f.maxActive(),1);
 });
 
 test('hidden, offline and logged-out activity starts no reads; visibility and online recovery remain immediate',async()=>{

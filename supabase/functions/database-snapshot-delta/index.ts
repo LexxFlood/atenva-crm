@@ -25,18 +25,18 @@ async function authorized(hash: string, company: string) {
     project + "/rest/v1/app_sync_credentials?select=id&limit=1&id=eq." + credentialId + "&secret_hash=eq." + hash,
     { headers: serviceHeaders }
   );
-  if (!response.ok) throw new Error("Falha na verificação da credencial");
+  if (!response.ok) { await response.body?.cancel(); throw new Error("Falha na verificação da credencial"); }
   return (await response.json()).length > 0;
 }
 
-async function readJson(request: Request) {
-  if (!request.body || Number(request.headers.get("content-length")) > maxBody) throw new Error();
+async function readJson(request: Request, limit = maxBody) {
+  if (!request.body || Number(request.headers.get("content-length")) > limit) throw new Error();
   const decoder = new TextDecoder();
   let size = 0;
   let value = "";
   for await (const chunk of request.body) {
     size += chunk.length;
-    if (size > maxBody) throw new Error();
+    if (size > limit) throw new Error();
     value += decoder.decode(chunk, { stream: true });
   }
   return JSON.parse(value + decoder.decode());
@@ -63,18 +63,48 @@ Deno.serve(async request => {
     const operation = { p_company: company, p_action: action, p_lease: lease };
     let rpc = "atenva_snapshot_delta_authorized";
     let args: object = { ...operation, p_secret_hash: hash };
+    let payload: unknown;
+    if (action === "blocks" && request.headers.get("accept")?.includes("application/octet-stream")) {
+      // Hashes are a tiny bounded request. The RPC verifies this company's
+      // credential before it reads any block, eliminating a second HTTP query.
+      try { payload = await readJson(request, 2048); } catch { return result({ error: "Corpo inválido" }, 400); }
+      if (!Array.isArray(payload) || payload.length < 1 || payload.length > 8 ||
+          payload.some(value => typeof value !== "string" || !/^[a-f0-9]{64}$/.test(value))) {
+        return result({ error: "Blocos inválidos" }, 400);
+      }
+      const binary = await fetch(project + "/rest/v1/rpc/atenva_snapshot_delta_blocks", {
+        method: "POST", headers: { ...serviceHeaders, accept: "application/octet-stream" },
+        body: JSON.stringify({ p_company: company, p_secret_hash: hash, p_hashes: payload })
+      });
+      if (binary.ok) {
+        if (!binary.body || !binary.headers.get("content-type")?.includes("application/octet-stream") ||
+            Number(binary.headers.get("content-length")) > payload.length * 524288) {
+          await binary.body?.cancel();
+          return result({ error: "Blocos indisponíveis" }, 503);
+        }
+        return new Response(binary.body, { headers: { "cache-control": "no-store", "content-type": "application/octet-stream" } });
+      }
+      // Allow a staggered SQL/Edge rollout without changing the old JSON path.
+      const missing = binary.status === 404 && (await binary.json().catch(() => null))?.code === "PGRST202";
+      if (!missing) {
+        if (!binary.bodyUsed) await binary.body?.cancel();
+        return result({ error: "Operação de persistência recusada" }, binary.status === 403 ? 403 : binary.status < 500 ? 422 : 503);
+      }
+    }
     if (["blocks", "stage", "commit"].includes(action)) {
       // Authenticate before buffering the potentially large block payload.
       if (!await authorized(hash, company)) return result({ error: "Acesso negado" }, 403);
-      let payload;
-      try { payload = await readJson(request); } catch { return result({ error: "Corpo inválido" }, 400); }
+      try { payload ??= await readJson(request); } catch { return result({ error: "Corpo inválido" }, 400); }
       rpc = "atenva_snapshot_delta";
       args = { ...operation, p_payload: payload };
     }
     const response = await fetch(project + "/rest/v1/rpc/" + rpc, {
       method: "POST", headers: serviceHeaders, body: JSON.stringify(args)
     });
-    if (!response.ok) return result({ error: "Operação de persistência recusada" }, response.status < 500 ? 422 : 503);
+    if (!response.ok) {
+      await response.body?.cancel();
+      return result({ error: "Operação de persistência recusada" }, response.status < 500 ? 422 : 503);
+    }
     // Block RPCs return only {blocks: ...}; forward the validated response stream
     // instead of parsing and serializing several megabytes again in the worker.
     if (action === "blocks") {

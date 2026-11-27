@@ -41,7 +41,7 @@ import {openInboxTagPopover,closeInboxTagPopover,warmInboxTagCatalog,tagSymbol,t
 import {bindInboxActions} from './assets/inbox-actions.js?v=20261113.2';
 import {bindMessageActions,messageExtras,messageToolsBar,messageSummary} from './assets/message-actions.js?v=20261112.7';
 import {bindInboxMessageHover,closeInboxMessageHover} from './assets/inbox-message-hover.js';
-import {chatToolsHtml,bindChatTools,attachmentMessageHtml} from './assets/chat-tools.js?v=20261112.7';
+import {chatToolsHtml,bindChatTools,attachmentMessageHtml} from './assets/chat-tools.js?v=20261127.1';
 import {voicePlayerHtml,bindVoicePlayers} from './assets/voice-player.js?v=20261112.7';
 import {bindVoiceRecorder} from './assets/voice-recorder.js?v=20261112.7';
 import {richMessageBody,bindChatMedia} from './assets/chat-media.js?v=20261112.7';
@@ -1589,7 +1589,7 @@ function bindInbox({bindList=true}={}) {
   document.querySelector('#message-form textarea')?.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.currentTarget.form.requestSubmit(); }
   });
-  {const id=state.selectedConversation?.id,scope=scopedPreference('chat-tools'),session=csrfToken,isCurrent=()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scope===scopedPreference('chat-tools')&&session===csrfToken;chatToolsCleanup=bindChatTools({root:document.querySelector('#view-inbox'),api,conversationId:id,whatsapp:state.selectedConversation?.channel!=='instagram',isCurrent,onSent:delivery=>{const message=applyMediaDelivery(delivery,id,isCurrent),status=message?.status||delivery?.status;if(!isCurrent())return;toast(status==='failed'?'Anexo recusado pelo WhatsApp':status==='queued'?'Envio em andamento':'Anexo encaminhado',status==='failed'?'Confira os dados da mensagem para ver o motivo.':'Acompanhe a entrega na conversa.',status==='failed'?'error':'success');},onError:message=>toast('Não foi possível anexar',message,'error')});}
+  {const id=state.selectedConversation?.id,scope=scopedPreference('chat-tools'),session=csrfToken,isCurrent=()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scope===scopedPreference('chat-tools')&&session===csrfToken;chatToolsCleanup=bindChatTools({root:document.querySelector('#view-inbox'),api,conversationId:id,whatsapp:state.selectedConversation?.channel!=='instagram',isCurrent,onReconcile:()=>{if(isCurrent())scheduleInboxLive(0);},onSent:delivery=>{const message=applyMediaDelivery(delivery,id,isCurrent),status=message?.status||delivery?.status;if(!isCurrent())return;toast(status==='failed'?'Anexo recusado pelo WhatsApp':status==='queued'?'Envio em andamento':'Anexo encaminhado',status==='failed'?'Confira os dados da mensagem para ver o motivo.':'Acompanhe a entrega na conversa.',status==='failed'?'error':'success');},onError:message=>toast('Não foi possível anexar',message,'error')});}
   document.querySelector('#toggle-mode')?.addEventListener('click', toggleConversationMode);
   document.querySelector('#conversation-ai-switch')?.addEventListener('click',toggleConversationMode);
   document.querySelector('.chat-header-actions button[title="Ligar para o contato"]')?.addEventListener('click',()=>{const phone=String(state.selectedConversation?.phone||'').replace(/[^+\d]/g,'');if(phone)window.location.href=`tel:${phone}`;});

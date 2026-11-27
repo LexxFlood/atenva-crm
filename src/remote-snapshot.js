@@ -7,7 +7,7 @@ import { gzip } from 'node:zlib';
 import {watchSnapshotLease} from './snapshot-lease-watchdog.js';
 import {currentRequestRouteLabel} from './request-context.js';
 import {compactSnapshotToLimit} from './snapshot-compaction.js';
-import {deltaMaxBytes,readDeltaBytes,writeDeltaBytes} from './snapshot-delta.js';
+import {deltaMaxBytes,readDeltaBytes,writeDeltaBytes,validateDeltaHead} from './snapshot-delta.js';
 
 const compressSnapshot = promisify(gzip);
 let oracleUpload = null;
@@ -95,6 +95,7 @@ let pendingRequest = Promise.resolve();
 let pendingWriters = Promise.resolve();
 let databaseEpoch=0;
 let activeLeaseToken = '';
+let activeLeaseProof = null;
 let activeLocalOperation=null;
 let readBatch = null;
 const downloadedVersions = new Map();
@@ -108,6 +109,7 @@ function deltaRequest(config, leaseToken = '') {
     method: 'POST',
     headers: headers(config, {
       'content-type': 'application/json',
+      ...(action==='blocks'?{accept:'application/octet-stream'}:{}),
       ...(leaseToken ? { 'x-atenva-snapshot-lease': leaseToken } : {})
     }),
     body: JSON.stringify(payload)
@@ -133,8 +135,8 @@ async function fetchWithRetry(url, options = {}, {attemptTimeoutMs=0} = {}) {
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   let lastError;
   for (let attempt = 0; attempt < retryDelays.length; attempt += 1) {
-    if (retryDelays[attempt]) await wait(retryDelays[attempt]);
     try {
+      if (retryDelays[attempt]) await wait(retryDelays[attempt],signal);
       signal.throwIfAborted();
       const attemptSignal=attemptTimeoutMs?AbortSignal.any([signal,AbortSignal.timeout(attemptTimeoutMs)]):signal;
       const response = await fetch(url, { ...options, signal:attemptSignal });
@@ -156,7 +158,19 @@ export async function hydrateDatabaseFile(databasePath, leaseToken = '', {before
   const identity=JSON.stringify([databasePath,config.endpoint,config.company]);
   const known=existsSync(databasePath)?downloadedVersions.get(identity):null;
   if(reuseDownloaded&&known&&downloadedDigests.get(identity)?.digest===fingerprint(readFileSync(databasePath)))return false;
-  const response = await fetchWithRetry(`${config.endpoint}?company=${encodeURIComponent(config.company)}`, {
+  // The delta acquire can attest the current manifest under its new lease.
+  // Consume that proof once, only in this lease's scoped SQLite operation.
+  const proof=activeLeaseProof;activeLeaseProof=null;
+  const attested=config.provider==='supabase-delta'&&leaseToken&&proof?.token===leaseToken&&proof.endpoint===config.endpoint&&proof.company===config.company&&performance.now()<proof.deadline;
+  let attestedHead=null;
+  if(attested){
+    attestedHead=validateDeltaHead(proof.head);
+    if(attestedHead.version!==proof.version)throw new Error('Versão do manifesto não corresponde à reserva persistente.');
+    attestedHead={...attestedHead,etag:`"delta-${attestedHead.version}-${attestedHead.sha256.slice(0,16)}"`};
+  }
+  const response = attestedHead
+    ? Response.json(known===attestedHead.etag?{unchanged:true,etag:known}:attestedHead)
+    : await fetchWithRetry(`${config.endpoint}?company=${encodeURIComponent(config.company)}`, {
     headers: headers(config, {...(leaseToken?{'x-atenva-snapshot-lease':leaseToken}:{}),...(known?{[config.provider==='supabase-delta'?'x-atenva-snapshot-known':'If-None-Match']:known}:{})})
   });
   if (config.provider === 'oracle' && (response.ok || response.status === 304)) {
@@ -201,6 +215,7 @@ export async function hydrateDatabaseFile(databasePath, leaseToken = '', {before
 }
 
 export async function persistDatabaseSnapshot(databasePath, database) {
+  activeLeaseProof=null;
   beforeSnapshot();
   const config = configuration();
   if (!config || !existsSync(databasePath)) return false;
@@ -281,6 +296,7 @@ async function acquireDatabaseLease(leaseWaitMs=20_000) {
     if (delay) await wait(delay,signal);
     signal.throwIfAborted();
     const bodyAbort=new AbortController();
+    const requestStarted=performance.now();
     const response = await fetch(`${config.endpoint}?action=acquire&company=${encodeURIComponent(config.company)}`, {
       method: 'POST',
       headers: headers(config, { 'content-type': 'application/json' }),
@@ -305,7 +321,12 @@ async function acquireDatabaseLease(leaseWaitMs=20_000) {
       continue;
     }finally{clearTimeout(bodyTimer);}
     if (!payload?.lease) throw new Error('Serviço de persistência não retornou a reserva do banco.');
-    return { config, token: payload.lease };
+    const expires=Date.parse(payload.lease_until);
+    const proof=config.provider==='supabase-delta'&&payload.head&&Number.isFinite(expires)?{
+      token:payload.lease,endpoint:config.endpoint,company:config.company,head:payload.head,version:payload.version,
+      deadline:Math.min(requestStarted+300_000,performance.now()+Math.max(0,expires-Date.now()))
+    }:null;
+    return { config, token: payload.lease, proof };
   }
   }catch(error){
     if(!signal.aborted)throw error;
@@ -344,6 +365,7 @@ export function withSynchronizedDatabase({ write = false, reload, onTiming=()=>{
       activeLocalOperation={kind:write?'write':'read',route:localRoute};
       try{
         activeLeaseToken=lease?.token||'';
+        activeLeaseProof=lease?.proof||null;
         if(!batch||batch.loadedEpoch!==databaseEpoch){const loading=performance.now();await reload(activeLeaseToken);reportTiming('db_reload',performance.now()-loading);if(batch)batch.loadedEpoch=databaseEpoch;}
         // Only verified persistence can restore a conditional version.
         if(write){downloadedVersions.clear();databaseEpoch++;}
@@ -352,6 +374,7 @@ export function withSynchronizedDatabase({ write = false, reload, onTiming=()=>{
         if(write&&!completed)downloadedVersions.clear();
         if(batch&&--batch.pending===0&&readBatch===batch)readBatch=null;
         activeLeaseToken='';
+        activeLeaseProof=null;
         activeLocalOperation=null;watchdog?.setPhase('release');
         const releasing=releaseDatabaseLease(lease).catch(error=>console.error('Não foi possível liberar imediatamente a reserva do snapshot:',error));
         localFinished();await releasing;
@@ -377,6 +400,11 @@ export function withSynchronizedDatabase({ write = false, reload, onTiming=()=>{
   const operation=pendingWriters.catch(()=>{}).then(async()=>{
     // A timed-out caller must never acquire a lease or execute later. Keep
     // this internal ticket in sequence until its predecessor has finished.
+    if(expired)return;
+    // A cold local delta reader can be reconstructing tens of megabytes.
+    // Finish the already queued work before occupying a distributed lease;
+    // new readers remain free to run while the remote reservation is pending.
+    if(configuration()?.provider==='supabase-delta')await pendingRequest.catch(()=>{});
     if(expired)return;
     if(performance.now()>=admissionDeadline){reportTiming('db_write_queue',performance.now()-queuedAt);throw admissionError();}
     admitted=true;clearTimeout(admissionTimer);

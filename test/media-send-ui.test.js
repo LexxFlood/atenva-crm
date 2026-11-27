@@ -69,6 +69,13 @@ test('the actual media callbacks ignore late company, user, session, view and co
  }
 });
 
+test('checking an accepted attachment history only schedules the current scoped poll and never claims delivery success',()=>{
+ const f=fixture(),before=plain(f.state);f.captured.attachment.onReconcile();assert.deepEqual(f.calls.scheduled,[0]);assert.deepEqual(plain(f.state),before);assert.equal(f.calls.toasts.length,0);assertComposerUnchanged(f);
+ for(const change of [f=>f.state.user.companyId++,f=>f.state.user.id++,f=>f.context.csrfToken='another-session',f=>f.state.view='tasks',f=>f.state.selectedConversation={id:8,messages:[]}]){
+  const stale=fixture();change(stale);stale.captured.attachment.onReconcile();assert.deepEqual(stale.calls.scheduled,[]);assert.equal(stale.calls.toasts.length,0);assertComposerUnchanged(stale);
+ }
+});
+
 test('malformed or mismatched media acknowledgements request only incremental reconciliation',()=>{
  const invalid=[undefined,{}, {status:'sent'}, {message:null},{message:message(0)},{message:message(Number.MAX_SAFE_INTEGER+1)},{message:message('20')},{message:message(20,{conversation_id:8})},{message:message(20,{direction:'inbound'})}];
  for(const delivery of invalid){const f=fixture(),before=plain(f.state);assert.equal(f.apply(delivery),null);assert.deepEqual(plain(f.state),before);assert.deepEqual(f.calls.scheduled,[0]);assert.equal(f.calls.players,0);assert.equal(f.calls.mode,0);assert.equal(f.nodes.length,0);assertComposerUnchanged(f);}
