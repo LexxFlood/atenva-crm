@@ -2,6 +2,8 @@
 -- Changes only the existing service-role RPC; no tables, heads or credentials are replaced.
 begin;
 
+alter table atenva_snapshot.heads add column if not exists gc_paused boolean not null default true;
+
 create or replace function public.atenva_snapshot_delta(
   p_company text, p_action text, p_lease uuid default null, p_payload jsonb default null
 ) returns jsonb
@@ -20,6 +22,7 @@ declare
   block_count integer;
   next_version bigint;
   base_version bigint;
+  gc_paused boolean := true;
 begin
   if p_company is null or p_company !~ '^[a-z0-9-]{2,80}$' then raise exception 'invalid company'; end if;
 
@@ -48,6 +51,12 @@ begin
     return atenva_snapshot.cache_head(p_company);
   end if;
 
+  -- Optional collection must not touch the head or contend with data writes
+  -- while infrastructure capacity is being checked.
+  if p_action = 'gc' and coalesce((select h.gc_paused from atenva_snapshot.heads h where h.company=p_company),true) then
+    return jsonb_build_object('collected',0,'paused',true);
+  end if;
+
   if p_action = 'acquire' then
     insert into atenva_snapshot.heads(company)
       select p_company where not exists(select 1 from atenva_snapshot.heads where company=p_company)
@@ -61,6 +70,7 @@ begin
     return jsonb_build_object('status',423);
   end;
   if not found then return jsonb_build_object('status',case when p_action='gc' then 423 else 404 end); end if;
+  gc_paused := current_head.gc_paused;
 
   if p_action = 'gc' then
     if p_lease is not null then return jsonb_build_object('status',409); end if;
@@ -153,20 +163,22 @@ begin
   from jsonb_array_elements_text(current_head.manifest->'hashes') as removed(hash)
   where b.company=p_company and b.hash=removed.hash and not (hashes ? removed.hash);
   update atenva_snapshot.heads set version=next_version, manifest=candidate where company=p_company;
-  -- Collect a small batch per commit to avoid blocking the foreground write lease.
-  delete from atenva_snapshot.blocks b
-  where b.company=p_company and b.hash in (
-    select expired.hash
-    from atenva_snapshot.blocks expired
-    where expired.company=p_company
-      and expired.collectible_after < statement_timestamp()
-      and not (hashes ? expired.hash)
-      and not exists(select 1 from atenva_snapshot.baseline_jobs job
-        where job.company=p_company and job.state='active' and job.lease_until>clock_timestamp()
-          and job.manifest->'hashes' ? expired.hash)
-    order by expired.collectible_after, expired.hash
-    limit 1
-  );
+  if not gc_paused then
+    -- Collect a small batch per commit when maintenance is explicitly enabled.
+    delete from atenva_snapshot.blocks b
+    where b.company=p_company and b.hash in (
+      select expired.hash
+      from atenva_snapshot.blocks expired
+      where expired.company=p_company
+        and expired.collectible_after < statement_timestamp()
+        and not (hashes ? expired.hash)
+        and not exists(select 1 from atenva_snapshot.baseline_jobs job
+          where job.company=p_company and job.state='active' and job.lease_until>clock_timestamp()
+            and job.manifest->'hashes' ? expired.hash)
+      order by expired.collectible_after, expired.hash
+      limit 1
+    );
+  end if;
   return jsonb_build_object('version',next_version);
 end;
 $$;

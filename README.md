@@ -73,10 +73,20 @@ substitui apenas a RPC de gravação. Disputas da linha de controle retornam 423
 imediatamente; operações Delta que já possuem a reserva repetem esse conflito
 dentro do prazo original de 15 segundos. A confirmação de uma versão já salva
 e a recusa de uma versão desatualizada acontecem antes de processar os blocos.
-A gravação coleta no máximo um bloco antigo; após liberar a reserva, a função
-pode coletar mais sete em segundo plano, com limite total de 10 segundos.
-A limpeza preserva os blocos atuais, os recentes e os usados por tarefas ativas.
-Sua falha não altera a resposta da liberação.
+A limpeza opcional dos blocos permanece pausada por padrão no controle privado
+`atenva_snapshot.heads.gc_paused`. O ajuste isolado em
+`deploy/supabase/snapshot-delta-pause-gc.sql` acrescenta essa coluna com padrão
+verdadeiro e substitui a função, preservando permissões e dados. Durante a pausa,
+a coleta devolve zero sem
+reservar a linha de controle, e a gravação continua confirmando os novos dados;
+blocos antigos são retidos e o uso do armazenamento deve ser acompanhado.
+Depois de verificar os recursos do banco e os tempos de gravação, reative com
+`UPDATE atenva_snapshot.heads SET gc_paused = false WHERE company = '<namespace autorizado>';`.
+O mesmo comando com `true` pausa novamente. Novos namespaces começam pausados.
+Com a coleta habilitada, a gravação
+remove no máximo um bloco antigo e a liberação pode coletar mais sete em segundo
+plano, com limite total de 10 segundos. A limpeza preserva os blocos atuais,
+recentes e os usados por tarefas ativas; sua falha não altera a liberação.
 
 O login verifica a senha em uma leitura atualizada antes de reservar a gravação.
 Na finalização, revalida credenciais e acesso e confirma a persistência da sessão
