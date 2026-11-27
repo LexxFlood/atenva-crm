@@ -1,6 +1,6 @@
-import {isProspect,contactType} from '../public/assets/contact-type-policy.js';
+import {contactType} from '../public/assets/contact-type-policy.js';
 import { all, asJson, get, now, run, transaction } from './db.js';
-import { missingProfileFields, profileLabels } from './lead-profile.js';
+import { contactProfile, profileLabels, validProfileValue } from './lead-profile.js';
 
 const allowedFields = new Set(Object.keys(profileLabels));
 
@@ -47,7 +47,9 @@ export function saveQualificationConfig(input, companyId = 1) {
   });
 }
 
-const contactProjection=`SELECT ct.*, d.score, d.status AS deal_status, s.pipeline_id,
+const contactProjection=`SELECT ct.id,ct.company_id,ct.commercial_type,ct.lifecycle,ct.qualification,
+    ct.phone,ct.email,ct.company,ct.segment,ct.location,ct.name,ct.custom_fields,
+    d.score, d.status AS deal_status, s.pipeline_id,
     COALESCE(ps.local_position,s.local_position,s.position) AS local_position
     FROM contacts ct LEFT JOIN deals d ON d.id=(SELECT id FROM approved_deals WHERE contact_id=ct.id ORDER BY id DESC LIMIT 1)
     LEFT JOIN pipeline_stages s ON s.id=d.stage_id
@@ -57,13 +59,21 @@ function qualificationStages(companyId,config){
  return new Map((ids.length?all(`SELECT s.id,s.pipeline_id,COALESCE(ps.local_position,s.local_position,s.position) AS position FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=p.company_id WHERE p.company_id=? AND s.id IN(${ids.map(()=>'?').join(',')}) AND COALESCE(ps.is_visible,1)=1`,[companyId,...ids]):[]).map(stage=>[stage.id,stage]));
 }
 function qualificationFor(contact,config,stages){
+  const type=contactType(contact);
+  if(type==='customer'||contact.lifecycle==='customer'||contact.deal_status==='won')return 'customer';
+  if(type!=='lead'&&type!=='prospect')return 'lead';
+
   const reachedStage=stageId=>{const stage=stages.get(stageId);return Boolean(stage&&contact.pipeline_id&&stage.pipeline_id===contact.pipeline_id&&contact.local_position>=stage.position);};
-  let qualification = contactType(contact)==='customer' || contact.lifecycle === 'customer' || contact.deal_status === 'won' ? 'customer' : 'lead';
-  const complete = missingProfileFields(contact, config.required_fields).length === 0;
-  const sqlComplete = missingProfileFields(contact, config.sql_required_fields).length === 0;
-  if (qualification !== 'customer' && isProspect(contact) && complete && (Number(contact.score || 0) >= config.mql_min_score || reachedStage(config.mql_stage_id))) qualification = 'mql';
-  if (qualification !== 'customer' && isProspect(contact) && complete && sqlComplete && (Number(contact.score || 0) >= config.sql_min_score || reachedStage(config.sql_stage_id))) qualification = 'sql';
-  return qualification;
+  const score=Number(contact.score||0);
+  const eligibleMql=score>=config.mql_min_score||reachedStage(config.mql_stage_id);
+  const eligibleSql=score>=config.sql_min_score||reachedStage(config.sql_stage_id);
+  if(!eligibleMql&&!eligibleSql)return 'lead';
+
+  const profile=contactProfile(contact);
+  const validField=field=>validProfileValue(field,profile[field]);
+  if(!config.required_fields.every(validField))return 'lead';
+  if(eligibleSql&&config.sql_required_fields.every(validField))return 'sql';
+  return eligibleMql?'mql':'lead';
 }
 function saveQualification(contact,qualification){
  if(contact.qualification!==qualification)run('UPDATE contacts SET qualification=?,updated_at=? WHERE id=? AND qualification IS NOT ?',[qualification,now(),contact.id,qualification]);

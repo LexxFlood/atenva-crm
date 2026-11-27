@@ -79,6 +79,9 @@ test('scores, required fields and same-pipeline visible configured stages preser
  run('UPDATE pipeline_stage_settings SET is_visible=1 WHERE company_id=? AND stage_id IN(?,?)',[scope.company,scope.stages[1],scope.stages[2]]);assert.equal(recalculateContactQualification(hidden.id),'sql');
  const eligible=person(scope,{score:10}),ignoredLatest=Number(run("INSERT INTO deals(contact_id,stage_id,title,score,status,commercial_excluded) VALUES(?,?,'Newer excluded deal',100,'open',1)",[eligible.id,scope.stages[2]]).lastInsertRowid);
  assert.equal(recalculateContactQualification(eligible.id),'lead');assert.ok(get('SELECT id FROM deals WHERE id=?',[ignoredLatest]));assert.equal(get('SELECT id FROM approved_deals WHERE id=?',[ignoredLatest]),undefined);
+ const sqlOnly=person(scope,{score:0,stage:scope.stages[1]});
+ saveQualificationConfig({...scope.config,mql_stage_id:scope.stages[2],sql_stage_id:scope.stages[1]},scope.company);
+ assert.equal(recalculateContactQualification(sqlOnly.id),'sql');
 });
 
 test('configuration edits take effect immediately without a cached result or changes in another tenant',()=>{
