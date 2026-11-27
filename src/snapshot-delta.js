@@ -1,0 +1,111 @@
+import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
+
+export const deltaBlockBytes = 524288;
+export const deltaMaxBytes = 50_000_000;
+const batchSize = 6;
+const batchConcurrency = 4;
+const validHash = /^[a-f0-9]{64}$/;
+export const snapshotDigest = bytes => createHash('sha256').update(bytes).digest('hex');
+
+export function snapshotBlocks(bytes) {
+  const hashes = [], blocks = new Map();
+  for (let start = 0; start < bytes.length; start += deltaBlockBytes) {
+    const block = bytes.subarray(start, start + deltaBlockBytes);
+    const hash = snapshotDigest(block);
+    hashes.push(hash);
+    blocks.set(hash, block);
+  }
+  return { manifest: { size: bytes.length, sha256: snapshotDigest(bytes), hashes }, blocks };
+}
+
+function batches(items) {
+  const output = [];
+  for (let offset = 0; offset < items.length; offset += batchSize) output.push(items.slice(offset, offset + batchSize));
+  return output;
+}
+
+export function validateDeltaHead(head) {
+  if (!Number.isSafeInteger(head?.version) || head.version < 1 ||
+      !Number.isSafeInteger(head.size) || head.size < 100 || head.size > deltaMaxBytes ||
+      !validHash.test(head.sha256) || !Array.isArray(head.hashes) ||
+      head.hashes.length !== Math.ceil(head.size / deltaBlockBytes) ||
+      head.hashes.some(hash => !validHash.test(hash) || typeof hash !== 'string')) {
+    throw new Error('Manifesto do banco persistente inválido.');
+  }
+  return head;
+}
+
+async function requireJson(response) {
+  if (!response.ok) throw Object.assign(new Error(`Falha na persistência Supabase (${response.status}).`), {
+    statusCode: 503, code: response.status === 402 ? 'SNAPSHOT_QUOTA' : 'SNAPSHOT_UNAVAILABLE'
+  });
+  return response.json();
+}
+
+export async function readDeltaBytes({ head, cached, request, loadBaseline }) {
+  validateDeltaHead(head);
+  if (!cached && loadBaseline && Number.isSafeInteger(head.baseline?.size) &&
+      head.baseline.size >= 100 && head.baseline.size <= deltaMaxBytes &&
+      validHash.test(head.baseline.sha256)) {
+    try {
+      const baseline = await loadBaseline();
+      if (baseline.ok) {
+        const bytes = Buffer.from(await baseline.arrayBuffer());
+        if (bytes.length === head.baseline.size) {
+          if (head.sha256 === head.baseline.sha256 && snapshotDigest(bytes) === head.sha256) return bytes;
+          const { manifest } = snapshotBlocks(bytes);
+          if (manifest.sha256 === head.baseline.sha256) cached = { bytes, head: manifest };
+        }
+      } else {
+        await baseline.body?.cancel();
+      }
+    } catch { /* The authoritative manifest remains sufficient to recover. */ }
+  }
+  const blocks = new Map();
+  const missing = [];
+  const reusable = new Map();
+  if (cached?.head && cached?.bytes) {
+    for (const [index, hash] of cached.head.hashes.entries()) {
+      const offset = index * deltaBlockBytes;
+      reusable.set(hash, cached.bytes.subarray(offset, offset + deltaBlockBytes));
+    }
+  }
+  for (const hash of new Set(head.hashes)) {
+    if (reusable.has(hash)) blocks.set(hash, reusable.get(hash));
+    else missing.push(hash);
+  }
+  const parts = batches(missing);
+  for (let offset = 0; offset < parts.length; offset += batchConcurrency) {
+    await Promise.all(parts.slice(offset, offset + batchConcurrency).map(async hashes => {
+      const reply = await requireJson(await request('blocks', hashes));
+      for (const hash of hashes) {
+        if (typeof reply.blocks?.[hash] !== 'string') throw new Error('Bloco do banco persistente ausente.');
+        const block = Buffer.from(reply.blocks[hash], 'base64');
+        if (snapshotDigest(block) !== hash) throw new Error('Checksum do bloco persistente inválido.');
+        blocks.set(hash, block);
+      }
+    }));
+  }
+  const pieces = head.hashes.map(hash => blocks.get(hash));
+  const length = pieces.reduce((sum, block) => sum + block.length, 0);
+  if (length !== head.size) throw new Error('Tamanho do banco persistente inválido.');
+  const bytes = Buffer.concat(pieces, length);
+  if (snapshotDigest(bytes) !== head.sha256) throw new Error('Checksum do banco persistente inválido.');
+  return bytes;
+}
+
+export async function writeDeltaBytes({ bytes, previous, request }) {
+  if (bytes.length < 100 || bytes.length > deltaMaxBytes) throw new Error('Tamanho do banco persistente inválido.');
+  const { manifest, blocks } = snapshotBlocks(bytes);
+  const existing = new Set(previous?.hashes || []);
+  const payload = batches([...blocks.entries()].filter(([hash]) => !existing.has(hash)));
+  const encode = entries => Object.fromEntries(entries.map(([hash, block]) => [hash, block.toString('base64')]));
+  const last = encode(payload.pop() || []);
+  for (const batch of payload) await requireJson(await request('stage', { blocks: encode(batch) }));
+  const base = previous?.version || 0;
+  const result = await requireJson(await request('commit', { base, manifest, blocks: last }));
+  if (result.version !== base + 1) throw new Error('Versão gravada do Supabase inválida.');
+  const head = { ...manifest, version: result.version };
+  return { head, etag: `"delta-${head.version}-${head.sha256.slice(0,16)}"` };
+}

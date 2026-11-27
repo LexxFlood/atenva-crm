@@ -7,6 +7,7 @@ import { gzip } from 'node:zlib';
 import {watchSnapshotLease} from './snapshot-lease-watchdog.js';
 import {currentRequestRouteLabel} from './request-context.js';
 import {compactSnapshotToLimit} from './snapshot-compaction.js';
+import {deltaMaxBytes,readDeltaBytes,writeDeltaBytes} from './snapshot-delta.js';
 
 const compressSnapshot = promisify(gzip);
 let oracleUpload = null;
@@ -51,6 +52,19 @@ function configuration() {
   const oracleEndpoint = String(process.env.ORACLE_SNAPSHOT_URL || '').trim().replace(/\/$/, '');
   const oracleKey = process.env.ORACLE_SNAPSHOT_KEY || '';
   const company = process.env.SNAPSHOT_COMPANY || 'atenva-demo';
+  if (process.env.ATENVA_SNAPSHOT_PROVIDER === 'supabase-delta') {
+    const endpoint = String(process.env.SUPABASE_DELTA_URL || '').trim().replace(/\/$/, '');
+    const key = process.env.SNAPSHOT_SYNC_KEY || '';
+    const anonKey = process.env.SUPABASE_ANON_KEY || '';
+    let url;
+    try { url = new URL(endpoint); } catch { throw new Error('Configure a URL da persistência Supabase.'); }
+    const loopback = ['127.0.0.1', '[::1]'].includes(url.hostname);
+    if ((url.protocol !== 'https:' && !(loopback && url.protocol === 'http:')) ||
+        url.username || url.password || url.search || url.hash || key.length < 32 || !anonKey) {
+      throw new Error('Configuração Supabase incompleta ou sem transporte seguro.');
+    }
+    return { endpoint, key, anonKey, company, provider: 'supabase-delta' };
+  }
   if (oracleEndpoint || oracleKey) {
     let url;
     try { url = new URL(oracleEndpoint); } catch { throw new Error('Configure a URL HTTPS da persistência Oracle.'); }
@@ -87,6 +101,18 @@ const downloadedVersions = new Map();
 const downloadedDigests = new Map();
 const snapshotCapacities = new Map();
 const gzipUploads = new Set();
+let deltaCache = null;
+
+function deltaRequest(config, leaseToken = '') {
+  return (action, payload) => fetchWithRetry(`${config.endpoint}?company=${encodeURIComponent(config.company)}&action=${action}`, {
+    method: 'POST',
+    headers: headers(config, {
+      'content-type': 'application/json',
+      ...(leaseToken ? { 'x-atenva-snapshot-lease': leaseToken } : {})
+    }),
+    body: JSON.stringify(payload)
+  });
+}
 const fingerprint=bytes=>createHash('sha256').update(bytes).digest('hex');
 
 function wait(milliseconds,signal=null) {
@@ -131,7 +157,7 @@ export async function hydrateDatabaseFile(databasePath, leaseToken = '', {before
   const known=existsSync(databasePath)?downloadedVersions.get(identity):null;
   if(reuseDownloaded&&known&&downloadedDigests.get(identity)?.digest===fingerprint(readFileSync(databasePath)))return false;
   const response = await fetchWithRetry(`${config.endpoint}?company=${encodeURIComponent(config.company)}`, {
-    headers: headers(config, {...(leaseToken?{'x-atenva-snapshot-lease':leaseToken}:{}),...(known?{'If-None-Match':known}:{})})
+    headers: headers(config, {...(leaseToken?{'x-atenva-snapshot-lease':leaseToken}:{}),...(known?{[config.provider==='supabase-delta'?'x-atenva-snapshot-known':'If-None-Match']:known}:{})})
   });
   if (config.provider === 'oracle' && (response.ok || response.status === 304)) {
     const advertised = Number(response.headers.get(SNAPSHOT_CAPACITY_HEADER));
@@ -146,13 +172,28 @@ export async function hydrateDatabaseFile(databasePath, leaseToken = '', {before
     if(!known||!existsSync(databasePath)||response.headers.get('etag')!==known)throw new Error('Versão persistente não confirmada.');
     return false;
   }
-  if (response.status === 404) {downloadedVersions.delete(identity);downloadedDigests.delete(identity);if(existsSync(databasePath))throw Object.assign(new Error('Banco persistente não encontrado.'),{code:'SNAPSHOT_MISSING',statusCode:503});return false;}
+  if (response.status === 404) {downloadedVersions.delete(identity);downloadedDigests.delete(identity);if(config.provider==='supabase-delta'||existsSync(databasePath))throw Object.assign(new Error('Banco persistente não encontrado.'),{code:'SNAPSHOT_MISSING',statusCode:503});return false;}
   if (!response.ok) {downloadedVersions.delete(identity);downloadedDigests.delete(identity);throw Object.assign(new Error(`Falha ao carregar banco persistente (${response.status})`),{code:response.status===402?'SNAPSHOT_QUOTA':'SNAPSHOT_UNAVAILABLE',statusCode:503});}
-  const bytes = Buffer.from(await response.arrayBuffer());
+  const deltaHead = config.provider === 'supabase-delta' ? await response.json() : null;
+  if (deltaHead?.unchanged === true) {
+    if (!known || deltaHead.etag!==known || !existsSync(databasePath)) throw new Error('Versão persistente não confirmada.');
+    return false;
+  }
+  const bytes = deltaHead
+    ? await readDeltaBytes({
+      head:deltaHead,
+      cached:deltaCache?.identity===identity?deltaCache:null,
+      request:deltaRequest(config,leaseToken),
+      loadBaseline:()=>fetchWithRetry(`${config.endpoint}?company=${encodeURIComponent(config.company)}&action=baseline`, {
+        headers:headers(config),signal:AbortSignal.timeout(8000)
+      })
+    })
+    : Buffer.from(await response.arrayBuffer());
   if (bytes.length < 100 || bytes.subarray(0, 15).toString() !== 'SQLite format 3') throw new Error('Snapshot persistente inválido');
   beforeReplace();
   writeFileSync(databasePath, bytes);
-  const etag=response.headers.get('etag');
+  if(deltaHead)deltaCache={identity,head:deltaHead,bytes};
+  const etag=deltaHead?.etag || response.headers.get('etag');
   downloadedDigests.set(identity,{digest:fingerprint(bytes),etag});
   if(etag)downloadedVersions.set(identity,etag);else downloadedVersions.delete(identity);
   if(config.provider==='oracle')committedOracleSnapshot=etag?{endpoint:config.endpoint,company:config.company,etag,bytes}:null;
@@ -168,7 +209,7 @@ export async function persistDatabaseSnapshot(databasePath, database) {
     const checkpoint = database.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
     if (checkpoint?.busy) throw new Error('Banco ocupado durante a persistência. Tente novamente.');
     const identity=JSON.stringify([databasePath,config.endpoint,config.company]);
-    const maximumBytes=config.provider==='oracle'?(snapshotCapacities.get(identity)||LEGACY_SNAPSHOT_BYTES):LEGACY_SNAPSHOT_BYTES;
+    const maximumBytes=config.provider==='supabase-delta'?deltaMaxBytes:config.provider==='oracle'?(snapshotCapacities.get(identity)||LEGACY_SNAPSHOT_BYTES):LEGACY_SNAPSHOT_BYTES;
     const allocatedBytes=statSync(databasePath).size;
     // SQLite retains free pages after updates. Repack them under the existing
     // write lease instead of treating allocated space as customer data size.
@@ -181,6 +222,15 @@ export async function persistDatabaseSnapshot(databasePath, database) {
     const digest=fingerprint(bytes);
     const previous=downloadedDigests.get(identity);
     if(previous?.digest===digest){if(previous.etag)downloadedVersions.set(identity,previous.etag);return false;}
+    if (config.provider === 'supabase-delta') {
+      if (!activeLeaseToken) throw new Error('Gravação Supabase sem reserva distribuída.');
+      const cached = deltaCache?.identity===identity ? deltaCache : null;
+      const {head,etag} = await writeDeltaBytes({bytes,previous:cached?.head,request:deltaRequest(config,activeLeaseToken)});
+      deltaCache={identity,head,bytes};
+      downloadedDigests.set(identity,{digest,etag});
+      downloadedVersions.set(identity,etag);
+      return true;
+    }
     // Keep the digest and capacity checks on the original SQLite bytes.
     const compressed = config.provider === 'oracle' && gzipUploads.has(identity) && bytes.length >= 64 * 1024
       ? await compressSnapshot(bytes, { level: 1 }) : null;
