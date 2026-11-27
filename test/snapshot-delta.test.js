@@ -166,27 +166,28 @@ test('a SQLite snapshot above the former 50 MB limit round-trips with only two d
 });
 
 const edgeSource=transformSync(readFileSync(new URL('../supabase/functions/database-snapshot-delta/index.ts',import.meta.url),'utf8'),{loader:'ts',format:'esm',target:'es2022'}).code;
-function edge(fetch){
+function edge(fetch,logs=[]){
  let handler;
- runInNewContext(edgeSource,{URL,Request,Response,Headers,TextEncoder,TextDecoder,crypto:webcrypto,fetch,Deno:{env:{get:key=>({SUPABASE_URL:'https://project.invalid',SUPABASE_SERVICE_ROLE_KEY:'private-service-role-key'})[key]},serve:value=>{handler=value;}}});
+ runInNewContext(edgeSource,{URL,Request,Response,Headers,TextEncoder,TextDecoder,performance,setTimeout,clearTimeout,console:{error:(prefix,entry)=>logs.push({prefix,entry:JSON.parse(entry)})},crypto:webcrypto,fetch,Deno:{env:{get:key=>({SUPABASE_URL:'https://project.invalid',SUPABASE_SERVICE_ROLE_KEY:'private-service-role-key'})[key]},serve:value=>{handler=value;}}});
  return handler;
 }
 const company='snapshot-test-012345abcdef',key='synthetic-sync-key-with-32-characters-only';
 const edgeRequest=(action,body,headers={})=>new Request(`https://edge.invalid?company=${company}&action=${action}`,{method:action==='head'?'GET':'POST',headers:{'x-atenva-sync-key':key,'content-type':'application/json',...headers},...(action==='head'?{}:{body:JSON.stringify(body)})});
 
 test('Edge binary read uses one authenticated scoped RPC and streams bytes without credential or JSON roundtrips',async()=>{
- const bytes=randomBytes(123),hash=snapshotDigest(bytes),calls=[];
+ const bytes=randomBytes(123),hash=snapshotDigest(bytes),calls=[],logs=[];
  const handler=edge(async(url,options)=>{
   calls.push({url,options});assert.equal(url,'https://project.invalid/rest/v1/rpc/atenva_snapshot_delta_blocks');
   assert.equal(options.headers.accept,'application/octet-stream');
   const args=JSON.parse(options.body);
   assert.equal(args.p_company,company);assert.equal(args.p_secret_hash,snapshotDigest(Buffer.from(key)));assert.deepEqual(args.p_hashes,[hash]);
   return new Response(bytes,{headers:{'content-type':'application/octet-stream','content-length':String(bytes.length)}});
- });
+ },logs);
  const response=await handler(edgeRequest('blocks',[hash],{accept:'application/octet-stream'}));
  assert.equal(response.status,200);assert.equal(response.headers.get('content-type'),'application/octet-stream');
  assert.ok(Buffer.from(await response.arrayBuffer()).equals(bytes));assert.equal(calls.length,1);
  assert.equal(response.headers.has('authorization'),false);assert.equal(response.headers.has('apikey'),false);
+ assert.deepEqual(logs,[],'successful reads must not generate diagnostics per frame');
 });
 
 test('Edge rejects oversized hash requests and unauthorized binary reads without broadening company scope',async()=>{
@@ -238,4 +239,30 @@ test('Edge releases failed RPC response bodies and never returns provider diagno
   assert.equal(response.status,503);assert.equal(cancelled,true);
   const body=await response.text();assert.doesNotMatch(body,/private-service-role-key|secret_hash|57014/);
  }
+});
+
+test('Edge failure diagnostics contain only action, count, HTTP status, safe code and elapsed time',async()=>{
+ for(const action of['head','blocks']){
+  const logs=[],hashes=['a'.repeat(64),'b'.repeat(64)];
+  const handler=edge(async()=>Response.json({code:'57014',message:'private-service-role-key '+key,details:company+' '+hashes.join(' ')+' secret_hash Bearer private-token',hint:'Never print this provider body'},{status:500}),logs);
+  const response=await handler(edgeRequest(action,action==='blocks'?hashes:undefined,action==='blocks'?{accept:'application/octet-stream'}:{}));
+  assert.equal(response.status,503);assert.equal(logs.length,1);assert.equal(logs[0].prefix,'[snapshot-upstream]');
+  const entry=logs[0].entry;
+  assert.deepEqual(Object.keys(entry).sort(),['action','code','elapsed_ms','requested_blocks','status']);
+  assert.equal(entry.action,action);assert.equal(entry.requested_blocks,action==='blocks'?2:null);
+  assert.equal(entry.status,500);assert.equal(entry.code,'57014');assert.ok(Number.isFinite(entry.elapsed_ms)&&entry.elapsed_ms>=0);
+  const combined=JSON.stringify(logs)+await response.text();
+  for(const forbidden of['private-service-role-key',key,company,...hashes,'secret_hash','private-token','Never print'])assert.equal(combined.includes(forbidden),false);
+ }
+});
+
+test('Edge diagnostics bound error bodies to one KiB and reject non-code strings',async()=>{
+ const logs=[];let cancelled=false;
+ const oversized=new ReadableStream({start(controller){controller.enqueue(new TextEncoder().encode(JSON.stringify({code:'57014',message:'private-large-body'.repeat(200)})));},cancel(){cancelled=true;}});
+ const handler=edge(async()=>new Response(oversized,{status:500,headers:{'content-type':'application/json'}}),logs);
+ assert.equal((await handler(edgeRequest('head'))).status,503);assert.equal(cancelled,true);assert.equal(logs[0].entry.code,null);
+ assert.equal(JSON.stringify(logs).includes('private-large-body'),false);
+ const invalidLogs=[],invalid=edge(async()=>Response.json({code:'private-token-should-not-be-code',message:'private-message'},{status:500}),invalidLogs);
+ assert.equal((await invalid(edgeRequest('head'))).status,503);assert.equal(invalidLogs[0].entry.code,null);
+ assert.equal(JSON.stringify(invalidLogs).includes('private'),false);
 });

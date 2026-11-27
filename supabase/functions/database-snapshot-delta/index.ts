@@ -14,18 +14,53 @@ const allowedMethods: Record<string, string> = {
 };
 const maxBody = 5_650_000;
 
+async function upstreamFailure(response: Response, action: string, requestedBlocks: number | null, started: number) {
+  const elapsed = Math.max(0, Math.round(performance.now() - started));
+  let code: string | null = null;
+  const declared = response.headers.get("content-length");
+  if (response.body && (declared === null || /^\d+$/.test(declared) && Number(declared) <= 1024)) {
+    const reader = response.body.getReader();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 250); });
+    let size = 0, text = "";
+    const decoder = new TextDecoder();
+    try {
+      while (true) {
+        const part = await Promise.race([reader.read(), deadline]);
+        if (!part) break;
+        if (part.done) {
+          const value = JSON.parse(text + decoder.decode());
+          if (typeof value?.code === "string" && /^[A-Z0-9]{5,10}$/.test(value.code)) code = value.code;
+          break;
+        }
+        size += part.value.byteLength;
+        if (size > 1024) break;
+        text += decoder.decode(part.value, { stream: true });
+      }
+    } catch { /* Diagnostic parsing must never expose an upstream body. */ }
+    finally {
+      if (timer !== undefined) clearTimeout(timer);
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+  } else await response.body?.cancel();
+  console.error("[snapshot-upstream]", JSON.stringify({ action, requested_blocks: requestedBlocks, status: response.status, code, elapsed_ms: elapsed }));
+  return code;
+}
+
 async function credentialHash(key: string) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
   return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
 }
 
-async function authorized(hash: string, company: string) {
+async function authorized(hash: string, company: string, action: string) {
   const credentialId = company === "mais-tracao-production" ? "vercel-primary" : company;
+  const started = performance.now();
   const response = await fetch(
     project + "/rest/v1/app_sync_credentials?select=id&limit=1&id=eq." + credentialId + "&secret_hash=eq." + hash,
     { headers: serviceHeaders }
   );
-  if (!response.ok) { await response.body?.cancel(); throw new Error("Falha na verificação da credencial"); }
+  if (!response.ok) { await upstreamFailure(response, action, null, started); throw new Error("Falha na verificação da credencial"); }
   return (await response.json()).length > 0;
 }
 
@@ -72,6 +107,7 @@ Deno.serve(async request => {
           payload.some(value => typeof value !== "string" || !/^[a-f0-9]{64}$/.test(value))) {
         return result({ error: "Blocos inválidos" }, 400);
       }
+      const binaryStarted = performance.now();
       const binary = await fetch(project + "/rest/v1/rpc/atenva_snapshot_delta_blocks", {
         method: "POST", headers: { ...serviceHeaders, accept: "application/octet-stream" },
         body: JSON.stringify({ p_company: company, p_secret_hash: hash, p_hashes: payload })
@@ -85,24 +121,25 @@ Deno.serve(async request => {
         return new Response(binary.body, { headers: { "cache-control": "no-store", "content-type": "application/octet-stream" } });
       }
       // Allow a staggered SQL/Edge rollout without changing the old JSON path.
-      const missing = binary.status === 404 && (await binary.json().catch(() => null))?.code === "PGRST202";
+      const errorCode = await upstreamFailure(binary, action, payload.length, binaryStarted);
+      const missing = binary.status === 404 && errorCode === "PGRST202";
       if (!missing) {
-        if (!binary.bodyUsed) await binary.body?.cancel();
         return result({ error: "Operação de persistência recusada" }, binary.status === 403 ? 403 : binary.status < 500 ? 422 : 503);
       }
     }
     if (["blocks", "stage", "commit"].includes(action)) {
       // Authenticate before buffering the potentially large block payload.
-      if (!await authorized(hash, company)) return result({ error: "Acesso negado" }, 403);
+      if (!await authorized(hash, company, action)) return result({ error: "Acesso negado" }, 403);
       try { payload ??= await readJson(request); } catch { return result({ error: "Corpo inválido" }, 400); }
       rpc = "atenva_snapshot_delta";
       args = { ...operation, p_payload: payload };
     }
+    const started = performance.now();
     const response = await fetch(project + "/rest/v1/rpc/" + rpc, {
       method: "POST", headers: serviceHeaders, body: JSON.stringify(args)
     });
     if (!response.ok) {
-      await response.body?.cancel();
+      await upstreamFailure(response, action, Array.isArray(payload) ? payload.length : null, started);
       return result({ error: "Operação de persistência recusada" }, response.status < 500 ? 422 : 503);
     }
     // Block RPCs return only {blocks: ...}; forward the validated response stream
@@ -117,10 +154,12 @@ Deno.serve(async request => {
     if (data.status === 403) return result({ error: "Acesso negado" }, 403);
     if (data.status) return result({ error: "Snapshot indisponível para esta operação" }, data.status);
     if (action === "baseline") {
+      const fileStarted = performance.now();
       const file = await fetch(project + "/storage/v1/object/authenticated/atenva-crm-snapshots/" + data.path, {
         headers: {apikey: serviceRole, authorization: "Bearer " + serviceRole}
       });
-      if (!file.ok || !file.body) return result({error:"Base de leitura indisponível"},503);
+      if (!file.ok) { await upstreamFailure(file, action, null, fileStarted); return result({error:"Base de leitura indisponível"},503); }
+      if (!file.body) return result({error:"Base de leitura indisponível"},503);
       return new Response(file.body,{headers:{"cache-control":"no-store","content-type":"application/octet-stream"}});
     }
     if (action === "head") {
