@@ -142,9 +142,17 @@ begin
   update atenva_snapshot.blocks b set collectible_after=clock_timestamp()+interval '2 hours'
   where b.company=p_company and current_head.manifest->'hashes' ? b.hash and not (hashes ? b.hash);
   update atenva_snapshot.heads set version=next_version, manifest=candidate where company=p_company;
-  if next_version % 32 = 0 then
-    delete from atenva_snapshot.blocks b where b.company=p_company and b.collectible_after < clock_timestamp() and not (hashes ? b.hash);
-  end if;
+  -- Collect a small batch per commit to avoid blocking the foreground write lease.
+  delete from atenva_snapshot.blocks b
+  where b.company=p_company and b.hash in (
+    select expired.hash
+    from atenva_snapshot.blocks expired
+    where expired.company=p_company
+      and expired.collectible_after < statement_timestamp()
+      and not (hashes ? expired.hash)
+    order by expired.collectible_after, expired.hash
+    limit 8
+  );
   return jsonb_build_object('version',next_version);
 end;
 $$;
