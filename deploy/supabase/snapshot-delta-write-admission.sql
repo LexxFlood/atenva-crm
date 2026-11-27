@@ -2,7 +2,6 @@
 -- Changes only the existing service-role RPC; no tables, heads or credentials are replaced.
 begin;
 
-alter table atenva_snapshot.heads add column if not exists gc_paused boolean not null default true;
 
 create or replace function public.atenva_snapshot_delta(
   p_company text, p_action text, p_lease uuid default null, p_payload jsonb default null
@@ -22,7 +21,7 @@ declare
   block_count integer;
   next_version bigint;
   base_version bigint;
-  gc_paused boolean := true;
+  gc_paused boolean := p_action is distinct from 'gc' or (p_payload->>'maintenance') is distinct from 'enabled';
 begin
   if p_company is null or p_company !~ '^[a-z0-9-]{2,80}$' then raise exception 'invalid company'; end if;
 
@@ -53,7 +52,7 @@ begin
 
   -- Optional collection must not touch the head or contend with data writes
   -- while infrastructure capacity is being checked.
-  if p_action = 'gc' and coalesce((select h.gc_paused from atenva_snapshot.heads h where h.company=p_company),true) then
+  if p_action = 'gc' and gc_paused then
     return jsonb_build_object('collected',0,'paused',true);
   end if;
 
@@ -70,7 +69,6 @@ begin
     return jsonb_build_object('status',423);
   end;
   if not found then return jsonb_build_object('status',case when p_action='gc' then 423 else 404 end); end if;
-  gc_paused := current_head.gc_paused;
 
   if p_action = 'gc' then
     if p_lease is not null then return jsonb_build_object('status',409); end if;

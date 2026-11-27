@@ -73,20 +73,19 @@ substitui apenas a RPC de gravação. Disputas da linha de controle retornam 423
 imediatamente; operações Delta que já possuem a reserva repetem esse conflito
 dentro do prazo original de 15 segundos. A confirmação de uma versão já salva
 e a recusa de uma versão desatualizada acontecem antes de processar os blocos.
-A limpeza opcional dos blocos permanece pausada por padrão no controle privado
-`atenva_snapshot.heads.gc_paused`. O ajuste isolado em
-`deploy/supabase/snapshot-delta-pause-gc.sql` acrescenta essa coluna com padrão
-verdadeiro e substitui a função, preservando permissões e dados. Durante a pausa,
-a coleta devolve zero sem
-reservar a linha de controle, e a gravação continua confirmando os novos dados;
-blocos antigos são retidos e o uso do armazenamento deve ser acompanhado.
-Depois de verificar os recursos do banco e os tempos de gravação, reative com
-`UPDATE atenva_snapshot.heads SET gc_paused = false WHERE company = '<namespace autorizado>';`.
-O mesmo comando com `true` pausa novamente. Novos namespaces começam pausados.
-Com a coleta habilitada, a gravação
-remove no máximo um bloco antigo e a liberação pode coletar mais sete em segundo
-plano, com limite total de 10 segundos. A limpeza preserva os blocos atuais,
-recentes e os usados por tarefas ativas; sua falha não altera a liberação.
+A limpeza automática dos blocos permanece adiada. O ajuste isolado em
+`deploy/supabase/snapshot-delta-pause-gc.sql` substitui somente a função existente,
+sem alterar tabelas, permissões ou parâmetros do banco. A coleta automática
+devolve zero antes de consultar ou reservar a linha de controle, e as gravações
+continuam confirmando os novos dados. Blocos antigos são retidos; acompanhe o
+crescimento do armazenamento durante esse período.
+Depois de verificar os recursos do banco, uma operação privada autorizada pode
+solicitar até um bloco de manutenção por chamada com
+`SELECT public.atenva_snapshot_delta('<namespace autorizado>', 'gc', NULL, '{"maintenance":"enabled"}'::jsonb);`.
+Essa RPC continua restrita ao `service_role`; a ação não é exposta pela Edge.
+Sem esse pedido explícito, inclusive após liberar uma reserva, nenhuma coleta é
+executada. A manutenção preserva os blocos atuais, recentes e os usados por
+preparos ativos, e recusa a coleta enquanto existir uma reserva de gravação ativa.
 
 O login verifica a senha em uma leitura atualizada antes de reservar a gravação.
 Na finalização, revalida credenciais e acesso e confirma a persistência da sessão
