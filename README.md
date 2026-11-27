@@ -70,10 +70,25 @@ só repete essa recuperação quando a função confirma o suporte pelo cabeçal
 A restauração lê um lote por vez e guarda progresso verificado somente na
 memória da instância, separado por destino e credencial. Uma nova tentativa
 consulta o manifesto atual e só substitui o SQLite após conferir o SHA integral.
-As chamadas da função ao Supabase compartilham um prazo de 10 segundos,
+Nas solicitações normais, as chamadas da função ao Supabase compartilham um prazo de 10 segundos,
 incluindo a leitura do corpo; desconexão e cancelamento encerram o trabalho
 pendente. Isso não altera o prazo das consultas SQL nem confirma gravações
 que ainda não foram concluídas.
+
+A cópia privada de leitura pode ser preparada por uma única tarefa por empresa,
+com reserva independente da gravação dos dados. Enquanto ela é preparada,
+inicializações sem uma cópia completa aguardam com resposta 503 e nova tentativa
+em 10 segundos. Instâncias que já carregaram os dados continuam consultando o
+manifesto atual. A preparação usa blocos verificados e checkpoints privados,
+publicando o ponteiro somente depois da confirmação do Storage e do SHA integral.
+O manifesto dos dados e sua versão nunca são alterados por essa tarefa.
+
+Essa preparação aceita arquivos de até 50 MB. A tarefa dura no máximo 300
+segundos, com leituras individuais de manutenção limitadas a 60 segundos;
+as consultas normais mantêm os 8 segundos. Uma tarefa interrompida pode retomar
+seus checkpoints após expirar a reserva. Objetos de cache antigos só entram na
+limpeza após duas horas e não podem ser publicados novamente. O arquivo Oracle
+legado e a cópia apontada atualmente são preservados.
 
 Se a recarga do catálogo PostgREST falhar com `PGRST002` e `57014`, confira os
 limites por role antes de repetir a publicação. O script

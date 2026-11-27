@@ -10,7 +10,7 @@ const result = (data: unknown, status = 200, headers: Record<string, string> = {
     status, headers: { "cache-control": "no-store", "content-type": "application/json", ...headers }
   });
 const allowedMethods: Record<string, string> = {
-  head: "GET", baseline: "GET", acquire: "POST", release: "DELETE", blocks: "POST", stage: "POST", commit: "POST"
+  head: "GET", baseline: "GET", "prepare-baseline": "POST", acquire: "POST", release: "DELETE", blocks: "POST", stage: "POST", commit: "POST"
 };
 const maxBody = 5_650_000;
 const upstreamBudgetMs = 10_000;
@@ -199,6 +199,45 @@ Deno.serve(async request => {
       }
     }
     const hash = await credentialHash(key);
+    const runtime = (globalThis as typeof globalThis & { EdgeRuntime?: { waitUntil?: (work: Promise<unknown>) => void } }).EdgeRuntime;
+    const canWarm = typeof runtime?.waitUntil === "function";
+    const headResult = (head: Record<string, unknown>, allowUnchanged = true) => {
+      if (!Number.isSafeInteger(head.version) || typeof head.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(head.sha256)) throw new Error();
+      const etag = '"delta-' + head.version + '-' + head.sha256.slice(0, 16) + '"';
+      const warm: Record<string, string> = canWarm && head.baseline_warm === true ? { "x-atenva-baseline-warm": "v1" } : {};
+      if (allowUnchanged && etag === request.headers.get("x-atenva-snapshot-known")) return result({ unchanged: true, etag }, 200, warm);
+      return result({ ...head, etag }, 200, warm);
+    };
+    if (action === "prepare-baseline") {
+      if (!canWarm) return result({ error: "Preparação indisponível" }, 405);
+      let input: unknown;
+      try { input = await readJson(request, 1024, false, upstream); } catch { upstream.check(); return result({ error: "Corpo inválido" }, 400); }
+      if (!input || typeof input !== "object" || Array.isArray(input)) return result({ error: "Corpo inválido" }, 400);
+      const expected = Object.hasOwn(input, "expected") ? (input as { expected: unknown }).expected : input;
+      if (!expected || typeof expected !== "object" || Array.isArray(expected)) return result({ error: "Corpo inválido" }, 400);
+      const proof = expected as { version: number; sha256: string; size: number };
+      if (!Number.isSafeInteger(proof.version) || proof.version < 0 || !/^[a-f0-9]{64}$/.test(proof.sha256) ||
+          !Number.isSafeInteger(proof.size) || proof.size < 100 || proof.size > 128_000_000) return result({ error: "Corpo inválido" }, 400);
+      const started = performance.now();
+      const owner = crypto.randomUUID();
+      const response = await upstream.upstream(project + "/rest/v1/rpc/atenva_snapshot_baseline_cache", {
+        method: "POST", headers: serviceHeaders, body: JSON.stringify({ p_company: company, p_secret_hash: hash, p_action: "begin", p_owner: owner, p_payload: { expected: proof } })
+      });
+      if (!response.ok) {
+        const code = await upstreamFailure(response, action, null, started, upstream);
+        if (response.status === 404 && code === "PGRST202") return result({ error: "Preparação indisponível" }, 405);
+        return result({ error: "Preparação indisponível" }, response.status === 403 ? 403 : 503);
+      }
+      const prepared = await readJson(response, Infinity, false, upstream);
+      if (prepared.status === 403) return result({ error: "Acesso negado" }, 403);
+      if (prepared.status === 423 || prepared.state === "busy") return result({ error: "Cache de leitura em preparação" }, 423, { "retry-after": "10" });
+      if ((prepared.state === "ready" || prepared.state === "unsupported") && prepared.head) return headResult(prepared.head, false);
+      if (prepared.status) return result({ error: "Preparação indisponível" }, [404, 409].includes(prepared.status) ? prepared.status : 503);
+      if (prepared.state !== "claimed" || !prepared.job || prepared.job.owner !== owner) return result({ error: "Preparação indisponível" }, 503);
+      const { runBaselineWorker } = await upstream.wait(import("./baseline-worker.ts"));
+      runtime!.waitUntil!(runBaselineWorker({ project, serviceRole, company, secretHash: hash, job: prepared.job }));
+      return result({ warming: true }, 202, { "retry-after": "10" });
+    }
     const operation = { p_company: company, p_action: action, p_lease: action === "acquire" ? owner : lease };
     let rpc = "atenva_snapshot_delta_authorized";
     let args: object = { ...operation, p_secret_hash: hash };
@@ -271,11 +310,7 @@ Deno.serve(async request => {
       return new Response(upstream.stream(file.body),{headers:{"cache-control":"no-store","content-type":"application/octet-stream"}});
     }
     if (action === "head") {
-      const etag = '"delta-' + data.version + '-' + data.sha256.slice(0,16) + '"';
-      if (etag === request.headers.get("x-atenva-snapshot-known")) {
-        return result({ unchanged: true, etag });
-      }
-      return result({ ...data, etag });
+      return headResult(data);
     }
     if (action === "acquire" && owner && data.lease === owner) {
       // Advertise replay safety only when the deployed SQL honored this owner.

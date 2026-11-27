@@ -80,7 +80,7 @@ async function readBinaryBlocks(response, hashes, lengths) {
   return blocks;
 }
 
-export async function readDeltaBytes({ head, cached, request, loadBaseline, verifiedBlocks }) {
+export async function readDeltaBytes({ head, cached, request, loadBaseline, verifiedBlocks, preferBaseline=false }) {
   validateDeltaHead(head);
   if (verifiedBlocks !== undefined && !(verifiedBlocks instanceof Map)) throw new Error('Cache dos blocos persistentes inválido.');
   const blocks = new Map();
@@ -109,7 +109,7 @@ export async function readDeltaBytes({ head, cached, request, loadBaseline, veri
     blocks.set(hash,retained);
     verifiedBlocks?.set(hash,retained);
   };
-  if (!cached && blocks.size === 0 && loadBaseline && Number.isSafeInteger(head.baseline?.size) &&
+  if (!cached && (blocks.size === 0||preferBaseline) && loadBaseline && Number.isSafeInteger(head.baseline?.size) &&
       head.baseline.size >= 100 && head.baseline.size <= baselineMaxBytes &&
       validHash.test(head.baseline.sha256)) {
     try {

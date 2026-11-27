@@ -7,7 +7,7 @@ import { gzip } from 'node:zlib';
 import {watchSnapshotLease} from './snapshot-lease-watchdog.js';
 import {currentRequestRouteLabel} from './request-context.js';
 import {compactSnapshotToLimit} from './snapshot-compaction.js';
-import {deltaMaxBytes,readDeltaBytes,writeDeltaBytes,validateDeltaHead} from './snapshot-delta.js';
+import {deltaBlockBytes,deltaMaxBytes,readDeltaBytes,writeDeltaBytes,validateDeltaHead} from './snapshot-delta.js';
 
 const compressSnapshot = promisify(gzip);
 let oracleUpload = null;
@@ -107,10 +107,45 @@ let deltaCache = null;
 // fresh authenticated head is still required before any chunk can be reused.
 const partialDeltaRestores = new Map();
 const partialDeltaScopes = 2;
+const baselineWarmHeader='x-atenva-baseline-warm';
+const baselineWarmMaxBytes=50_000_000;
+const deltaCredentialIdentity=config=>createHash('sha256').update(JSON.stringify([config.key,config.anonKey])).digest('hex');
+const fullDeltaCache=(identity,config)=>deltaCache?.identity===identity&&deltaCache.credentialIdentity===deltaCredentialIdentity(config)?deltaCache:null;
+
+function warmingBaseline(){return Object.assign(new Error('A base de leitura está sendo preparada. Tente novamente em instantes.'),{code:'SNAPSHOT_WARMING',statusCode:503,retryAfter:10});}
+function invalidBaseline(){return Object.assign(new Error('A base de leitura persistente não foi confirmada.'),{code:'SNAPSHOT_UNAVAILABLE',statusCode:503});}
+function sameDeltaManifest(a,b){return a.size===b.size&&a.sha256===b.sha256&&a.hashes.length===b.hashes.length&&a.hashes.every((hash,index)=>hash===b.hashes[index]);}
+function exactBaseline(head){return head.baseline?.size===head.size&&head.baseline.sha256===head.sha256;}
+function preparedBaseline(head){
+  const baseline=head.baseline;
+  if(!baseline||!Number.isSafeInteger(baseline.size)||baseline.size<100||baseline.size>baselineWarmMaxBytes||!/^[a-f0-9]{64}$/.test(baseline.sha256||''))return false;
+  if(baseline.version!=null&&(!Number.isSafeInteger(baseline.version)||baseline.version<1||baseline.version>head.version))return false;
+  if(baseline.hashes!=null&&(!Array.isArray(baseline.hashes)||baseline.hashes.length!==Math.ceil(baseline.size/deltaBlockBytes)||baseline.hashes.some(hash=>typeof hash!=='string'||!/^[a-f0-9]{64}$/.test(hash))))return false;
+  if(baseline.cachedAt!=null&&!Number.isFinite(Date.parse(baseline.cachedAt)))return false;
+  if(exactBaseline(head))return true;
+  if(!Number.isSafeInteger(baseline.version)||baseline.version<1||baseline.version>head.version||!Array.isArray(baseline.hashes)||baseline.hashes.length!==Math.ceil(baseline.size/deltaBlockBytes)||baseline.hashes.some(hash=>typeof hash!=='string'||!/^[a-f0-9]{64}$/.test(hash)))return false;
+  const age=Date.now()-Date.parse(baseline.cachedAt||'');if(!Number.isFinite(age)||age < -60_000||age>=3_600_000)return false;
+  const available=new Set(baseline.hashes);
+  const covered=head.hashes.reduce((sum,hash,index)=>sum+(available.has(hash)?Math.min(deltaBlockBytes,head.size-index*deltaBlockBytes):0),0);
+  return covered>=head.size*.9;
+}
+
+async function prepareColdDeltaBaseline(config,identity,head,advertised){
+  validateDeltaHead(head);
+  if(!advertised||fullDeltaCache(identity,config)||head.size>baselineWarmMaxBytes||exactBaseline(head))return head;
+  const response=await deltaRequest(config)('prepare-baseline',{version:head.version,sha256:head.sha256,size:head.size});
+  if(response.status===202||response.status===423){await response.body?.cancel();throw warmingBaseline();}
+  if(response.status===404||response.status===405){await response.body?.cancel();return head;}
+  if(!response.ok){await response.body?.cancel();throw Object.assign(invalidBaseline(),{code:response.status===402?'SNAPSHOT_QUOTA':'SNAPSHOT_UNAVAILABLE'});}
+  let current;try{current=validateDeltaHead(await response.json());}catch{throw invalidBaseline();}
+  if(current.version<head.version||current.version===head.version&&!sameDeltaManifest(current,head))throw invalidBaseline();
+  if(current.size<=baselineWarmMaxBytes&&!preparedBaseline(current))throw invalidBaseline();
+  return {...current,etag:`"delta-${current.version}-${current.sha256.slice(0,16)}"`};
+}
 
 function deltaRestoreProgress(identity,config,head){
   validateDeltaHead(head);
-  const credentialIdentity=createHash('sha256').update(JSON.stringify([config.key,config.anonKey])).digest('hex');
+  const credentialIdentity=deltaCredentialIdentity(config);
   const scope=JSON.stringify([identity,credentialIdentity]),signature=JSON.stringify([head.size,head.sha256,head.hashes]);
   const previous=partialDeltaRestores.get(scope),wanted=new Set(head.hashes);
   // A different manifest receives a different Map, so late responses from an
@@ -193,7 +228,7 @@ export async function hydrateDatabaseFile(databasePath, leaseToken = '', {before
     attestedHead={...attestedHead,etag:`"delta-${attestedHead.version}-${attestedHead.sha256.slice(0,16)}"`};
   }
   const response = attestedHead
-    ? Response.json(known===attestedHead.etag?{unchanged:true,etag:known}:attestedHead)
+    ? Response.json(known===attestedHead.etag?{unchanged:true,etag:known}:attestedHead,{headers:proof.baselineWarm?{[baselineWarmHeader]:'v1'}:{}})
     : await fetchWithRetry(`${config.endpoint}?company=${encodeURIComponent(config.company)}`, {
     headers: headers(config, {...(leaseToken?{'x-atenva-snapshot-lease':leaseToken}:{}),...(known?{[config.provider==='supabase-delta'?'x-atenva-snapshot-known':'If-None-Match']:known}:{})})
   });
@@ -212,17 +247,20 @@ export async function hydrateDatabaseFile(databasePath, leaseToken = '', {before
   }
   if (response.status === 404) {downloadedVersions.delete(identity);downloadedDigests.delete(identity);if(config.provider==='supabase-delta'||existsSync(databasePath))throw Object.assign(new Error('Banco persistente não encontrado.'),{code:'SNAPSHOT_MISSING',statusCode:503});return false;}
   if (!response.ok) {downloadedVersions.delete(identity);downloadedDigests.delete(identity);throw Object.assign(new Error(`Falha ao carregar banco persistente (${response.status})`),{code:response.status===402?'SNAPSHOT_QUOTA':'SNAPSHOT_UNAVAILABLE',statusCode:503});}
-  const deltaHead = config.provider === 'supabase-delta' ? await response.json() : null;
+  let deltaHead = config.provider === 'supabase-delta' ? await response.json() : null;
   if (deltaHead?.unchanged === true) {
     if (!known || deltaHead.etag!==known || !existsSync(databasePath)) throw new Error('Versão persistente não confirmada.');
     return false;
   }
+  const baselineProtocol=response.headers.get(baselineWarmHeader)==='v1';
+  if(deltaHead)deltaHead=await prepareColdDeltaBaseline(config,identity,deltaHead,baselineProtocol);
   const progress=deltaHead?deltaRestoreProgress(identity,config,deltaHead):null;
   const bytes = deltaHead
     ? await readDeltaBytes({
       head:deltaHead,
-      cached:deltaCache?.identity===identity?deltaCache:null,
+      cached:fullDeltaCache(identity,config),
       verifiedBlocks:progress.entry.blocks,
+      preferBaseline:baselineProtocol&&!fullDeltaCache(identity,config)&&deltaHead.size<=baselineWarmMaxBytes&&preparedBaseline(deltaHead),
       request:deltaRequest(config,leaseToken),
       loadBaseline:()=>fetchWithRetry(`${config.endpoint}?company=${encodeURIComponent(config.company)}&action=baseline`, {
         headers:headers(config),signal:AbortSignal.timeout(8000)
@@ -233,7 +271,7 @@ export async function hydrateDatabaseFile(databasePath, leaseToken = '', {before
   beforeReplace();
   writeFileSync(databasePath, bytes);
   if(progress){progress.entry.blocks.clear();if(partialDeltaRestores.get(progress.scope)===progress.entry)partialDeltaRestores.delete(progress.scope);}
-  if(deltaHead)deltaCache={identity,head:deltaHead,bytes};
+  if(deltaHead)deltaCache={identity,credentialIdentity:deltaCredentialIdentity(config),head:deltaHead,bytes};
   const etag=deltaHead?.etag || response.headers.get('etag');
   downloadedDigests.set(identity,{digest:fingerprint(bytes),etag});
   if(etag)downloadedVersions.set(identity,etag);else downloadedVersions.delete(identity);
@@ -266,9 +304,9 @@ export async function persistDatabaseSnapshot(databasePath, database) {
     if(previous?.digest===digest){if(previous.etag)downloadedVersions.set(identity,previous.etag);return false;}
     if (config.provider === 'supabase-delta') {
       if (!activeLeaseToken) throw new Error('Gravação Supabase sem reserva distribuída.');
-      const cached = deltaCache?.identity===identity ? deltaCache : null;
+      const cached = fullDeltaCache(identity,config);
       const {head,etag} = await writeDeltaBytes({bytes,previous:cached?.head,request:deltaRequest(config,activeLeaseToken)});
-      deltaCache={identity,head,bytes};
+      deltaCache={identity,credentialIdentity:deltaCredentialIdentity(config),head,bytes};
       downloadedDigests.set(identity,{digest,etag});
       downloadedVersions.set(identity,etag);
       return true;
@@ -353,7 +391,7 @@ async function acquireDatabaseLease(leaseWaitMs=20_000) {
     if (!payload?.lease) throw new Error('Serviço de persistência não retornou a reserva do banco.');
     const expires=Date.parse(payload.lease_until);
     const proof=config.provider==='supabase-delta'&&payload.head&&Number.isFinite(expires)?{
-      token:payload.lease,endpoint:config.endpoint,company:config.company,head:payload.head,version:payload.version,
+      token:payload.lease,endpoint:config.endpoint,company:config.company,head:payload.head,version:payload.version,baselineWarm:response.headers.get(baselineWarmHeader)==='v1',
       deadline:Math.min(requestStarted+300_000,performance.now()+Math.max(0,expires-Date.now()))
     }:null;
     return { config, token: payload.lease, proof };
