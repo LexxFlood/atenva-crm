@@ -41,6 +41,7 @@ create or replace function public.atenva_snapshot_delta(
 language plpgsql
 security invoker
 set search_path = ''
+set statement_timeout = '8s'
 as $$
 declare
   current_head atenva_snapshot.heads%rowtype;
@@ -182,6 +183,7 @@ create or replace function public.atenva_snapshot_delta_authorized(
 language plpgsql
 security invoker
 set search_path = ''
+set statement_timeout = '8s'
 as $$
 begin
   if p_action is null or p_action not in ('head', 'baseline', 'acquire', 'release') then
@@ -221,6 +223,7 @@ create or replace function public.atenva_snapshot_delta_blocks(
 language plpgsql
 security invoker
 set search_path = ''
+set statement_timeout = '8s'
 as $$
 declare
   payload bytea := ''::bytea;

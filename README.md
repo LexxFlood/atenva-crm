@@ -67,6 +67,14 @@ renovar seu vencimento, se a resposta anterior foi interrompida. A aplicação
 só repete essa recuperação quando a função confirma o suporte pelo cabeçalho
 `x-atenva-snapshot-lease-owner: v1`; versões antigas continuam compatíveis.
 
+A restauração lê um lote por vez e guarda progresso verificado somente na
+memória da instância, separado por destino e credencial. Uma nova tentativa
+consulta o manifesto atual e só substitui o SQLite após conferir o SHA integral.
+As chamadas da função ao Supabase compartilham um prazo de 10 segundos,
+incluindo a leitura do corpo; desconexão e cancelamento encerram o trabalho
+pendente. Isso não altera o prazo das consultas SQL nem confirma gravações
+que ainda não foram concluídas.
+
 Se a recarga do catálogo PostgREST falhar com `PGRST002` e `57014`, confira os
 limites por role antes de repetir a publicação. O script
 `deploy/supabase/postgrest-runtime.sql` reserva até 120 segundos para o login de
@@ -74,6 +82,9 @@ infraestrutura carregar o catálogo e preserva os limites explícitos das roles
 de API. Quando elas herdavam o prazo de 8 segundos da infraestrutura, esse
 prazo passa a ser explícito. Sessões já abertas precisam ser renovadas para
 adotar a configuração; não interrompa transações de clientes em andamento.
+As três RPCs de snapshot também fixam 8 segundos na função. Após a recarga do
+esquema, o PostgREST aplica esse prazo antes da consulta, independentemente do
+cache de limites por role, mantendo-o separado dos 120 segundos do catálogo.
 
 O recebimento do WhatsApp confirma cada lote somente depois da persistência.
 Sobrecarga responde 503 para permitir a reentrega pelo provedor. Falha de

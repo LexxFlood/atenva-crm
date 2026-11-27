@@ -18,6 +18,11 @@ begin
 end;
 $roles$;
 alter role authenticator set statement_timeout = '120s';
+-- PostgREST hoists these settings before the RPC statement, even if its
+-- cached API-role settings are temporarily unavailable after a reload.
+alter function public.atenva_snapshot_delta(text,text,uuid,jsonb) set statement_timeout = '8s';
+alter function public.atenva_snapshot_delta_authorized(text,text,uuid,text) set statement_timeout = '8s';
+alter function public.atenva_snapshot_delta_blocks(text,text,jsonb) set statement_timeout = '8s';
 notify pgrst,'reload config';
 notify pgrst,'reload schema';
 commit;
