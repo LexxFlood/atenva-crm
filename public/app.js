@@ -70,26 +70,37 @@ import { bindSidebarHover } from './assets/sidebar.js?v=20261109.3';
 bindMobileViewport();
 const requestPool = createRequestPool();
 const viewLoads=createViewLoads();
-const conversationReads=createReadCache({ttl:45000,maxEntries:16});
+const conversationReads=createReadCache({ttl:45000,maxEntries:24});
+const conversationSnapshots=createReadCache({ttl:300000,maxEntries:32});
+const refreshingConversationSnapshots=new WeakSet();
+let conversationSnapshotRevision=0;
 const chatImagePreviews=createChatImageCache();
 const conversationPrefetches=new Map();
-let inboxPreloadTimer=null;
+let inboxPreloadTimer=null,inboxDetailPending=null;
 const inboxChatPage=id=>`/api/conversations/${id}?message_limit=24&with_summary=0`;
 function conversationReadPrefix(id){return `${scopedPreference('conversation-read')}:${id}:`;}
 function conversationReadKey(id){
  const row=state.conversations.find(item=>Number(item.id)===Number(id));
  return conversationReadPrefix(id)+JSON.stringify([csrfToken,state.user?.role,state.user?.companyRole,state.user?.permissions,row?.last_message_id,row?.mode,row?.status]);
 }
-function rememberConversation(conversation){conversationReads.put(conversationReadKey(conversation.id),structuredClone(conversation));}
+function conversationSnapshotKey(id){return conversationReadPrefix(id)+JSON.stringify([csrfToken,state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions]);}
+function conversationSnapshot(id){return conversationSnapshots.get(conversationSnapshotKey(id));}
+function rememberConversation(conversation){
+ if(refreshingConversationSnapshots.has(conversation))return;
+ const copy=structuredClone(conversation);
+ conversationReads.put(conversationReadKey(conversation.id),copy);
+ conversationSnapshots.put(conversationSnapshotKey(conversation.id),copy);
+}
 function prefetchConversation(id,{background=false}={}){
  if(navigator.connection?.saveData||document.hidden||!state.user||state.view!=='inbox'||state.selectedConversation?.id===id)return;
- const key=conversationReadKey(id);
+ const key=conversationReadKey(id),revision=conversationSnapshotRevision;
  if(conversationReads.get(key))return;
  if(conversationPrefetches.has(key))return conversationPrefetches.get(key);
- if(conversationPrefetches.size>=(background?1:2))return;
+ if(conversationPrefetches.size>=(background?2:3))return;
  const request=conversationReads.load(key,async()=>{
   const value=await api(inboxChatPage(id));
-  if(state.view!=='inbox'||key!==conversationReadKey(id))throw Object.assign(new Error('Ambiente alterado.'),{staleRequest:true});
+  if(state.view!=='inbox'||revision!==conversationSnapshotRevision||key!==conversationReadKey(id))throw Object.assign(new Error('Ambiente alterado.'),{staleRequest:true});
+  rememberConversation(value);
   return value;
  }).catch(()=>{}).finally(()=>{
   if(conversationPrefetches.get(key)===request)conversationPrefetches.delete(key);
@@ -113,13 +124,12 @@ function preloadVisibleConversations(list,selectedId){
   }
   const index=visible.indexOf(Number(selectedId));
   const adjacent=index<0?visible:[...visible.slice(index+1),...visible.slice(0,index).reverse()];
-  for(const id of adjacent.filter(id=>id&&!conversationReads.get(conversationReadKey(id))).slice(0,3)){
+  const candidates=adjacent.filter(id=>id&&!conversationReads.get(conversationReadKey(id))).slice(0,8);
+  for(let offset=0;offset<candidates.length;offset+=2){
    if(!current())break;
-   const request=prefetchConversation(id,{background:true});
-   if(!request)break;
-   await request;
+   await Promise.all(candidates.slice(offset,offset+2).map(id=>prefetchConversation(id,{background:true})));
   }
- },160);
+ },80);
 }
 function conversationMediaUrl(conversationId,messageId,{playback=false}={}){const slug=companyRequestHeaders()['X-Atenva-Company'];return `/api/conversations/${Number(conversationId)}/messages/${Number(messageId)}/media?binary=1&company=${encodeURIComponent(slug||'')}${playback?'&playback=1':''}`;}
 const referenceReads = new Set(['/api/users', '/api/pipelines', '/api/pipeline-stages', '/api/dashboard/preferences', '/api/company/profile','/api/loss-reasons']);
@@ -261,7 +271,7 @@ async function refreshInboxTagData(change={}){
 
 
 async function refreshInboxLive() {
-  if(inboxLivePending||!state.user||state.view!=='inbox'||document.hidden||navigator.onLine===false){scheduleInboxLive();return;}
+  if(inboxLivePending||inboxDetailPending===state.inboxRequestId||!state.user||state.view!=='inbox'||document.hidden||navigator.onLine===false){scheduleInboxLive();return;}
   const companyId=state.user.companyId;const requestId=state.inboxRequestId;
   const permissionSignature=()=>JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions]);
   const scope=scopedPreference('inbox-live'),session=csrfToken,navigation=navigationToken,permissions=permissionSignature(),isCurrent=()=>state.view==='inbox'&&state.user?.companyId===companyId&&requestId===state.inboxRequestId&&scope===scopedPreference('inbox-live')&&session===csrfToken&&navigation===navigationToken&&permissions===permissionSignature()&&!document.hidden;
@@ -332,7 +342,7 @@ function resetCompanyScopedState() {
   conversationPrefetches.clear();
   for(const timer of inboxReadTimers.values())clearTimeout(timer);
   inboxReadTimers.clear();
-  requestPool.invalidate();conversationReads.clear();chatImagePreviews.clear();
+  requestPool.invalidate();conversationReads.clear();conversationSnapshots.clear();conversationSnapshotRevision++;chatImagePreviews.clear();
   navigationToken += 1;
   invalidateViewData();
   reportsSync.reset();qualificationFilterDraft=false;qualificationSnapshot='';qualificationSnapshotContext=null;qualificationRefreshError='';
@@ -1271,15 +1281,18 @@ async function renderInbox(preselectedId) {
   const refreshListFirst = !listIsFresh && (!preselectedId || !state.conversations.length);
   let selectedId = preselectedId || (!mobile&&!inboxSelectionDismissed ? state.selectedConversation?.id || state.conversations[0]?.id : null);
 
-  const warm=selectedId?conversationReads.get(conversationReadKey(selectedId)):null;
+  const fresh=selectedId?conversationReads.get(conversationReadKey(selectedId)):null;
+  const warm=fresh||(selectedId?conversationSnapshot(selectedId):null);
   if(warm){
     state.selectedConversation=structuredClone(warm);
+    if(!fresh)refreshingConversationSnapshots.add(state.selectedConversation);
     paintInbox(selectedId);
-    if(preselectedId){
+    if(preselectedId&&fresh){
       acknowledgeInboxRead(state.selectedConversation);
       scheduleInboxLive(0);
       return;
     }
+    const label=document.querySelector('[data-inbox-live]');if(label)label.textContent='Atualizando mensagens…';
   }
   const currentChat=document.querySelector('#view-inbox .chat-column');
   const keepChat=Boolean(!warm&&currentChat&&state.selectedConversation?.id===selectedId);
@@ -1308,6 +1321,7 @@ async function renderInbox(preselectedId) {
 
   if (!selectedId) return;
 
+  inboxDetailPending=requestId;
   try {
     const conversation=loadedConversation||await conversationReads.load(conversationReadKey(selectedId),()=>api(inboxChatPage(selectedId),warm?{dedupe:false}:{}),{force:Boolean(warm)});
     if(!isCurrent())return;
@@ -1329,8 +1343,15 @@ async function renderInbox(preselectedId) {
     if(!listIsFresh&&!refreshListFirst)scheduleInboxLive(0);
   } catch (error) {
     if(!isCurrent())return;
-    if(keepChat){currentChat.inert=false;currentChat.removeAttribute('aria-busy');}else paintInbox(null);
+    if([401,403,404].includes(error.status)){
+      conversationReads.invalidatePrefix(conversationReadPrefix(selectedId));conversationSnapshots.invalidatePrefix(conversationReadPrefix(selectedId));conversationSnapshotRevision++;
+      state.selectedConversation=null;paintInbox(null);
+    }else if(warm){const label=document.querySelector('[data-inbox-live]');if(label){label.textContent='Reconectando…';label.classList.add('is-offline');}}
+    else if(keepChat){currentChat.inert=false;currentChat.removeAttribute('aria-busy');}else paintInbox(null);
     toast('Não foi possível abrir a conversa', error.message, 'error');
+  } finally {
+    if(inboxDetailPending===requestId)inboxDetailPending=null;
+    if(warm&&isCurrent())scheduleInboxLive(0);
   }
 }
 
@@ -2336,6 +2357,7 @@ function invalidateViewData(path=''){
  const conversationWrite=path.match(/^\/api\/conversations\/(\d+)\/(?:messages|attachments|audio|list-actions)$/);
  if(conversationWrite){
   conversationReads.invalidatePrefix(conversationReadPrefix(conversationWrite[1]));
+  conversationSnapshots.invalidatePrefix(conversationReadPrefix(conversationWrite[1]));conversationSnapshotRevision++;
   requestPool.clearCache(key=>{try{return /^\/api\/(?:inbox|conversations|dashboard|notifications)(?:\/|\?|$)/.test(JSON.parse(key)[0]);}catch{return true;}});
   recentViews.delete('overview');
   return;
@@ -2346,10 +2368,10 @@ function invalidateViewData(path=''){
   if(!views.length)return;
   requestPool.clearCache(key=>{try{return /^\/api\/(?:inbox|conversations|dashboard|notifications|insights|revenue)(?:\/|\?|$)/.test(JSON.parse(key)[0]);}catch{return true;}});
   for(const view of views)recentViews.delete(view);
-  if(views.includes('inbox'))conversationReads.clear();
+  if(views.includes('inbox')){conversationReads.clear();conversationSnapshots.clear();conversationSnapshotRevision++;}
   return;
  }
- requestPool.clearCache();conversationReads.clear();viewLoads.clear();taskWindows.clear();taskLoads.clear();recentViews.clear();taskLoadVersion++;taskRenderVersion++;if(taskPaintFrame!==null)cancelAnimationFrame(taskPaintFrame);taskPaintFrame=null;
+ requestPool.clearCache();conversationReads.clear();conversationSnapshots.clear();conversationSnapshotRevision++;viewLoads.clear();taskWindows.clear();taskLoads.clear();recentViews.clear();taskLoadVersion++;taskRenderVersion++;if(taskPaintFrame!==null)cancelAnimationFrame(taskPaintFrame);taskPaintFrame=null;
 }
 function calendarCompanyKey(){return `${state.user?.companyId||state.user?.company_id||''}:${state.user?.id||''}:${JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions])}:${state.taskOwnerFilter||''}:${state.taskView==='list'?'tasks':'calendar'}`;}
 function scopedPreference(key){return `atenva:${key}:${state.user?.companyId||state.user?.company_id||state.activeCompany?.id||''}:${state.user?.id||''}`;}
