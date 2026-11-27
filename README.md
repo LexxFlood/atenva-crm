@@ -62,6 +62,14 @@ blocos. Confirme a versão do manifesto e o fluxo completo após a publicação.
 Os namespaces `snapshot-test-<12 caracteres hexadecimais>` permitem testar o
 protocolo com dados sintéticos, sem alterar o banco dos clientes.
 
+Se a recarga do catálogo PostgREST falhar com `PGRST002` e `57014`, confira os
+limites por role antes de repetir a publicação. O script
+`deploy/supabase/postgrest-runtime.sql` reserva até 120 segundos para o login de
+infraestrutura carregar o catálogo e preserva os limites explícitos das roles
+de API. Quando elas herdavam o prazo de 8 segundos da infraestrutura, esse
+prazo passa a ser explícito. Sessões já abertas precisam ser renovadas para
+adotar a configuração; não interrompa transações de clientes em andamento.
+
 O recebimento do WhatsApp confirma cada lote somente depois da persistência.
 Sobrecarga responde 503 para permitir a reentrega pelo provedor. Falha de
 confirmação de um anexo já aceito pelo WhatsApp oferece **Ver histórico**,
