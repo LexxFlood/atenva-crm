@@ -33,7 +33,7 @@ import { fileURLToPath } from 'node:url';
 import { beginAgentCommandMessage, finishAgentCommandMessage, prepareConversationTextDelivery, finishConversationTextDelivery, prepareConversationAttachmentDelivery, finishConversationAttachmentDelivery, processScheduledMessages, prepareConversationMedia, prepareConversationTranscription, saveConversationTranscription, readConversationPage, routeApi } from './src/api.js';
 import { seed } from './src/seed.js';
 import { verifyChallenge, verifySignature, whatsappDeliveryStatus } from './src/whatsapp.js';
-import { authenticate, clearCookie, ensureAdminCredentials, login, logout, promoteConfiguredMasters, refreshCookie } from './src/auth.js';
+import { authenticate, clearCookie, ensureAdminCredentials, prepareLogin, finishLogin, logout, promoteConfiguredMasters, refreshCookie } from './src/auth.js';
 import { completeMetaAuthorization, metaIsConfigured, metaOauthStatus, verifyMetaLeadChallenge, verifyMetaLeadSignature } from './src/integrations.js';
 import { recalculateQualifications } from './src/qualification.js';
 import { db, databasePath, get, run, now, reloadDatabaseFromSnapshot, withChatDatabaseRead } from './src/db.js';
@@ -226,19 +226,6 @@ async function handleRequest(request, response, deferWebhookResponse) {
       if (rawBody.length) {
         try { body = JSON.parse(rawBody.toString('utf8')); }
         catch { throw Object.assign(new Error('JSON inválido'), { statusCode: 400 }); }
-      }
-
-      if (url.pathname === '/api/auth/login' && request.method === 'POST') {
-        if (!allowRate(`login:${ip}`, 8, 15 * 60_000)) return sendJson(response, 429, { error: 'Muitas tentativas. Tente novamente em 15 minutos.' }, { 'Retry-After': '900' });
-        if(String(body.password||'').startsWith('ATV-')&&verifyPasswordRecovery({email:body.email,temporaryPassword:body.password,companySlug:body.company_slug}))return sendJson(response,200,{passwordResetRequired:true});
-        const result = login({ email: body.email, password: body.password, companySlug: body.company_slug, ip, userAgent: request.headers['user-agent'] });
-        if (!result || result.locked || result.tenantDenied) {
-          const status = result?.locked ? 423 : result?.tenantDenied ? 403 : 401;
-          const error = result?.locked ? 'Conta temporariamente bloqueada. Aguarde 15 minutos.' : result?.tenantDenied ? 'Este acesso não pertence a esta empresa.' : 'E-mail ou senha incorretos.';
-          return sendJson(response, status, { error });
-        }
-        await persistDatabaseSnapshot(databasePath, db);
-        return sendJson(response, 200, { user: result.user, csrfToken: result.csrfToken }, { 'Set-Cookie': result.cookie });
       }
 
       if(url.pathname==='/api/public/register'&&request.method==='POST'){
@@ -663,12 +650,61 @@ const receiveWhatsAppWebhook=createWhatsAppWebhookBatch({
  persist:()=>persistDatabaseSnapshot(databasePath,db)
 });
 
+function sendLoginResult(response,result){
+  if(!result||result.locked||result.tenantDenied){
+    const status=result?.locked?423:result?.tenantDenied?403:401;
+    const error=result?.locked?'Conta temporariamente bloqueada. Aguarde 15 minutos.':result?.tenantDenied?'Este acesso não pertence a esta empresa.':'E-mail ou senha incorretos.';
+    return sendJson(response,status,{error});
+  }
+  return sendJson(response,200,{user:result.user,csrfToken:result.csrfToken},{'Set-Cookie':result.cookie});
+}
+
+async function handleLogin(request,response){
+  const ip=clientIp(request);
+  if(!allowRate(`global:${ip}`,240,60_000))return sendJson(response,429,{error:'Muitas solicitações. Aguarde um minuto.'},{'Retry-After':'60'});
+  if(!allowRate(`login:${ip}`,8,15*60_000))return sendJson(response,429,{error:'Muitas tentativas. Tente novamente em 15 minutos.'},{'Retry-After':'900'});
+  try{
+    let body;
+    try{body=JSON.parse((await readBody(request,{maxBytes:requestBodyLimit('/api/auth/login','POST')})).toString('utf8'));}
+    catch(error){return sendJson(response,error.statusCode||400,{error:error.statusCode===413?error.message:'JSON inválido'});}
+    if(!body||typeof body!=='object'||Array.isArray(body))return sendJson(response,400,{error:'Informe os dados de acesso.'});
+    const input={email:body.email,password:body.password,companySlug:body.company_slug,ip,userAgent:request.headers['user-agent']};
+    const timings=(name,duration)=>recordDatabaseTiming(response,name,duration);
+    for(let attempt=0;attempt<2;attempt++){
+      const prepared=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot,onTiming:timings},()=>{
+        if(String(body.password||'').startsWith('ATV-')&&verifyPasswordRecovery({email:body.email,temporaryPassword:body.password,companySlug:body.company_slug}))return {passwordResetRequired:true};
+        return prepareLogin(input);
+      });
+      if(prepared.passwordResetRequired)return sendJson(response,200,{passwordResetRequired:true});
+      if(!prepared.writeRequired)return sendLoginResult(response,prepared.result);
+      const result=await withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot,onTiming:timings},async()=>{
+        promoteConfiguredMasters();
+        const value=finishLogin(prepared);
+        // Failure counters and successful sessions both need confirmed storage.
+        // No cookie or terminal response is sent until persistence completes.
+        await persistDatabaseSnapshot(databasePath,db);
+        if(!value?.loginStateChanged)sendLoginResult(response,value);
+        return value;
+      });
+      if(!result?.loginStateChanged)return;
+    }
+    return sendJson(response,503,{error:'O acesso foi atualizado durante a solicitação. Tente novamente.',code:'SERVICE_UNAVAILABLE',retryable:true});
+  }catch(error){
+    console.error('[login] solicitação não concluída:',error.code||'LOGIN_UNAVAILABLE');
+    if(!response.headersSent){
+      const restricted=error.code==='SNAPSHOT_QUOTA';
+      return sendJson(response,503,{error:restricted?'O Atenva está temporariamente indisponível por um limite no serviço de dados. A administração precisa regularizar o serviço. Sua sessão foi mantida.':'Dados temporariamente indisponíveis. Tente novamente.',code:restricted?'DATA_SERVICE_RESTRICTED':'SERVICE_UNAVAILABLE',retryable:!restricted});
+    }
+  }
+}
+
 const requestHandler = (request, response) => runWithRequestContext(request, async () => {
   const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
   if (!url.pathname.startsWith('/api/')) return handleRequest(request, response);
   if (isUnknownWebhookPath(url.pathname)) {
     return sendJson(response,404,{error:'Webhook não encontrado.'});
   }
+  if(request.method==='POST'&&url.pathname==='/api/auth/login')return handleLogin(request,response);
   if(request.method==='POST'&&['/api/auth/forgot-password','/api/auth/reset-password'].includes(url.pathname)){
     if(!sameOrigin(request))return sendJson(response,403,{error:'Origem da solicitação recusada.'});
     const forgot=url.pathname==='/api/auth/forgot-password',ip=clientIp(request);

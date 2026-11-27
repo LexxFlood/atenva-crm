@@ -56,7 +56,8 @@ compatibilidade JSON, sempre verificando tamanho e SHA-256. As bases opcionais
 de leitura e o adaptador Oracle mantêm seus limites próprios de 50 MB.
 
 Publique nesta ordem: SQL de `deploy/supabase/snapshot-delta.sql`, função
-`supabase/functions/database-snapshot-delta/index.ts` e aplicação na Vercel.
+`supabase/functions/database-snapshot-delta/index.ts` com seus módulos
+`baseline-worker.ts` e `garbage-collection.js`, e aplicação na Vercel.
 A função valida a chave de sincronização por namespace antes de acessar os
 blocos. Confirme a versão do manifesto e o fluxo completo após a publicação.
 Os namespaces `snapshot-test-<12 caracteres hexadecimais>` permitem testar o
@@ -66,6 +67,22 @@ A aquisição aceita um UUID de proprietário e devolve a mesma reserva, sem
 renovar seu vencimento, se a resposta anterior foi interrompida. A aplicação
 só repete essa recuperação quando a função confirma o suporte pelo cabeçalho
 `x-atenva-snapshot-lease-owner: v1`; versões antigas continuam compatíveis.
+
+Para atualizar uma instalação existente, `deploy/supabase/snapshot-delta-write-admission.sql`
+substitui apenas a RPC de gravação. Disputas da linha de controle retornam 423
+imediatamente; operações Delta que já possuem a reserva repetem esse conflito
+dentro do prazo original de 15 segundos. A confirmação de uma versão já salva
+e a recusa de uma versão desatualizada acontecem antes de processar os blocos.
+A gravação coleta no máximo um bloco antigo; após liberar a reserva, a função
+pode coletar mais sete em segundo plano, com limite total de 10 segundos.
+A limpeza preserva os blocos atuais, os recentes e os usados por tarefas ativas.
+Sua falha não altera a resposta da liberação.
+
+O login verifica a senha em uma leitura atualizada antes de reservar a gravação.
+Na finalização, revalida credenciais e acesso e confirma a persistência da sessão
+antes de enviar o cookie. Falhas de senha também persistem os contadores de
+bloqueio. O cliente mantém uma única tentativa por até 45 segundos, sem repetir
+credenciais automaticamente.
 
 A restauração lê um lote por vez e guarda progresso verificado somente na
 memória da instância, separado por destino e credencial. Uma nova tentativa

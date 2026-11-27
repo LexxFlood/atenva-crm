@@ -22,7 +22,7 @@ test('temporary-password login enters reset before creating user state, CSRF or 
 });
 
 test('an ordinary password still follows the existing authenticated login path',async()=>{
- const f=fixture(),sending=f.submit(),user={id:10,companySlug:'empresa-particular'};f.pending.resolve({user,csrfToken:'verified-session'});await sending;
+ const f=fixture(),sending=f.submit(),user={id:10,companySlug:'empresa-particular'};assert.equal(f.requests.length,1);assert.equal(f.requests[0].options.timeoutMs,45000,'session creation outlives the server write-reservation budget without retrying credentials');f.pending.resolve({user,csrfToken:'verified-session'});await sending;
  assert.equal(f.state.user,user);assert.equal(f.context.csrfToken,'verified-session');assert.equal(f.opened[0],user);assert.deepEqual(f.navigated,['inbox']);assert.equal(f.reset.length,0);assert.equal(f.button.disabled,false);
 });
 

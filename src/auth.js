@@ -1,7 +1,7 @@
 import {effectivePermissions} from './role-permissions.js';
 import {isPrivateCompany,isPrivateOwner,privateCompanyAllowed} from './private-company.js';
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import { get, now, run } from './db.js';
+import { get, now, run, transaction } from './db.js';
 import {isGeneralAdminUser} from './access-levels.js';
 
 const isProduction = process.env.NODE_ENV === 'production';
@@ -85,11 +85,15 @@ export function ensureAdminCredentials() {
   run('UPDATE users SET active_company_id=1 WHERE active_company_id IS NULL');
 }
 
-export function promoteConfiguredMasters() {
-  const emails = [process.env.ADMIN_EMAIL || '', ...String(process.env.BOOTSTRAP_MASTER_EMAILS || '').split(',')]
+function configuredMasterEmails() {
+  return [process.env.ADMIN_EMAIL || '', ...String(process.env.BOOTSTRAP_MASTER_EMAILS || '').split(',')]
     .map(value => value.trim().toLowerCase())
     .filter(value => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value))
     .slice(0, 20);
+}
+
+export function promoteConfiguredMasters() {
+  const emails = configuredMasterEmails();
   let changed = 0;
   for (const email of new Set(emails)) {
     const user = get('SELECT id,is_master FROM users WHERE lower(email)=?', [email]);
@@ -171,41 +175,68 @@ export function companyActivationSession(actor, companyId, csrfToken) {
   return { user: publicUser(companyActivationUser(actor, companyId)), csrfToken };
 }
 
-export function login({ email, password, ip, userAgent, companySlug = '' }) {
-  const normalizedEmail = String(email || '').trim().toLowerCase().slice(0, 254);
-  const user = get('SELECT * FROM users WHERE lower(email)=?', [normalizedEmail]);
-  const hashedIp = ipHash(ip);
-  const suppliedPassword = String(password || '');
-  const passwordMatches = verifyPassword(suppliedPassword.slice(0, 256), user?.password_hash || dummyHash);
-
-  if (!user || !user.is_active || suppliedPassword.length > 256 || !passwordMatches) {
-    run(`INSERT INTO security_events (event_type, ip_hash, details) VALUES ('login_failed', ?, ?)`, [hashedIp, JSON.stringify({ email: normalizedEmail })]);
-    if (!user || !user.is_active) return null;
-    const failures = user.failed_login_count + 1;
-    const lockedUntil = failures >= 5 ? new Date(Date.now() + 15 * 60_000).toISOString() : null;
-    run('UPDATE users SET failed_login_count=?, locked_until=? WHERE id=?', [failures, lockedUntil, user.id]);
-    run(`INSERT INTO security_events (user_id, event_type, ip_hash, details) VALUES (?, 'login_failed', ?, ?)`, [user.id, hashedIp, JSON.stringify({ attempts: failures })]);
-    return lockedUntil ? { locked: true } : null;
-  }
+function loginAccess(user, requestedSlug) {
   if (user.locked_until && new Date(user.locked_until) > new Date()) return { locked: true };
-
-  const requestedSlug = String(companySlug || '').trim().toLowerCase().slice(0, 100);
+  let companyId=user.active_company_id;
   if (requestedSlug) {
     const requestedCompany = get(`SELECT cp.id FROM company_profiles cp
       WHERE cp.slug=? AND cp.deleted_at IS NULL AND (cp.status='active' OR (cp.status='trial' AND (cp.trial_ends_at IS NULL OR cp.trial_ends_at>?)))`, [requestedSlug, now()]);
     const membership = requestedCompany && (user.is_master || get(`SELECT 1 FROM user_company_memberships
       WHERE company_id=? AND user_id=? AND is_active=1`, [requestedCompany.id, user.id]));
     if (!requestedCompany || !membership || !privateCompanyAllowed(requestedCompany.id,user)) return { tenantDenied: true };
-    if (Number(requestedCompany.id) !== Number(user.active_company_id)) run('UPDATE users SET active_company_id=? WHERE id=?', [requestedCompany.id, user.id]);
+    companyId=requestedCompany.id;
   } else if (!user.is_master) {
     const activeCompany = get(`SELECT cp.id FROM company_profiles cp JOIN user_company_memberships m ON m.company_id=cp.id
       WHERE m.user_id=? AND m.is_active=1 AND cp.deleted_at IS NULL AND (cp.status='active' OR (cp.status='trial' AND (cp.trial_ends_at IS NULL OR cp.trial_ends_at>?)))
       ORDER BY CASE WHEN cp.id=? THEN 0 ELSE 1 END,cp.id LIMIT 1`, [user.id, now(), user.active_company_id || 0]);
     if (!activeCompany) return null;
-    if (Number(activeCompany.id) !== Number(user.active_company_id)) run('UPDATE users SET active_company_id=? WHERE id=?', [activeCompany.id, user.id]);
+    companyId=activeCompany.id;
   }
 
-  if(!privateCompanyAllowed(get('SELECT active_company_id FROM users WHERE id=?',[user.id])?.active_company_id,user))return {tenantDenied:true};
+  if(!privateCompanyAllowed(companyId,user))return {tenantDenied:true};
+  return {companyId};
+}
+
+// Password derivation belongs to a fresh read, rather than the distributed
+// write reservation. The private proof is never serialized or trusted as an
+// authorization decision: completion reads the current user and access again.
+const preparedLogins=new WeakMap();
+export function prepareLogin({ email, password, ip, userAgent, companySlug = '' }) {
+  const normalizedEmail=String(email||'').trim().toLowerCase().slice(0,254);
+  const user=get('SELECT * FROM users WHERE lower(email)=?',[normalizedEmail]);
+  const suppliedPassword=String(password||'');
+  const passwordMatches=verifyPassword(suppliedPassword.slice(0,256),user?.password_hash||dummyHash)&&suppliedPassword.length<=256;
+  const requestedSlug=String(companySlug||'').trim().toLowerCase().slice(0,100);
+  const access=user?.is_active&&passwordMatches?loginAccess(user,requestedSlug):undefined;
+  const promotionPending=user&&!user.is_master&&configuredMasterEmails().includes(normalizedEmail);
+  const writeRequired=promotionPending||access===undefined||Boolean(access&&!access.locked&&!access.tenantDenied);
+  const prepared=Object.freeze({writeRequired:Boolean(writeRequired),result:writeRequired?undefined:access});
+  preparedLogins.set(prepared,{normalizedEmail,userId:user?.id??null,passwordHash:user?.password_hash??null,passwordMatches,requestedSlug,hashedIp:ipHash(ip),userAgent:String(userAgent||'').slice(0,300)});
+  return prepared;
+}
+
+export function finishLogin(prepared) {
+  const proof=preparedLogins.get(prepared);
+  if(!proof)throw new TypeError('Verificação de acesso inválida.');
+  preparedLogins.delete(prepared);
+  return transaction(()=>{
+  const {normalizedEmail,passwordMatches,requestedSlug,hashedIp,userAgent}=proof;
+  const user=get('SELECT * FROM users WHERE lower(email)=?',[normalizedEmail]);
+  // A reset, rename or replacement while awaiting the writer invalidates the
+  // derivation. The caller may prepare again outside the reservation.
+  if((user?.id??null)!==proof.userId||(user?.password_hash??null)!==proof.passwordHash)return {loginStateChanged:true};
+  if(!user||!user.is_active||!passwordMatches){
+    run(`INSERT INTO security_events (event_type, ip_hash, details) VALUES ('login_failed', ?, ?)`,[hashedIp,JSON.stringify({email:normalizedEmail})]);
+    if(!user||!user.is_active)return null;
+    const failures=user.failed_login_count+1;
+    const lockedUntil=failures>=5?new Date(Date.now()+15*60_000).toISOString():null;
+    run('UPDATE users SET failed_login_count=?, locked_until=? WHERE id=?',[failures,lockedUntil,user.id]);
+    run(`INSERT INTO security_events (user_id, event_type, ip_hash, details) VALUES (?, 'login_failed', ?, ?)`,[user.id,hashedIp,JSON.stringify({attempts:failures})]);
+    return lockedUntil?{locked:true}:null;
+  }
+  const access=loginAccess(user,requestedSlug);
+  if(!access||access.locked||access.tenantDenied)return access;
+  if(Number(access.companyId)!==Number(user.active_company_id))run('UPDATE users SET active_company_id=? WHERE id=?',[access.companyId,user.id]);
 
   // Um novo login não deve expulsar as outras abas ou dispositivos do mesmo
   // usuário. Removemos apenas sessões vencidas; cada sessão continua podendo
@@ -215,12 +246,17 @@ export function login({ email, password, ip, userAgent, companySlug = '' }) {
   const csrfToken = randomBytes(24).toString('base64url');
   const expiresAt = new Date(Date.now() + sessionHours * 3_600_000).toISOString();
   const createdSession = run(`INSERT INTO sessions (user_id, token_hash, csrf_token, ip_hash, user_agent, expires_at)
-    VALUES (?, ?, ?, ?, ?, ?)`, [user.id, sha256(nonce), csrfToken, hashedIp, String(userAgent || '').slice(0, 300), expiresAt]);
+    VALUES (?, ?, ?, ?, ?, ?)`, [user.id, sha256(nonce), csrfToken, hashedIp, userAgent, expiresAt]);
   const token = signSession({ u: user.id, c: csrfToken, e: expiresAt, s: Number(createdSession.lastInsertRowid) });
   run('UPDATE sessions SET token_hash=? WHERE id=?', [sha256(token), Number(createdSession.lastInsertRowid)]);
   run('UPDATE users SET failed_login_count=0, locked_until=NULL, last_login_at=? WHERE id=?', [now(), user.id]);
   run(`INSERT INTO security_events (user_id, event_type, ip_hash) VALUES (?, 'login_success', ?)`, [user.id, hashedIp]);
   return { user: publicUser(userWithCompany(user.id)), csrfToken, cookie: cookieValue(token, sessionHours * 3600) };
+  });
+}
+
+export function login(input) {
+  return finishLogin(prepareLogin(input));
 }
 
 export function authenticate(request) {

@@ -316,6 +316,12 @@ Deno.serve(async request => {
       // Advertise replay safety only when the deployed SQL honored this owner.
       return result(data, 200, { "x-atenva-snapshot-lease-owner": "v1" });
     }
+    if (action === "release" && data.released === true && canWarm) {
+      try {
+        runtime!.waitUntil!(import("./garbage-collection.js").then(({ runSnapshotGarbageCollection }) =>
+          runSnapshotGarbageCollection({ project, serviceRole, company })).catch(() => {}));
+      } catch { /* Cleanup must not change a completed release response. */ }
+    }
     return result(data);
   } catch {
     return result({ error: "Persistência indisponível" }, 503);

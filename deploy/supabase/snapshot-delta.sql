@@ -163,10 +163,35 @@ begin
   end if;
 
   if p_action = 'acquire' then
-    insert into atenva_snapshot.heads(company) values(p_company) on conflict do nothing;
+    insert into atenva_snapshot.heads(company)
+      select p_company where not exists(select 1 from atenva_snapshot.heads where company=p_company)
+      on conflict do nothing;
   end if;
-  select * into current_head from atenva_snapshot.heads where company=p_company for update;
-  if not found then return jsonb_build_object('status',404); end if;
+  begin
+    select * into current_head from atenva_snapshot.heads
+      where company=p_company and (p_action<>'gc' or lease_until is null or lease_until<=clock_timestamp())
+      for update nowait;
+  exception when lock_not_available then
+    return jsonb_build_object('status',423);
+  end;
+  if not found then return jsonb_build_object('status',case when p_action='gc' then 423 else 404 end); end if;
+
+  if p_action = 'gc' then
+    if p_lease is not null then return jsonb_build_object('status',409); end if;
+    if current_head.lease_until > clock_timestamp() then return jsonb_build_object('status',423); end if;
+    delete from atenva_snapshot.blocks b
+    where b.company=p_company and b.hash in (
+      select expired.hash from atenva_snapshot.blocks expired
+      where expired.company=p_company and expired.collectible_after < statement_timestamp()
+        and not (coalesce(current_head.manifest->'hashes','[]'::jsonb) ? expired.hash)
+        and not exists(select 1 from atenva_snapshot.baseline_jobs job
+          where job.company=p_company and job.state='active' and job.lease_until>clock_timestamp()
+            and job.manifest->'hashes' ? expired.hash)
+      order by expired.collectible_after,expired.hash limit 1
+    );
+    get diagnostics block_count = row_count;
+    return jsonb_build_object('collected',block_count);
+  end if;
 
   if p_action = 'acquire' then
     if current_head.lease_until > clock_timestamp() then
@@ -195,6 +220,15 @@ begin
   end if;
 
   if p_action not in ('stage','commit') then raise exception 'invalid action'; end if;
+  if p_action = 'commit' then
+    candidate := p_payload->'manifest';
+    base_version := (p_payload->>'base')::bigint;
+    -- A confirmed replay or stale CAS must not decode or write block payloads.
+    if base_version = current_head.version - 1 and current_head.manifest = candidate then
+      return jsonb_build_object('version',current_head.version);
+    end if;
+    if base_version is distinct from current_head.version then return jsonb_build_object('status',409); end if;
+  end if;
   candidate := coalesce(p_payload->'blocks','{}'::jsonb);
   if jsonb_typeof(candidate) <> 'object' or (select count(*) from jsonb_object_keys(candidate)) > 8 then
     raise exception 'invalid upload batch';
@@ -211,11 +245,6 @@ begin
   if p_action='stage' then return jsonb_build_object('staged',true); end if;
 
   candidate := p_payload->'manifest';
-  base_version := (p_payload->>'base')::bigint;
-  if base_version = current_head.version - 1 and current_head.manifest = candidate then
-    return jsonb_build_object('version',current_head.version);
-  end if;
-  if base_version is distinct from current_head.version then return jsonb_build_object('status',409); end if;
   current_size := (candidate->>'size')::integer;
   hashes := candidate->'hashes';
   if current_size is null or current_size not between 100 and 128000000
@@ -246,8 +275,11 @@ begin
     where expired.company=p_company
       and expired.collectible_after < statement_timestamp()
       and not (hashes ? expired.hash)
+      and not exists(select 1 from atenva_snapshot.baseline_jobs job
+        where job.company=p_company and job.state='active' and job.lease_until>clock_timestamp()
+          and job.manifest->'hashes' ? expired.hash)
     order by expired.collectible_after, expired.hash
-    limit 8
+    limit 1
   );
   return jsonb_build_object('version',next_version);
 end;

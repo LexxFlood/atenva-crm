@@ -172,7 +172,7 @@ function deltaRequest(config, leaseToken = '') {
       ...(leaseToken ? { 'x-atenva-snapshot-lease': leaseToken } : {})
     }),
     body: JSON.stringify(payload)
-  });
+  },{retryBusyLease:config.provider==='supabase-delta'&&Boolean(leaseToken)&&['stage','commit'].includes(action)});
 }
 const fingerprint=bytes=>createHash('sha256').update(bytes).digest('hex');
 
@@ -189,24 +189,31 @@ function isTransientStatus(status) {
   return [408,425,429,500,502,503,504].includes(status);
 }
 
-async function fetchWithRetry(url, options = {}, {attemptTimeoutMs=0} = {}) {
+async function fetchWithRetry(url, options = {}, {attemptTimeoutMs=0,retryBusyLease=false} = {}) {
   const timeout = AbortSignal.timeout(15_000);
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   let lastError;
-  for (let attempt = 0; attempt < retryDelays.length; attempt += 1) {
+  let attempt=0,busyAttempts=0,delay=0;
+  while (attempt < retryDelays.length) {
     try {
-      if (retryDelays[attempt]) await wait(retryDelays[attempt],signal);
+      if (delay) await wait(delay,signal);
       signal.throwIfAborted();
       const attemptSignal=attemptTimeoutMs?AbortSignal.any([signal,AbortSignal.timeout(attemptTimeoutMs)]):signal;
       const response = await fetch(url, { ...options, signal:attemptSignal });
-      if (!isTransientStatus(response.status) || attempt === retryDelays.length - 1) return response;
+      const busy=retryBusyLease&&response.status===423;
+      if (!busy&&(!isTransientStatus(response.status) || attempt === retryDelays.length - 1)) return response;
       await response.arrayBuffer().catch(() => {});
       lastError = new Error(`Serviço de persistência temporariamente indisponível (${response.status})`);
+      // NOWAIT can report contention while another SQL statement is still
+      // finishing. Retry this owned operation until the original deadline;
+      // it must not exhaust the ordinary five-attempt policy in 3.7 seconds.
+      if(busy){delay=retryDelays[Math.min(++busyAttempts,retryDelays.length-1)];continue;}
     } catch (error) {
       lastError = error;
       if (signal.aborted) throw Object.assign(new Error('O serviço de persistência demorou para responder. Tente novamente.'), { code: 'SNAPSHOT_TIMEOUT', statusCode: 503 });
       if (attempt === retryDelays.length - 1) throw error;
     }
+    attempt+=1;delay=retryDelays[attempt]||0;
   }
   throw lastError || new Error('Serviço de persistência indisponível');
 }
@@ -407,7 +414,7 @@ async function releaseDatabaseLease(lease) {
   await fetchWithRetry(`${lease.config.endpoint}?action=release&company=${encodeURIComponent(lease.config.company)}`, {
     method: 'DELETE',
     headers: headers(lease.config, { 'x-atenva-snapshot-lease': lease.token })
-  },{attemptTimeoutMs:2500}).then(async response => {
+  },{attemptTimeoutMs:2500,retryBusyLease:lease.config.provider==='supabase-delta'}).then(async response => {
     await response.arrayBuffer().catch(() => {});
     if (!response.ok && response.status !== 404) {
       throw new Error(`Falha ao liberar banco persistente (${response.status})`);

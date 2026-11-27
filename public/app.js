@@ -3481,7 +3481,9 @@ document.querySelector('#login-form').addEventListener('submit', async event => 
   try {
     const loginBody = Object.fromEntries(new FormData(form));
     loginBody.company_slug = entryProfile()?.slug || '';
-    const result = await api('/api/auth/login', { method: 'POST', body: loginBody });
+    // Creating a durable session may wait briefly for an in-flight database
+    // write. Keep this single attempt alive beyond that reservation budget.
+    const result = await api('/api/auth/login', { method: 'POST', body: loginBody, timeoutMs: 45_000 });
     if(scope!==passwordRecoveryScope()||form.hidden||state.user)return;
     if(result.passwordResetRequired===true){
       form.elements.password.value='';form.elements.password.type='password';document.querySelector('#toggle-password').textContent='Mostrar';
