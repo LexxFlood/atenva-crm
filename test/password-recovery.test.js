@@ -27,7 +27,10 @@ test('schema applies once without touching users or scanning old records',()=>{
  assert.equal(applyPasswordRecoverySchema(db),false);assert.equal(get('SELECT total_changes() n').n,changes);assert.deepEqual(get('SELECT * FROM users WHERE id=?',[f.user]),before);assert.deepEqual(all('PRAGMA foreign_key_check'),[]);
 });
 
-test('pending or failed mail never replaces a password, revokes a session or yields usable credentials',()=>{
+test('pending or failed mail never replaces a password, revokes a session or yields usable credentials',t=>{
+ // Both creation and expiry read the clock separately; freeze this test's Date
+ // so the exact 30-minute lifetime is independent of a millisecond tick.
+ t.mock.timers.enable({apis:['Date'],now:Date.now()});
  const f=fixture(),before=get('SELECT * FROM users WHERE id=?',[f.user]),p=prepare({email:f.email.toUpperCase(),companySlug:f.slug});assert.ok(p);assert.match(p.temporaryPassword,/^ATV-[A-Za-z0-9_-]{32}$/);assert.equal(p.emailConfigured,true);
  const row=get('SELECT * FROM password_recoveries WHERE id=?',[p.id]);assert.notEqual(row.temporary_hash,p.temporaryPassword);assert.ok(verifyPassword(p.temporaryPassword,row.temporary_hash));assert.equal(row.base_password_hash,before.password_hash);assert.equal(Date.parse(row.expires_at)-Date.parse(row.created_at),30*60000);
  assert.equal(verify(credential(p)),false);assert.equal(finish(p,{sent:true}),false);assert.equal(verify(credential(p)),false);assert.deepEqual(get('SELECT * FROM users WHERE id=?',[f.user]),before);assert.equal(get('SELECT COUNT(*) n FROM sessions WHERE user_id=?',[f.user]).n,1);

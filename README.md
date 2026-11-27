@@ -62,6 +62,11 @@ blocos. Confirme a versão do manifesto e o fluxo completo após a publicação.
 Os namespaces `snapshot-test-<12 caracteres hexadecimais>` permitem testar o
 protocolo com dados sintéticos, sem alterar o banco dos clientes.
 
+A aquisição aceita um UUID de proprietário e devolve a mesma reserva, sem
+renovar seu vencimento, se a resposta anterior foi interrompida. A aplicação
+só repete essa recuperação quando a função confirma o suporte pelo cabeçalho
+`x-atenva-snapshot-lease-owner: v1`; versões antigas continuam compatíveis.
+
 Se a recarga do catálogo PostgREST falhar com `PGRST002` e `57014`, confira os
 limites por role antes de repetir a publicação. O script
 `deploy/supabase/postgrest-runtime.sql` reserva até 120 segundos para o login de

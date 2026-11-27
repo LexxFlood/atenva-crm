@@ -64,8 +64,12 @@ async function authorized(hash: string, company: string, action: string) {
   return (await response.json()).length > 0;
 }
 
-async function readJson(request: Request, limit = maxBody) {
-  if (!request.body || Number(request.headers.get("content-length")) > limit) throw new Error();
+async function readJson(request: Request, limit = maxBody, allowEmpty = false) {
+  if (Number(request.headers.get("content-length")) > limit) throw new Error();
+  if (!request.body) {
+    if (allowEmpty) return {};
+    throw new Error();
+  }
   const decoder = new TextDecoder();
   let size = 0;
   let value = "";
@@ -74,7 +78,8 @@ async function readJson(request: Request, limit = maxBody) {
     if (size > limit) throw new Error();
     value += decoder.decode(chunk, { stream: true });
   }
-  return JSON.parse(value + decoder.decode());
+  const text = value + decoder.decode();
+  return allowEmpty && !text.trim() ? {} : JSON.parse(text);
 }
 
 Deno.serve(async request => {
@@ -94,8 +99,21 @@ Deno.serve(async request => {
     }
     const lease = request.headers.get("x-atenva-snapshot-lease");
     if (lease && !/^[a-f0-9-]{36}$/.test(lease)) return result({ error: "Reserva inválida" }, 400);
+    let owner: string | null = null;
+    if (action === "acquire") {
+      let body: unknown;
+      try { body = await readJson(request, 1024, true); } catch { return result({ error: "Corpo inválido" }, 400); }
+      if (!body || typeof body !== "object" || Array.isArray(body)) return result({ error: "Corpo inválido" }, 400);
+      if (Object.hasOwn(body, "owner")) {
+        const value = (body as { owner: unknown }).owner;
+        if (typeof value !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value)) {
+          return result({ error: "Reserva inválida" }, 400);
+        }
+        owner = value.toLowerCase();
+      }
+    }
     const hash = await credentialHash(key);
-    const operation = { p_company: company, p_action: action, p_lease: lease };
+    const operation = { p_company: company, p_action: action, p_lease: action === "acquire" ? owner : lease };
     let rpc = "atenva_snapshot_delta_authorized";
     let args: object = { ...operation, p_secret_hash: hash };
     let payload: unknown;
@@ -168,6 +186,10 @@ Deno.serve(async request => {
         return result({ unchanged: true, etag });
       }
       return result({ ...data, etag });
+    }
+    if (action === "acquire" && owner && data.lease === owner) {
+      // Advertise replay safety only when the deployed SQL honored this owner.
+      return result(data, 200, { "x-atenva-snapshot-lease-owner": "v1" });
     }
     return result(data);
   } catch {

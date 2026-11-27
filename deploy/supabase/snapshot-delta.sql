@@ -89,10 +89,17 @@ begin
   if not found then return jsonb_build_object('status',404); end if;
 
   if p_action = 'acquire' then
-    if current_head.lease_until > clock_timestamp() then return jsonb_build_object('status',423); end if;
-    p_lease := gen_random_uuid();
-    update atenva_snapshot.heads set lease=p_lease,lease_until=clock_timestamp()+interval '5 minutes' where company=p_company
-    returning * into current_head;
+    if current_head.lease_until > clock_timestamp() then
+      -- A response lost in transit must not strand a lease its owner can retry.
+      -- Replays preserve the original expiry; they never renew an active lease.
+      if p_lease is null or current_head.lease is distinct from p_lease then
+        return jsonb_build_object('status',423);
+      end if;
+    else
+      p_lease := coalesce(p_lease,gen_random_uuid());
+      update atenva_snapshot.heads set lease=p_lease,lease_until=clock_timestamp()+interval '5 minutes' where company=p_company
+      returning * into current_head;
+    end if;
     select jsonb_build_object('sha256',b.sha256,'size',b.size) into candidate
     from atenva_snapshot.baselines b where b.company=p_company;
     return jsonb_build_object('lease',p_lease,'version',current_head.version,'lease_until',current_head.lease_until,

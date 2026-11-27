@@ -312,11 +312,14 @@ async function acquireDatabaseLease(leaseWaitMs=20_000) {
     // unknown transport result or proxy error could still execute later;
     // retrying those after release could create a new orphaned reservation.
     const knownResponse=response.status===200&&/^application\/json(?:\s*;|$)/i.test(String(response.headers.get('content-type')||'').trim());
+    // Older delta services ignored body.owner. Only the negotiated owner-aware
+    // protocol can safely recover the same grant after its JSON body is lost.
+    const repeatKnownResponse=config.provider!=='supabase-delta'||response.headers.get('x-atenva-snapshot-lease-owner')==='v1';
     let bodyTimer,payload;
     if(knownResponse)bodyTimer=setTimeout(()=>bodyAbort.abort(new Error('Resposta de reserva interrompida.')),2500);
     try{payload=await response.json();}
     catch(error){
-      if(!knownResponse||signal.aborted)throw error;
+      if(!knownResponse||!repeatKnownResponse||signal.aborted)throw error;
       lastError=Object.assign(new Error('Não foi possível confirmar a reserva persistente.'),{code:'SNAPSHOT_BUSY',cause:error});
       continue;
     }finally{clearTimeout(bodyTimer);}

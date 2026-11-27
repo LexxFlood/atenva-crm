@@ -7,7 +7,9 @@ const baselineMaxBytes = 50_000_000;
 // Keep each binary response near 1 MiB and JSON upload near 1.4 MiB. Larger
 // frames exceed the database's per-query work_mem and spill in PostgREST.
 const batchSize = 2;
-const batchConcurrency = 4;
+// Bound each restoration to one frame in flight. Parallel cold workers already
+// share PostgREST; do not multiply that pressure within a single worker.
+const batchConcurrency = 1;
 const validHash = /^[a-f0-9]{64}$/;
 export const snapshotDigest = bytes => createHash('sha256').update(bytes).digest('hex');
 
