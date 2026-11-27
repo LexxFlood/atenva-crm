@@ -17,7 +17,7 @@ for (const isBinary of [true, false]) {
       if (firstCalls.length === 2) return Response.json({}, { status: 503 });
       return isBinary ? binary(blocks,hashes) : Response.json({ blocks: Object.fromEntries(hashes.map(hash => [hash,blocks.get(hash).toString('base64')])) });
     } }), /503/);
-    assert.deepEqual([...verifiedBlocks.keys()], head.hashes.slice(0,2));
+    assert.deepEqual([...verifiedBlocks.keys()], head.hashes.slice(0,1));
     for (const [hash,block] of verifiedBlocks) assert.equal(snapshotDigest(block),hash);
     const resumedCalls = [];
     const restored = await readDeltaBytes({ head, verifiedBlocks, request: async (_action, hashes) => {
@@ -25,7 +25,7 @@ for (const isBinary of [true, false]) {
       return binary(blocks,hashes);
     } });
     assert.ok(restored.equals(bytes));
-    assert.deepEqual(resumedCalls.flat(),head.hashes.slice(2));
+    assert.deepEqual(resumedCalls.flat(),head.hashes.slice(1));
     assert.equal(verifiedBlocks.size,0);
   });
 }
@@ -41,7 +41,7 @@ test('a changed head reuses only referenced hashes and prunes obsolete progress 
     assert.deepEqual([...verifiedBlocks.keys()],[current.head.hashes[0]]);
     return Response.json({}, { status: 503 });
   } }), /503/);
-  assert.deepEqual(requested,current.head.hashes.slice(1));
+  assert.deepEqual(requested,current.head.hashes.slice(1,2));
   assert.deepEqual([...verifiedBlocks.keys()],[current.head.hashes[0]]);
 });
 

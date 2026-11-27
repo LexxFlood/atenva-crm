@@ -4,9 +4,10 @@ import { createHash } from 'node:crypto';
 export const deltaBlockBytes = 524288;
 export const deltaMaxBytes = 128_000_000;
 const baselineMaxBytes = 50_000_000;
-// Keep each binary response near 1 MiB and JSON upload near 1.4 MiB. Larger
-// frames exceed the database's per-query work_mem and spill in PostgREST.
+// Uploads stay near 1.4 MiB JSON; reads use one 512 KiB block so a slow block
+// cannot hold another verified block behind it in the same PostgREST frame.
 const batchSize = 2;
+const readBatchSize = 1;
 // Bound each restoration to one frame in flight. Parallel cold workers already
 // share PostgREST; do not multiply that pressure within a single worker.
 const batchConcurrency = 1;
@@ -24,9 +25,9 @@ export function snapshotBlocks(bytes) {
   return { manifest: { size: bytes.length, sha256: snapshotDigest(bytes), hashes }, blocks };
 }
 
-function batches(items) {
+function batches(items, size = batchSize) {
   const output = [];
-  for (let offset = 0; offset < items.length; offset += batchSize) output.push(items.slice(offset, offset + batchSize));
+  for (let offset = 0; offset < items.length; offset += size) output.push(items.slice(offset, offset + size));
   return output;
 }
 
@@ -142,7 +143,7 @@ export async function readDeltaBytes({ head, cached, request, loadBaseline, veri
     if (reused && reused.length === lengths.get(hash) && snapshotDigest(reused) === hash) retain(hash,reused);
     else missing.push(hash);
   }
-  const parts = batches(missing);
+  const parts = batches(missing,readBatchSize);
   for (let offset = 0; offset < parts.length; offset += batchConcurrency) {
     await Promise.all(parts.slice(offset, offset + batchConcurrency).map(async hashes => {
       const response=await request('blocks',hashes);

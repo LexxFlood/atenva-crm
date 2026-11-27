@@ -44,7 +44,7 @@ test('repeated failures still make bounded verified progress instead of restarti
 });
 
 test('a newer head keeps only still-referenced verified chunks and downloads the changed chunk',async()=>{
- const f=await fixture();await assert.rejects(f.hydrate());const retained=f.requests[0],changed=Buffer.from(f.target);changed[deltaBlockBytes+123]^=1;f.replace(changed);const offset=f.requests.length;f.failAt=null;
+ const f=await fixture();f.failAt=3;await assert.rejects(f.hydrate());const retained=f.requests.slice(0,2).flat(),changed=Buffer.from(f.target);changed[deltaBlockBytes+123]^=1;f.replace(changed);const offset=f.requests.length;f.failAt=null;
  await f.hydrate();const requested=f.requests.slice(offset).flat();assert.ok(!requested.includes(retained[0]));assert.ok(!requested.includes(retained[1]));assert.ok(requested.includes(f.head.hashes[1]));assert.deepEqual(readFileSync(f.file),changed);
 });
 
@@ -65,7 +65,7 @@ test('LRU context count and the aggregate manifest reservation bound partial ret
   const f=await fixture();if(reserveLarge){const size=Math.floor(deltaMaxBytes*.6),count=Math.ceil(size/deltaBlockBytes);f.head={version:1,size,sha256:createHash('sha256').update('partial budget fixture').digest('hex'),hashes:[...f.head.hashes.slice(0,2),...Array.from({length:count-2},(_,n)=>createHash('sha256').update(`unused fixture block ${n}`).digest('hex'))]};}
   const files=Array.from({length:reserveLarge?2:3},()=>join(directory,`${randomUUID()}.bounded-worker`));
   for(const file of files){f.failAt=f.blockCalls+2;await assert.rejects(f.hydrate(file));}
-  const offset=f.requests.length;f.failAt=f.blockCalls+2;await assert.rejects(f.hydrate(files[0]));assert.deepEqual(f.requests[offset],f.head.hashes.slice(0,2),reserveLarge?'aggregate byte reservation evicts old scope':'two-scope LRU evicts old scope');
+  const offset=f.requests.length;f.failAt=f.blockCalls+2;await assert.rejects(f.hydrate(files[0]));assert.deepEqual(f.requests[offset],f.head.hashes.slice(0,1),reserveLarge?'aggregate byte reservation evicts old scope':'two-scope LRU evicts old scope');
  }
 });
 

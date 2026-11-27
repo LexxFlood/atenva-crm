@@ -94,13 +94,13 @@ test('binary blocks preserve request order, repeated hashes and the short final 
   return new Response(new ReadableStream({start(controller){for(let offset=0;offset<wire.length;offset+=65521)controller.enqueue(wire.subarray(offset,offset+65521));controller.close();}}),{headers:{'content-type':'application/octet-stream'}});
  };
  const restored=await readDeltaBytes({head:{...manifest,version:1},request});
- assert.ok(restored.equals(bytes));assert.equal(calls.length,2);
+ assert.ok(restored.equals(bytes));assert.equal(calls.length,3);
  assert.equal(calls.flat().length,3,'the repeated full block is transferred once');
- assert.ok(calls.every(hashes=>hashes.length<=2),'every read frame stays below the production work_mem');
+ assert.ok(calls.every(hashes=>hashes.length===1),'every read frame contains one bounded block');
  assert.equal(snapshotDigest(restored),manifest.sha256);
 });
 
-test('read and write frames each contain at most two blocks, including staging and commit payloads',async()=>{
+test('read frames contain one block while stage and commit uploads retain their two-block bound',async()=>{
  const source=transport(),frames=[],bytes=randomBytes(deltaBlockBytes*4+123);
  const request=async(action,payload)=>{
   frames.push({action,count:action==='blocks'?payload.length:Object.keys(payload.blocks).length});
@@ -111,23 +111,25 @@ test('read and write frames each contain at most two blocks, including staging a
  assert.ok(frames.some(frame=>frame.action==='stage'));
  assert.ok(frames.some(frame=>frame.action==='commit'));
  assert.ok(frames.some(frame=>frame.action==='blocks'));
- assert.ok(frames.every(frame=>frame.count<=2));
+ assert.ok(frames.filter(frame=>frame.action==='blocks').every(frame=>frame.count===1));
+ assert.ok(frames.filter(frame=>frame.action!=='blocks').every(frame=>frame.count<=2));
+ assert.ok(frames.some(frame=>frame.action!=='blocks'&&frame.count===2),'uploads must retain their existing two-block batching');
 });
 
-test('binary framing rejects missing, oversized, reordered and corrupted bodies before accepting a snapshot',async()=>{
- const bytes=randomBytes(deltaBlockBytes+61),{manifest}=snapshotBlocks(bytes),head={...manifest,version:1};
+test('binary framing rejects missing, oversized, wrong-hash and corrupted bodies before accepting a snapshot',async()=>{
+ const bytes=randomBytes(deltaBlockBytes*2+61),{manifest,blocks}=snapshotBlocks(bytes),head={...manifest,version:1},first=blocks.get(head.hashes[0]);
  const binary=(value,headers={})=>new Response(value,{headers:{'content-type':'application/octet-stream',...headers}});
- for(const value of[bytes.subarray(0,-1),Buffer.concat([bytes,Buffer.from([1])]),Buffer.concat([bytes.subarray(deltaBlockBytes),bytes.subarray(0,deltaBlockBytes)])]){
+ for(const value of[first.subarray(0,-1),Buffer.concat([first,Buffer.from([1])]),blocks.get(head.hashes[1])]){
   await assert.rejects(readDeltaBytes({head,request:async()=>binary(value)}),/Tamanho|Checksum/);
  }
- const corrupt=Buffer.from(bytes);corrupt[100]^=1;
+ const corrupt=Buffer.from(first);corrupt[100]^=1;
  await assert.rejects(readDeltaBytes({head,request:async()=>binary(corrupt)}),/Checksum/);
  let cancelled=false;
  const stream=new ReadableStream({cancel(){cancelled=true;}});
  await assert.rejects(readDeltaBytes({head,request:async()=>binary(stream,{'content-length':'999999999999'})}),/Tamanho/);
  assert.equal(cancelled,true,'a bogus large length is rejected and cancelled before allocating from it');
- for(const length of['invalid',String(bytes.length-1)])await assert.rejects(readDeltaBytes({head,request:async()=>binary(bytes,{'content-length':length})}),/Tamanho/);
- assert.ok((await readDeltaBytes({head,request:async()=>binary(bytes,{'content-encoding':'gzip','content-length':'400'})})).equals(bytes),'fetch may retain the compressed length after decoding the HTTP body');
+ for(const length of['invalid',String(first.length-1)])await assert.rejects(readDeltaBytes({head,request:async()=>binary(first,{'content-length':length})}),/Tamanho/);
+ assert.ok((await readDeltaBytes({head,request:async(_action,hashes)=>binary(blocks.get(hashes[0]),{'content-encoding':'gzip','content-length':'400'})})).equals(bytes),'fetch may retain the compressed length after decoding the HTTP body');
  await assert.rejects(readDeltaBytes({head,request:async()=>new Response('unavailable',{status:503,headers:{'content-type':'application/octet-stream'}})}),error=>error.code==='SNAPSHOT_UNAVAILABLE');
 });
 

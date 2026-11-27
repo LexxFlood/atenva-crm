@@ -7,13 +7,13 @@ for (const binary of [true, false]) {
   test(`delta ${binary ? 'binary' : 'legacy JSON'} restore finishes each bounded frame before starting the next`, async () => {
     const bytes = randomBytes(deltaBlockBytes * 4 + 97);
     const { manifest, blocks } = snapshotBlocks(bytes);
-    const entered = Array.from({ length: 3 }, () => Promise.withResolvers());
-    const releases = Array.from({ length: 3 }, () => Promise.withResolvers());
+    const entered = Array.from({ length: 5 }, () => Promise.withResolvers());
+    const releases = Array.from({ length: 5 }, () => Promise.withResolvers());
     const calls = [];
     let active = 0, peak = 0;
     const request = async (action, hashes) => {
       assert.equal(action, 'blocks');
-      assert.ok(hashes.length >= 1 && hashes.length <= 2);
+      assert.equal(hashes.length, 1);
       const index = calls.push([...hashes]) - 1;
       peak = Math.max(peak, ++active);
       entered[index].resolve();
@@ -32,7 +32,7 @@ for (const binary of [true, false]) {
     };
     const restoring = readDeltaBytes({ head: { ...manifest, version: 1 }, request });
     try {
-      for (let index = 0; index < 3; index++) {
+      for (let index = 0; index < 5; index++) {
         await entered[index].promise;
         await new Promise(resolve => setImmediate(resolve));
         assert.equal(calls.length, index + 1, 'no request may overtake an unfinished response body');
@@ -43,7 +43,7 @@ for (const binary of [true, false]) {
       assert.ok(restored.equals(bytes));
       assert.equal(peak, 1);
       assert.equal(active, 0);
-      assert.deepEqual(calls.map(hashes => hashes.length), [2, 2, 1]);
+      assert.deepEqual(calls.map(hashes => hashes.length), [1, 1, 1, 1, 1]);
     } finally {
       for (const gate of releases) gate.resolve();
       await restoring.catch(() => {});
