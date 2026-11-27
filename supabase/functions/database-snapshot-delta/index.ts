@@ -14,10 +14,12 @@ const allowedMethods: Record<string, string> = {
 };
 const maxBody = 5_650_000;
 
-async function authorized(key: string, company: string) {
-  if (key.length < 32 || key.length > 512) return false;
+async function credentialHash(key: string) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
-  const hash = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function authorized(hash: string, company: string) {
   const credentialId = company === "mais-tracao-production" ? "vercel-primary" : company;
   const response = await fetch(
     project + "/rest/v1/app_sync_credentials?select=id&limit=1&id=eq." + credentialId + "&secret_hash=eq." + hash,
@@ -51,21 +53,30 @@ Deno.serve(async request => {
     if (!/^(mais-tracao-production|snapshot-test-[a-f0-9]{12})$/.test(company)) {
       return result({ error: "Empresa inválida" }, 400);
     }
-    if (!await authorized(request.headers.get("x-atenva-sync-key") || "", company)) {
+    const key = request.headers.get("x-atenva-sync-key") || "";
+    if (key.length < 32 || key.length > 512) {
       return result({ error: "Acesso negado" }, 403);
     }
     const lease = request.headers.get("x-atenva-snapshot-lease");
     if (lease && !/^[a-f0-9-]{36}$/.test(lease)) return result({ error: "Reserva inválida" }, 400);
-    let payload = null;
+    const hash = await credentialHash(key);
+    const operation = { p_company: company, p_action: action, p_lease: lease };
+    let rpc = "atenva_snapshot_delta_authorized";
+    let args: object = { ...operation, p_secret_hash: hash };
     if (["blocks", "stage", "commit"].includes(action)) {
+      // Authenticate before buffering the potentially large block payload.
+      if (!await authorized(hash, company)) return result({ error: "Acesso negado" }, 403);
+      let payload;
       try { payload = await readJson(request); } catch { return result({ error: "Corpo inválido" }, 400); }
+      rpc = "atenva_snapshot_delta";
+      args = { ...operation, p_payload: payload };
     }
-    const response = await fetch(project + "/rest/v1/rpc/atenva_snapshot_delta", {
-      method: "POST", headers: serviceHeaders,
-      body: JSON.stringify({ p_company: company, p_action: action, p_lease: lease, p_payload: payload })
+    const response = await fetch(project + "/rest/v1/rpc/" + rpc, {
+      method: "POST", headers: serviceHeaders, body: JSON.stringify(args)
     });
     if (!response.ok) return result({ error: "Operação de persistência recusada" }, response.status < 500 ? 422 : 503);
     const data = await response.json();
+    if (data.status === 403) return result({ error: "Acesso negado" }, 403);
     if (data.status) return result({ error: "Snapshot indisponível para esta operação" }, data.status);
     if (action === "baseline") {
       const file = await fetch(project + "/storage/v1/object/authenticated/atenva-crm-snapshots/" + data.path, {

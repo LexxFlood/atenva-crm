@@ -152,4 +152,31 @@ $$;
 revoke all on function public.atenva_snapshot_delta(text,text,uuid,jsonb) from public, anon, authenticated;
 grant execute on function public.atenva_snapshot_delta(text,text,uuid,jsonb) to service_role;
 
+create or replace function public.atenva_snapshot_delta_authorized(
+  p_company text, p_action text, p_lease uuid, p_secret_hash text
+) returns jsonb
+language plpgsql
+security invoker
+set search_path = ''
+as $
+begin
+  if p_action is null or p_action not in ('head', 'baseline', 'acquire', 'release') then
+    return jsonb_build_object('status', 405);
+  end if;
+
+  if not exists (
+    select 1 from public.app_sync_credentials
+    where id = case when p_company = 'mais-tracao-production' then 'vercel-primary' else p_company end
+      and secret_hash = p_secret_hash
+  ) then
+    return jsonb_build_object('status', 403);
+  end if;
+
+  return public.atenva_snapshot_delta(p_company, p_action, p_lease, null);
+end;
+$;
+
+revoke all on function public.atenva_snapshot_delta_authorized(text,text,uuid,text) from public, anon, authenticated;
+grant execute on function public.atenva_snapshot_delta_authorized(text,text,uuid,text) to service_role;
+
 commit;
