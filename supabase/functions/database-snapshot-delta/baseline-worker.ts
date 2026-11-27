@@ -102,9 +102,37 @@ export async function runBaselineWorker(options: Options) {
   const lengthAt = (index: number) => Math.min(blockSize, job.manifest.size - index * blockSize);
   const checkpoint = (index: number) => `${job.checkpointPrefix}${index}-${job.manifest.hashes[index]}.block`;
 
+  // Storage also wraps known object errors in HTTP400. Inspect only its small
+  // structured code; authentication, bucket and unknown failures stay closed.
+  async function storageStatus(response: Response, wait: <V>(promise: Promise<V>, cancel?: () => void) => Promise<V>) {
+    if (response.status === 404 || response.status === 409) return response.status;
+    if (response.status !== 400 || !response.body || Number(response.headers.get("content-length")) > 1024) return null;
+    const reader = response.body.getReader(), decoder = new TextDecoder();
+    let size = 0, text = "", complete = false;
+    try {
+      while (true) {
+        const part = await wait(reader.read(), () => { void reader.cancel().catch(() => {}); });
+        if (part.done) { complete = true; break; }
+        size += part.value.byteLength;
+        if (size > 1024) return null;
+        text += decoder.decode(part.value, { stream: true });
+      }
+      const data = JSON.parse(text + decoder.decode());
+      if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+      const token = (value: unknown) => typeof value === "string" ? value.trim().toLowerCase().replace(/[^a-z0-9]/g, "") : "";
+      const error = token(data.error), code = token(data.code), errorCode = token(data.errorCode), message = token(data.message);
+      if ([error, code, errorCode, message].some(value => /invalidjwt|invalidapikey|unauthor|forbid|accessdenied|bucketnotfound|nosuchbucket/.test(value))) return null;
+      const status = Number(data.statusCode ?? data.status);
+      if (status === 404 && (error === "notfound" || error === "objectnotfound" || error === "nosuchkey" || code === "nosuchkey" || errorCode === "nosuchkey" || !error && message === "objectnotfound")) return 404;
+      if ((status === 409 && error === "duplicate") || ((code === "keyalreadyexists" || errorCode === "keyalreadyexists" || error === "keyalreadyexists") && (status === 409 || (!Object.hasOwn(data, "statusCode") && !Object.hasOwn(data, "status"))))) return 409;
+      return null;
+    } catch { return null; }
+    finally { if (!complete) void reader.cancel().catch(() => {}); reader.releaseLock(); }
+  }
+
   async function readObject(path: string, size: number, hash: string, optional = false) {
     return await operation(objectUrl(path, true), { headers }, async (response, wait) => {
-      if (optional && response.status === 404) { void response.body?.cancel().catch(() => {}); return null; }
+      if (optional && await storageStatus(response, wait) === 404) { void response.body?.cancel().catch(() => {}); return null; }
       const value = await bytes(response, size, wait);
       if (sha256(value) !== hash) throw unavailable();
       return value;
@@ -117,9 +145,10 @@ export async function runBaselineWorker(options: Options) {
     if (value.byteLength !== size || sha256(value) !== hash) throw unavailable();
     const conflict = await operation(objectUrl(checkpoint(index)), {
       method: "POST", headers: { ...headers, "content-type": "application/octet-stream", "x-upsert": "false" }, body: value
-    }, async response => {
+    }, async (response, wait) => {
+      const status = await storageStatus(response, wait);
       void response.body?.cancel().catch(() => {});
-      if (response.status === 409) return true;
+      if (status === 409) return true;
       if (!response.ok) throw unavailable();
       return false;
     });
@@ -218,8 +247,9 @@ export async function runBaselineWorker(options: Options) {
       await operation(objectUrl(job.objectPath), {
         method: "POST", headers: { ...headers, "content-type": "application/octet-stream", "x-upsert": "false" }, body, duplex: "half"
       }, async (response, wait) => {
+        const status = await storageStatus(response, wait);
         void response.body?.cancel().catch(() => {});
-        if (response.status === 409) {
+        if (status === 409) {
           await body.cancel().catch(() => {});
           // A previous upload may have committed despite an ambiguous reply.
           // Verify the immutable candidate before installing its pointer.

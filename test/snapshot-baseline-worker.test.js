@@ -68,12 +68,18 @@ function fixture(options={}){
   const match=parsed.pathname.match(/^\/storage\/v1\/object\/(?:authenticated\/)?atenva-crm-snapshots\/(.+)$/);assert.ok(match,'Only private snapshot storage paths are used');const path=decodeURIComponent(match[1]);entry.path=path;
   assert.equal(method==='DELETE',false,'Workers must never delete installed objects on ambiguous failures');
   if(method==='GET'){
-   events.push({type:'download',path});if(options.hideFirstCheckpointGet===path&&!events.some(event=>event.type==='upload-conflict'&&event.path===path))return new Response(null,{status:404});
-   if(!objects.has(path))return new Response(null,{status:404});return new Response(byteStream(objects.get(path),{block:path.endsWith('.block'),partial:options.partialStoredPath===path,path}),{headers:{'content-type':'application/octet-stream','content-length':String(objects.get(path).length)}});
+   events.push({type:'download',path});
+   if(options.storageErrorPath===path){
+    if(options.oversizedStorageError){const value=new TextEncoder().encode(JSON.stringify({statusCode:'404',error:'not_found',message:'Object not found',padding:'x'.repeat(1200)})),body=new ReadableStream({start(controller){controller.enqueue(value);},cancel(){events.push({type:'storage-error-cancel',path});}});return new Response(body,{status:400,headers:{'content-type':'application/json'}});}
+    return new Response(typeof options.storageErrorBody==='string'?options.storageErrorBody:JSON.stringify(options.storageErrorBody),{status:options.storageErrorStatus||400,headers:{'content-type':'application/json'}});
+   }
+   const missing=()=>options.storageMissing400?Response.json(typeof options.storageMissing400==='object'?options.storageMissing400:{statusCode:'404',error:'not_found',message:'Object not found'},{status:400}):new Response(null,{status:404});
+   if(options.hideFirstCheckpointGet===path&&!events.some(event=>event.type==='upload-conflict'&&event.path===path))return missing();
+   if(!objects.has(path))return missing();return new Response(byteStream(objects.get(path),{block:path.endsWith('.block'),partial:options.partialStoredPath===path,path}),{headers:{'content-type':'application/octet-stream','content-length':String(objects.get(path).length)}});
   }
   if(method==='POST'){
    assert.equal(headers.get('x-upsert'),'false','A checkpoint cannot overwrite another attempt');assert.equal(headers.get('content-type'),'application/octet-stream');events.push({type:'upload-start',path});
-   if(objects.has(path)){events.push({type:'upload-conflict',path});return Response.json({statusCode:'409',message:'Duplicate'},{status:409});}
+   if(objects.has(path)){events.push({type:'upload-conflict',path});return Response.json(options.duplicate400||{statusCode:'409',message:'Duplicate'},{status:options.duplicate400?400:409});}
    if(options.earlyUploadAck&&path===job.objectPath)return Response.json({Key:'atenva-crm-snapshots/'+path});
    const value=await collect(request.body);events.push({type:'upload-drained',path,size:value.length});if(options.uploadFailure&&path===job.objectPath)return Response.json({message:'Storage not committed'},{status:503});objects.set(path,value);events.push({type:'upload-complete',path,size:value.length});return Response.json({Key:'atenva-crm-snapshots/'+path});
   }
@@ -153,4 +159,32 @@ test('a retirement claim with the same numeric job in string form never deletes 
 test('GC deletes only exact objects claimed retired by SQL after the new cache is ready',async()=>{
  const retired={id:'6',objectPath:'oracle/mais-tracao-production-6.sqlite',checkpointPrefix:`baseline-cache/${company}/6/`},foreign={id:'9',objectPath:'oracle/another-company-9.sqlite',checkpointPrefix:'baseline-cache/another-company/9/'},legacy={id:'5',objectPath:'legacy/old-production.sqlite',checkpointPrefix:`baseline-cache/${company}/5/`},options={gcJobs:[retired,foreign,legacy]},f=fixture(options),blockName=`0-${f.hashes[0]}.block`,oldCheckpoint=retired.checkpointPrefix+blockName;
  f.objects.set(retired.objectPath,Buffer.from('retired verified bytes'));f.objects.set(oldCheckpoint,Buffer.from('retired checkpoint'));f.objects.set(foreign.objectPath,Buffer.from('foreign retained'));f.objects.set(legacy.objectPath,Buffer.from('legacy retained'));const result=await f.run();assert.equal(result.state,'ready');const deletes=f.events.filter(event=>event.type==='gc-delete');assert.equal(deletes.length,1);assert.deepEqual(deletes[0].prefixes,[oldCheckpoint,retired.objectPath]);assert.equal(f.objects.has(retired.objectPath),false);assert.equal(f.objects.has(oldCheckpoint),false);assert.equal(f.objects.has(foreign.objectPath),true);assert.equal(f.objects.has(legacy.objectPath),true);const actions=f.events.filter(event=>event.type==='rpc').map(event=>event.action);assert.deepEqual(actions,['finish','gc_claim','gc_done']);assert.deepEqual(f.events.find(event=>event.type==='rpc'&&event.action==='gc_done').args.p_payload,{jobIds:[retired.id]});assert.deepEqual(f.head,f.initialHead);
+});
+
+for(const missing of [{statusCode:'404',error:'not_found',message:'Object not found'},{statusCode:'404',errorCode:'NoSuchKey',message:'Object not found'}])test('Storage400 missing-object payload remains a checkpoint cache miss: '+(missing.error||missing.errorCode),async()=>{
+ const f=fixture({storageMissing400:missing}),result=await f.run();assert.equal(result.state,'ready');assert.equal(f.events.filter(event=>event.type==='block').length,3);assert.deepEqual(f.objects.get(f.job.objectPath),f.bytes);assert.equal(f.events.filter(event=>event.type==='rpc'&&event.action==='finish').length,1);
+});
+
+for(const [label,body,status] of [
+ ['forbidden',{statusCode:'403',error:'Forbidden',message:'Access denied'},400],
+ ['missing bucket',{statusCode:'404',error:'BucketNotFound',message:'Bucket not found'},400],
+ ['expired JWT',{statusCode:'401',error:'InvalidJWT',message:'JWT expired'},400],
+ ['malformed JSON','{',400],
+ ['HTTP401 with misleading missing body',{statusCode:'404',error:'not_found',message:'Object not found'},401],
+ ['HTTP403 with misleading missing body',{statusCode:'404',error:'not_found',message:'Object not found'},403]
+])test('Storage errors fail closed without reading Postgres blocks: '+label,async()=>{
+ const options={storageErrorBody:body,storageErrorStatus:status},f=fixture(options);options.storageErrorPath=f.checkpoint(0);const result=await f.run();assert.equal(result.state,'failed');assert.equal(f.events.filter(event=>event.type==='block').length,0);assert.equal(f.calls.filter(call=>call.rpc).length,0);assert.equal(f.events.some(event=>event.type==='rpc'&&event.action==='finish'),false);assert.equal(f.objects.has(f.job.objectPath),false);assert.equal(f.calls.some(call=>call.method==='DELETE'),false);assert.equal(f.clock.pending,0);
+});
+
+for(const duplicate400 of [{statusCode:'409',error:'Duplicate',message:'The resource already exists'},{code:'KeyAlreadyExists',message:'The resource already exists'},{errorCode:'KeyAlreadyExists',message:'The resource already exists'}]){
+ test('checkpoint Storage400 duplicate requires private SHA verification: '+(duplicate400.code||duplicate400.error||duplicate400.errorCode),async()=>{
+  for(const corrupt of [false,true]){const options={duplicate400,storageMissing400:true},f=fixture(options),path=f.checkpoint(0),existing=Buffer.from(f.blocks[0]);if(corrupt)existing[7]^=1;options.hideFirstCheckpointGet=path;f.objects.set(path,existing);const result=await f.run();assert.equal(result.state,corrupt?'failed':'ready');const conflict=f.events.findIndex(event=>event.type==='upload-conflict'&&event.path===path);assert.ok(conflict>=0);assert.ok(f.events.slice(conflict+1).some(event=>event.type==='download'&&event.path===path));assert.deepEqual(f.objects.get(path),existing);assert.equal(f.events.filter(event=>event.type==='rpc'&&event.action==='finish').length,corrupt?0:1);assert.equal(f.calls.some(call=>call.method==='DELETE'),false);}
+ });
+ test('final Storage400 duplicate is verified rather than uploaded again: '+(duplicate400.code||duplicate400.error||duplicate400.errorCode),async()=>{
+  for(const corrupt of [false,true]){const f=fixture({duplicate400}),existing=Buffer.from(f.bytes);if(corrupt)existing[existing.length-1]^=1;f.objects.set(f.job.objectPath,existing);const result=await f.run();assert.equal(result.state,corrupt?'failed':'ready');assert.equal(f.events.filter(event=>event.type==='upload-start'&&event.path===f.job.objectPath).length,1);const conflict=f.events.findIndex(event=>event.type==='upload-conflict'&&event.path===f.job.objectPath);assert.ok(conflict>=0);assert.ok(f.events.slice(conflict+1).some(event=>event.type==='download-eof'&&event.path===f.job.objectPath));assert.equal(f.events.filter(event=>event.type==='rpc'&&event.action==='finish').length,corrupt?0:1);assert.deepEqual(f.objects.get(f.job.objectPath),existing);assert.equal(f.calls.some(call=>call.method==='DELETE'),false);}
+ });
+}
+
+test('an oversized Storage400 diagnostic is cancelled without trusting its embedded missing-object fields',async()=>{
+ const options={oversizedStorageError:true},f=fixture(options);options.storageErrorPath=f.checkpoint(0);const result=await f.run();assert.equal(result.state,'failed');await until(()=>f.events.some(event=>event.type==='storage-error-cancel'&&event.path===options.storageErrorPath));assert.equal(f.calls.filter(call=>call.rpc).length,0);assert.equal(f.objects.has(f.job.objectPath),false);assert.equal(f.calls.some(call=>call.method==='DELETE'),false);assert.equal(f.clock.pending,0);
 });
