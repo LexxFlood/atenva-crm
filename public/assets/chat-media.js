@@ -22,28 +22,73 @@ export function bindChatMedia({root,scope,conversationId,api,mediaUrl,imagePrevi
  const current=()=>!stopped&&isCurrent();
  function priority(node){if(node.dataset.playRequested==='true')return -Infinity;const view=root.querySelector('#message-scroll')?.getBoundingClientRect(),box=node.getBoundingClientRect();if(!view)return 0;if(box.bottom>=view.top&&box.top<=view.bottom)return 0;return Math.min(Math.abs(box.top-view.bottom),Math.abs(box.bottom-view.top))+1;}
  const jobs=createChatMediaQueue({load,priority,isCurrent:current});
- function enqueue(node,{play=false}={}){if(play)node.dataset.playRequested='true';if(seen.has(node)){if(play)jobs.drain();return;}seen.add(node);jobs.enqueue(node);}
+ function imageSource(node){return mediaUrl(conversationId,node.dataset.chatMedia);}
+ function isImage(node){return ['image','sticker'].includes(node.dataset.mediaType);}
+ function imageKey(node,source){return JSON.stringify([imageScope,source,node.dataset.mediaId||'']);}
+ function mountImage(node,source,img){
+  const sticker=node.dataset.mediaType==='sticker';
+  const button=document.createElement('button');
+  button.type='button';
+  button.className='chat-image-button';
+  button.setAttribute('aria-label',sticker?'Ampliar figurinha':'Ampliar imagem');
+  img.alt=sticker?'Figurinha recebida':'Imagem recebida';
+  img.decoding='async';
+  button.append(img);
+  node.replaceChildren(button);
+  button.addEventListener('click',()=>{
+   if(!current())return;
+   const dialog=document.createElement('dialog');dialog.className='chat-image-viewer';
+   const close=document.createElement('button'),photo=document.createElement('img');
+   close.type='button';close.textContent='×';close.setAttribute('aria-label','Fechar imagem');
+   photo.src=source;photo.alt=img.alt;close.onclick=()=>dialog.close();
+   dialog.append(close,photo);
+   dialog.addEventListener('click',event=>{if(event.target===dialog)dialog.close();});
+   dialog.addEventListener('close',()=>{dialogs.delete(dialog);dialog.remove();});
+   document.body.append(dialog);dialogs.add(dialog);dialog.showModal();close.focus();
+  });
+  return button;
+ }
+ function enqueue(node,{play=false}={}){
+  if(play)node.dataset.playRequested='true';
+  if(seen.has(node)){if(play)jobs.drain();return;}
+  seen.add(node);
+  if(isImage(node)&&imagePreviews&&current()&&root.contains(node)){
+   const source=imageSource(node),cached=imagePreviews.get(imageKey(node,source));
+   if(cached&&!cached.isConnected&&cached.complete&&cached.naturalWidth){
+    const pinned=atBottom();
+    mountImage(node,source,cached);
+    node.classList.add('is-loaded');
+    if(pinned)scrollRoot.scrollTop=scrollRoot.scrollHeight;
+    return;
+   }
+  }
+  jobs.enqueue(node);
+ }
  const scrollRoot=root.querySelector('#message-scroll');
+ function atBottom(){return scrollRoot&&scrollRoot.scrollHeight-scrollRoot.clientHeight-scrollRoot.scrollTop<120;}
  const reprioritize=()=>jobs.drain();scrollRoot?.addEventListener('scroll',reprioritize,{passive:true});
  async function load(node){
   if(!current()||!root.contains(node))return;
   node.setAttribute('aria-busy','true');
-  const type=node.dataset.mediaType,atBottom=()=>{const scroll=root.querySelector('#message-scroll');return scroll&&scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<120;};
-  const pinned=atBottom(),visible=priority(node)===0;
-  const settle=()=>{node.removeAttribute('aria-busy');if(pinned&&current()&&root.contains(node)){const scroll=root.querySelector('#message-scroll');if(scroll)scroll.scrollTop=scroll.scrollHeight;}};
+  const type=node.dataset.mediaType,pinned=atBottom(),visible=priority(node)===0;
+  const settle=()=>{node.removeAttribute('aria-busy');if(pinned&&current()&&root.contains(node))scrollRoot.scrollTop=scrollRoot.scrollHeight;};
   try{
    const source=mediaUrl(conversationId,node.dataset.chatMedia,{playback:node.dataset.playbackFallback==='true'});
    disposeVoicePlayers(node);node.replaceChildren();
-   if(type==='image'||type==='sticker'){
-    const cacheKey=JSON.stringify([imageScope,source,node.dataset.mediaId||'']);
-    const cached=cacheKey?imagePreviews?.get(cacheKey):null;
-    const reuse=Boolean(cached&&!cached.isConnected&&cached.complete&&cached.naturalWidth);
-    const button=document.createElement('button'),img=reuse?cached:document.createElement('img');button.type='button';button.className='chat-image-button';button.setAttribute('aria-label',type==='sticker'?'Ampliar figurinha':'Ampliar imagem');img.alt=type==='sticker'?'Figurinha recebida':'Imagem recebida';img.decoding='async';img.fetchPriority=visible?'high':'low';
-    button.append(img);node.append(button);
-    if(reuse){node.classList.add('is-loaded');settle();}
-    else await new Promise(resolve=>{let timer;const finish=()=>{clearTimeout(timer);pendingImages.delete(node);img.onload=img.onerror=null;resolve();};const cancel=()=>{img.removeAttribute('src');finish();};pendingImages.set(node,cancel);img.onload=()=>{if(current()&&root.contains(node)){imagePreviews?.put(cacheKey,img);node.classList.add('is-loaded');settle();}finish();};img.onerror=()=>{showError(node);finish();};timer=setTimeout(()=>{showError(node);cancel();},30000);img.src=source;});
-    if(!current())return;
-    button.addEventListener('click',()=>{if(!current())return;const dialog=document.createElement('dialog');dialog.className='chat-image-viewer';const close=document.createElement('button'),photo=document.createElement('img');close.type='button';close.textContent='×';close.setAttribute('aria-label','Fechar imagem');photo.src=source;photo.alt=img.alt;close.onclick=()=>dialog.close();dialog.append(close,photo);dialog.addEventListener('click',event=>{if(event.target===dialog)dialog.close();});dialog.addEventListener('close',()=>{dialogs.delete(dialog);dialog.remove();});document.body.append(dialog);dialogs.add(dialog);dialog.showModal();close.focus();});
+   if(isImage(node)){
+    const cacheKey=imageKey(node,source),img=document.createElement('img');
+    img.fetchPriority=visible?'high':'low';
+    const button=mountImage(node,source,img);button.disabled=true;
+    await new Promise(resolve=>{
+     let timer;
+     const finish=()=>{clearTimeout(timer);pendingImages.delete(node);img.onload=img.onerror=null;resolve();};
+     const cancel=()=>{img.removeAttribute('src');finish();};
+     pendingImages.set(node,cancel);
+     img.onload=()=>{if(current()&&root.contains(node)){imagePreviews?.put(cacheKey,img);node.classList.add('is-loaded');button.disabled=false;}finish();};
+     img.onerror=()=>{showError(node);finish();};
+     timer=setTimeout(()=>{showError(node);cancel();},30000);
+     img.src=source;
+    });
    }else if(type==='audio'){
     node.innerHTML=voicePlayerHtml(source,{duration:Number(node.dataset.duration)||0});voiceCleanup.push(bindVoicePlayers(node));if(node.dataset.playRequested==='true'){delete node.dataset.playRequested;node.querySelector('[data-voice-play]')?.click();}
    }else if(type==='video'){

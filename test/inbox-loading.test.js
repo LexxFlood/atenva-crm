@@ -88,3 +88,23 @@ test('network errors keep the instant history, but revoked access removes it',as
  }
 });
 
+
+test('refreshing a visible history joins the same in-flight conversation read', async () => {
+ const cache=createReadCache(), received={id:7,messages:[{id:2,content:'Atualizada'}]};
+ let finish;
+ const inFlight=cache.load('7',()=>new Promise(resolve=>{finish=resolve;}));
+ const subject=inboxLoader();
+ subject.state.conversations=[{id:7}];
+ subject.state.conversationsLoadedAt=Date.now();
+ subject.context.conversationReads=cache;
+ subject.context.conversationSnapshot=()=>({id:7,messages:[{id:1,content:'Anterior'}]});
+ subject.context.api=()=>assert.fail('A matching read is already in flight');
+ const opening=subject.load(7);
+ assert.equal(subject.state.selectedConversation.messages[0].content,'Anterior');
+ await Promise.resolve();
+ finish(received);
+ await Promise.all([opening,inFlight]);
+ assert.equal(subject.state.selectedConversation,received);
+ assert.equal(subject.paints.length,2);
+ assert.deepEqual(subject.toasts,[]);
+});

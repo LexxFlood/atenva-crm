@@ -1323,7 +1323,7 @@ async function renderInbox(preselectedId) {
 
   inboxDetailPending=requestId;
   try {
-    const conversation=loadedConversation||await conversationReads.load(conversationReadKey(selectedId),()=>api(inboxChatPage(selectedId),warm?{dedupe:false}:{}),{force:Boolean(warm)});
+    const conversation=loadedConversation||await conversationReads.load(conversationReadKey(selectedId),()=>api(inboxChatPage(selectedId),warm?{dedupe:false}:{}),{force:Boolean(warm),joinPending:true});
     if(!isCurrent())return;
     const unchanged=warm&&JSON.stringify(state.selectedConversation)===JSON.stringify(conversation);
     state.selectedConversation = conversation;rememberConversation(conversation);
@@ -1570,6 +1570,7 @@ function bindInbox({bindList=true}={}) {
   void mountBusinessContext();
   document.querySelector('#edit-message-signature')?.addEventListener('click',openMessageSignature);
   messageActionsCleanup?.();messageActionsCleanup=null;chatToolsCleanup?.();chatToolsCleanup=null;chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;
+  const scroll = document.querySelector('#message-scroll'); if (scroll) scroll.scrollTop = scroll.scrollHeight;
   if(state.selectedConversation?.rich_media_enabled){const id=state.selectedConversation.id,scope=scopedPreference('rich-media');chatMediaCleanup=bindChatMedia({root:document.querySelector('#view-inbox'),scope,conversationId:id,api,mediaUrl:conversationMediaUrl,imagePreviews:chatImagePreviews,imageScope:JSON.stringify([scope,csrfToken,state.user?.role,state.user?.companyRole,state.user?.permissions]),isCurrent:()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scopedPreference('rich-media')===scope});}
 
   if(state.selectedConversation?.channel==='instagram'){
@@ -1578,7 +1579,6 @@ function bindInbox({bindList=true}={}) {
     const input=document.querySelector('#message-form textarea');if(input){input.maxLength=1000;input.placeholder='Responder pelo Instagram (até 24 horas da última mensagem)';}
   }
   if(bindList)bindInboxList(document.querySelector('#conversation-list'));
-  const scroll = document.querySelector('#message-scroll'); if (scroll) scroll.scrollTop = scroll.scrollHeight;
   if(scroll)scroll.onclick=event=>{if(event.target.closest('[data-load-older]'))return void loadOlderMessages();const button=event.target.closest('[data-correct-ai]');if(button)openAiCorrection(Number(button.dataset.correctAi));};
   document.querySelector('#message-form')?.addEventListener('submit', sendMessage);
   document.querySelector('#message-form textarea')?.addEventListener('input',event=>{const el=event.target;messageDrafts.set(draftKey(state.selectedConversation.id),{value:el.value,start:el.selectionStart,end:el.selectionEnd});});
