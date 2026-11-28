@@ -102,10 +102,15 @@ pendente. Isso não altera o prazo das consultas SQL nem confirma gravações
 que ainda não foram concluídas.
 
 A cópia privada de leitura pode ser preparada por uma única tarefa por empresa,
-com reserva independente da gravação dos dados. Enquanto ela é preparada,
-inicializações sem uma cópia completa aguardam com resposta 503 e nova tentativa
-em 10 segundos. Instâncias que já carregaram os dados continuam consultando o
-manifesto atual. A preparação usa blocos verificados e checkpoints privados,
+com reserva independente da gravação dos dados. Uma cópia anterior reutilizável
+permite iniciar imediatamente: os blocos coincidentes são verificados e os
+alterados são buscados contra o manifesto atual, com conferência do SHA integral
+antes de abrir o SQLite. A idade da cópia não autoriza usar dados antigos nem
+impede o reaproveitamento de bytes imutáveis. Na Vercel, o pedido de atualização
+é mantido em segundo plano pelo ciclo de vida da requisição; respostas de preparo
+202/423 não interrompem essa restauração. Sem uma cópia reutilizável, o preparo
+pode responder 503 com nova tentativa em 10 segundos. Instâncias que já carregaram
+os dados continuam consultando o manifesto atual. A preparação usa blocos verificados e checkpoints privados,
 publicando o ponteiro somente depois da confirmação do Storage e do SHA integral.
 O manifesto dos dados e sua versão nunca são alterados por essa tarefa.
 

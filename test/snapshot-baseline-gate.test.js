@@ -63,7 +63,7 @@ test('heads above50MB bypass this optional baseline feature without allocating a
 });
 test('a recent older baseline with enough matching blocks still restores the latest changed data',async()=>{
  const f=await fixture(),old=bytes(deltaBlockBytes*20);f.replace(old,7);const baseline={...f.head,cachedAt:new Date().toISOString(),source:'cache'},updated=Buffer.from(old);updated[deltaBlockBytes+100]^=1;f.replace(updated,8);f.head={...f.head,baseline};f.baselines.set(baseline.sha256,old);f.status=200;f.responseHead=f.head;
- await f.hydrate();assert.equal(f.calls.prepare,1);assert.equal(f.calls.baseline,1);assert.equal(f.calls.blocks,1);assert.deepEqual(readFileSync(f.file),updated);
+ await f.hydrate();assert.equal(f.calls.prepare,0);assert.equal(f.calls.baseline,1);assert.equal(f.calls.blocks,1);assert.deepEqual(readFileSync(f.file),updated);
 });
 test('a cold writer propagates the warm capability from acquire and releases its lease while preparation is pending',async()=>{
  const f=await fixture();let callbacks=0;await assert.rejects(()=>f.adapter.withSynchronizedDatabase({write:true,reload:token=>f.adapter.hydrateDatabaseFile(f.file,token)},()=>callbacks++),error=>error.code==='SNAPSHOT_WARMING');assert.equal(callbacks,0);assert.equal(f.calls.acquire,1);assert.equal(f.calls.release,1);assert.equal(f.calls.head,0);assert.equal(f.calls.prepare,1);assert.equal(f.calls.blocks,0);

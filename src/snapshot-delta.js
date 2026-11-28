@@ -116,11 +116,14 @@ export async function readDeltaBytes({ head, cached, request, loadBaseline, veri
       const baseline = await loadBaseline();
       if (baseline.ok) {
         const bytes = Buffer.from(await baseline.arrayBuffer());
+        // The private baseline pointer may advance after HEAD while a warmer
+        // finishes. An exact current digest is sufficient even if the older
+        // baseline metadata described a different file size or checksum.
+        if (bytes.length === head.size && snapshotDigest(bytes) === head.sha256) {
+          verifiedBlocks?.clear();
+          return bytes;
+        }
         if (bytes.length === head.baseline.size) {
-          if (head.sha256 === head.baseline.sha256 && snapshotDigest(bytes) === head.sha256) {
-            verifiedBlocks?.clear();
-            return bytes;
-          }
           const { manifest } = snapshotBlocks(bytes);
           if (manifest.sha256 === head.baseline.sha256) cached = { bytes, head: manifest };
         }

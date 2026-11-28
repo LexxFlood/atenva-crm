@@ -8,6 +8,7 @@ import {watchSnapshotLease} from './snapshot-lease-watchdog.js';
 import {currentRequestRouteLabel} from './request-context.js';
 import {compactSnapshotToLimit} from './snapshot-compaction.js';
 import {deltaBlockBytes,deltaMaxBytes,readDeltaBytes,writeDeltaBytes,validateDeltaHead} from './snapshot-delta.js';
+import {registerBackgroundTask} from './background-task.js';
 
 const compressSnapshot = promisify(gzip);
 let oracleUpload = null;
@@ -109,6 +110,7 @@ const partialDeltaRestores = new Map();
 const partialDeltaScopes = 2;
 const baselineWarmHeader='x-atenva-baseline-warm';
 const baselineWarmMaxBytes=50_000_000;
+const baselineRefreshes=new Set();
 const deltaCredentialIdentity=config=>createHash('sha256').update(JSON.stringify([config.key,config.anonKey])).digest('hex');
 const fullDeltaCache=(identity,config)=>deltaCache?.identity===identity&&deltaCache.credentialIdentity===deltaCredentialIdentity(config)?deltaCache:null;
 
@@ -124,15 +126,38 @@ function preparedBaseline(head){
   if(baseline.cachedAt!=null&&!Number.isFinite(Date.parse(baseline.cachedAt)))return false;
   if(exactBaseline(head))return true;
   if(!Number.isSafeInteger(baseline.version)||baseline.version<1||baseline.version>head.version||!Array.isArray(baseline.hashes)||baseline.hashes.length!==Math.ceil(baseline.size/deltaBlockBytes)||baseline.hashes.some(hash=>typeof hash!=='string'||!/^[a-f0-9]{64}$/.test(hash)))return false;
-  const age=Date.now()-Date.parse(baseline.cachedAt||'');if(!Number.isFinite(age)||age < -60_000||age>=3_600_000)return false;
   const available=new Set(baseline.hashes);
-  const covered=head.hashes.reduce((sum,hash,index)=>sum+(available.has(hash)?Math.min(deltaBlockBytes,head.size-index*deltaBlockBytes):0),0);
-  return covered>=head.size*.9;
+  // Baseline age and coverage affect efficiency, never the authority of a
+  // fresh head. Only matching, individually verified bytes will be reused;
+  // reconstruction still has to match the current head's complete digest.
+  return head.hashes.some(hash=>available.has(hash));
+}
+
+function refreshDeltaBaseline(config,identity,head){
+  const scope=JSON.stringify([identity,deltaCredentialIdentity(config),head.version,head.sha256]);
+  if(baselineRefreshes.has(scope))return;
+  baselineRefreshes.add(scope);
+  let registered=false;
+  try{
+    registered=registerBackgroundTask(async()=>{
+      if(!registered)return;
+      try{
+        const response=await deltaRequest(config)('prepare-baseline',{version:head.version,sha256:head.sha256,size:head.size});
+        await response.body?.cancel();
+      }catch{/* Refresh failure cannot invalidate already verified baseline bytes. */}
+      finally{baselineRefreshes.delete(scope);}
+    });
+    if(!registered)baselineRefreshes.delete(scope);
+  }catch{baselineRefreshes.delete(scope);}
 }
 
 async function prepareColdDeltaBaseline(config,identity,head,advertised){
   validateDeltaHead(head);
-  if(!advertised||fullDeltaCache(identity,config)||head.size>baselineWarmMaxBytes||exactBaseline(head))return head;
+  if(!advertised||fullDeltaCache(identity,config)||head.size>baselineWarmMaxBytes)return head;
+  if(preparedBaseline(head)){
+    if(!exactBaseline(head))refreshDeltaBaseline(config,identity,head);
+    return head;
+  }
   const response=await deltaRequest(config)('prepare-baseline',{version:head.version,sha256:head.sha256,size:head.size});
   if(response.status===202||response.status===423){await response.body?.cancel();throw warmingBaseline();}
   if(response.status===404||response.status===405){await response.body?.cancel();return head;}
