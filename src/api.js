@@ -145,7 +145,7 @@ function requireScopedCompany(context) {
 }
 
 function accessibleCompanyProfiles(request,user) {
-    if (user.isMaster) return all(`SELECT c.*,COALESCE(SUM(CASE WHEN u.is_master=0 THEN 1 ELSE 0 END),0) AS member_count FROM company_profiles c
+    if (isPlatformAdmin(user)) return all(`SELECT c.*,COALESCE(SUM(CASE WHEN u.is_master=0 THEN 1 ELSE 0 END),0) AS member_count FROM company_profiles c
       LEFT JOIN user_company_memberships m ON m.company_id=c.id AND m.is_active=1
       LEFT JOIN users u ON u.id=m.user_id WHERE c.deleted_at IS NULL GROUP BY c.id ORDER BY c.name`)
       .filter(company=>privateCompanyAllowed(company.id,user))

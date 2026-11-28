@@ -1,5 +1,5 @@
 .company-preferences-dialog[data-catalog-appearance="name-only"] .company-catalog-list>form{grid-template-columns:28px minmax(100px,1fr) auto}
 .company-preferences-dialog .company-catalog-list .catalog-name{grid-column:2;min-width:0}
-.sidebar-platform{margin-top:18px;padding-top:16px;border-top:1px solid var(--border,#deded3)}
+.main-nav>.sidebar-platform{flex:0 0 auto}
 .sidebar-platform .nav-item{font-weight:700}
 @media(max-width:700px){.company-preferences-dialog[data-catalog-appearance="name-only"] .company-catalog-list>form{grid-template-columns:22px minmax(70px,1fr)}}

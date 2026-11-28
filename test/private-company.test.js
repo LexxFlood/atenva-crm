@@ -23,6 +23,20 @@ test('fabricated platform flags never promote a tenant identity into platform ac
 test('company list and direct switching exclude other global administrators',async()=>{
  assert.ok(!(await api('/api/companies',other)).some(c=>c.id===privateId));await assert.rejects(api(`/api/companies/${privateId}/activate`,other,'POST'),e=>e.statusCode===403);assert.ok((await api('/api/companies',owner)).some(c=>c.id===privateId));
 });
+test('private-workspace platform owner keeps the full company catalog, while forged tenant flags never grant global listing',async()=>{
+ const outside=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES('Outside private membership','outside-private-membership','active')").lastInsertRowid);
+ const trial=Number(run("INSERT INTO company_profiles(name,slug,status,trial_ends_at) VALUES('Trial catalog','private-catalog-trial','trial','2099-01-01T00:00:00Z')").lastInsertRowid);
+ const suspended=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES('Suspended catalog','private-catalog-suspended','suspended')").lastInsertRowid);
+ const privateContext={...owner,companyId:privateId,companySlug:'padock-camiseteria',isMaster:false,isPlatformAdmin:true,role:'admin',companyRole:'owner'};
+ const catalog=await api('/api/companies',privateContext);
+ assert.ok(catalog.some(company=>company.id===outside&&company.status==='active'));
+ assert.ok(catalog.some(company=>company.id===privateId));
+ assert.equal(catalog.find(company=>company.id===trial).trial_ends_at,'2099-01-01T00:00:00Z');
+ assert.equal(catalog.find(company=>company.id===suspended).status,'suspended');
+ const forged=await api('/api/companies',{...member,isMaster:true,isPlatformAdmin:true,isPlatformOwner:true,role:'admin',companyRole:'owner'});
+ for(const id of [outside,trial,suspended,privateId])assert.equal(forged.some(company=>company.id===id),false);
+ assert.equal((await api('/api/companies',other)).some(company=>company.id===privateId),false);
+});
 test('private team contains only owner and invitation cannot expand access',async()=>{
  const context={...owner,companyId:privateId,companySlug:'padock-camiseteria',isMaster:false,role:'admin',companyRole:'owner'};
  assert.deepEqual((await api('/api/users',context)).map(u=>u.email),[owner.email]);

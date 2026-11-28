@@ -75,3 +75,28 @@ test('actual company-address restoration consumes the confirmed activation DTO d
  const stale=entrySubject({user:{...staff},profile}),pending=Promise.withResolvers();stale.setPending(pending);const request=stale.apply();stale.context.state.user={...staff,id:999};pending.resolve({user:stale.target,csrfToken:'session-fixture'});await assert.rejects(request,error=>error.staleRequest===true);assert.deepEqual(stale.resets,[]);
  const foreign=entrySubject({user:{...staff},profile}),reply=Promise.withResolvers();foreign.setPending(reply);const wrong=foreign.apply();reply.resolve({user:{...foreign.target,companyId:999},csrfToken:'session-fixture'});await assert.rejects(wrong,/confirmar/);assert.deepEqual(foreign.resets,[]);
 });
+
+function companySelector({user={...staff,permissions:{'account.view':true}},companies=[]}={}){
+ const start=app.indexOf('async function loadCompanySwitcher('),end=app.indexOf('\nasync function applyEntryProfile(',start);assert.ok(start>=0&&end>start);
+ const writes=[],requests=[],activations=[],existing=[{id:99,name:'Previously confirmed catalog'}],name={textContent:'Previously confirmed profile'},avatar={innerHTML:'previous-avatar'};let buttons=[],markup='Previously confirmed selector';
+ const host={get innerHTML(){return markup;},set innerHTML(value){markup=value;writes.push(value);buttons=[...value.matchAll(/data-company-switch="(\d+)"/g)].map(match=>({dataset:{companySwitch:match[1]},setAttribute(){},removeAttribute(){},addEventListener(_event,callback){this.click=callback;}}));},querySelectorAll:()=>buttons};
+ const context={state:{user,companies:existing,view:'overview'},csrfToken:'selector-session',isPlatformOperator,companySwitchInProgress:false,document:{querySelector:selector=>selector==='#company-switcher'?host:selector==='#profile-name'?name:avatar},companyAvatar:()=>'',escapeHtml:String,bindCompanyAvatarFallbacks(){},syncCompanyAddress(){},closeProfilePopover(){},dealWorkspaceController:null,resetCompanyScopedState(){},showApp(){},navigate(){},saveCompanySelection(){},toast(){},companyRequestHeaders:()=>({}),activatePlatformCompany:async id=>activations.push(id),api:async path=>{requests.push(path);return companies;}};
+ runInNewContext(app.slice(start,end)+'\nthis.load=loadCompanySwitcher;',context);
+ return {context,existing,writes,requests,activations,host,name,avatar,load:context.load,get ids(){return buttons.map(button=>Number(button.dataset.companySwitch));},get buttons(){return buttons;}};
+}
+
+test('the actual selector shows only active organizations while retaining the full authorized catalog for platform management',async()=>{
+ const companies=[{id:1,name:'Active first',status:'active'},{id:2,name:'Trial account',status:'trial'},{id:3,name:'Suspended account',status:'suspended'},{id:4,name:'Cancelled account',status:'cancelled'},{id:5,name:'Active second',status:'active'},{id:6,name:'Archived account',status:'cancelled',deleted_at:'2026-01-01'}],f=companySelector({companies});
+ await f.load();assert.deepEqual(f.ids,[1,5]);assert.equal(f.context.state.companies,companies);assert.deepEqual(f.requests,['/api/companies']);for(const name of ['Trial account','Suspended account','Cancelled account','Archived account'])assert.ok(!f.host.innerHTML.includes(name));
+ await f.buttons[1].click({stopPropagation(){}});assert.deepEqual(f.activations,[5]);
+ const own=[{id:7,name:'Owned active organization',status:'active'}],ordinary=companySelector({user:{...actor('admin'),companyId:7},companies:own});await ordinary.load();assert.deepEqual(ordinary.ids,[7]);assert.deepEqual(ordinary.requests,['/api/companies']);assert.equal(ordinary.context.state.companies,own);
+});
+
+test('a pending platform selector response cannot repaint the catalog after same-identity authorization or session changes',async()=>{
+ const mutations=[f=>{f.context.csrfToken='replaced-session';},f=>{f.context.state.user.role='agent';},f=>{f.context.state.user.companyRole='agent';},f=>{f.context.state.user.isPlatformAdmin=false;},f=>{f.context.state.user.isPlatformOwner=true;},f=>{f.context.state.user.isMaster=false;},f=>{f.context.state.user.permissions['account.view']=false;},f=>{f.context.state.user.companyId=8;}];
+ for(const change of mutations){
+  const f=companySelector(),pending=Promise.withResolvers(),loading=f.load(()=>pending.promise),loadingWrites=[...f.writes];assert.match(f.host.innerHTML,/Carregando/);change(f);pending.resolve([{id:1,name:'Old privileged catalog',status:'active'}]);await loading;
+  assert.deepEqual(f.writes,loadingWrites);assert.equal(f.context.state.companies,f.existing);assert.equal(f.name.textContent,'Previously confirmed profile');assert.equal(f.avatar.innerHTML,'previous-avatar');assert.ok(!f.host.innerHTML.includes('Old privileged catalog'));
+ }
+ const fresh=companySelector(),pending=Promise.withResolvers(),loading=fresh.load(()=>pending.promise);pending.resolve([{id:1,name:'Current authorized catalog',status:'active'}]);await loading;assert.deepEqual(fresh.ids,[1]);assert.equal(fresh.writes.length,2);
+});

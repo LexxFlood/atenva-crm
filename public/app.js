@@ -913,17 +913,23 @@ function saveCompanySelection(path, headers, userId, sessionToken) {
 }
 
 async function loadCompanySwitcher(read=()=>api('/api/companies')) {
+  const host=document.querySelector('#company-switcher');
+  const authority=()=>JSON.stringify([state.user?.id,state.user?.companyId,csrfToken,state.user?.role,state.user?.companyRole,state.user?.isPlatformAdmin,state.user?.isPlatformOwner,state.user?.isMaster,state.user?.permissions]);
+  const identity=authority(),isCurrent=()=>Boolean(state.user)&&identity===authority();
+  if(!state.user){host.innerHTML='';return;}
+  host.innerHTML='<small>Empresas ativas</small><p role="status">Carregando empresas…</p>';
   try {
-    const identity=`${state.user?.id}:${state.user?.companyId}`,companies=await read();
-    if(identity!==`${state.user?.id}:${state.user?.companyId}`)return;
+    const companies=await read();
+    if(!isCurrent())return;
+    if(!Array.isArray(companies))throw new Error('Catálogo de empresas indisponível.');
     state.companies=companies;
     const active = state.companies.find(company => Number(company.id) === Number(state.user?.companyId));
     if (active) {
       document.querySelector('#profile-name').textContent = active.name;
       const avatar=document.querySelector('#profile-company-avatar');avatar.innerHTML=companyAvatar(active,escapeHtml);bindCompanyAvatarFallbacks(avatar);
     }
-    const host = document.querySelector('#company-switcher');
-    host.innerHTML = `<small>Trocar perfil</small>${state.companies.map(company => `<button type="button" class="company-option ${Number(company.id) === Number(state.user?.companyId) ? 'active' : ''}" data-company-switch="${company.id}"><span class="company-switch-avatar">${companyAvatar(company,escapeHtml)}</span><strong>${escapeHtml(company.name)}</strong>${Number(company.id) === Number(state.user?.companyId) ? '<em>Atual</em>' : ''}</button>`).join('')}`;
+    const activeCompanies=state.companies.filter(company=>company.status==='active');
+    host.innerHTML = `<small>Empresas ativas</small>${activeCompanies.map(company => `<button type="button" class="company-option ${Number(company.id) === Number(state.user?.companyId) ? 'active' : ''}" data-company-switch="${company.id}"><span class="company-switch-avatar">${companyAvatar(company,escapeHtml)}</span><strong>${escapeHtml(company.name)}</strong>${Number(company.id) === Number(state.user?.companyId) ? '<em>Atual</em>' : ''}</button>`).join('')||'<p>Nenhuma empresa ativa disponível.</p>'}`;
     bindCompanyAvatarFallbacks(host);
     host.querySelectorAll('[data-company-switch]').forEach(button => button.addEventListener('click', async event => {
       event.stopPropagation();
@@ -971,7 +977,7 @@ async function loadCompanySwitcher(read=()=>api('/api/companies')) {
       saveCompanySelection(path, headers, userId, sessionToken);
     }));
   }
-  catch { /* perfis são opcionais para usuários sem permissão */ }
+  catch {if(isCurrent())host.innerHTML='<p role="status">Não foi possível carregar as empresas.</p>';}
 }
 
 async function applyEntryProfile() {
@@ -3591,7 +3597,6 @@ document.querySelector('#login-form').addEventListener('submit', async event => 
 });
 
 document.querySelectorAll('[data-profile-admin]').forEach(button=>button.addEventListener('click',async event=>{event.stopPropagation();document.querySelector('#profile-popover').hidden=true;await navigate('administration');}));
-document.querySelectorAll('[data-platform-admin]').forEach(button=>button.addEventListener('click',async event=>{event.stopPropagation();document.querySelector('#profile-popover').hidden=true;await navigate('platform-administration');}));
 document.querySelector('#profile-menu-button').addEventListener('click', event => {
   event.stopPropagation();
   if (window.innerWidth > 820 && !state.sidebarExpanded) {
@@ -3600,12 +3605,6 @@ document.querySelector('#profile-menu-button').addEventListener('click', event =
   const popover = document.querySelector('#profile-popover');
   popover.hidden = !popover.hidden;
   event.currentTarget.setAttribute('aria-expanded', String(!popover.hidden));
-});
-document.querySelector('#text-size-button').addEventListener('click', event => {
-  event.stopPropagation();
-  document.querySelector('#profile-popover').hidden = true;
-  document.querySelector('#profile-menu-button').setAttribute('aria-expanded','false');
-  openTextSizeSettings();
 });
 document.addEventListener('click', () => { document.querySelector('#profile-popover').hidden = true; document.querySelector('#profile-menu-button').setAttribute('aria-expanded','false'); });
 async function endSession(event){
