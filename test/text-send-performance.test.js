@@ -1,7 +1,10 @@
 import test,{after} from 'node:test';import assert from 'node:assert/strict';import {mkdtempSync,readFileSync,rmSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';import {Readable} from 'node:stream';
 const directory=mkdtempSync(join(tmpdir(),'text-performance-'));
 Object.assign(process.env,{DATABASE_PATH:join(directory,'test.db'),VERCEL:'1',NODE_ENV:'test',ADMIN_EMAIL:'send@example.test',ADMIN_PASSWORD:'SendTest!2026',WHATSAPP_SIMULATE:'false'});
-const {db,databasePath,closeDatabase,run,get}=await import('../src/db.js');const {seed}=await import('../src/seed.js');seed();const {ensureAdminCredentials,login}=await import('../src/auth.js');ensureAdminCredentials();const auth=login({email:process.env.ADMIN_EMAIL,password:process.env.ADMIN_PASSWORD});
+const {db,databasePath,closeDatabase,run,get}=await import('../src/db.js');const {seed}=await import('../src/seed.js');seed();const {ensureAdminCredentials,login}=await import('../src/auth.js');ensureAdminCredentials();const fixtureCompany=get('SELECT p.id,p.slug FROM conversations c JOIN contacts ct ON ct.id=c.contact_id JOIN company_profiles p ON p.id=ct.company_id WHERE c.id=1');
+assert.ok(fixtureCompany?.slug,'The seeded conversation must belong to an explicit test company');
+const auth=login({email:process.env.ADMIN_EMAIL,password:process.env.ADMIN_PASSWORD,companySlug:fixtureCompany.slug});
+assert.equal(auth.user.companyId,fixtureCompany.id,'Send regressions must authenticate in the conversation company, not the platform');
 run('UPDATE conversations SET customer_window_until=?',[new Date(Date.now()+86400000).toISOString()]);
 const {saveMetaConfig,testMetaConnection}=await import('../src/integrations.js');
 saveMetaConfig({phone_number_id:'7654321',business_account_id:'1234567',access_token:'fixture-key',app_secret:'fixture-app-secret',verify_token:'fixture-verify-token'});

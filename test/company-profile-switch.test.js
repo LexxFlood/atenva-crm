@@ -41,7 +41,7 @@ test('reads the authorized target session before writing the last-profile prefer
   assert.equal(user.companyName, 'Empresa de destino');
   assert.equal(user.role, 'agent');
   assert.equal(lastCompany(), 1);
-  assert.deepEqual(await select('POST', target), { active_company_id: target });
+  assert.deepEqual(await select('POST', target), { user, csrfToken, active_company_id: target });
   assert.equal(lastCompany(), target);
   assert.deepEqual(mutationAffectedViews(`/api/companies/${target}/activate`), []);
 });

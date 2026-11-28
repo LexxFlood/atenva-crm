@@ -4,7 +4,8 @@ import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 
 const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
-const action=source.slice(source.indexOf('async function manageCompanyTaskTypes()'),source.indexOf('\nasync function ensureTaskTypes()'));
+const action=source.slice(source.indexOf('async function manageCompanyTaskTypes('),source.indexOf('\nasync function ensureTaskTypes()'));
+assert.ok(action.startsWith('async function manageCompanyTaskTypes('),'extract the complete current editor action, including its read-only options');
 function fixture(){
  let resolve,reject;const lazy=new Promise((done,fail)=>{resolve=done;reject=fail;}),opens=[],reads=[],paint=[],notices=[];
  const context={state:{user:{id:1,companyId:1},view:'tasks'},navigationToken:1,csrfToken:'captured-csrf',scope:'company1:user1',
@@ -24,6 +25,9 @@ test('the actual lazy editor preserves permissions, captured tenant headers and 
  await options.api('/api/task-types',{method:'POST',body:{name:'Call'}});assert.equal(f.reads[0].options.headers['X-Atenva-Company'],'company1:user1');assert.equal(f.reads[0].options.headers['X-CSRF-Token'],'captured-csrf');
  await options.onChange([{id:'call'}]);assert.equal(f.context.taskFilters.type,'all');assert.equal(f.context.taskCatalog.at,0);assert.equal(f.paint.length,1);
  f.context.scope='company2:user1';assert.equal(options.isCurrent(),false);
+});
+test('an explicitly read-only account opens the actual lazy editor without forwarding write permissions',async()=>{
+ const f=fixture(),pending=f.open({readOnly:true});f.ready();await pending;assert.equal(f.opens.length,1);const options=f.opens[0];assert.ok(Object.values(options.permissions).every(value=>value===false));assert.equal(options.isCurrent(),true);assert.equal(f.reads.length,0);
 });
 test('a late editor import cannot open after switching company, account or navigation',async()=>{
  for(const invalidate of [context=>context.scope='company2:user1',context=>context.scope='company1:user2',context=>context.navigationToken++]){

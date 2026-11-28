@@ -1,18 +1,26 @@
 import test, { after } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import assert from 'node:assert/strict';
-import { existsSync, unlinkSync, readFileSync } from 'node:fs';
+import { existsSync, unlinkSync, readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHmac } from 'node:crypto';
+import {tmpdir} from 'node:os';
+import {isPlatformOperator,hasActiveCompany} from '../public/assets/account-access-policy.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const testDatabase = join(root, 'data', 'whatscrm.test.db');
+const testDirectory=mkdtempSync(join(tmpdir(),'atenva-core-fixture-'));
+const testDatabase = join(testDirectory,'test.db');
 for (const suffix of ['', '-shm', '-wal']) {
   if (existsSync(testDatabase + suffix)) unlinkSync(testDatabase + suffix);
 }
 process.env.DATABASE_PATH = testDatabase;
 process.env.WHATSAPP_SIMULATE = 'true';
+process.env.NODE_ENV='test';
+process.env.ADMIN_EMAIL='';
+process.env.ADMIN_PASSWORD='';
+process.env.SESSION_SECRET='synthetic-core-fixture-secret-only';
+for(const key of ['ATENVA_SNAPSHOT_PROVIDER','SUPABASE_DELTA_URL','SUPABASE_ANON_KEY','SNAPSHOT_SYNC_KEY','SUPABASE_SNAPSHOT_URL','ORACLE_SNAPSHOT_URL','ORACLE_SNAPSHOT_KEY','ADMIN_PASSWORD_B64','PLATFORM_PRIMARY_ADMIN_EMAIL','BOOTSTRAP_MASTER_EMAILS','RESEND_API_KEY','AI_API_URL','AI_API_KEY','OPENAI_API_KEY'])process.env[key]='';
 
 const { db, get, run, ensureCompanyPipelines } = await import('../src/db.js');
 const { seed } = await import('../src/seed.js');
@@ -29,6 +37,7 @@ const { appendHumanSignature, messageSignature, saveMessageSignature, nextLeadOw
 
 seed();
 ensureAdminCredentials();
+const platformStaffId=Number(run("INSERT INTO users(name,email,role,is_active,is_master,active_company_id) VALUES('Core Platform Staff','core-platform-staff@fixture.test','admin',1,1,NULL)").lastInsertRowid);
 
 test('cria o banco e os dados essenciais', () => {
   assert.equal(get('SELECT COUNT(*) AS count FROM contacts').count, 6);
@@ -150,7 +159,7 @@ test('cria, autentica e revoga uma sessão segura', () => {
 });
 
 test('cria múltiplos pipelines e tarefas atribuídas', async () => {
-  const context = { user: { id: 1, role: 'manager' } };
+  const context = { user: { id: 1, role: 'manager', companyId: 1 } };
   const pipeline = await routeApi({ method: 'POST' }, null, new URL('http://local/api/pipelines'), { name: 'Parcerias', stages: ['Entrada', 'Negociação'] }, context);
   assert.equal(pipeline.name, 'Parcerias');
   assert.equal(get('SELECT COUNT(*) AS count FROM pipeline_stages WHERE pipeline_id=?', [pipeline.id]).count, 2);
@@ -242,7 +251,7 @@ test('personaliza etapas do pipeline por empresa e adiciona coluna', async () =>
 
 test('negócio ganho preserva a venda e cria atendimento independente no pipeline de clientes', async () => {
   const source=get("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.kind='sales' AND p.company_id=1 ORDER BY s.local_position LIMIT 1"),contact=Number(run("INSERT INTO contacts(company_id,phone,name) VALUES(1,'core-won-independent','Venda independente')").lastInsertRowid),deal={id:Number(run("INSERT INTO deals(contact_id,stage_id,title,value_cents) VALUES(?,?,'Venda preservada',12345)",[contact,source.id]).lastInsertRowid),contact_id:contact};
-  await routeApi({ method: 'PATCH' }, null, new URL(`http://local/api/deals/${deal.id}`), { status: 'won' }, { user: { id: 1, role: 'manager' } });
+  await routeApi({ method: 'PATCH' }, null, new URL(`http://local/api/deals/${deal.id}`), { status: 'won' }, { user: { id: 1, role: 'manager', companyId: 1 } });
   const moved = get(`SELECT d.status, p.kind, c.lifecycle FROM deals d JOIN pipeline_stages s ON s.id=d.stage_id
     JOIN pipelines p ON p.id=s.pipeline_id JOIN contacts c ON c.id=d.contact_id WHERE d.id=?`, [deal.id]);
   assert.equal(moved.status, 'won');
@@ -340,7 +349,7 @@ test('reconhece o OIDC entregue pela Vercel no contexto da requisição',async()
 });
 
 test('protege credenciais da Meta e expõe apenas dados mascarados', async () => {
-  const context = { user: { id: 1, role: 'manager', isMaster:true, companyId:1 } };
+  const context = { user: { id:platformStaffId, role: 'manager', isMaster:true, companyId:1 } };
   const saved = await routeApi({ method: 'PUT', headers: { host: 'localhost:3210' } }, null, new URL('http://local/api/meta/config'), {
     access_token: 'token-super-secreto', phone_number_id: '123456789', business_account_id: '987654321', app_secret: 'app-secret', verify_token: 'verify-secret', api_version: 'v23.0'
   }, context);
@@ -356,7 +365,7 @@ test('protege credenciais da Meta e expõe apenas dados mascarados', async () =>
 test('Cloud API oficial isola empresas, roteia webhooks e envia pela Meta', async () => {
   const companyId=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Cliente Cloud','cliente-cloud','active')").lastInsertRowid);
   run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES (?,1,'owner',1)",[companyId]);
-  const context={user:{id:1,role:'admin',companyRole:'owner',isMaster:true,companyId}};
+  const context={user:{id:platformStaffId,role:'admin',companyRole:'owner',isMaster:true,companyId}};
   await routeApi({method:'PUT'},null,new URL('http://local/api/meta/config'),{access_token:'cloud-token-2',phone_number_id:'222222',business_account_id:'333333',app_secret:'shared-app-secret',verify_token:'shared-verify-token',api_version:'v23.0'},context);
   const originalFetch=globalThis.fetch;let phase='connect';let messageIndex=0;const requests=[];let uploadedAudio;
   globalThis.fetch=async(url,options={})=>{requests.push({url:String(url),options});if(phase==='connect')return {ok:true,json:async()=>requests.length%2?{display_phone_number:'+55 11 98888-7777',verified_name:'Cliente Cloud',quality_rating:'GREEN'}:{success:true}};if(phase==='blocked')return {ok:false,status:400,json:async()=>({error:{code:131030,message:'Recipient phone number not in allowed list'}})};if(String(url).endsWith('/media-1'))return {ok:true,json:async()=>({mime_type:uploadedAudio.type,file_size:phase==='mismatch'?0:uploadedAudio.size})};if(String(url).includes('/media')){uploadedAudio=options.body.get('file');return {ok:true,json:async()=>({id:'media-1'})};}return {ok:true,json:async()=>({messages:[{id:`wamid.cloud.${++messageIndex}`}]})};};
@@ -449,7 +458,7 @@ test('Embedded Signup bloqueia clientes antes da liberação e mantém teste dis
   Object.assign(process.env,{META_APP_ID:'pending-app',META_APP_SECRET:'pending-secret',META_WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID:'pending-config'});delete process.env.META_TECH_PROVIDER_APPROVED;
   const companyId=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Cliente Meta Pendente','cliente-meta-pendente','active')").lastInsertRowid);
   const customer={user:{id:1,role:'admin',isMaster:false,companyRole:'admin',companyId}};
-  const master={user:{id:1,role:'admin',isMaster:true,companyRole:'owner',companyId}};
+  const master={user:{id:platformStaffId,role:'admin',isMaster:true,companyRole:'owner',companyId}};
   let fetchCalls=0;const originalFetch=globalThis.fetch;
   globalThis.fetch=async(url,options={})=>{fetchCalls+=1;const address=String(url);
     if(address.includes('/oauth/access_token'))return {ok:true,json:async()=>({access_token:'master-test-token'})};
@@ -496,7 +505,7 @@ test('Embedded Signup mantém token, WABA e número isolados entre clientes', as
   }finally{globalThis.fetch=originalFetch;for(const key of keys){if(previous[key]===undefined)delete process.env[key];else process.env[key]=previous[key];}}
 });
 test('qualifica Lead, MQL e SQL usando pontuação e Kanban', async () => {
-  const context = { user: { id: 1, role: 'manager' } };
+  const context = { user: { id: 1, role: 'manager', companyId: 1 } };
   const stages = await routeApi({ method: 'GET' }, null, new URL('http://local/api/qualification/config'), {}, context);
   await routeApi({ method: 'PUT' }, null, new URL('http://local/api/qualification/config'), {
     mql_min_score: 50, sql_min_score: 80, mql_stage_id: stages.stages[1].id, sql_stage_id: stages.stages[2].id, required_fields: ['phone', 'company'], sql_required_fields: [], auto_move: true
@@ -527,7 +536,7 @@ test('salva critérios e movimentação separadamente sem sobrescrever o playboo
 });
 
 test('importa campanha de planilha, remove duplicados e exige consentimento', async () => {
-  const context = { user: { id: 1, role: 'manager' } };
+  const context = { user: { id: 1, role: 'manager', companyId: 1 } };
   const template = get("SELECT id FROM message_templates WHERE meta_name='retomar_interesse'");
   const csv = [
     'telefone;nome;consentimento;variavel_1',
@@ -554,7 +563,7 @@ test('Administrador Geral convida Onboarding Manager por link único e sem armaz
   const created = run(`INSERT INTO users (name,email,password_hash,role,avatar,status,is_active,is_master,active_company_id)
     VALUES ('Master Teste','master@atenva.test',?,'admin','MT','online',1,1,1)`, [hashPassword('MasterTeste123')]);
   const master = { user: { id: Number(created.lastInsertRowid), role: 'admin', isMaster: true, companyId: 1, companyRole: 'owner' } };
-  const invitation = await routeApi({ method: 'POST', headers: { host: 'localhost:3210' } }, null, new URL('http://local/api/invitations'), { email: 'novo.master@atenva.test', role: 'master', company_id: 1 }, master);
+  const invitation = await routeApi({ method: 'POST', headers: { host: 'localhost:3210' } }, null, new URL('http://local/api/platform/invitations'), { name:'Novo Master',email: 'novo.master@atenva.test', role: 'master', company_id: 1 }, master);
   const token = new URL(invitation.invite_url).searchParams.get('invite');
   assert.ok(token?.length > 30);
   assert.notEqual(get('SELECT token_hash FROM user_invitations WHERE id=?', [invitation.id]).token_hash, token);
@@ -569,8 +578,9 @@ test('Administrador Geral convida Onboarding Manager por link único e sem armaz
 
 test('administrador da empresa convida sua equipe, mas não pode criar Masters', async () => {
   const companyAdmin = { user: { id: 1, role: 'admin', isMaster: false, companyId: 1, companyRole: 'admin' } };
-  await assert.rejects(() => routeApi({ method: 'POST', headers: { host: 'localhost:3210' } }, null, new URL('http://local/api/invitations'), { email: 'master.negado@empresa.test', role: 'master', company_id: 1 }, companyAdmin), /não pode conceder/);
-  const invitation = await routeApi({ method: 'POST', headers: { host: 'localhost:3210' } }, null, new URL('http://local/api/invitations'), { email: 'admin.conta@empresa.test', role: 'admin', company_id: 999 }, companyAdmin);
+  await assert.rejects(() => routeApi({ method: 'POST', headers: { host: 'localhost:3210' } }, null, new URL('http://local/api/invitations'), { name:'Master Negado',email: 'master.negado@empresa.test', role: 'master', company_id: 1 }, companyAdmin), /não pode conceder/);
+  await assert.rejects(()=>routeApi({method:'POST',headers:{host:'localhost:3210'}},null,new URL('http://local/api/invitations'),{name:'Admin Outra Empresa',email:'admin.cross@empresa.test',role:'admin',company_id:999},companyAdmin),error=>error.statusCode===403);
+  const invitation = await routeApi({ method: 'POST', headers: { host: 'localhost:3210' } }, null, new URL('http://local/api/invitations'), { name:'Admin Conta',email: 'admin.conta@empresa.test', role: 'admin', company_id: 1 }, companyAdmin);
   assert.equal(invitation.company_id, 1);
   assert.equal(invitation.role, 'admin');
 });
@@ -578,20 +588,22 @@ test('administrador da empresa convida sua equipe, mas não pode criar Masters',
 test('isola contatos, tarefas, conhecimento e campanhas por empresa', async () => {
   const company = run("INSERT INTO company_profiles (name,slug,status,created_by) VALUES ('Empresa Isolada','empresa-isolada','active',1)");
   const companyId = Number(company.lastInsertRowid);
-  const context = { user: { id: 1, role: 'admin', isMaster: true, companyId, companyRole: 'owner' } };
+  const context = { user: { id:platformStaffId, role: 'admin', isMaster: true, companyId, companyRole: 'owner' } };
   const originalContacts = await routeApi({ method: 'GET' }, null, new URL('http://local/api/contacts'), {}, context);
   assert.equal(originalContacts.length, 0);
-  await routeApi({ method: 'POST' }, null, new URL('http://local/api/tasks'), { title: 'Tarefa privada', assigned_to: 1, priority: 'high' }, context);
+  await assert.rejects(()=>routeApi({method:'POST'},null,new URL('http://local/api/tasks'),{title:'Responsável de outra empresa',assigned_to:1},context),error=>error.statusCode===400);
+  const assignee=Number(run("INSERT INTO users(name,email,role,is_active,active_company_id) VALUES('Equipe Privada','private-task@core.fixture.test','agent',1,?)",[companyId]).lastInsertRowid);run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES(?,?,'agent',1)",[companyId,assignee]);
+  await routeApi({ method: 'POST' }, null, new URL('http://local/api/tasks'), { title: 'Tarefa privada', assigned_to: assignee, priority: 'high' }, context);
   await routeApi({ method: 'POST' }, null, new URL('http://local/api/knowledge'), { title: 'Playbook privado', category: 'Playbook', content: 'Objetivo: atender esta empresa' }, context);
   assert.equal((await routeApi({ method: 'GET' }, null, new URL('http://local/api/tasks'), {}, context)).length, 1);
   assert.equal((await routeApi({ method: 'GET' }, null, new URL('http://local/api/knowledge'), {}, context)).length, 1);
-  const defaultContext = { user: { id: 1, role: 'admin', isMaster: true, companyId: 1, companyRole: 'owner' } };
+  const defaultContext = { user: { id:platformStaffId, role: 'admin', isMaster: true, companyId: 1, companyRole: 'owner' } };
   assert.equal((await routeApi({ method: 'GET' }, null, new URL('http://local/api/tasks'), {}, defaultContext)).some(item => item.title === 'Tarefa privada'), false);
   assert.equal((await routeApi({ method: 'GET' }, null, new URL('http://local/api/knowledge'), {}, defaultContext)).some(item => item.title === 'Playbook privado'), false);
 });
 
 test('isola pipelines, etapas e nomes iguais entre empresas', async () => {
-  const masterContext = { user: { id: 1, role: 'admin', isMaster: true, companyId: 1, companyRole: 'owner' } };
+  const masterContext = { user: { id:platformStaffId, role: 'admin', isMaster: true, companyId: 1, companyRole: 'owner' } };
   const company = await routeApi({ method: 'POST' }, null, new URL('http://local/api/companies'), { name: 'Empresa Pipeline Isolado' }, masterContext);
   const otherContext = { user: { ...masterContext.user, companyId: company.id } };
   const primaryPipelines = await routeApi({ method: 'GET' }, null, new URL('http://local/api/pipelines'), {}, masterContext);
@@ -613,7 +625,7 @@ test('isola pipelines, etapas e nomes iguais entre empresas', async () => {
 });
 
 test('regressão 1/4: uma empresa não consegue ler nem editar o pipeline de outra',async()=>{
-  const master={user:{id:1,role:'admin',isMaster:true,companyId:1,companyRole:'owner'}};
+  const master={user:{id:platformStaffId,role:'admin',isMaster:true,companyId:1,companyRole:'owner'}};
   const tenant=await routeApi({method:'POST'},null,new URL('http://local/api/companies'),{name:'Tenant de regressão'},master);
   const outsider={user:{...master.user,companyId:tenant.id}};
   const primary=await routeApi({method:'GET'},null,new URL('http://local/api/pipeline'),{},master);
@@ -877,7 +889,7 @@ test('pipeline mostra destinos de arraste para excluir, perder e ganhar', () => 
 });
 
 test('Master provisiona um cliente vendável com ambiente, plano, módulos e convite próprios', async () => {
-  const master={user:{id:1,name:'Master Atenva',role:'admin',isMaster:true,companyId:1,companyRole:'owner'}};
+  const master={user:{id:platformStaffId,name:'Master Atenva',role:'admin',isMaster:true,companyId:1,companyRole:'owner'}};
   const result=await routeApi({method:'POST',headers:{host:'crm.atenva.test','x-forwarded-proto':'https'}},null,new URL('https://crm.atenva.test/api/clients'),{
     name:'Cliente Modular Teste',admin_name:'Gestora Cliente',admin_email:'gestora.modular@cliente.test',plan:'starter',status:'trial',max_users:3
   },master);
@@ -896,8 +908,8 @@ test('Master provisiona um cliente vendável com ambiente, plano, módulos e con
 test('cliente comum não provisiona tenants e suspensão bloqueia a troca de ambiente', async () => {
   const company=get("SELECT * FROM company_profiles WHERE slug='cliente-modular-teste'");
   const customer={user:{id:1,name:'Cliente',role:'admin',isMaster:false,companyId:company.id,companyRole:'admin'}};
-  await assert.rejects(()=>routeApi({method:'POST'},null,new URL('http://local/api/clients'),{name:'Tenant indevido',admin_name:'Pessoa',admin_email:'pessoa@indevido.test'},customer),/Somente o Onboarding Manager/);
-  const master={user:{id:1,name:'Master Atenva',role:'admin',isMaster:true,companyId:1,companyRole:'owner'}};
+  await assert.rejects(()=>routeApi({method:'POST'},null,new URL('http://local/api/clients'),{name:'Tenant indevido',admin_name:'Pessoa',admin_email:'pessoa@indevido.test'},customer),error=>error.statusCode===403);
+  const master={user:{id:platformStaffId,name:'Master Atenva',role:'admin',isMaster:true,companyId:1,companyRole:'owner'}};
   await routeApi({method:'PATCH'},null,new URL(`http://local/api/companies/${company.id}`),{status:'suspended'},master);
   await assert.rejects(()=>routeApi({method:'POST'},null,new URL(`http://local/api/companies/${company.id}/activate`),{},customer),/não possui acesso/);
 });
@@ -905,12 +917,14 @@ test('cliente comum não provisiona tenants e suspensão bloqueia a troca de amb
 test('interface aceita URLs dinâmicas para qualquer cliente e só o Master vê o provisionamento', () => {
   const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
   const administrationWorkspace=readFileSync(new URL('../public/assets/administration-workspace.js',import.meta.url),'utf8');
+  const platformWorkspace=readFileSync(new URL('../public/assets/platform-administration-workspace.js',import.meta.url),'utf8');
   const server=readFileSync(new URL('../server.js',import.meta.url),'utf8');
   assert.match(app,/const cleanDynamic = path\.match/);
   assert.match(app,/const legacyDynamic = path\.match/);
   assert.match(app,/import\('\.\/assets\/administration-workspace\.js'\)/);
-  assert.match(administrationWorkspace,/\/api\/clients/);
-  assert.match(app,/new-company-button'\)\.hidden = !user\.isMaster/);
+  assert.doesNotMatch(administrationWorkspace,/\/api\/clients/);
+  assert.match(platformWorkspace,/\/api\/clients/);
+  assert.match(app,/new-company-button'\)\.hidden = !platform/);
   assert.ok(server.includes('api\\/public\\/companies'));
 });
 
@@ -920,15 +934,18 @@ test('endereço acompanha a empresa ativa, inclusive na raiz e após restaurar s
   const applySource=app.slice(app.indexOf('async function applyEntryProfile()'),app.indexOf('function money('));
   const replacements=[];
   const context={state:{user:{companyId:1,companySlug:'mais-tracao',isMaster:true},companies:[{id:1,slug:'mais-tracao'},{id:2,slug:'produtora-mais-tracao'}]},
-    location:{pathname:'/',search:'?integration=meta',hash:'#conversas'},history:{replaceState:(_a,_b,url)=>replacements.push(url)},entryProfile:()=>null};
+    isPlatformOperator,hasActiveCompany,location:{pathname:'/',search:'?integration=meta',hash:'#conversas'},history:{replaceState:(_a,_b,url)=>replacements.push(url)},entryProfile:()=>null};
   runInNewContext(syncSource+'syncCompanyAddress();',context);
   assert.equal(replacements[0],'/mais-tracao?integration=meta#conversas');
   context.location.pathname='/mais-tracao';context.location.search='';context.location.hash='';
   runInNewContext(syncSource+"syncCompanyAddress({companySlug:'produtora-mais-tracao'});",context);
   assert.equal(replacements.at(-1),'/produtora-mais-tracao');
   context.state.user.companyId=2;
-  context.api=()=>{throw new Error('Não deveria mudar a empresa ativa na raiz');};
+  context.api=()=>{throw new Error('A raiz não deve consultar outro tenant para abrir o portal');};
+  context.enterPlatformContext=async options=>{assert.equal(options.repaint,false);context.state.user={...context.state.user,companyId:null,companySlug:null};};
   await runInNewContext(applySource+'applyEntryProfile();',context);
+  assert.equal(context.state.user.companyId,null);
+  runInNewContext(syncSource+'syncCompanyAddress();',context);assert.equal(replacements.at(-1),'/');
   context.entryProfile=()=>({subdomain:true,slug:'produtora-mais-tracao'});
   const count=replacements.length;
   runInNewContext(syncSource+"syncCompanyAddress({companySlug:'produtora-mais-tracao'});",context);
@@ -936,7 +953,7 @@ test('endereço acompanha a empresa ativa, inclusive na raiz e após restaurar s
 });
 
 test('links de novos clientes usam o domínio Atenva que fez o provisionamento', async () => {
-  const master={user:{id:1,name:'Onboarding Manager',role:'admin',isMaster:true,companyId:1,companyRole:'owner'}};
+  const master={user:{id:platformStaffId,name:'Onboarding Manager',role:'admin',isMaster:true,companyId:1,companyRole:'owner'}};
   const result=await routeApi({method:'POST',headers:{host:'atenva.vercel.app','x-forwarded-proto':'https'}},null,new URL('https://atenva.vercel.app/api/clients'),{
     name:'Cliente pelo Portal Atenva',admin_name:'Cliente Portal',admin_email:'cliente.portal@empresa.test',plan:'business',status:'active',max_users:10
   },master);
@@ -957,7 +974,7 @@ test('login pela URL da empresa seleciona o tenant correto e bloqueia acesso cru
 });
 
 test('slug reservado recebe sufixo de cliente e não conflita com rotas do sistema', async () => {
-  const master={user:{id:1,name:'Onboarding Manager',role:'admin',isMaster:true,companyId:1,companyRole:'owner'}};
+  const master={user:{id:platformStaffId,name:'Onboarding Manager',role:'admin',isMaster:true,companyId:1,companyRole:'owner'}};
   const result=await routeApi({method:'POST',headers:{host:'atenva-crm.vercel.app','x-forwarded-proto':'https'}},null,new URL('https://atenva-crm.vercel.app/api/clients'),{
     name:'Admin',admin_name:'Admin Cliente',admin_email:'admin.slug@empresa.test',status:'active'
   },master);
@@ -1193,7 +1210,7 @@ test('laterais da conversa permanecem fixas e cada coluna controla a própria ro
 });
 
 test('Insights usa etapas editáveis do funil e mostra conversão acumulada entre elas',async()=>{
-  const master={user:{id:1,role:'admin',isMaster:true,companyId:1,companyRole:'owner'}};
+  const master={user:{id:platformStaffId,role:'admin',isMaster:true,companyId:1,companyRole:'owner'}};
   const company=await routeApi({method:'POST'},null,new URL('http://local/api/companies'),{name:'Empresa Funil Percentual'},master);
   const context={user:{...master.user,companyId:company.id}};
   const pipeline=get("SELECT id FROM pipelines WHERE company_id=? AND kind='sales' ORDER BY is_default DESC,id LIMIT 1",[company.id]);
@@ -1482,6 +1499,7 @@ after(() => {
   for (const suffix of ['', '-shm', '-wal']) {
     if (existsSync(testDatabase + suffix)) unlinkSync(testDatabase + suffix);
   }
+  rmSync(testDirectory,{recursive:true,force:true});
 });
 
 
@@ -1527,7 +1545,7 @@ test('cada acesso mantém o perfil do endereço mesmo quando outra aba troca a e
 });
 
 test('novas empresas recebem slug normalizado e único sem configuração manual', async () => {
-  const context={user:{id:1,role:'admin',isMaster:true,companyId:1}};
+  const context={user:{id:platformStaffId,role:'admin',isMaster:true,companyId:1}};
   const url=new URL('https://atenva.com.br/api/companies');
   const request={method:'POST',headers:{host:'atenva.com.br','x-forwarded-proto':'https'}};
   const first=await routeApi(request,null,url,{name:'Ação & Café Slug Automático',creation_request_id:'slug-distinct-attempt-001'},context);
@@ -1570,7 +1588,7 @@ test('sincroniza contatos e fotos disponíveis sem acionar IA, duplicar ou mistu
 
 
 test('usuário simples de teste fica restrito ao ambiente de testes com permissão de administrador', async () => {
-  const master={user:{id:1,role:'admin',isMaster:true,companyId:1}};
+  const master={user:{id:platformStaffId,role:'admin',isMaster:true,companyId:1}};
   const testCompany=await routeApi({method:'POST'},null,new URL('http://local/api/companies'),{name:'Atenva Testes'},master);
   const input={name:'Teste',email:'teste',password:'Abc12345',role:'admin',company_id:testCompany.id};
   const created=await routeApi({method:'POST'},null,new URL('http://local/api/users'),input,master);

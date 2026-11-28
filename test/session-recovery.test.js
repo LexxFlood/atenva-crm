@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {recoverSession,singleFlight,transientSessionError} from '../public/session-recovery.js';
+import {isPlatformOperator,hasActiveCompany} from '../public/assets/account-access-policy.js';
 
 const session={user:{id:1,companySlug:'tenant-one'},csrfToken:'server-csrf'};
 const failure=status=>Object.assign(new Error('Temporary'),{status});
@@ -50,7 +51,7 @@ test('business deletion retains its replay key across session recovery for singl
   }
 });
 test('opening the already authenticated tenant does not depend on company listing',async()=>{
-  const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');const scope={state:{user:session.user},entryProfile:()=>({slug:'tenant-one'}),api:async()=>assert.fail('unnecessary startup dependency')};
+  const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');const scope={state:{user:{...session.user,companyId:3}},isPlatformOperator,hasActiveCompany,entryProfile:()=>({slug:'tenant-one'}),api:async()=>assert.fail('unnecessary startup dependency')};
   runInNewContext(source.slice(source.indexOf('async function applyEntryProfile()'),source.indexOf('\nconst moneyFormats'))+'\nthis.apply=applyEntryProfile;',scope);await scope.apply();
 });
 

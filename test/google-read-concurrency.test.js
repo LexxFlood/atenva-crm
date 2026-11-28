@@ -28,9 +28,11 @@ globalThis.fetch=async(url,options={})=>{
   if(address.includes('/colors'))return reply({event:{}});
   return reply({items:[]});
 };
-const login=await originalFetch(base+'/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:process.env.ADMIN_EMAIL,password:'Synthetic!Password123'})});
+const companySlug=get('SELECT slug FROM company_profiles WHERE id=1').slug;
+const login=await originalFetch(base+'/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:process.env.ADMIN_EMAIL,password:'Synthetic!Password123',company_slug:companySlug})});
 assert.equal(login.status,200);
 const session=await login.json();const cookie=login.headers.getSetCookie()[0].split(';')[0];
+assert.equal(session.user.companyId,1);assert.equal(session.user.companySlug,companySlug);
 const headers={cookie,'x-atenva-company':session.user.companySlug};
 const oauthState=new URL(googleAuthorizationUrl(session.user)).searchParams.get('state');
 await completeGoogleAuthorization({code:'synthetic',state:oauthState,user:session.user});

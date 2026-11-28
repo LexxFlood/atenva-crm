@@ -1,6 +1,6 @@
 // Short, in-memory reuse only. Tenant/user headers remain part of every API key.
 const references=new Set(['/api/loss-reasons','/api/users','/api/users?scope=team','/api/pipelines','/api/pipeline-stages','/api/dashboard/preferences','/api/company/profile','/api/organizations','/api/task-types','/api/task-types?include_inactive=1','/api/qualification/config','/api/forms/palette','/api/invitation-email/status']);
-const localReads=new Set(['/api/dashboard','/api/insights/dashboard','/api/pipeline','/api/contacts/page','/api/knowledge','/api/agent/workspace','/api/companies','/api/administration/workspace','/api/companies/deleted','/api/invitations','/api/platform/users','/api/forms','/api/integrations/status','/api/automations/overview','/api/cadences','/api/pipeline-automations']);
+const localReads=new Set(['/api/dashboard','/api/insights/dashboard','/api/pipeline','/api/contacts/page','/api/knowledge','/api/agent/workspace','/api/companies','/api/administration/workspace','/api/platform/workspace','/api/companies/deleted','/api/invitations','/api/platform/users','/api/forms','/api/integrations/status','/api/automations/overview','/api/cadences','/api/pipeline-automations']);
 export function workspaceReadMaxAge(path){const pathname=path.split('?')[0];return references.has(path)?15000:localReads.has(pathname)?5000:pathname==='/api/tasks'&&new URLSearchParams(path.split('?')[1]||'').get('internal_only')==='1'?2000:0;}
 // Equivalent GETs share data even when callers build their query or header
 // objects in a different order. Transport/auth policies, all header values and
@@ -16,10 +16,11 @@ export function mutationAffectedViews(path=''){
  if(path==='/api/user/preferences/sidebar-order'||/^\/api\/companies\/\d+\/activate$/.test(path))return [];
  return null; // Unknown writes invalidate everything; never guess dependencies.
 }
-export const workspaceWarmReads={'content-approval':[],'padock-orders':[],'padock-quotes':[],'padock-clients':[],'padock-finance':[],'padock-fiscal':[],'padock-print':[],overview:[],inbox:[],email:[],pipeline:['/api/loss-reasons'],qualification:[],contacts:['/api/organizations'],forms:['/api/forms?summary=1'],automations:['/api/automations/overview?offset=0&segment=all'],tasks:['/api/task-types?include_inactive=1','/api/users?scope=team'],agent:[],knowledge:['/api/knowledge'], 'meta-ads':[],meta:['/api/integrations/status'],administration:['/api/administration/workspace']};
+export const workspaceWarmReads={'content-approval':[],'padock-orders':[],'padock-quotes':[],'padock-clients':[],'padock-finance':[],'padock-fiscal':[],'padock-print':[],overview:[],inbox:[],email:[],pipeline:['/api/loss-reasons'],qualification:[],contacts:['/api/organizations'],forms:['/api/forms?summary=1'],automations:['/api/automations/overview?offset=0&segment=all'],tasks:['/api/task-types?include_inactive=1','/api/users?scope=team'],agent:[],knowledge:['/api/knowledge'], 'meta-ads':[],meta:['/api/integrations/status'],administration:['/api/administration/workspace'],'platform-administration':['/api/platform/workspace']};
 export function workspaceWarmReadOptions(path){return path==='/api/integrations/status'?{timeoutMs:5000,suppressSessionExpiry:true}:{};}
 const workspaceCodeWarmers={
  administration:()=>import('./administration-workspace.js'),
+ 'platform-administration':()=>import('./platform-administration-workspace.js'),
  agent:()=>import('./agent-workspace.js'),
  email:()=>import('../email.js?v=20261110.2'),
  forms:()=>import('./forms.js'),

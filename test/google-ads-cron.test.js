@@ -57,7 +57,8 @@ test('the HTTP Google Ads cron keeps authentication and releases the CRM queue d
  globalThis.fetch=async(url,options)=>{if(String(url).startsWith(base))return originalFetch(url,options);assert.match(String(url),/^https:\/\/googleads.googleapis.com\//);notify();await gate;return Response.json({results:[metric()]});};
  try{
   const denied=await originalFetch(base+'/api/cron/google-ads');assert.equal(denied.status,401);await denied.arrayBuffer();
-  const login=await originalFetch(base+'/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:process.env.ADMIN_EMAIL,password:'Synthetic!Password123'})});assert.equal(login.status,200);const session=await login.json(),cookie=login.headers.getSetCookie()[0].split(';')[0],headers={cookie,'x-atenva-company':session.user.companySlug};
+  const companySlug=get('SELECT slug FROM company_profiles WHERE id=1').slug;
+  const login=await originalFetch(base+'/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:process.env.ADMIN_EMAIL,password:'Synthetic!Password123',company_slug:companySlug})});assert.equal(login.status,200);const session=await login.json(),cookie=login.headers.getSetCookie()[0].split(';')[0],headers={cookie,'x-atenva-company':session.user.companySlug};assert.equal(session.user.companyId,1);assert.equal(session.user.companySlug,companySlug);
   const cron=originalFetch(base+'/api/cron/google-ads',{headers:{authorization:`Bearer ${process.env.CRON_SECRET}`}});await entered;
   const within=promise=>Promise.race([promise,new Promise((_,reject)=>{const timer=setTimeout(()=>reject(Error('Ads cron blocked the CRM queue')),2000);timer.unref();})]);
   const contacts=await within(originalFetch(base+'/api/contacts',{headers}));assert.equal(contacts.status,200);await contacts.arrayBuffer();

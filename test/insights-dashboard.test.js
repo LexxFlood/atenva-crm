@@ -6,7 +6,8 @@ process.env.DATABASE_PATH=join(process.cwd(),'data','insights-dashboard.test.db'
 for(const suffix of ['','-wal','-shm'])if(existsSync(process.env.DATABASE_PATH+suffix))unlinkSync(process.env.DATABASE_PATH+suffix);
 const {db,get,run}=await import('../src/db.js');const {seed}=await import('../src/seed.js');seed();
 const {routeApi}=await import('../src/api.js');
-const master={user:{id:1,role:'admin',isMaster:true,companyId:1,companyRole:'owner'}};
+const masterId=Number(run("INSERT INTO users(name,email,role,is_master,is_active) VALUES('Analytics Platform Operator','analytics-platform@atenva.test','admin',1,1)").lastInsertRowid);
+const master={user:{id:masterId,role:'admin',isMaster:true,companyId:1,companyRole:'owner'}};
 const company=await routeApi({method:'POST'},null,new URL('http://local/api/companies'),{name:'Analytics Test'},master);
 const context={user:{...master.user,companyId:company.id}};
 const user=Number(run("INSERT INTO users(name,email,role) VALUES ('Vendedora','analytics@atenva.test','agent')").lastInsertRowid);

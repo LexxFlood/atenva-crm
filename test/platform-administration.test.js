@@ -34,7 +34,7 @@ test('global identity edits preserve passwords and permissions, revoke old sessi
 });
 test('sessions and access rows distinguish General Administrator from operational global accounts',async()=>{
  const principal=login({email:'Daniel@access.test',password:'AcessoSeguro123',ip:'roles'});
- assert.equal(principal.user.isGeneralAdmin,true);assert.equal(principal.user.isOnboardingManager,false);assert.equal(principal.user.platformRole,'general_admin');
+ assert.equal(principal.user.isGeneralAdmin,true);assert.equal(principal.user.isOnboardingManager,false);assert.equal(principal.user.platformRole,'platform_owner');
  const operator=login({email:'Parceiros@access.test',password:'AcessoSeguro123',ip:'roles'});
  assert.equal(operator.user.isGeneralAdmin,false);assert.equal(operator.user.isOnboardingManager,true);
  const rows=await call('GET','/api/platform/users',{},context(partner,home,true));
@@ -52,7 +52,7 @@ test('principal and other operators are protected from lower roles, including fo
   await assert.rejects(()=>call('PATCH',`/api/users/${target}`,{is_active:false},operator),e=>e.statusCode===403);
   await assert.rejects(()=>call('DELETE',`/api/users/${target}`,{},operator),e=>e.statusCode===403);
  }
- await assert.rejects(()=>call('POST','/api/invitations',{email:'unapproved@access.test',role:'master'},operator),e=>e.statusCode===403);
+ await assert.rejects(()=>call('POST','/api/platform/invitations',{name:'Invited Operator',email:'unapproved@access.test',role:'master'},operator),e=>e.statusCode===403);
  await assert.rejects(()=>call('POST','/api/users',{name:'Unapproved',email:'unapproved@access.test',password:'AcessoSeguro123',role:'master'},operator),e=>e.statusCode===403);
  await assert.rejects(()=>call('PATCH',`/api/platform/users/${partner}`,{email:'daniel@access.test'},operator),e=>e.statusCode===403);
  await assert.rejects(()=>call('PATCH',`/api/platform/users/${personal}`,{email:'another@access.test'}),e=>e.statusCode===403);
@@ -64,9 +64,9 @@ test('principal and other operators are protected from lower roles, including fo
 test('General Administrator manages global accounts while Onboarding Manager can still provision company administrators',async()=>{
  const global=await call('POST','/api/users',{name:'Novo Operador',email:'novo-operador@access.test',password:'AcessoSeguro123',role:'master',company_id:home});
  assert.equal(get('SELECT is_master FROM users WHERE id=?',[global.id]).is_master,1);
- await call('PATCH',`/api/users/${global.id}`,{is_active:false});
+ await call('PATCH',`/api/platform/users/${global.id}`,{is_active:false});
  assert.equal(get('SELECT is_active FROM users WHERE id=?',[global.id]).is_active,0);
- await call('DELETE',`/api/users/${global.id}`);
+ await call('DELETE',`/api/platform/users/${global.id}`);
  assert.equal(get('SELECT id FROM users WHERE id=?',[global.id]),undefined);
  const tenant=await call('POST','/api/users',{name:'Equipe Local',email:'equipe-local@access.test',password:'AcessoSeguro123',role:'admin',company_id:customer},context(partner,home,true));
  assert.equal(get('SELECT is_master FROM users WHERE id=?',[tenant.id]).is_master,0);
@@ -88,14 +88,14 @@ test('company identity editing stays scoped, preserves credentials and revokes s
  await assert.rejects(()=>call('PATCH',`/api/users/${outsider}`,{name:'Invasão'},client),e=>e.statusCode===404);
 });
 test('global invitations require the principal both at issuance and redemption',async()=>{
- const invitation=await call('POST','/api/invitations',{email:'invited-operator@access.test',role:'master',company_id:home});
+ const invitation=await call('POST','/api/platform/invitations',{name:'Invited Operator',email:'invited-operator@access.test',role:'master',company_id:home});
  const token=new URL(invitation.invite_url).searchParams.get('invite');
  assert.equal((await call('GET',`/api/invitations/${token}`)).role,'master');
- await assert.rejects(()=>call('POST',`/api/invitations/${invitation.id}/revoke`,{},context(partner,home,true)),e=>e.statusCode===403);
+ await assert.rejects(()=>call('POST',`/api/platform/invitations/${invitation.id}/revoke`,{},context(partner,home,true)),e=>e.statusCode===403);
  run('UPDATE user_invitations SET invited_by=? WHERE id=?',[partner,invitation.id]);
  await assert.rejects(()=>call('GET',`/api/invitations/${token}`),e=>e.statusCode===404);
  await assert.rejects(()=>call('POST',`/api/invitations/${token}/accept`,{name:'Não autorizado',password:'AcessoSeguro123'}),e=>e.statusCode===404);
  assert.equal(get('SELECT id FROM users WHERE email=?',['invited-operator@access.test']),undefined);
- await call('POST',`/api/invitations/${invitation.id}/revoke`);
+ await call('POST',`/api/platform/invitations/${invitation.id}/revoke`);
 });
 after(()=>{db.close();rmSync(folder,{recursive:true,force:true});});

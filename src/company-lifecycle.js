@@ -1,15 +1,18 @@
 import {get,run,transaction,now} from './db.js';
+import {requirePlatformAdmin} from './access-levels.js';
+import {privateCompanyAllowed} from './private-company.js';
 const fail=(message,statusCode)=>Object.assign(new Error(message),{statusCode});
-function requireMaster(context){if(!context?.user?.isMaster)throw fail('Somente o Onboarding Manager pode excluir ou restaurar perfis.',403);}
 export function deleteCompanyProfile(context,id,{confirmation}={}){
- requireMaster(context);const company=get('SELECT * FROM company_profiles WHERE id=?',[id]);
+ const actor=requirePlatformAdmin(context);const company=get('SELECT * FROM company_profiles WHERE id=?',[id]);
  if(!company||company.deleted_at)throw fail('Perfil não encontrado.',404);
- if(Number(id)===1)throw fail('O perfil principal da Atenva não pode ser excluído.',409);
+ if(!privateCompanyAllowed(company.id,actor))throw fail('Este ambiente é exclusivo do seu proprietário.',403);
  if(Number(id)===Number(context.user.companyId))throw fail('Troque para outro perfil antes de excluir este ambiente.',409);
  if(String(confirmation||'').trim()!==company.name)throw fail('Digite o nome exato do perfil para confirmar.',400);
  return transaction(()=>{
   run("UPDATE company_profiles SET deleted_at=?,deleted_status=status,status='cancelled',updated_at=? WHERE id=?",[now(),now(),id]);
-  run('UPDATE users SET active_company_id=1 WHERE active_company_id=?',[id]);
+  // Platform identities return to their independent portal. Tenant users keep
+  // the archived ID so legacy initialization cannot attach them elsewhere.
+  run('UPDATE users SET active_company_id=NULL WHERE active_company_id=? AND is_master=1',[id]);
   run("UPDATE conversations SET mode='human',updated_at=? WHERE contact_id IN (SELECT id FROM contacts WHERE company_id=?)",[now(),id]);
   run('UPDATE company_agent_config SET autonomy_level=0,updated_at=? WHERE company_id=?',[now(),id]);
   run("UPDATE scheduled_messages SET status='cancelled' WHERE status='scheduled' AND conversation_id IN (SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=?)",[id]);
@@ -21,6 +24,7 @@ export function deleteCompanyProfile(context,id,{confirmation}={}){
  });
 }
 export function restoreCompanyProfile(context,id){
- requireMaster(context);const company=get('SELECT * FROM company_profiles WHERE id=? AND deleted_at IS NOT NULL',[id]);if(!company)throw fail('Perfil excluído não encontrado.',404);
+ const actor=requirePlatformAdmin(context);const company=get('SELECT * FROM company_profiles WHERE id=? AND deleted_at IS NOT NULL',[id]);if(!company)throw fail('Perfil excluído não encontrado.',404);
+ if(!privateCompanyAllowed(company.id,actor))throw fail('Este ambiente é exclusivo do seu proprietário.',403);
  return transaction(()=>{run("UPDATE company_profiles SET status=COALESCE(deleted_status,'active'),deleted_at=NULL,deleted_status=NULL,updated_at=? WHERE id=?",[now(),id]);run("INSERT INTO security_events(user_id,event_type,details) VALUES (?,'company_profile_restored',?)",[context.user.id,JSON.stringify({company_id:Number(id)})]);return {restored:true,id:Number(id)};});
 }

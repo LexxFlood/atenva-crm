@@ -19,7 +19,10 @@ db.prepare=function(sql){
 };
 const {seed}=await import('../src/seed.js');seed();
 const {ensureAdminCredentials,login}=await import('../src/auth.js');ensureAdminCredentials();
-const auth=login({email:process.env.ADMIN_EMAIL,password:process.env.ADMIN_PASSWORD});
+const fixtureCompany=get('SELECT p.id,p.slug FROM conversations c JOIN contacts ct ON ct.id=c.contact_id JOIN company_profiles p ON p.id=ct.company_id WHERE c.id=1');
+assert.ok(fixtureCompany?.slug,'The seeded conversation must belong to an explicit test company');
+const auth=login({email:process.env.ADMIN_EMAIL,password:process.env.ADMIN_PASSWORD,companySlug:fixtureCompany.slug});
+assert.equal(auth.user.companyId,fixtureCompany.id,'Send regressions must authenticate in the conversation company, not the platform');
 run('UPDATE conversations SET customer_window_until=?',[new Date(Date.now()+86400000).toISOString()]);
 const {saveMetaConfig,testMetaConnection}=await import('../src/integrations.js');
 saveMetaConfig({phone_number_id:'7654321',business_account_id:'1234567',access_token:'fixture-attachment-key',app_secret:'fixture-secret',verify_token:'fixture-verify'});

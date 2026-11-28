@@ -53,6 +53,17 @@ test('stable references preserve historical attribution after rename, deletion a
  const restored=await call('POST','/api/loss-reasons',{name:'Investimento indisponível'});assert.equal(restored.id,reason.id);assert.equal(restored.usage_count,1);
 });
 
+test('name-only loss edits preserve configured historical icons and colors',async()=>{
+ const reason=await call('POST','/api/loss-reasons',{name:'Nome sem aparência',icon:'clock',color:'#123abc'}),id=deal();
+ await call('PATCH',`/api/deals/${id}`,{status:'lost',lost_reason_id:reason.id,recovery_strategy:'arquivar'});
+ const renamed=await call('PATCH',`/api/loss-reasons/${reason.id}`,{name:'Nome atualizado'});
+ assert.equal(renamed.icon,'clock');assert.equal(renamed.color,'#123abc');
+ assert.equal(get('SELECT lost_reason FROM deals WHERE id=?',[id]).lost_reason,'Nome atualizado');
+ await call('DELETE',`/api/loss-reasons/${reason.id}`);
+ const historical=get('SELECT icon,color,is_active FROM company_loss_reasons WHERE id=?',[reason.id]);
+ assert.deepEqual({...historical},{icon:'clock',color:'#123abc',is_active:0});
+});
+
 test('loss selection rejects foreign or inactive IDs and still accepts available names from older clients',async()=>{
  const foreign=(await call('GET','/api/loss-reasons',{},context(companyB)))[0],id=deal();
  await assert.rejects(()=>call('PATCH',`/api/deals/${id}`,{status:'lost',lost_reason_id:foreign.id,recovery_strategy:'arquivar'}),error=>error.statusCode===400);

@@ -50,7 +50,7 @@ test('onboarding cria cliente e administrador com senha em transação e login n
   assert.ok(get('SELECT 1 FROM company_agent_config WHERE company_id=?', [result.company.id]));
   assert.ok(get('SELECT 1 FROM pipelines WHERE company_id=?', [result.company.id]));
   assert.equal(login({ email: 'direto@client.test', password: 'ClienteSeguro123', companySlug: 'atenva-demo' }).tenantDenied, true);
-  await assert.rejects(() => call('POST', '/api/clients', { name: 'Indevido' }, { user: signed.user }), /Onboarding Manager/);
+  await assert.rejects(() => call('POST', '/api/clients', { name: 'Indevido' }, { user: signed.user }), error=>error.statusCode===403);
 });
 
 test('onboarding não deixa cliente incompleto quando configuração inicial falha', async () => {
@@ -65,7 +65,7 @@ test('onboarding não deixa cliente incompleto quando configuração inicial fal
 test('convites reemitidos respeitam capacidade e preservam convites do mesmo email em outro cliente', async () => {
   const one = await client('ConviteA', { max_users: 1 });
   const two = await client('ConviteB', { admin_email: 'convitea@client.test', max_users: 1 });
-  const resend = await call('POST', '/api/invitations', { email: 'convitea@client.test', role: 'admin', company_id: one.company.id });
+  const resend = await call('POST', '/api/platform/invitations', { name:'Cliente Admin',email: 'convitea@client.test', role: 'admin', company_id: one.company.id });
   assert.ok(get('SELECT revoked_at FROM user_invitations WHERE id=?', [one.invitation.id]).revoked_at);
   assert.equal(get('SELECT revoked_at FROM user_invitations WHERE id=?', [two.invitation.id]).revoked_at, null);
   assert.equal(get('SELECT revoked_at FROM user_invitations WHERE id=?', [resend.id]).revoked_at, null);
@@ -94,7 +94,7 @@ test('permissões seguem a associação da empresa e administrador não altera u
   run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES (1,?,'agent',1)", [context.user.id]);
   const scoped = authenticate({ headers: { cookie: cookieFor(adminLogin), 'x-atenva-company': 'atenva-demo' } });
   assert.equal(scoped.user.role, 'agent');
-  await assert.rejects(() => call('POST', '/api/invitations', { email: 'negado@client.test', role: 'admin' }, scoped), /permissão/);
+  await assert.rejects(() => call('POST', '/api/invitations', {name:'Não autorizado',email: 'negado@client.test', role: 'admin',company_id:1}, scoped), error=>error.statusCode===403);
 });
 
 test('desativar acesso de uma empresa preserva acesso da mesma pessoa às outras', async () => {

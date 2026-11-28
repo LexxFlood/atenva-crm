@@ -1,5 +1,5 @@
 import {get,run,asJson,now,transaction} from './db.js';
-import {permissionKeys,configurableRoles,defaultRolePermissions,canUse} from '../public/assets/role-permission-policy.js';
+import {permissionKeys,configurableRoles,defaultRolePermissions,accountWritePermissions,canUse} from '../public/assets/role-permission-policy.js';
 const key=company=>`company-role-permissions:${company}`,fail=(message,statusCode=400)=>Object.assign(new Error(message),{statusCode});
 export function companyRolePermissions(companyId){
  const record=asJson(get('SELECT value FROM settings WHERE key=?',[key(companyId)])?.value,{});
@@ -8,7 +8,7 @@ export function companyRolePermissions(companyId){
   // revocations remain immediate and fully configured roles need no defaults.
   let defaults;
   return [role,Object.fromEntries(permissionKeys.map(name=>[name,
-   typeof record.roles?.[role]?.[name]==='boolean'?record.roles[role][name]:(defaults??=defaultRolePermissions(role))[name]
+   role==='agent'&&accountWritePermissions.includes(name)?false:typeof record.roles?.[role]?.[name]==='boolean'?record.roles[role][name]:(defaults??=defaultRolePermissions(role))[name]
   ]))];
  }))};
 }
@@ -19,6 +19,7 @@ export function saveCompanyRolePermissions(companyId,actorId,body){return transa
  if(!Number.isSafeInteger(body?.revision)||body.revision!==current.revision)throw fail('As permissões foram alteradas. Reabra a configuração para atualizar.',409);
  if(!body?.roles||typeof body.roles!=='object'||Array.isArray(body.roles)||Object.keys(body.roles).some(role=>!configurableRoles.includes(role)))throw fail('Informe apenas os níveis Gestor e Atendente.');
  for(const role of configurableRoles){const values=body.roles[role];if(!values||typeof values!=='object'||Array.isArray(values)||Object.keys(values).length!==permissionKeys.length||Object.keys(values).some(name=>!permissionKeys.includes(name))||permissionKeys.some(name=>typeof values[name]!=='boolean'))throw fail('Informe todas as atribuições com valores válidos.');}
+ if(accountWritePermissions.some(name=>body.roles.agent[name]))throw fail('Atendentes podem receber apenas acesso de leitura às configurações da conta.');
  const value={revision:current.revision+1,roles:Object.fromEntries(configurableRoles.map(role=>[role,Object.fromEntries(permissionKeys.map(name=>[name,body.roles[role][name]]))]))};
  run('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[key(companyId),JSON.stringify(value),now()]);
  run("INSERT INTO security_events(user_id,event_type,details) VALUES(?,'company_role_permissions_updated',?)",[actorId,JSON.stringify({company_id:companyId,revision:value.revision,changes:configurableRoles.flatMap(role=>permissionKeys.filter(name=>current.roles[role][name]!==value.roles[role][name]).map(name=>({role,permission:name,allowed:value.roles[role][name]})) )})]);return value;

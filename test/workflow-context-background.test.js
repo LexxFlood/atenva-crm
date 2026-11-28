@@ -81,10 +81,12 @@ test('the real server responds and serves another authenticated read while its w
     rules: [{from_stage_id: stages[0].id, to_stage_id: stages[1].id, event_type: 'CONTEXT_MATCHED', mode: 'automatic', natural_context: 'O cliente recebeu a proposta e pediu os próximos passos da negociação.', context_managed: true, conditions: [], required_evidence: []}]
   });
   const rule = policy.rules[0], original = workflowDeal(companyId, deal.id);
-  const login = request('POST', '/api/auth/login', {email: process.env.ADMIN_EMAIL, password: process.env.ADMIN_PASSWORD});
+  const companySlug = get('SELECT slug FROM company_profiles WHERE id=?', [companyId]).slug;
+  const login = request('POST', '/api/auth/login', {email: process.env.ADMIN_EMAIL, password: process.env.ADMIN_PASSWORD, company_slug: companySlug});
   const session = await bounded(login.ended, 'authenticated login'); await login.completion;
   assert.equal(session.statusCode, 200);
-  const headers = {cookie: String(session.headers['set-cookie']).split(';')[0], 'x-csrf-token': session.body.csrfToken};
+  assert.equal(session.body.user.companyId, companyId); assert.equal(session.body.user.companySlug, companySlug);
+  const headers = {cookie: String(session.headers['set-cookie']).split(';')[0], 'x-csrf-token': session.body.csrfToken, 'x-atenva-company': companySlug};
   const pending = [], modelStarted = Promise.withResolvers(), gate = Promise.withResolvers();
   let modelSettled = false, backgroundSettled = false, calls = 0, facts;
   globalThis[symbol] = {get: () => ({waitUntil(promise) {pending.push(promise); promise.then(() => {backgroundSettled = true;}, () => {backgroundSettled = true;});}})};

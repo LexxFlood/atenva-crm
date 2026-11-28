@@ -1,0 +1,77 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+import {isPlatformOperator,isPlatformOwner,hasActiveCompany,canOpenAccountSettings} from '../public/assets/account-access-policy.js';
+import {restoredWorkspaceView,workspaceRoutes} from '../public/assets/workspace-navigation.js';
+
+const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+const staff={id:10,role:'admin',isMaster:true,isPlatformAdmin:true,isPlatformOwner:false,companyId:null,companySlug:null};
+const actor=(role,permissions={})=>({id:20,role,companyId:2,companySlug:'owned-tenant',isMaster:false,isPlatformAdmin:false,permissions});
+const plain=value=>JSON.parse(JSON.stringify(value));
+
+test('account visibility requires a company and honors delegated read access without promoting company admins to platform roles',()=>{
+ assert.equal(isPlatformOperator(staff),true);assert.equal(isPlatformOwner(staff),false);assert.equal(hasActiveCompany(staff),false);assert.equal(canOpenAccountSettings(staff),false);
+ const admin=actor('admin',{'account.view':false});assert.equal(canOpenAccountSettings(admin),true);assert.equal(isPlatformOperator(admin),false);
+ assert.equal(canOpenAccountSettings(actor('manager')),true);assert.equal(canOpenAccountSettings(actor('manager',{'account.view':false})),false);assert.equal(canOpenAccountSettings(actor('agent')),false);assert.equal(canOpenAccountSettings(actor('agent',{'account.view':true})),true);
+ assert.equal(isPlatformOperator({...admin,isMaster:true,isPlatformAdmin:false}),false,'the explicit fresh platform flag overrides a legacy master hint');assert.equal(isPlatformOperator({...staff,isPlatformAdmin:undefined}),true,'legacy verified DTOs retain their compatibility flag');
+ for(const companyId of [null,undefined,0,-1,1.5,Infinity])assert.equal(hasActiveCompany({...admin,companyId}),false);
+});
+
+test('restored routes distinguish account settings from platform administration and retain the old account alias',()=>{
+ assert.equal(workspaceRoutes.administration,'configuracoes-da-conta');assert.equal(workspaceRoutes['platform-administration'],'administracao-atenva');
+ for(const hash of ['#administracao','#configuracoes-da-conta','#administration']){assert.equal(restoredWorkspaceView(hash,'',true),'administration');assert.equal(restoredWorkspaceView(hash,'',false),'overview');}
+ assert.equal(restoredWorkspaceView('#administracao-atenva','',true,{canPlatform:false,hasCompany:true}),'overview');assert.equal(restoredWorkspaceView('#administracao-atenva','',false,{canPlatform:true,hasCompany:false}),'platform-administration');
+ assert.equal(restoredWorkspaceView('#funis','administration',true,{canPlatform:true,hasCompany:false}),'platform-administration');assert.equal(restoredWorkspaceView('#%E0%A4%A','contacts',false),'contacts');assert.equal(restoredWorkspaceView('#__proto__','constructor',true),'overview');
+});
+
+function headersFor(user,profile={slug:'stale-entry-tenant'}){
+ const start=app.indexOf('function companyRequestHeaders()'),end=app.indexOf('\nasync function refreshSession(',start);assert.ok(start>=0&&end>start);
+ const context={state:{user},entryProfile:()=>profile,isPlatformOperator,hasActiveCompany};runInNewContext(app.slice(start,end)+'\nthis.headers=companyRequestHeaders;',context);return plain(context.headers());
+}
+test('actual request headers keep platform neutral despite an old company URL and keep tenant requests bound to their selected company',()=>{
+ assert.deepEqual(headersFor(staff),{'X-Atenva-Context':'platform'});assert.deepEqual(headersFor({...staff,isPlatformOwner:true}),{'X-Atenva-Context':'platform'});
+ assert.deepEqual(headersFor({...staff,companyId:3,companySlug:'selected-client'}),{'X-Atenva-Company':'selected-client'});assert.deepEqual(headersFor(actor('manager')),{'X-Atenva-Company':'owned-tenant'});
+ assert.deepEqual(headersFor(null),{'X-Atenva-Company':'stale-entry-tenant'});assert.deepEqual(headersFor(null,null),{});
+});
+
+test('actual remembered route rejects old tenant and deal routes in a neutral platform context',()=>{
+ const start=app.indexOf('function rememberedWorkspaceView()'),end=app.indexOf('\nlet navigationToken',start);assert.ok(start>=0&&end>start);
+ const context={state:{user:staff},isPlatformOperator,hasActiveCompany,canOpenAccountSettings,restoredWorkspaceView,location:{hash:'#negocio/42'},dealIdFromHash:()=>42,localStorage:{getItem:()=> 'administration'},scopedPreference:key=>key};
+ runInNewContext(app.slice(start,end)+'\nthis.remember=rememberedWorkspaceView;',context);assert.equal(context.remember(),'platform-administration');context.state.user=actor('agent');context.location.hash='#administracao';context.dealIdFromHash=()=>null;assert.equal(context.remember(),'overview');context.state.user.permissions={'account.view':true};assert.equal(context.remember(),'administration');
+});
+
+test('actual lazy workspace context rejects changed platform capabilities before and after a pending request',async()=>{
+ const start=app.indexOf('function lazyWorkspaceContext('),end=app.indexOf('\n',start);assert.ok(start>=0&&end>start);
+ let pending=Promise.withResolvers(),calls=0;const context={state:{user:{...staff},view:'platform-administration'},csrfToken:'session-fixture',navigationToken:1,scopedPreference:key=>key,api:()=>{calls++;return pending.promise;},toast(){}};
+ runInNewContext(app.slice(start,end)+'\nthis.capture=lazyWorkspaceContext;',context);const first=context.capture('platform-administration');assert.equal(first.isCurrent(),true);const result=first.api('/api/platform/workspace');context.state.user.isPlatformOwner=true;pending.resolve({companies:[]});await assert.rejects(result,error=>error.staleRequest===true);assert.equal(calls,1);
+ const second=context.capture('platform-administration');context.state.user.isPlatformAdmin=false;await assert.rejects(()=>second.api('/api/platform/workspace'),error=>error.staleRequest===true);assert.equal(calls,1);
+});
+
+test('actual showApp in a neutral portal skips tenant bootstrap, agent and notification queries',()=>{
+ const start=app.indexOf('function showApp('),end=app.indexOf('\nfunction updateAgentNavigation(',start);assert.ok(start>=0&&end>start);
+ const nodes=new Map(),node=selector=>{if(!nodes.has(selector))nodes.set(selector,{hidden:false,textContent:'',innerHTML:'',dataset:{},querySelector:()=>null});return nodes.get(selector);};
+ const nav=['overview','inbox','administration','platform-administration'].map(view=>({dataset:{view},hidden:false}));let startupCalls=0,notifications=0,health=0;const events=[];
+ const context={state:{user:null},isPlatformOperator,hasActiveCompany,canOpenAccountSettings,csrfToken:'session',clearPasswordRecovery(){},inboxPolling:{activity(){}},scopedPreference:key=>key,createWorkspaceBootstrapReads(){startupCalls++;throw Error('tenant bootstrap must not run');},configurePadockNavigation(){},CONTENT_APPROVAL_COMPANY_SLUG:'special-client',syncCompanyAddress(){},applyCompanyBrand:user=>events.push(user.companyId),loadTextSizePreference(){},applySidebarState(){},companyAvatar:()=>'',escapeHtml:String,bindCompanyAvatarFallbacks(){},initials:()=> 'PS',sidebarOrderController:{load(){events.push('sidebar');}},applyPermissionControls(){},loadCompanySwitcher(){events.push('companies');},refreshNotifications(){notifications++;},loadHealth(){health++;},scheduledMessageHeartbeat:123,clearInterval(){},document:{querySelector:node,querySelectorAll:selector=>selector==='.nav-item'?nav:[]}};
+ runInNewContext(app.slice(start,end)+'\nthis.show=showApp;',context);context.show(staff);assert.equal(startupCalls,0);assert.equal(notifications,0);assert.equal(health,0);assert.equal(context.scheduledMessageHeartbeat,null);assert.equal(context.state.user,staff);assert.equal(node('.notification-wrap').hidden,true);assert.deepEqual(nav.filter(item=>!item.hidden).map(item=>item.dataset.view),['platform-administration']);
+});
+
+function entrySubject({user={...staff,companyId:7,companySlug:'previous-client'},profile=null}={}){
+ const enterStart=app.indexOf('async function enterPlatformContext('),enterEnd=app.indexOf('\nasync function activatePlatformCompany(',enterStart),applyStart=app.indexOf('async function applyEntryProfile('),applyEnd=app.indexOf('\nconst moneyFormats',applyStart);assert.ok(enterStart>=0&&enterEnd>enterStart&&applyStart>=0&&applyEnd>applyStart);
+ const calls=[],paint=[],resets=[],target={...staff,companyId:8,companySlug:'target-client'};let pending=null;
+ const context={state:{user,view:'overview',companies:[{id:8,slug:'target-client'}]},csrfToken:'session-fixture',companySwitchInProgress:false,isPlatformOperator,hasActiveCompany,entryProfile:()=>profile,dealWorkspaceController:null,
+  api:async(path,options)=>{calls.push({path,options});if(pending)return pending.promise;return {user:path==='/api/platform/context'?{...staff}:target,csrfToken:'session-fixture'};},resetCompanyScopedState:()=>resets.push(true),showApp:value=>paint.push(value),closeProfilePopover(){}};
+ runInNewContext(app.slice(enterStart,enterEnd)+'\n'+app.slice(applyStart,applyEnd)+'\nthis.apply=applyEntryProfile;',context);
+ return {context,calls,paint,resets,target,apply:context.apply,setPending:value=>{pending=value;}};
+}
+
+test('actual entry restoration neutralizes an old global cookie on the root URL without painting or bootstrapping the previous company',async()=>{
+ const f=entrySubject();await f.apply();assert.equal(f.calls.length,1);assert.equal(f.calls[0].path,'/api/platform/context');assert.equal(f.calls[0].options.method,'POST');assert.equal(f.context.state.user.companyId,null);assert.equal(f.context.state.view,'platform-administration');assert.equal(f.resets.length,1);assert.deepEqual(f.paint,[]);assert.equal(f.context.companySwitchInProgress,false);
+ const alreadyNeutral=entrySubject({user:staff});await alreadyNeutral.apply();assert.deepEqual(alreadyNeutral.calls,[]);assert.deepEqual(alreadyNeutral.paint,[]);
+});
+
+test('actual company-address restoration consumes the confirmed activation DTO directly and rejects stale or foreign replies',async()=>{
+ const profile={slug:'target-client'},f=entrySubject({user:{...staff},profile});await f.apply();assert.equal(f.calls.length,1);assert.equal(f.calls[0].path,'/api/companies/8/activate');assert.equal(f.calls[0].options.method,'POST');assert.equal(f.context.state.user.companyId,8);assert.equal(f.resets.length,1);assert.deepEqual(f.paint,[]);
+ const stale=entrySubject({user:{...staff},profile}),pending=Promise.withResolvers();stale.setPending(pending);const request=stale.apply();stale.context.state.user={...staff,id:999};pending.resolve({user:stale.target,csrfToken:'session-fixture'});await assert.rejects(request,error=>error.staleRequest===true);assert.deepEqual(stale.resets,[]);
+ const foreign=entrySubject({user:{...staff},profile}),reply=Promise.withResolvers();foreign.setPending(reply);const wrong=foreign.apply();reply.resolve({user:{...foreign.target,companyId:999},csrfToken:'session-fixture'});await assert.rejects(wrong,/confirmar/);assert.deepEqual(foreign.resets,[]);
+});

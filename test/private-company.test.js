@@ -12,10 +12,13 @@ test('only owner can login, including against global roles and existing membersh
  for(const u of [other,member])assert.equal(login({email:u.email,password,companySlug:'padock-camiseteria'}).tenantDenied,true);
  assert.equal(authenticate({headers:{cookie:session.cookie.split(';')[0],'x-atenva-company':'padock-camiseteria'}}).user.email,owner.email);
 });
-test('existing master sessions cannot enter by header or stale default context',()=>{
+test('existing master sessions cannot enter by header and stale private pointers resolve only to the neutral platform',()=>{
  const session=login({email:other.email,password}),cookie=session.cookie.split(';')[0];
  assert.throws(()=>authenticate({headers:{cookie,'x-atenva-company':'padock-camiseteria'}}),e=>e.statusCode===403);
- run('UPDATE users SET active_company_id=? WHERE id=?',[privateId,other.id]);assert.throws(()=>authenticate({headers:{cookie}}),e=>e.statusCode===403);run('UPDATE users SET active_company_id=1 WHERE id=?',[other.id]);
+ run('UPDATE users SET active_company_id=? WHERE id=?',[privateId,other.id]);const neutral=authenticate({headers:{cookie}});assert.equal(neutral.user.companyId,null);assert.equal(neutral.user.companySlug,null);assert.equal(neutral.user.isPlatformAdmin,true);assert.throws(()=>authenticate({headers:{cookie,'x-atenva-company':'padock-camiseteria'}}),e=>e.statusCode===403);run('UPDATE users SET active_company_id=1 WHERE id=?',[other.id]);
+});
+test('fabricated platform flags never promote a tenant identity into platform access',async()=>{
+ await assert.rejects(api('/api/platform/workspace',{...member,isMaster:true,isPlatformAdmin:true,isPlatformOwner:true}),e=>e.statusCode===403);
 });
 test('company list and direct switching exclude other global administrators',async()=>{
  assert.ok(!(await api('/api/companies',other)).some(c=>c.id===privateId));await assert.rejects(api(`/api/companies/${privateId}/activate`,other,'POST'),e=>e.statusCode===403);assert.ok((await api('/api/companies',owner)).some(c=>c.id===privateId));

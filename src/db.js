@@ -122,13 +122,23 @@ function normalizeCanonicalCompanySlugs(database) {
 normalizeCanonicalCompanySlugs(db);
 db.prepare(`INSERT OR IGNORE INTO user_company_memberships (company_id,user_id,role,is_active)
   SELECT 1,id,CASE WHEN role='admin' THEN 'owner' ELSE role END,1 FROM users
-  WHERE active_company_id IS NULL`).run();
-db.prepare(`UPDATE users SET active_company_id=1 WHERE active_company_id IS NULL`).run();
+  WHERE active_company_id IS NULL AND is_master=0
+    AND NOT EXISTS(SELECT 1 FROM user_company_memberships m WHERE m.user_id=users.id)`).run();
+db.prepare(`UPDATE users SET active_company_id=1 WHERE active_company_id IS NULL AND is_master=0
+  AND EXISTS(SELECT 1 FROM user_company_memberships m WHERE m.user_id=users.id AND m.company_id=1)
+  AND NOT EXISTS(SELECT 1 FROM user_company_memberships m WHERE m.user_id=users.id AND m.company_id<>1)`).run();
 
 function addColumns(table, migrations) {
   const columns = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map(column => column.name));
   for (const [column, statement] of migrations) if (!columns.has(column)) db.exec(statement);
 }
+
+function ensureInvitationColumns(){
+  addColumns('user_invitations', [
+    ['invitation_name', 'ALTER TABLE user_invitations ADD COLUMN invitation_name TEXT']
+  ]);
+}
+ensureInvitationColumns();
 
 function ensureCompanyProfileColumns() {
   addColumns('company_profiles', [
@@ -490,6 +500,7 @@ export async function reloadDatabaseFromSnapshot(leaseToken = '') {
     closed=false;
     db.exec('PRAGMA foreign_keys=ON');
     db.exec(schemaSql);
+    ensureInvitationColumns();
     ensureCompanyProfileColumns();
     migrateCompanyContactIdentity(db);
     applyAutomationMigrations();

@@ -8,7 +8,7 @@ import {tmpdir} from 'node:os';
 const directory=mkdtempSync(join(tmpdir(),'instagram-detached-'));
 Object.assign(process.env,{DATABASE_PATH:join(directory,'fixture.db'),VERCEL:'1',NODE_ENV:'test',SESSION_SECRET:'instagram-detached-test-key',ADMIN_EMAIL:'instagram-detached@example.test',ADMIN_PASSWORD_B64:Buffer.from('Fixture!Password123').toString('base64')});
 for(const key of ['ORACLE_SNAPSHOT_URL','ORACLE_SNAPSHOT_KEY','SUPABASE_SNAPSHOT_URL'])delete process.env[key];
-const {run,db,closeDatabase}=await import('../src/db.js');const {default:handler}=await import('../server.js');const {prepareInstagramAccountsRead}=await import('../src/instagram.js');const {prepareMetaRead,validateMetaRead,metaReadPaths}=await import('../src/meta-read.js');
+const {get,run,db,closeDatabase}=await import('../src/db.js');const {default:handler}=await import('../server.js');const {prepareInstagramAccountsRead}=await import('../src/instagram.js');const {prepareMetaRead,validateMetaRead,metaReadPaths}=await import('../src/meta-read.js');
 const originalFetch=globalThis.fetch,key=createHash('sha256').update(process.env.INTEGRATION_ENCRYPTION_KEY||process.env.SESSION_SECRET).digest();
 const other=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES('Other Instagram','other-instagram-detached','active')").lastInsertRowid);
 function configure(company,namespace,value,prefixed=false){const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv),bytes=Buffer.concat([cipher.update(JSON.stringify(value)),cipher.final()]);run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',[`integration:${namespace}:${company}`,[...(prefixed?['v1']:[]),iv.toString('base64url'),cipher.getAuthTag().toString('base64url'),bytes.toString('base64url')].join('.')]);}
@@ -53,7 +53,8 @@ test('a slow Instagram account read releases both CRM reads and writes, while re
  let release,notify,gate=new Promise(resolve=>release=resolve),entered=new Promise(resolve=>notify=resolve);
  globalThis.fetch=async(url,options)=>{if(String(url).startsWith(base))return originalFetch(url,options);assert.match(String(url),/^https:\/\/graph.facebook.com\//);notify();await gate;return Response.json({data:[{id:'11',name:'Page',instagram_business_account:{id:'101',username:'business'}}]});};
  try{
-  const login=await originalFetch(base+'/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:process.env.ADMIN_EMAIL,password:'Fixture!Password123'})});assert.equal(login.status,200);const session=await login.json(),headers={cookie:login.headers.getSetCookie()[0].split(';')[0],'x-atenva-company':session.user.companySlug};
+  const companySlug=get('SELECT slug FROM company_profiles WHERE id=1').slug;
+  const login=await originalFetch(base+'/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:process.env.ADMIN_EMAIL,password:'Fixture!Password123',company_slug:companySlug})});assert.equal(login.status,200);const session=await login.json(),headers={cookie:login.headers.getSetCookie()[0].split(';')[0],'x-atenva-company':session.user.companySlug};assert.equal(session.user.companyId,1);assert.equal(session.user.companySlug,companySlug);
   const denied=await originalFetch(base+'/api/integrations/instagram/accounts');assert.equal(denied.status,401);await denied.arrayBuffer();
   const pending=originalFetch(base+'/api/integrations/instagram/accounts',{headers});await entered;
   const within=promise=>Promise.race([promise,new Promise((_,reject)=>{const timer=setTimeout(()=>reject(Error('Instagram blocked the CRM database queue')),1500);timer.unref();})]);

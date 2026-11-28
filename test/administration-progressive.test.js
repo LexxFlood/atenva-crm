@@ -14,35 +14,37 @@ const escapeHtml=value=>String(value).replace(/[&<>"']/g,char=>({'&':'&amp;','<'
 // It does not supply loading state, permission decisions or request orchestration.
 function dom(){
  let nodes=[],markup='',writes=0;
- const matches=(node,selector)=>selector.startsWith('#')?node.id===selector.slice(1):selector.startsWith('.')?node.classes.includes(selector.slice(1)):selector.startsWith('[')?Object.hasOwn(node.attributes,selector.slice(1,-1)):node.tag===selector;
+ const matches=(node,selector)=>selector.split(',').some(part=>{const value=part.trim();if(value.startsWith('#'))return node.id===value.slice(1);if(value.startsWith('.'))return node.classes.includes(value.slice(1));if(value.startsWith('[')){const m=value.match(/^\[([^=\]]+)(?:=[\"']?([^\"'\]]+)[\"']?)?\]$/);return m&&Object.hasOwn(node.attributes,m[1])&&(m[2]===undefined||node.attributes[m[1]]===m[2]);}return node.tag===value;});
  function node(tag='div',attributes={}){
-  let html='';const events=new Map(),fields={};const item={tag,attributes,classes:(attributes.class||'').split(' '),id:attributes.id||'',dataset:Object.fromEntries(Object.entries(attributes).filter(([key])=>key.startsWith('data-')).map(([key,value])=>[key.slice(5).replace(/-([a-z])/g,(_,c)=>c.toUpperCase()),value])),isConnected:true,disabled:Object.hasOwn(attributes,'disabled'),open:false,textContent:'',value:attributes.value||'',children:[],elements:new Proxy(fields, {get(target,key){if(key==='namedItem')return name=>target[name]||=(node('input'));return target[key]||=(node('input'));}}),focus(){},
+  let html='';const events=new Map(),fields={};const item={tag,tagName:tag.toUpperCase(),attributes,classes:(attributes.class||'').split(' '),id:attributes.id||'',dataset:Object.fromEntries(Object.entries(attributes).filter(([key])=>key.startsWith('data-')).map(([key,value])=>[key.slice(5).replace(/-([a-z])/g,(_,c)=>c.toUpperCase()),value])),isConnected:true,disabled:Object.hasOwn(attributes,'disabled'),open:false,textContent:'',value:attributes.value||'',children:[],elements:new Proxy(fields, {get(target,key){if(key==='namedItem')return name=>target[name]||=(node('input'));return target[key]||=(node('input'));}}),focus(){},reset(){this.resetCount=(this.resetCount||0)+1;},
    setAttribute(key,value){this.attributes[key]=String(value);},getAttribute(key){return this.attributes[key];},
    addEventListener(event,handler){const list=events.get(event)||[];list.push(handler);events.set(event,list);},
    async dispatch(event){const payload={currentTarget:this,target:this,preventDefault(){}};for(const handler of events.get(event)||[])await handler(payload);await this['on'+event]?.(payload);},
    querySelector(selector){if(this.id==='admin-users')return nodes.find(candidate=>matches(candidate,selector))||usersBody.children.find(candidate=>matches(candidate,selector))||null;return this.querySelectorAll(selector)[0]||null;},
-   querySelectorAll(selector){const candidates=this.id==='admin-users'?usersBody.children:this.tag==='form'?nodes:this.children;return candidates.filter(candidate=>matches(candidate,selector));},
-   get innerHTML(){return html;},set innerHTML(value){html=String(value);this.children=parse(html);},insertAdjacentHTML(position,value){if(position==='afterend'){nodes.push(...parse(String(value)));return;}this.innerHTML=html+value;}};return item;
+   querySelectorAll(selector){const candidates=this.id==='admin-users'?usersBody.children:this.renderedChildren?this.children:this.ownerNodes?this.ownerNodes.filter(candidate=>candidate.start>this.start&&candidate.start<this.end):this.children;return candidates.filter(candidate=>matches(candidate,selector));},
+   get innerHTML(){return html;},set innerHTML(value){this.children.forEach(child=>child.isConnected=false);html=String(value);this.children=parse(html);this.renderedChildren=true;},insertAdjacentHTML(position,value){if(position==='afterend'){const next=nodes.findIndex(candidate=>candidate.start>=this.end);nodes.splice(next<0?nodes.length:next,0,...parse(String(value)));return;}this.innerHTML=html+value;}};return item;
  }
- function parse(html){return [...html.matchAll(/<(\w+)\b([^>]*)>/g)].map(([,tag,text])=>node(tag,Object.fromEntries([...text.matchAll(/([\w-]+)(?:="([^"]*)")?/g)].map(([,key,value])=>[key,value||'']))));}
+ function parse(html){const result=[],stack=[],voids=new Set(['input','img','br','hr','meta','link']);for(const match of html.matchAll(/<(\/?)(\w+)\b([^>]*)>/g)){const[,closing,tag,text]=match;if(closing){for(let current=stack.length-1;current>=0;current--){const parent=stack.pop();parent.end=match.index;if(parent.tag===tag)break;}continue;}const item=node(tag,Object.fromEntries([...text.matchAll(/([\w-]+)(?:="([^"]*)")?/g)].map(([,key,value])=>[key,value||''])));item.start=match.index;item.end=html.length;item.ownerNodes=result;result.push(item);if(!voids.has(tag))stack.push(item);}return result;}
+
  const host=node(),usersBody=node('div',{'data-admin-users-body':''}),usersCount=node('span',{'data-admin-users-count':''});
  Object.defineProperty(host,'innerHTML',{get:()=>markup,set(value){markup=String(value);writes++;nodes.forEach(item=>item.isConnected=false);nodes=parse(markup);const body=nodes.find(item=>Object.hasOwn(item.attributes,'data-admin-users-body'));Object.assign(usersBody,{isConnected:true,children:[]});if(body)nodes[nodes.indexOf(body)]=usersBody;const count=nodes.find(item=>Object.hasOwn(item.attributes,'data-admin-users-count'));if(count)nodes[nodes.indexOf(count)]=usersCount;usersCount.textContent='Carregar ao abrir';usersBody.innerHTML='<p>Abra esta lista para carregar os acessos.</p>';}});
  const document={querySelector(selector){if(selector==='#view-administration')return host;if(selector.includes('.admin-section[open]'))return nodes.find(item=>item.classes.includes('admin-section')&&item.open)||null;if(selector==='#view-administration .deleted-profiles')return nodes.find(item=>item.classes.includes('deleted-profiles'))||null;if(selector.startsWith('#view-administration '))return nodes.find(item=>matches(item,selector.split(' ').at(-1)))||null;return nodes.find(item=>matches(item,selector))||null;},querySelectorAll(selector){if(selector==='#view-administration .admin-menu > .admin-section')return nodes.filter(item=>item.classes.includes('admin-section'));return nodes.filter(item=>matches(item,selector));},getElementById(id){return nodes.find(item=>item.id===id)||null;}};
  return {document,host,usersBody,usersCount,get writes(){return writes;},section:()=>document.getElementById('admin-users')};
 }
 
-function fixture({master=true,role='admin'}={}){
+function fixture({master=true,role='admin',allowView=role!=='agent',capabilities={}}={}){
  const view=dom(),reads=[],toasts=[],context={administrationRenderVersion:0,navigationToken:1,csrfToken:'session-one',scope:'company1:user3',state:{view:'administration',user:{id:3,companyId:1,companyName:'Empresa atual',isMaster:master,isGeneralAdmin:master,role,companyRole:role},users:[{id:999,name:'Outro contexto',is_active:1}]},
-  scopedPreference:()=>context.scope,companyRequestHeaders:()=>({'X-Atenva-Company':'1'}),document:view.document,escapeHtml,icon:()=>'<svg></svg>',location:{origin:'http://local'},canUse:()=>false,bindClientOnboarding(){},openTextSizeSettings(){},relativeTime:String,toast:(...args)=>toasts.push(args),
-  api:(path,options={})=>{reads.push({path,options});if(path==='/api/platform/users'||path==='/api/users'){const pending=deferred();reads.at(-1).pending=pending;return pending.promise;}if(options.method)return Promise.resolve({});if(path==='/api/administration/workspace')return Promise.resolve({companies:[{id:1,name:'Empresa atual',status:'active'}],profile:{id:1,name:'Empresa atual',theme_mode:'light'},email:{configured:true}});throw Error(`Unexpected Administration read: ${path}`);}};
+  scopedPreference:()=>context.scope,companyRequestHeaders:()=>({'X-Atenva-Company':'1'}),document:view.document,escapeHtml,icon:()=>'<svg></svg>',location:{origin:'http://local'},canUse:(_user,key)=>key==='account.view'&&allowView,manageLeadSources:options=>{context.catalog=options;},manageLossReasons:options=>{context.catalog=options;},manageCompanyTaskTypes:options=>{context.catalog=options;},applyCompanyBrand(){},initials:name=>name.slice(0,2),openTextSizeSettings(){},relativeTime:String,toast:(...args)=>toasts.push(args),
+  api:(path,options={})=>{reads.push({path,options});if(path==='/api/users?scope=team'){const pending=deferred();reads.at(-1).pending=pending;return pending.promise;}if(options.method)return Promise.resolve({});if(path==='/api/administration/workspace')return Promise.resolve({company_id:1,company:{id:1,name:'Empresa atual'},capabilities:{view_settings:true,edit_profile:role==='admin',view_team:true,manage_team:role!=='agent',invite:role!=='agent',view_history:true,manage_permissions:role==='admin',manage_whatsapp:role!=='agent',invite_roles:role==='admin'?['admin','manager','agent']:['manager','agent'],...capabilities},companies:[{id:1,name:'Empresa atual',status:'active'}],profile:{id:1,name:'Empresa atual',theme_mode:'light'},email:{configured:true}});throw Error(`Unexpected Administration read: ${path}`);}};
+ context.FormData=class{constructor(form){this.values=Object.entries(form.data||{});}[Symbol.iterator](){return this.values[Symbol.iterator]();}};
  const runtime={...context,get csrfToken(){return context.csrfToken;},get navigationToken(){return context.navigationToken;},captureContext:runInNewContext('('+captureContext+')',context)};
  const create=runInNewContext(source.replace('export function createAdministrationWorkspace','function createAdministrationWorkspace')+'\ncreateAdministrationWorkspace',context);
  const render=create(runtime).render;
- const accesses=()=>reads.filter(read=>read.path==='/api/platform/users'||read.path==='/api/users');
+ const accesses=()=>reads.filter(read=>read.path==='/api/users?scope=team');
  const open=async()=>{view.section().open=true;await view.section().dispatch('toggle');await tick();};
  return {context,render,view,reads,accesses,open,toasts};
 }
-const users=()=>[{id:3,name:'Titular',email:'titular@example.test',is_active:1,is_master:1,is_general_admin:1,can_manage_access:false,can_edit_identity:false},{id:7,name:'Atendente & equipe',email:'equipe@example.test',is_active:1,company_id:1,company_role:'agent',can_manage_access:true,can_edit_identity:true,identity_editable:true},{id:8,name:'Inativo',is_active:0,company_id:1,company_role:'agent',can_manage_access:true}];
+const users=()=>[{id:3,name:'Titular',email:'titular@example.test',is_active:1,is_master:1,is_general_admin:1,can_manage_access:false,can_edit_identity:false},{id:7,name:'Atendente & equipe',email:'equipe@example.test',is_active:1,company_id:1,company_role:'agent',can_manage_access:true,can_edit_identity:true,can_edit_role:true,identity_editable:true},{id:8,name:'Inativo',is_active:0,company_id:1,company_role:'agent',can_manage_access:true,can_edit_role:true}];
 
 test('Administration paints settings before requesting the collapsed access list',async()=>{
  const f=fixture();await f.render();assert.deepEqual(f.reads.map(read=>read.path),['/api/administration/workspace']);assert.equal(f.accesses().length,0);assert.match(f.view.host.innerHTML,/Empresa atual/);assert.match(f.view.host.innerHTML,/Preferências da empresa/);assert.ok(f.view.document.getElementById('admin-whatsapp-numbers'),'the lazy WhatsApp menu is available without a catalog request');assert.doesNotMatch(f.view.host.innerHTML,/Outro contexto|admin-users-table/);
@@ -64,20 +66,56 @@ test('late access responses cannot update DOM or shared data after scope, user, 
 });
 
 test('the fresh list keeps protected identities and tenant roles enforced, including stale action handlers',async()=>{
- const f=fixture({master:false});await f.render();await f.open();assert.equal(f.accesses()[0].path,'/api/users');f.accesses()[0].pending.resolve(users());await tick();
+ const f=fixture({master:false});await f.render();await f.open();assert.equal(f.accesses()[0].path,'/api/users?scope=team');f.accesses()[0].pending.resolve(users());await tick();
  const protectedStatus=f.view.usersBody.children.find(item=>item.dataset.userStatus==='3');assert.equal(protectedStatus.disabled,true);await protectedStatus.dispatch('click');assert.equal(f.reads.filter(read=>read.options.method).length,0);
- assert.equal(f.view.usersBody.children.some(item=>item.dataset.deleteUser==='3'),false);const role=f.view.usersBody.children.find(item=>item.dataset.userRole==='7');role.value='manager';await role.dispatch('change');assert.equal(f.reads.at(-1).path,'/api/users/7');assert.equal(f.reads.at(-1).options.body.company_id,'1');assert.equal(f.reads.at(-1).options.headers['X-CSRF-Token'],'session-one');
+ assert.equal(f.view.usersBody.children.some(item=>item.dataset.deleteUser==='3'),false);const role=f.view.usersBody.children.find(item=>item.dataset.userRole==='7');role.value='manager';await role.dispatch('change');assert.equal(f.reads.at(-1).path,'/api/users/7');assert.equal(f.reads.at(-1).options.body.company_id,1);assert.equal(f.reads.at(-1).options.headers['X-CSRF-Token'],'session-one');
  f.context.csrfToken='session-two';role.value='admin';const before=f.reads.length;await role.dispatch('change');assert.equal(f.reads.length,before);
 });
 
-test('only administrators may render or start the access list',async()=>{
- const f=fixture({master:false,role:'agent'});await assert.rejects(f.render(),/Somente administradores/);assert.equal(f.reads.length,0);assert.equal(f.view.host.innerHTML,'');
+test('account view permission is required before rendering or requesting account data',async()=>{
+ const f=fixture({master:false,role:'agent'});await assert.rejects(f.render(),/não tem acesso/);assert.equal(f.reads.length,0);assert.equal(f.view.host.innerHTML,'');
 });
 
 test('a successful access mutation keeps the section open and reads fresh rows without replaying old actions',async()=>{
  const f=fixture();await f.render();await f.open();f.accesses()[0].pending.resolve(users());await tick();
- const status=f.view.usersBody.children.find(item=>item.dataset.userStatus==='7');await status.dispatch('click');
+ const status=f.view.usersBody.children.find(item=>item.dataset.userStatus==='7');await status.dispatch('click');await tick();
  assert.equal(f.reads.find(read=>read.options.method==='PATCH').path,'/api/users/7');assert.equal(f.view.section().open,true);assert.equal(f.accesses().length,2);assert.equal(f.view.usersCount.textContent,'Carregando…');
  const changed=users().map(user=>({...user,is_active:user.id===7?0:user.is_active}));f.accesses()[1].pending.resolve(changed);await tick();assert.equal(f.view.usersCount.textContent,'1 ativos');
  const count=f.reads.length;await status.dispatch('click');assert.equal(f.reads.length,count,'The detached old handler cannot mutate');
+});
+
+test('the account workspace contains only the current organization and never loads platform administration',async()=>{
+ const f=fixture();await f.render();assert.match(f.view.host.innerHTML,/Configurações da Conta/);assert.doesNotMatch(f.view.host.innerHTML,/Organização e ambientes|Criar acesso direto|Onboarding Manager|Todas as empresas/);
+ await f.open();f.accesses()[0].pending.resolve(users().map(user=>({...user,company_name:'Nome externo que não deve ser usado',memberships:[{name:'Outra empresa'}]})));await tick();assert.doesNotMatch(f.view.usersBody.innerHTML,/Nome externo|Outra empresa/);assert.match(f.view.usersBody.innerHTML,/Empresa atual/);assert.equal(f.reads.some(read=>read.path.startsWith('/api/platform/')||read.path==='/api/companies'),false);
+});
+
+test('an explicitly permitted attendant reads account settings and catalogs without any mutation controls',async()=>{
+ const f=fixture({master:false,role:'agent',allowView:true,capabilities:{edit_profile:true,manage_team:true,invite:true,manage_permissions:true}});await f.render();
+ assert.doesNotMatch(f.view.host.innerHTML,/Salvar personalização|id="company-role-permissions"/);assert.match(f.view.host.innerHTML,/fieldset disabled/);assert.equal(f.view.document.getElementById('admin-invites').attributes.hidden,'');
+ for(const id of ['company-loss-reasons','company-task-types','company-lead-sources']){await f.view.document.getElementById(id).dispatch('click');assert.deepEqual(JSON.parse(JSON.stringify(f.context.catalog)),{readOnly:true});}
+ const form=f.view.document.getElementById('company-customization-form');await form.dispatch('submit');assert.equal(f.reads.filter(read=>read.options.method).length,0);
+ await f.open();f.accesses()[0].pending.resolve(users());await tick();assert.equal(f.view.usersBody.children.some(node=>node.dataset.deleteUser||node.dataset.accountUserEdit),false);assert.ok(f.view.usersBody.children.filter(node=>node.dataset.userRole||node.dataset.userStatus).every(node=>node.disabled));
+});
+
+test('manager profile stays read-only while delegated team and invite capabilities remain usable',async()=>{
+ const f=fixture({master:false,role:'manager'});await f.render();assert.match(f.view.host.innerHTML,/fieldset disabled/);assert.doesNotMatch(f.view.host.innerHTML,/Salvar personalização|id="company-role-permissions"|value="master"/);assert.match(f.view.host.innerHTML,/name="organization"[^>]*readonly/);
+ await f.open();f.accesses()[0].pending.resolve(users());await tick();assert.equal(f.view.usersBody.children.find(node=>node.dataset.userStatus==='7').disabled,false);
+});
+
+test('a contradictory foreign-company access DTO is rejected without leaking names or replacing shared users',async()=>{
+ const f=fixture();await f.render();await f.open();f.accesses()[0].pending.resolve([{...users()[1],company_id:2,name:'Contato de outra organização'}]);await tick();assert.match(f.view.usersBody.innerHTML,/Não foi possível confirmar/);assert.doesNotMatch(f.view.usersBody.innerHTML,/Contato de outra/);assert.equal(f.context.state.users[0].id,999);assert.equal(f.view.usersCount.textContent,'Não carregado');
+});
+
+test('inviting binds the name and organization to the current account and preserves honest mail status',async()=>{
+ const f=fixture();await f.render();const form=f.view.document.getElementById('admin-invite-form');form.data={name:'  Nova pessoa  ',email:' PESSOA@EXAMPLE.TEST ',role:'agent',company_id:'999',organization:'Outra empresa'};
+ await form.dispatch('submit');const write=f.reads.find(read=>read.options.method==='POST');assert.equal(write.path,'/api/invitations');assert.deepEqual(JSON.parse(JSON.stringify(write.options.body)),{name:'Nova pessoa',email:'pessoa@example.test',role:'agent',company_id:1});assert.equal(write.options.headers['X-CSRF-Token'],'session-one');assert.equal(form.resetCount,1);
+ assert.equal(f.view.document.getElementById('invite-result').querySelector('[data-invite-result-title]').textContent,'Convite criado · e-mail não enviado');assert.equal(f.toasts.at(-1)[2],'error');
+});
+
+test('read-only invite handlers, a forged platform role and stale sessions never send invitations',async()=>{
+ for(const mode of ['attendant','role','session']){const f=fixture(mode==='attendant'?{master:false,role:'agent',allowView:true}:{});await f.render();const form=f.view.document.getElementById('admin-invite-form');form.data={name:'Pessoa de teste',email:'test@example.test',role:mode==='role'?'master':'agent'};if(mode==='session')f.context.csrfToken='another-session';await form.dispatch('submit');assert.equal(f.reads.filter(read=>read.options.method).length,0);}
+});
+
+test('a stale invitation acknowledgement cannot reset another account form or announce success',async()=>{
+ const f=fixture();await f.render();const pending=deferred(),base=f.context.api;f.context.api=(path,options)=>options?.method==='POST'?(f.reads.push({path,options}),pending.promise):base(path,options);const form=f.view.document.getElementById('admin-invite-form');form.data={name:'Pessoa',email:'pessoa@example.test',role:'agent'};const submission=form.dispatch('submit');await tick();f.context.scope='company2:user3';pending.resolve({email_sent:true,invite_url:'https://local/convite'});await submission;assert.equal(form.resetCount,undefined);assert.equal(f.toasts.length,0);
 });

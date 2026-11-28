@@ -7,6 +7,8 @@ import {createRequestPool} from '../public/request-pool.js';
 import {workspaceReadTimeouts,recoverWorkspaceRead} from '../public/assets/workspace-read-recovery.js';
 import {normalizeReportFilter} from '../public/assets/report-periods.js';
 import {createWorkspaceBootstrapReads} from '../public/assets/workspace-bootstrap.js';
+import {isPlatformOperator,hasActiveCompany,canOpenAccountSettings} from '../public/assets/account-access-policy.js';
+import {canUse} from '../public/assets/role-permission-policy.js';
 
 const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const appFunction=name=>source.match(new RegExp(`function ${name}\\([^]*?\\n}`))[0];
@@ -30,7 +32,7 @@ test('the actual API wrapper transports the captured company and nonce even when
 
 test('a late startup agent configuration cannot overwrite the next company or logged-out navigation',async()=>{
  const node={dataset:{},classList:{toggle(){}},style:{},querySelector(){return node;}},state={};let finish,painted=0,recoveryClears=0;
- const context={state,clearPasswordRecovery(){recoveryClears++;},inboxPolling:{activity(){}},document:{querySelector:()=>node,querySelectorAll:()=>[]},
+ const context={state,isPlatformOperator,hasActiveCompany,canOpenAccountSettings,canUse,clearPasswordRecovery(){recoveryClears++;},inboxPolling:{activity(){}},document:{querySelector:()=>node,querySelectorAll:()=>[]},
   configurePadockNavigation(){},syncCompanyAddress(){},applyCompanyBrand(){},loadTextSizePreference(){},applySidebarState(){},
   companyAvatar:()=>'',escapeHtml:value=>value,bindCompanyAvatarFallbacks(){},initials:()=>'',sidebarOrderController:null,
   applyPermissionControls(){},loadCompanySwitcher(){},refreshNotifications(){},loadHealth(){},clearInterval(){},scheduledMessageHeartbeat:null,csrfToken:'session-one',createWorkspaceBootstrapReads,
@@ -40,7 +42,7 @@ test('a late startup agent configuration cannot overwrite the next company or lo
  const showApp=runInNewContext(`(${appFunction('showApp')})`,context);
  const payload=(company,name)=>({schema:1,user_id:8,company_id:company,reads:[{path:'/api/agent/config',status:200,data:{name}}]});
  const settled=()=>new Promise(resolve=>setImmediate(resolve));
- showApp({id:8,companyId:1,name:'First',role:'admin'});assert.equal(recoveryClears,1,'A verified startup discards pre-authentication recovery state');await Promise.resolve();state.user={id:8,companyId:2,name:'Second',role:'admin'};finish(payload(1,'Old company'));await settled();assert.equal(painted,0);assert.equal(state.agentConfig,undefined);
+ showApp({id:8,companyId:1,name:'First',role:'admin',companyRole:'owner',isMaster:false,isPlatformAdmin:false});assert.equal(recoveryClears,1,'A verified startup discards pre-authentication recovery state');await Promise.resolve();state.user={id:8,companyId:2,name:'Second',role:'admin',companyRole:'owner',isMaster:false,isPlatformAdmin:false};finish(payload(1,'Old company'));await settled();assert.equal(painted,0);assert.equal(state.agentConfig,undefined);
  showApp(state.user);assert.equal(recoveryClears,2);await Promise.resolve();finish(payload(2,'Current company'));await settled();assert.equal(painted,1);assert.equal(state.agentConfig.name,'Current company');
  showApp(state.user);assert.equal(recoveryClears,3);await Promise.resolve();state.user=null;finish(payload(2,'Logged out'));await settled();assert.equal(painted,1);assert.equal(state.agentConfig.name,'Current company');
 });
@@ -55,10 +57,10 @@ test('late health successes and failures cannot paint another company or a logge
 });
 
 test('switching companies opens the new view without waiting for an optional health check',async()=>{
- const state={user:{id:8,companyId:1},view:'overview'},node={innerHTML:'',hidden:false},navigated=[],buttons=[1,2].map(id=>({dataset:{companySwitch:String(id)},setAttribute(){},removeAttribute(){},addEventListener(_,handler){this.click=handler;}}));
+ const state={user:{id:8,companyId:1,role:'admin',companyRole:'owner',isMaster:false,isPlatformAdmin:false},view:'overview'},node={innerHTML:'',hidden:false},navigated=[],buttons=[1,2].map(id=>({dataset:{companySwitch:String(id)},setAttribute(){},removeAttribute(){},addEventListener(_,handler){this.click=handler;}}));
  const host={...node,querySelectorAll:()=>buttons},companies=[{id:1,name:'First',slug:'first'},{id:2,name:'Second',slug:'second'}];
- const load=runInNewContext(`(async ${appFunction('loadCompanySwitcher')})`,{state,document:{querySelector:selector=>selector==='#company-switcher'?host:node},companyAvatar:()=>'',escapeHtml:value=>value,bindCompanyAvatarFallbacks(){},syncCompanyAddress(){},dealWorkspaceController:null,toast(){},resetCompanyScopedState(){},showApp:user=>{state.user=user;},loadHealth:()=>new Promise(()=>{}),navigate:async view=>{navigated.push(view);},
-  companySwitchInProgress:null,companyRequestHeaders:()=>({}),closeProfilePopover(){},saveCompanySelection(){},api:async path=>path==='/api/companies'?companies:{csrfToken:'same',user:{id:8,companyId:2}},csrfToken:'same'});
+ const load=runInNewContext(`(async ${appFunction('loadCompanySwitcher')})`,{state,isPlatformOperator,document:{querySelector:selector=>selector==='#company-switcher'?host:node},companyAvatar:()=>'',escapeHtml:value=>value,bindCompanyAvatarFallbacks(){},syncCompanyAddress(){},dealWorkspaceController:null,toast(){},resetCompanyScopedState(){},showApp:user=>{state.user=user;},loadHealth:()=>new Promise(()=>{}),navigate:async view=>{navigated.push(view);},
+  companySwitchInProgress:null,companyRequestHeaders:()=>({}),closeProfilePopover(){},saveCompanySelection(){},api:async path=>path==='/api/companies'?companies:{csrfToken:'same',user:{id:8,companyId:2,role:'admin',companyRole:'owner',isMaster:false,isPlatformAdmin:false}},csrfToken:'same'});
  await load();await buttons[1].click({stopPropagation(){}});assert.deepEqual(navigated,['overview']);assert.equal(state.user.companyId,2);
 });
 

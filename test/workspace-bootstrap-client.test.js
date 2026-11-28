@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {createWorkspaceBootstrapReads} from '../public/assets/workspace-bootstrap.js';
+import {isPlatformOperator,hasActiveCompany,canOpenAccountSettings} from '../public/assets/account-access-policy.js';
+import {canUse} from '../public/assets/role-permission-policy.js';
 
 const paths=['/api/companies','/api/agent/config','/api/user/preferences/sidebar-order','/api/notifications/summary'];
 const envelope=()=>({schema:1,user_id:7,company_id:3,reads:paths.map((path,index)=>({path,status:200,data:{index,items:[index]}}))});
@@ -51,7 +53,7 @@ function appFixture(){
  const pending=Promise.withResolvers(),calls=[],values=[],reads=[],recoveryClears=[],user={id:7,companyId:3,companySlug:'synthetic',name:'Synthetic User',role:'agent',permissions:{'menu.organize':false}};
  const elements=new Map(),element=selector=>{if(!elements.has(selector))elements.set(selector,{hidden:false,textContent:'',innerHTML:'',classList:{toggle(){}}});return elements.get(selector);};
  const consume=(name,read)=>{const promise=read().then(value=>values.push({name,value}),error=>values.push({name,error}));reads.push(promise);return promise;};
- const context={state:{user},user,csrfToken:'session-a',CONTENT_APPROVAL_COMPANY_SLUG:'other-synthetic',createWorkspaceBootstrapReads,JSON,Boolean,Intl,clearInterval,scheduledMessageHeartbeat:null,
+ const context={state:{user},user,csrfToken:'session-a',CONTENT_APPROVAL_COMPANY_SLUG:'other-synthetic',createWorkspaceBootstrapReads,isPlatformOperator,hasActiveCompany,canOpenAccountSettings,canUse,JSON,Boolean,Intl,clearInterval,scheduledMessageHeartbeat:null,
   clearPasswordRecovery:()=>recoveryClears.push({companyId:context.state.user?.companyId}),inboxPolling:{activity(){}},scopedPreference:key=>`${key}:${context.state.user?.companyId}:${context.state.user?.id}`,
   api:async(path,options)=>{calls.push({path,options});return pending.promise;},
   configurePadockNavigation(){},syncCompanyAddress(){},applyCompanyBrand(){},loadTextSizePreference(){},applySidebarState(){},applyPermissionControls(){},initials:()=> 'SU',companyAvatar:()=>'',escapeHtml:value=>value,bindCompanyAvatarFallbacks(){},

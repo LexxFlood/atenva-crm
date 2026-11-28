@@ -3,6 +3,7 @@ import {dealOriginDetails} from './assets/deal-origin.js';
 import {dealPersonName,dealBusinessName,dealLeadFields,leadSourceOptions,temperatureOptions,bindDealLeadControls} from './assets/deal-lead-fields.js';
 import { CONTENT_APPROVAL_COMPANY_SLUG } from './assets/content-approval-scope.js';
 import {canUse} from './assets/role-permission-policy.js';
+import {isPlatformOperator,hasActiveCompany,canOpenAccountSettings} from './assets/account-access-policy.js';
 import {applyPermissionControls} from './assets/permission-controls.js';
 import {lossReasonReport} from './assets/loss-reason-report.js';
 import {padockIcons,companyProductTour} from './assets/padock-tour.js';
@@ -83,7 +84,7 @@ function conversationReadKey(id){
  const row=state.conversations.find(item=>Number(item.id)===Number(id));
  return conversationReadPrefix(id)+JSON.stringify([csrfToken,state.user?.role,state.user?.companyRole,state.user?.permissions,row?.last_message_id,row?.mode,row?.status]);
 }
-function conversationSnapshotKey(id){return conversationReadPrefix(id)+JSON.stringify([csrfToken,state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions]);}
+function conversationSnapshotKey(id){return conversationReadPrefix(id)+JSON.stringify([csrfToken,state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),Boolean(state.user?.isPlatformAdmin),Boolean(state.user?.isPlatformOwner),state.user?.permissions]);}
 function conversationSnapshot(id){return conversationSnapshots.get(conversationSnapshotKey(id));}
 function rememberConversation(conversation){
  if(refreshingConversationSnapshots.has(conversation))return;
@@ -273,7 +274,7 @@ async function refreshInboxTagData(change={}){
 async function refreshInboxLive() {
   if(inboxLivePending||inboxDetailPending===state.inboxRequestId||!state.user||state.view!=='inbox'||document.hidden||navigator.onLine===false){scheduleInboxLive();return;}
   const companyId=state.user.companyId;const requestId=state.inboxRequestId;
-  const permissionSignature=()=>JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions]);
+  const permissionSignature=()=>JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),Boolean(state.user?.isPlatformAdmin),Boolean(state.user?.isPlatformOwner),state.user?.permissions]);
   const scope=scopedPreference('inbox-live'),session=csrfToken,navigation=navigationToken,permissions=permissionSignature(),isCurrent=()=>state.view==='inbox'&&state.user?.companyId===companyId&&requestId===state.inboxRequestId&&scope===scopedPreference('inbox-live')&&session===csrfToken&&navigation===navigationToken&&permissions===permissionSignature()&&!document.hidden;
   const selectedId=state.selectedConversation?.id;
   const afterId=Math.max(0,...(state.selectedConversation?.messages||[]).map(message=>Number(message.id)||0));
@@ -371,6 +372,7 @@ function resetCompanyScopedState() {
   state.agentCommandSessions = [];
   state.agentCommandSessionId = null;
   state.invitations = [];
+  state.companies = [];
   state.companyProfile = null;
   state.emailMessageId = null;
   state.emailQuery = '';
@@ -582,7 +584,8 @@ document.querySelectorAll('.theme-toggle').forEach(button => button.addEventList
 let sessionRefreshPromise = null;
 
 function companyRequestHeaders() {
-  const slug = entryProfile()?.slug || state.user?.companySlug;
+  if(isPlatformOperator(state.user)&&!hasActiveCompany(state.user))return {'X-Atenva-Context':'platform'};
+  const slug = state.user?.companySlug || entryProfile()?.slug;
   return slug ? { 'X-Atenva-Company': slug } : {};
 }
 
@@ -612,7 +615,7 @@ function api(path, options = {}) {
   const history=path.match(/^\/api\/conversations\/(\d+)\?message_limit=50$/),row=history?state.conversations.find(item=>Number(item.id)===Number(history[1])):null;
   const version=row?[row.last_message_id,row.unread_count,row.mode]:null;
   const timeouts=workspaceReadTimeouts(path,options);
-  const scope=JSON.stringify([scopedPreference('api-read'),state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions]);
+  const scope=JSON.stringify([scopedPreference('api-read'),state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),Boolean(state.user?.isPlatformAdmin),Boolean(state.user?.isPlatformOwner),state.user?.permissions]);
   const key = workspaceReadKey(path,{headers,scope,timeouts,suppressSessionExpiry:options.suppressSessionExpiry,version});
   return requestPool.read(key, signal => recoverWorkspaceRead(timeoutMs=>apiRequest(path,{...options,headers,signal,timeoutMs}),{timeouts,signal}), { maxAge: options.fresh ? 0 : Math.max(workspaceReadMaxAge(path),referenceReads.has(path)?15000:history?6000:0) });
 }
@@ -711,6 +714,10 @@ async function renderPadock(view){
 }
 
 function syncCompanyAddress(user = state.user) {
+  if(isPlatformOperator(user)&&!hasActiveCompany(user)){
+    if(location.pathname!=='/')history.replaceState({},'',`/${location.search}${location.hash}`);
+    return;
+  }
   const slug = String(user?.companySlug || '');
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) return;
   const profile = entryProfile();
@@ -724,9 +731,11 @@ function showApp(user) {
   inboxPolling.activity();
   state.user = user;
   const appScope=scopedPreference('app-session');
-  const bootstrapIdentity=()=>JSON.stringify([scopedPreference('workspace-bootstrap'),csrfToken,state.user?.companySlug,state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions]);
+  const bootstrapIdentity=()=>JSON.stringify([scopedPreference('workspace-bootstrap'),csrfToken,state.user?.companySlug,state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),Boolean(state.user?.isPlatformAdmin),Boolean(state.user?.isPlatformOwner),state.user?.permissions]);
   const bootstrapScope=bootstrapIdentity();
-  const startup=createWorkspaceBootstrapReads({load:()=>api('/api/workspace/bootstrap',{timeoutMs:20000}),userId:user.id,companyId:user.companyId,isCurrent:()=>state.user===user&&appScope===scopedPreference('app-session')&&bootstrapScope===bootstrapIdentity()});
+  const hasCompany=hasActiveCompany(user),platform=isPlatformOperator(user);
+  const startup=hasCompany?createWorkspaceBootstrapReads({load:()=>api('/api/workspace/bootstrap',{timeoutMs:20000}),userId:user.id,companyId:user.companyId,isCurrent:()=>state.user===user&&appScope===scopedPreference('app-session')&&bootstrapScope===bootstrapIdentity()}):null;
+  document.querySelectorAll('.nav-item').forEach(button=>{button.hidden=false;});
   configurePadockNavigation(user);
   document.querySelector('[data-view="content-approval"]').hidden = user.companySlug !== CONTENT_APPROVAL_COMPANY_SLUG;
   syncCompanyAddress(user);
@@ -737,23 +746,35 @@ function showApp(user) {
   document.querySelector('#app-shell').hidden = false;
   state.sidebarExpanded = false;
   applySidebarState();
-  const role = user.isGeneralAdmin ? 'Administrador Geral' : user.isMaster ? 'Onboarding Manager' : { admin: 'Administrador', manager: 'Gestor', agent: 'Atendente' }[user.role] || user.role;
-  document.querySelector('#profile-name').textContent=user.companyName||'Empresa';
-  const companyIdentity=document.querySelector('#profile-company-avatar');companyIdentity.innerHTML=companyAvatar({name:user.companyName||'Empresa',logo_url:user.companyLogoUrl},escapeHtml);bindCompanyAvatarFallbacks(companyIdentity);
+  const role = platform ? 'Administrador da Plataforma' : { admin: 'Administrador', manager: 'Gestor', agent: 'Atendente' }[user.role] || user.role;
+  document.querySelector('#profile-name').textContent=user.companyName||(platform?'Administração Atenva':'Empresa');
+  const companyIdentity=document.querySelector('#profile-company-avatar');companyIdentity.innerHTML=companyAvatar({name:user.companyName||(platform?'Atenva':'Empresa'),logo_url:user.companyLogoUrl},escapeHtml);bindCompanyAvatarFallbacks(companyIdentity);
   document.querySelector('#sidebar-user-name').textContent = user.name;
   document.querySelector('#sidebar-user-role').textContent = role;
   document.querySelector('#sidebar-user-avatar').textContent = initials(user.name);
-  document.querySelector('#profile-role').textContent = user.isMaster ? 'Central Atenva · todas as contas' : 'Perfil atual';
-  document.querySelector('#profile-context-label').textContent = user.isMaster ? 'Central de clientes' : 'Perfil da empresa';
-  document.querySelectorAll('.admin-only').forEach(element => { element.hidden = !(user.isMaster || user.role === 'admin' || ['owner','admin'].includes(user.companyRole)); });
-  document.querySelector('#new-company-button').hidden = !user.isMaster;
-  sidebarOrderController?.load(user,()=>startup.read('/api/user/preferences/sidebar-order'));
+  document.querySelector('#profile-role').textContent = platform ? 'Administração da plataforma' : 'Perfil atual';
+  document.querySelector('#profile-context-label').textContent = platform ? 'Contas de clientes' : 'Perfil da empresa';
+  document.querySelectorAll('.admin-only').forEach(element => { element.hidden = !(hasCompany&&(user.role === 'admin' || ['owner','admin'].includes(user.companyRole))); });
+  document.querySelectorAll('.account-settings-only').forEach(element=>{element.hidden=!canOpenAccountSettings(user);});
+  document.querySelectorAll('.platform-only').forEach(element=>{element.hidden=!platform;});
+  if(!hasCompany)document.querySelectorAll('.nav-item').forEach(button=>{button.hidden=button.dataset.view!=='platform-administration';});
+  document.querySelectorAll('[data-nav-group]').forEach(group=>{
+    group.hidden=!hasCompany;
+    const label=group.previousElementSibling;
+    if(label?.classList.contains('nav-label'))label.hidden=!hasCompany;
+  });
+  document.querySelector('.notification-wrap').hidden=!hasCompany;
+  document.querySelector('#new-company-button').hidden = !platform;
+  sidebarOrderController?.load(user,()=>startup?startup.read('/api/user/preferences/sidebar-order'):api('/api/user/preferences/sidebar-order'));
   applyPermissionControls(document,user);
+  document.querySelector('#organize-sidebar').hidden=!hasCompany||!canUse(user,'menu.organize');
   document.querySelector('#eyebrow').textContent = new Intl.DateTimeFormat('pt-BR', { weekday: 'long', day: '2-digit', month: 'long' }).format(new Date());
-  loadCompanySwitcher(()=>startup.read('/api/companies'));
-  startup.read('/api/agent/config').then(config=>{if(state.user!==user||appScope!==scopedPreference('app-session'))return;state.agentConfig=config;updateAgentNavigation(config);}).catch(()=>{});
-  refreshNotifications(false,()=>startup.read('/api/notifications/summary'));
-  void loadHealth(()=>startup.read('/api/notifications/summary'));
+  loadCompanySwitcher(()=>startup?startup.read('/api/companies'):api('/api/companies'));
+  if(hasCompany){
+    startup.read('/api/agent/config').then(config=>{if(state.user!==user||appScope!==scopedPreference('app-session'))return;state.agentConfig=config;updateAgentNavigation(config);}).catch(()=>{});
+    refreshNotifications(false,()=>startup.read('/api/notifications/summary'));
+    void loadHealth(()=>startup.read('/api/notifications/summary'));
+  }
   clearInterval(scheduledMessageHeartbeat);
   scheduledMessageHeartbeat=null;
 }
@@ -843,6 +864,40 @@ document.addEventListener('keydown', event => { if (event.key === 'Escape') clos
 let companySelectionWrite = Promise.resolve();
 let companySwitchInProgress = false;
 
+async function enterPlatformContext({repaint=true}={}){
+  if(!isPlatformOperator(state.user))throw new Error('Acesso exclusivo da Administração Atenva.');
+  if(!hasActiveCompany(state.user))return;
+  if(companySwitchInProgress)throw new Error('Aguarde a troca de organização em andamento.');
+  const userId=state.user.id,sessionToken=csrfToken,companyId=state.user.companyId;
+  companySwitchInProgress=true;
+  try{
+    const session=await api('/api/platform/context',{method:'POST',body:{},suppressSessionExpiry:true});
+    if(state.user?.id!==userId||state.user?.companyId!==companyId||csrfToken!==sessionToken)throw Object.assign(new Error('A sessão mudou durante a troca.'),{staleRequest:true});
+    if(!isPlatformOperator(session.user)||hasActiveCompany(session.user)||session.csrfToken!==sessionToken)throw new Error('Não foi possível confirmar o contexto da plataforma.');
+    resetCompanyScopedState();
+    state.view='platform-administration';
+    if(repaint)showApp(session.user);else state.user=session.user;
+    closeProfilePopover();
+  }finally{companySwitchInProgress=false;}
+}
+
+async function activatePlatformCompany(companyId){
+  if(!isPlatformOperator(state.user)||companySwitchInProgress)return;
+  const userId=state.user.id,sessionToken=csrfToken,previousCompany=state.user.companyId;
+  companySwitchInProgress=true;
+  try{
+    const session=await api(`/api/companies/${Number(companyId)}/activate`,{method:'POST',body:{},suppressSessionExpiry:true});
+    if(state.user?.id!==userId||state.user?.companyId!==previousCompany||csrfToken!==sessionToken)throw Object.assign(new Error('A sessão mudou durante a troca.'),{staleRequest:true});
+    if(session.user?.id!==userId||Number(session.user?.companyId)!==Number(companyId)||session.csrfToken!==sessionToken)throw new Error('Não foi possível confirmar a organização selecionada.');
+    resetCompanyScopedState();
+    state.view='overview';
+    showApp(session.user);
+    closeProfilePopover();
+    companySwitchInProgress=false;
+    await navigate('overview');
+  }finally{companySwitchInProgress=false;}
+}
+
 function saveCompanySelection(path, headers, userId, sessionToken) {
   companySelectionWrite = companySelectionWrite.catch(() => {}).then(async () => {
     const isCurrent = () => state.user?.id === userId && csrfToken === sessionToken && path === `/api/companies/${state.user.companyId}/activate`;
@@ -877,6 +932,12 @@ async function loadCompanySwitcher(read=()=>api('/api/companies')) {
       if (companyId === Number(state.user?.companyId)) {
         syncCompanyAddress(state.user);
         closeProfilePopover();
+        return;
+      }
+      if(isPlatformOperator(state.user)){
+        button.disabled=true;
+        try{await activatePlatformCompany(companyId);}catch(error){if(!error.staleRequest)toast('Não foi possível abrir a organização',error.message,'error');}
+        finally{button.disabled=false;}
         return;
       }
       if(state.view==='deal'&&dealWorkspaceController&&!dealWorkspaceController.canLeave())return;
@@ -915,14 +976,20 @@ async function loadCompanySwitcher(read=()=>api('/api/companies')) {
 
 async function applyEntryProfile() {
   const profile = entryProfile();
+  if(state.user&&isPlatformOperator(state.user)&&!profile&&hasActiveCompany(state.user)){
+    await enterPlatformContext({repaint:false});
+    return;
+  }
   if (!state.user || !profile || profile.slug === state.user.companySlug) return;
   const companies = state.companies.length ? state.companies : await api('/api/companies');
   const target = profile ? companies.find(company => company.slug === profile.slug) : companies.find(company => Number(company.id) === Number(state.user.companyId));
   if (profile && !target) throw Object.assign(new Error('Você não possui acesso à empresa deste endereço.'), { status: 403 });
   if (!target || Number(target.id) === Number(state.user.companyId)) return;
   if(state.view==='deal'&&dealWorkspaceController&&!dealWorkspaceController.canLeave())return;
-  await api(`/api/companies/${target.id}/activate`, { method: 'POST', body: {} });
-  const session = await api('/api/auth/me', { headers: { 'X-Atenva-Company': target.slug } });
+  const userId=state.user.id,sessionToken=csrfToken;
+  const session=await api(`/api/companies/${target.id}/activate`,{method:'POST',body:{}});
+  if(state.user?.id!==userId||csrfToken!==sessionToken)throw Object.assign(new Error('A sessão mudou durante a troca.'),{staleRequest:true});
+  if(session.user?.id!==userId||Number(session.user?.companyId)!==Number(target.id)||session.csrfToken!==sessionToken)throw new Error('Não foi possível confirmar a organização deste endereço.');
   csrfToken = session.csrfToken;
   resetCompanyScopedState();
   state.user = session.user;
@@ -1274,7 +1341,7 @@ async function renderInbox(preselectedId) {
   if(!state.user||state.view!=='inbox')return;
   if(preselectedId)inboxSelectionDismissed=false;
   const requestId = ++state.inboxRequestId;
-  const permissionSignature=()=>JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions]);
+  const permissionSignature=()=>JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),Boolean(state.user?.isPlatformAdmin),Boolean(state.user?.isPlatformOwner),state.user?.permissions]);
   const scope=scopedPreference('inbox-load'),session=csrfToken,navigation=navigationToken,permissions=permissionSignature(),isCurrent=()=>requestId===state.inboxRequestId&&state.view==='inbox'&&scope===scopedPreference('inbox-load')&&session===csrfToken&&navigation===navigationToken&&permissions===permissionSignature();
   const mobile = window.matchMedia('(max-width: 820px)').matches;
   const listIsFresh = state.conversations.length && Date.now() - state.conversationsLoadedAt < 30000;
@@ -1821,7 +1888,7 @@ async function movePipelineDeal(id,body,{node=null,target=null}={}){
  catch(error){if(!(accepted?sameView():current()))return;if(accepted){toast('Movimentação salva',`Não foi possível atualizar o funil. Atualize os dados para ver a mudança. ${error.message}`,'error');return;}if(node?.isConnected&&parent?.isConnected)parent.insertBefore(node,next?.parentElement===parent?next:parent.querySelector('[data-load-pipeline-stage]'));const select=node?.querySelector('[data-deal-stage]');if(select)select.value=String(old.stage_id);reconcilePipelineOrder();toast('Movimentação não confirmada',`${error.message} Atualize o funil antes de tentar novamente.`,'error');}
  finally{pipelineMoving.delete(key);pending?.remove();if(node){node.removeAttribute('aria-busy');node.draggable=draggable;controls.forEach(([control,disabled])=>control.disabled=disabled);}}
 }
-function pipelineLiveContext(){return JSON.stringify([scopedPreference('pipeline-live'),pipelineReadPath(),state.user?.role,state.user?.companyRole,state.user?.isMaster,state.user?.isGeneralAdmin,state.user?.permissions,pipelineSession]);}
+function pipelineLiveContext(){return JSON.stringify([scopedPreference('pipeline-live'),pipelineReadPath(),state.user?.role,state.user?.companyRole,state.user?.isMaster,state.user?.isGeneralAdmin,state.user?.isPlatformAdmin,state.user?.isPlatformOwner,state.user?.permissions,pipelineSession]);}
 function capturePipelineView(){
  const root=document.querySelector('#view-pipeline'),active=root.contains(document.activeElement)?document.activeElement:null,attributes=['data-select-deal','data-deal-owner','data-deal-stage','data-deal-source','data-deal-temperature','data-load-pipeline-stage','data-load-pipeline-list'];
  const focus=active?.id?()=>document.getElementById(active.id):()=>{const attribute=attributes.find(name=>active?.hasAttribute(name));return attribute?root.querySelector(`[${attribute}="${active.getAttribute(attribute)}"]`):active?.isConnected?active:null;};
@@ -2101,11 +2168,11 @@ function bindDragAndDrop() {
 }
 function canManageLossReasons(){return ['create','edit','delete','reorder'].some(action=>canUse(state.user,`loss_reasons.${action}`));}
 function bindLossReasonControls(root){root?.querySelectorAll('[data-manage-loss-reasons]').forEach(button=>button.onclick=()=>void manageLossReasons());}
-async function manageLossReasons(){
+async function manageLossReasons({readOnly=false}={}){
  const headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken},scope=scopedPreference('loss-reasons'),fromLoss=!document.querySelector('#loss-modal').hidden,selected=document.querySelector('#loss-reason-select').value;
  try{
   const {openLossReasonManager}=await import('./assets/loss-reasons.js');
-  await openLossReasonManager({permissions:Object.fromEntries(['create','edit','delete','reorder'].map(action=>[action,canUse(state.user,`loss_reasons.${action}`)])),api:(path,options={})=>api(path,{...options,headers}),isCurrent:()=>scope===scopedPreference('loss-reasons'),onClose:async changed=>{
+  await openLossReasonManager({readOnly,permissions:Object.fromEntries(['create','edit','delete','reorder'].map(action=>[action,canUse(state.user,`loss_reasons.${action}`)])),api:(path,options={})=>api(path,{...options,headers}),isCurrent:()=>scope===scopedPreference('loss-reasons'),onClose:async changed=>{
    if(!changed||scope!==scopedPreference('loss-reasons'))return;
    if(fromLoss){const reasons=await api('/api/loss-reasons',{fresh:true});document.querySelector('#loss-reason-empty').hidden=reasons.length>0;document.querySelector('#loss-reason-select').innerHTML='<option value="">Selecione…</option>'+reasons.map(reason=>`<option value="${reason.id}">${escapeHtml(reason.name)}</option>`).join('');document.querySelector('#loss-reason-select').value=reasons.some(reason=>String(reason.id)===selected)?selected:'';}
    else if(state.view==='pipeline')await renderPipeline();
@@ -2301,7 +2368,7 @@ let taskCatalog={scope:'',items:defaultTaskTypes,at:0,pending:null};
 let taskFilters={scope:'',...normalizeTaskFilters()};let taskCalendarView='week';let taskListQuery='',taskListSort='due',taskListLimit=50,taskListBatchKey='';
 function saveTaskFilters(){try{localStorage.setItem(taskFilters.scope,JSON.stringify({status:taskFilters.status,period:taskFilters.period,type:taskFilters.type,custom:taskFilters.custom}));}catch{}}
 function resetTaskPeriod(){taskFilters.period='all';saveTaskFilters();}
-async function manageCompanyTaskTypes(){const scope=scopedPreference('task-types'),token=navigationToken,headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken};const editor=await loadTaskTypesEditor().catch(()=>{if(scope===scopedPreference('task-types')&&token===navigationToken)toast('Não foi possível abrir os tipos de tarefa','Confira a conexão e tente novamente.','error');return null;});if(!editor||scope!==scopedPreference('task-types')||token!==navigationToken)return;await editor.openTaskTypes({permissions:Object.fromEntries(['create','edit','delete','reorder'].map(action=>[action,canUse(state.user,`task_types.${action}`)])),api:(path,options={})=>api(path,{...options,headers}),isCurrent:()=>scope===scopedPreference('task-types'),onChange:async items=>{taskCatalog.at=0;await ensureTaskTypes();if(!items.some(type=>type.id===taskFilters.type))taskFilters.type='all';if(state.view==='tasks')paintTasks();}});}
+async function manageCompanyTaskTypes({readOnly=false}={}){const scope=scopedPreference('task-types'),token=navigationToken,headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken};const editor=await loadTaskTypesEditor().catch(()=>{if(scope===scopedPreference('task-types')&&token===navigationToken)toast('Não foi possível abrir os tipos de tarefa','Confira a conexão e tente novamente.','error');return null;});if(!editor||scope!==scopedPreference('task-types')||token!==navigationToken)return;await editor.openTaskTypes({permissions:Object.fromEntries(['create','edit','delete','reorder'].map(action=>[action,!readOnly&&canUse(state.user,`task_types.${action}`)])),api:(path,options={})=>api(path,{...options,headers}),isCurrent:()=>scope===scopedPreference('task-types'),onChange:async items=>{taskCatalog.at=0;await ensureTaskTypes();if(!items.some(type=>type.id===taskFilters.type))taskFilters.type='all';if(state.view==='tasks')paintTasks();}});}
 async function ensureTaskTypes(){const scope=scopedPreference('task-types');if(taskCatalog.scope!==scope)taskCatalog={scope,items:defaultTaskTypes,at:0,pending:null};if(Date.now()-taskCatalog.at<30000)return taskCatalog.items;if(taskCatalog.pending)return taskCatalog.pending;const record=taskCatalog;record.pending=api('/api/task-types?include_inactive=1').then(items=>{if(taskCatalog===record){record.items=items;record.at=Date.now();if(state.view==='tasks')scheduleTaskPaint();}return items;}).finally(()=>{record.pending=null;});return record.pending;}
 function taskTypeOptions(selected='followup',includeInactive=false){return taskCatalog.items.filter(type=>type.is_active!==false||(includeInactive&&type.id===selected)).map(type=>`<option value="${escapeHtml(type.id)}" ${selected===type.id?'selected':''}>${escapeHtml(type.name)}</option>`).join('');}
 function taskWorkspaceHeader(){return taskWorkspaceControls({filters:taskFilters,catalog:taskCatalog.items,users:state.users,owner:state.taskOwnerFilter,usersLoading:state.taskTeamLoading,usersError:state.taskTeamError,view:state.taskView,icon,escape:escapeHtml});}
@@ -2373,12 +2440,12 @@ function invalidateViewData(path=''){
  }
  requestPool.clearCache();conversationReads.clear();conversationSnapshots.clear();conversationSnapshotRevision++;viewLoads.clear();taskWindows.clear();taskLoads.clear();recentViews.clear();taskLoadVersion++;taskRenderVersion++;if(taskPaintFrame!==null)cancelAnimationFrame(taskPaintFrame);taskPaintFrame=null;
 }
-function calendarCompanyKey(){return `${state.user?.companyId||state.user?.company_id||''}:${state.user?.id||''}:${JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions])}:${state.taskOwnerFilter||''}:${state.taskView==='list'?'tasks':'calendar'}`;}
+function calendarCompanyKey(){return `${state.user?.companyId||state.user?.company_id||''}:${state.user?.id||''}:${JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),Boolean(state.user?.isPlatformAdmin),Boolean(state.user?.isPlatformOwner),state.user?.permissions])}:${state.taskOwnerFilter||''}:${state.taskView==='list'?'tasks':'calendar'}`;}
 function scopedPreference(key){return `atenva:${key}:${state.user?.companyId||state.user?.company_id||state.activeCompany?.id||''}:${state.user?.id||''}`;}
 function setPageHeading(view,label=titles[view]){
  if(state.user?.companySlug==='padock-camiseteria'&&view==='pipeline')label='CRM';
  if(state.user?.companySlug==='padock-camiseteria'&&view==='inbox')label='WhatsApp';
-  const symbols={'content-approval':'file',forms:'file',overview:'home',inbox:'whatsapp',email:'send',pipeline:'flag',qualification:'trend',contacts:'users',automations:'sparkles',tasks:'calendar',agent:'sparkles',knowledge:'file','meta-ads':'chart',meta:'link',administration:'settings'};
+  const symbols={'content-approval':'file',forms:'file',overview:'home',inbox:'whatsapp',email:'send',pipeline:'flag',qualification:'trend',contacts:'users',automations:'sparkles',tasks:'calendar',agent:'sparkles',knowledge:'file','meta-ads':'chart',meta:'link',administration:'settings','platform-administration':'settings'};
   document.querySelector('#page-title').innerHTML=`<span class="page-title-icon" aria-hidden="true">${document.querySelector(`.nav-item[data-view="${view}"] i`)?.innerHTML||icon(symbols[view]||'home')}</span><span>${escapeHtml(label)}</span>`;
 }
 async function loadTaskWindow(range,key,onLocal=()=>{},onTeam=()=>{}){
@@ -2398,7 +2465,7 @@ async function loadTaskWindow(range,key,onLocal=()=>{},onTeam=()=>{}){
 async function renderTasks({force=false}={}){
   const filterScope=scopedPreference('task-workspace');if(taskFilters.scope!==filterScope){let saved={};try{saved=JSON.parse(localStorage.getItem(filterScope)||'{}');}catch{}taskFilters={scope:filterScope,...normalizeTaskFilters(saved)};taskListQuery='';taskListSort='due';}
   void ensureTaskTypes().catch(error=>toast('Não foi possível carregar os tipos',error.message,'error'));
-  const teamScope=scopedPreference('task-team')+JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions]);if(state.taskTeamScope!==teamScope){state.taskTeamScope=teamScope;state.users=[];state.taskTeamLoading=true;state.taskTeamError='';}state.taskLoadError='';
+  const teamScope=scopedPreference('task-team')+JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),Boolean(state.user?.isPlatformAdmin),Boolean(state.user?.isPlatformOwner),state.user?.permissions]);if(state.taskTeamScope!==teamScope){state.taskTeamScope=teamScope;state.users=[];state.taskTeamLoading=true;state.taskTeamError='';}state.taskLoadError='';
   const renderVersion=++taskRenderVersion,navigation=typeof navigationToken==='number'?navigationToken:0;const currentNavigation=()=>typeof navigationToken!=='number'||navigation===navigationToken;
   const requested=state.taskView==='list'?taskDeadlineRange(taskFilters.period,taskFilters.custom):calendarRange(state.taskCalendarDate,state.taskView);
   state.taskRange=requested;
@@ -2690,7 +2757,7 @@ async function renderCampaigns(selectedId = state.selectedCampaignId) {
 
 let integrationsWorkspace=null,integrationsWorkspacePromise=null;
 const loadIntegrationsCode=()=>import('./assets/integrations-workspace.js');
-function integrationRenderScope(){return JSON.stringify([scopedPreference('integration-render'),csrfToken,navigationToken,state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions]);}
+function integrationRenderScope(){return JSON.stringify([scopedPreference('integration-render'),csrfToken,navigationToken,state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),Boolean(state.user?.isPlatformAdmin),Boolean(state.user?.isPlatformOwner),state.user?.permissions]);}
 function loadIntegrationsWorkspace(){
  if(!integrationsWorkspacePromise)integrationsWorkspacePromise=loadIntegrationsCode().then(({createIntegrationsWorkspace})=>integrationsWorkspace=createIntegrationsWorkspace({state,api,escapeHtml,icon,relativeTime,scopedPreference,getNavigationToken:()=>navigationToken,bindViewLinks,navigate,toast,openModal,closeModals,loadHealth,openMetaTutorial,openGuidedSetup})).catch(error=>{integrationsWorkspacePromise=null;throw error;});
  return integrationsWorkspacePromise;
@@ -2791,7 +2858,7 @@ async function renderLegacyPipelineAutomations(scope=scopedPreference('pipeline-
 }
 
 
-function lazyWorkspaceContext(view){const scope=scopedPreference('lazy-workspace'),session=csrfToken,navigation=navigationToken,permissionSignature=()=>JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions]),permissions=permissionSignature();const isCurrent=()=>Boolean(state.user)&&state.view===view&&scope===scopedPreference('lazy-workspace')&&session===csrfToken&&navigation===navigationToken&&permissions===permissionSignature();const stale=()=>Object.assign(new Error('A visualização foi alterada.'),{staleRequest:true});return {isCurrent,api:async(...args)=>{if(!isCurrent())throw stale();const result=await api(...args);if(!isCurrent())throw stale();return result;},toast:(...args)=>{if(isCurrent())toast(...args);}};}
+function lazyWorkspaceContext(view){const scope=scopedPreference('lazy-workspace'),session=csrfToken,navigation=navigationToken,permissionSignature=()=>JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),Boolean(state.user?.isPlatformAdmin),Boolean(state.user?.isPlatformOwner),state.user?.permissions]),permissions=permissionSignature();const isCurrent=()=>Boolean(state.user)&&state.view===view&&scope===scopedPreference('lazy-workspace')&&session===csrfToken&&navigation===navigationToken&&permissions===permissionSignature();const stale=()=>Object.assign(new Error('A visualização foi alterada.'),{staleRequest:true});return {isCurrent,api:async(...args)=>{if(!isCurrent())throw stale();const result=await api(...args);if(!isCurrent())throw stale();return result;},toast:(...args)=>{if(isCurrent())toast(...args);}};}
 
 let agentWorkspace;
 const loadAgentWorkspace=()=>import('./assets/agent-workspace.js');
@@ -2821,18 +2888,25 @@ async function renderKnowledge({openPlaybook=false}={}) {
   void loadPlaybook(playbookRequest);
 }
 async function openClientOnboarding() {
-  await navigate('administration');
-  const section = document.querySelector('#admin-clients');
-  if (!section || state.view !== 'administration') return;
-  section.open = true;
-  section.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  section.querySelector('input[name=name]')?.focus({ preventScroll: true });
+  if(!isPlatformOperator(state.user))return;
+  await navigate('platform-administration');
+  document.querySelector('#view-platform-administration [data-platform-create-company]')?.click();
 }
 
 let administrationWorkspace;
 const loadAdministrationWorkspace=()=>import('./assets/administration-workspace.js');
 function getAdministrationWorkspace(){return administrationWorkspace||= loadAdministrationWorkspace().then(({createAdministrationWorkspace})=>createAdministrationWorkspace({state,api,applyCompanyBrand,canUse,closeModals,companyRequestHeaders,creationPayload,document,escapeHtml,icon,initials,loadCompanySwitcher,manageCompanyTaskTypes,manageLeadSources,manageLossReasons,navigate,openModal,openTextSizeSettings,relativeTime,scopedPreference,submitCompanyOnce,toast,captureContext:lazyWorkspaceContext,get csrfToken(){return csrfToken;},get navigationToken(){return navigationToken;}})).catch(error=>{administrationWorkspace=null;throw error;});}
 async function renderAdministration(){const context=lazyWorkspaceContext('administration');if(!context.isCurrent())return;const initialRead=context.api('/api/administration/workspace').then(value=>({value}),error=>({error}));try{const workspace=await getAdministrationWorkspace();if(context.isCurrent())return await workspace.render({initialRead});}catch(error){if(context.isCurrent())throw error;}}
+
+let platformAdministrationWorkspace;
+const loadPlatformAdministrationWorkspace=()=>import('./assets/platform-administration-workspace.js');
+function getPlatformAdministrationWorkspace(){return platformAdministrationWorkspace||=loadPlatformAdministrationWorkspace().then(({createPlatformAdministrationWorkspace})=>createPlatformAdministrationWorkspace({state,document,api,captureContext:lazyWorkspaceContext,escapeHtml,icon,relativeTime,scopedPreference,openModal,closeModals,toast,creationPayload,submitCompanyOnce,activateCompany:activatePlatformCompany})).catch(error=>{platformAdministrationWorkspace=null;throw error;});}
+async function renderPlatformAdministration(){
+  const context=lazyWorkspaceContext('platform-administration');if(!context.isCurrent())return;
+  const initialRead=context.api('/api/platform/workspace').then(value=>({value}),error=>({error}));
+  const workspace=await getPlatformAdministrationWorkspace();
+  if(context.isCurrent())await workspace.render({initialRead});
+}
 
 async function completeTask(id, completed = true) { await api(`/api/tasks/${id}`, { method: 'PATCH', body: { status: completed ? 'completed' : 'pending' } }); toast(completed?'Tarefa concluída':'Tarefa reaberta', 'O histórico e o calendário foram atualizados.'); await refreshTaskSurfaces(); }
 
@@ -2883,20 +2957,24 @@ async function renderApprovalWorkspace(){
   }});
 }
 
-const renderers = { 'content-approval':renderApprovalWorkspace, 'padock-orders':()=>renderPadock('padock-orders'),'padock-quotes':()=>renderPadock('padock-quotes'),'padock-clients':()=>renderPadock('padock-clients'),'padock-finance':()=>renderPadock('padock-finance'),'padock-fiscal':()=>renderPadock('padock-fiscal'),'padock-print':()=>renderPadock('padock-print'), forms:renderForms, overview: ()=>state.user?.companySlug==='padock-camiseteria'?renderPadock('overview'):renderOverview(), inbox: renderInbox, email:renderEmail, deal:renderDealPage, pipeline: renderPipeline, qualification: renderQualification, contacts: renderContacts, automations:renderAutomations, tasks: renderTasks, agent: renderAgent, knowledge: renderKnowledge, 'meta-ads': renderChannels, meta: renderMeta, administration: renderAdministration };
-const titles = { 'content-approval':'Aprovação de conteúdo', 'padock-orders':'Pedidos','padock-quotes':'Orçamentos','padock-clients':'Clientes','padock-finance':'Financeiro','padock-fiscal':'Notas fiscais','padock-print':'Ordens de produção', forms:'Formulários', overview: 'Visão geral', inbox: 'Conversas', email:'E-mail', deal:'Negócio', pipeline: 'Funis', qualification: 'Relatórios', contacts: 'Contatos', automations:'Automações', tasks: 'Tarefas', agent: 'Agente Atenva', knowledge: 'Conhecimento', 'meta-ads': 'Canais', meta: 'Integrações', administration: 'Administração' };
+const renderers = { 'content-approval':renderApprovalWorkspace, 'padock-orders':()=>renderPadock('padock-orders'),'padock-quotes':()=>renderPadock('padock-quotes'),'padock-clients':()=>renderPadock('padock-clients'),'padock-finance':()=>renderPadock('padock-finance'),'padock-fiscal':()=>renderPadock('padock-fiscal'),'padock-print':()=>renderPadock('padock-print'), forms:renderForms, overview: ()=>state.user?.companySlug==='padock-camiseteria'?renderPadock('overview'):renderOverview(), inbox: renderInbox, email:renderEmail, deal:renderDealPage, pipeline: renderPipeline, qualification: renderQualification, contacts: renderContacts, automations:renderAutomations, tasks: renderTasks, agent: renderAgent, knowledge: renderKnowledge, 'meta-ads': renderChannels, meta: renderMeta, administration: renderAdministration, 'platform-administration': renderPlatformAdministration };
+const titles = { 'content-approval':'Aprovação de conteúdo', 'padock-orders':'Pedidos','padock-quotes':'Orçamentos','padock-clients':'Clientes','padock-finance':'Financeiro','padock-fiscal':'Notas fiscais','padock-print':'Ordens de produção', forms:'Formulários', overview: 'Visão geral', inbox: 'Conversas', email:'E-mail', deal:'Negócio', pipeline: 'Funis', qualification: 'Relatórios', contacts: 'Contatos', automations:'Automações', tasks: 'Tarefas', agent: 'Agente Atenva', knowledge: 'Conhecimento', 'meta-ads': 'Canais', meta: 'Integrações', administration: 'Configurações da Conta', 'platform-administration': 'Administração Atenva' };
 
 function rememberedWorkspaceView(){
+ if(!hasActiveCompany(state.user)&&isPlatformOperator(state.user))return 'platform-administration';
  if(dealIdFromHash(location.hash))return 'deal';
  let saved='';try{saved=localStorage.getItem(scopedPreference('last-view'))||'';}catch{}
- const canAdmin=state.user?.isMaster||state.user?.role==='admin'||['owner','admin'].includes(state.user?.companyRole);
- return restoredWorkspaceView(location.hash,saved,canAdmin);
+ return restoredWorkspaceView(location.hash,saved,canOpenAccountSettings(state.user),{canPlatform:isPlatformOperator(state.user),hasCompany:hasActiveCompany(state.user)});
 }
 let navigationToken = 0,navigationIntent=0;
 
 async function navigate(view, payload, {force=false,fromHistory=false}={}) {
+  if(companySwitchInProgress)return;
   const previousView=state.view;
   if(view==='relationships'||view==='campaigns'){state.automationTab=view;view='automations';}
+  if(view==='platform-administration'&&!isPlatformOperator(state.user))view='overview';
+  if(!hasActiveCompany(state.user)&&isPlatformOperator(state.user))view='platform-administration';
+  if(view==='administration'&&!canOpenAccountSettings(state.user))view='overview';
   if (!renderers[view]) return;
   const intent=++navigationIntent;
   if(state.view==='overview'&&view!=='overview'&&overviewLayoutController?.isDirty?.()){
@@ -2913,6 +2991,10 @@ async function navigate(view, payload, {force=false,fromHistory=false}={}) {
   if(!view.startsWith('padock-'))padockWorkspace?.close();
   document.querySelector('#view-content-approval dialog')?.close();
   if(state.view==='forms'&&view!=='forms'&&formsWorkspace&&!formsWorkspace.canLeave())return;
+  if(view==='platform-administration'&&hasActiveCompany(state.user)){
+    try{await enterPlatformContext();if(intent!==navigationIntent)return;}
+    catch(error){if(!error.staleRequest)toast('Não foi possível abrir a Administração Atenva',error.message,'error');return;}
+  }
   const token = ++navigationToken;
   cancelWorkspaceCodeWarmup();
   if(view!=='inbox'){closeInboxMessageHover();conversationPreviewCleanup?.();conversationPreviewCleanup=null;closeInboxTagPopover();messageActionsCleanup?.();messageActionsCleanup=null;chatToolsCleanup?.();chatToolsCleanup=null;chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;}
@@ -2926,11 +3008,11 @@ async function navigate(view, payload, {force=false,fromHistory=false}={}) {
   const target = document.querySelector(`#view-${view}`);
   document.querySelectorAll('.view').forEach(item => item.classList.toggle('active', item === target));
   document.querySelectorAll('.nav-item').forEach(item => item.classList.toggle('active', item.dataset.view === view||view==='deal'&&item.dataset.view==='pipeline'));
-  const reusable=!force&&!target?.querySelector('.view-load-error')&&!view.startsWith('padock-')&&!(view==='overview'&&state.user?.companySlug==='padock-camiseteria')&&view!=='inbox'&&view!=='email'&&view!=='tasks'&&view!=='forms'&&view!=='qualification'&&view!=='administration'&&view!=='content-approval'&&Object.hasOwn(renderers,view)&&!payload&&Date.now()-(recentViews.get(view)||0)<15000&&target?.children.length;
+  const reusable=!force&&!target?.querySelector('.view-load-error')&&!view.startsWith('padock-')&&!(view==='overview'&&state.user?.companySlug==='padock-camiseteria')&&view!=='inbox'&&view!=='email'&&view!=='tasks'&&view!=='forms'&&view!=='qualification'&&view!=='administration'&&view!=='platform-administration'&&view!=='content-approval'&&Object.hasOwn(renderers,view)&&!payload&&Date.now()-(recentViews.get(view)||0)<15000&&target?.children.length;
   if(reusable){if(view==='meta-ads')integrationsWorkspace?.animateMetrics(target);if(view==='pipeline'){pipelinePolling.activity();schedulePipelineLive(0);}target.classList.remove('view-enter');requestAnimationFrame(()=>{if(token===navigationToken)target.classList.add('view-enter');});scheduleWorkspaceCodeWarmup(view,token);return;}
   if(view!=='tasks')setLoading(`#view-${view}`);
   try {
-    if(payload||['qualification','administration','meta-ads'].includes(view))await renderers[view](payload);
+    if(payload||['qualification','administration','platform-administration','meta-ads'].includes(view))await renderers[view](payload);
     else await viewLoads.run(`${scopedPreference('view-load')}:${view}`,()=>renderers[view]());
     if(token===navigationToken&&(view!=='qualification'||reportsSync.isFresh()))recentViews.set(view,Date.now());
     if (token !== navigationToken) return;
@@ -3231,7 +3313,7 @@ document.querySelectorAll('[data-close-modal]').forEach(button => button.addEven
 document.querySelectorAll('.modal-backdrop').forEach(modal => modal.addEventListener('click', event => { if (event.target === modal) closeModals(); }));
 document.addEventListener('keydown', event => { if (event.key === 'Escape'&&!document.querySelector('dialog[open]')) closeModals(); if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); document.querySelector('#global-search').click(); } });
 let searchModulePromise=null,globalSearchTicket=0;
-function globalSearchAuthority(){return JSON.stringify([scopedPreference('record-search'),csrfToken,globalSearchTicket,state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions]);}
+function globalSearchAuthority(){return JSON.stringify([scopedPreference('record-search'),csrfToken,globalSearchTicket,state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),Boolean(state.user?.isPlatformAdmin),Boolean(state.user?.isPlatformOwner),state.user?.permissions]);}
 function globalSearchScope(){return globalSearchAuthority()+':'+navigationToken;}
 function globalSearchVisibleViews(){return [...document.querySelectorAll('.nav-item:not([hidden])')].filter(button=>!button.closest('[hidden]')).map(button=>({view:button.dataset.view,label:button.querySelector('span')?.textContent||button.title}));}
 async function openGlobalSearch() {
@@ -3247,6 +3329,7 @@ async function openGlobalSearch() {
     const targets={contact:'contacts',company:'contacts',deal:'pipeline',pipeline:'pipeline',stage:'pipeline',task:'tasks',form:'forms',knowledge:'knowledge',campaign:'automations',cadence:'automations'};
     const read=async(path,options={})=>{
       if(authority!==globalSearchAuthority())throw Object.assign(Error('A empresa ou sessão mudou. Reabra a busca.'),{staleRequest:true});
+      if(path.startsWith('/api/search?')&&!hasActiveCompany(state.user))return {results:[]};
       const response=await api(path,{...options,headers:{...headers,...options.headers},...(path.startsWith('/api/search?')?{fresh:true}:{})});
       return path.startsWith('/api/search?')?{...response,results:(response.results||[]).filter(item=>visible.has(targets[item.type]))}:response;
     };
@@ -3508,6 +3591,7 @@ document.querySelector('#login-form').addEventListener('submit', async event => 
 });
 
 document.querySelectorAll('[data-profile-admin]').forEach(button=>button.addEventListener('click',async event=>{event.stopPropagation();document.querySelector('#profile-popover').hidden=true;await navigate('administration');}));
+document.querySelectorAll('[data-platform-admin]').forEach(button=>button.addEventListener('click',async event=>{event.stopPropagation();document.querySelector('#profile-popover').hidden=true;await navigate('platform-administration');}));
 document.querySelector('#profile-menu-button').addEventListener('click', event => {
   event.stopPropagation();
   if (window.innerWidth > 820 && !state.sidebarExpanded) {
@@ -3638,7 +3722,7 @@ let permissionPaintQueued=false;new MutationObserver(()=>{if(permissionPaintQueu
 
 async function openManualConversation(){if(!canUse(state.user,'conversations.create'))return;const dialog=document.createElement('dialog');dialog.className='task-types-dialog';dialog.innerHTML=`<header><h2>Nova conversa</h2><button type="button" data-close aria-label="Fechar">×</button></header><p>Informe o WhatsApp com DDI e DDD. Nenhuma mensagem será enviada ao criar a conversa.</p><form><label>Nome<input name="name" required minlength="2" maxlength="120" autocomplete="name"></label><label>WhatsApp<input name="phone" type="tel" required placeholder="55 11 99999-9999" autocomplete="tel"></label><p role="alert" data-error></p><button type="submit" class="primary-button">Criar conversa</button></form>`;document.body.append(dialog);dialog.querySelector('[data-close]').onclick=()=>dialog.close();dialog.onclose=()=>dialog.remove();dialog.showModal();const scope=scopedPreference('conversation-create'),headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken};dialog.querySelector('form').onsubmit=async event=>{event.preventDefault();const button=event.target.querySelector('[type=submit]');button.disabled=true;try{const created=await api('/api/conversations',{method:'POST',headers,body:Object.fromEntries(new FormData(event.target))});dialog.close();if(scope===scopedPreference('conversation-create')){state.inboxQuery='';state.inboxFolder='inbox';state.inboxFilter='all';await renderInbox(created.id);}}catch(error){dialog.querySelector('[data-error]').textContent=error.message;button.disabled=false;}};}
 
-async function manageLeadSources(){const scope=scopedPreference('lead-sources'),headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken};const {openCompanyCatalog}=await import('./assets/company-catalog-editor.js');await openCompanyCatalog({title:'Origens',singular:'canal',description:'Configure os canais disponíveis nos negócios desta empresa.',defaultIcon:'flag',defaultColor:'#598176',permissions:Object.fromEntries(['create','edit','delete','reorder'].map(action=>[action,canUse(state.user,`lead_sources.${action}`)])),isCurrent:()=>scope===scopedPreference('lead-sources'),onChange:()=>window.dispatchEvent(new Event('lead-sources-updated')),load:()=>api('/api/lead-sources',{fresh:true,headers}),mutate:(action,body)=>api(action==='order'?'/api/lead-sources/order':action==='create'?'/api/lead-sources':`/api/lead-sources/${body.id}`,{method:{order:'PUT',create:'POST',edit:'PATCH',delete:'DELETE'}[action],body,headers,timeoutMs:90_000})});}
+async function manageLeadSources({readOnly=false}={}){const scope=scopedPreference('lead-sources'),headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken};const {openCompanyCatalog}=await import('./assets/company-catalog-editor.js');await openCompanyCatalog({title:'Canais de Origens',singular:'canal',description:'Configure os canais disponíveis nos negócios desta empresa.',defaultIcon:'flag',defaultColor:'#598176',permissions:Object.fromEntries(['create','edit','delete','reorder'].map(action=>[action,!readOnly&&canUse(state.user,`lead_sources.${action}`)])),isCurrent:()=>scope===scopedPreference('lead-sources'),onChange:()=>window.dispatchEvent(new Event('lead-sources-updated')),load:()=>api('/api/lead-sources',{fresh:true,headers}),mutate:(action,body)=>api(action==='order'?'/api/lead-sources/order':action==='create'?'/api/lead-sources':`/api/lead-sources/${body.id}`,{method:{order:'PUT',create:'POST',edit:'PATCH',delete:'DELETE'}[action],body,headers,timeoutMs:90_000})});}
 async function manageLeadTracking(){try{const scope=scopedPreference('lead-tracking'),headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken};const {openLeadTracking}=await import('./assets/lead-tracking-ui.js');await openLeadTracking({api:(path,options={})=>{if(scope!==scopedPreference('lead-tracking'))throw Error('A empresa ativa mudou. Reabra o rastreamento nos Relatórios.');return api(path,{...options,headers:{...headers,...options.headers}});},isCurrent:()=>scope===scopedPreference('lead-tracking')});}catch(error){toast('Não foi possível abrir o rastreamento',error.message,'error');}}
 
 

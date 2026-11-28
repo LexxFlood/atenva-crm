@@ -3,19 +3,23 @@ const folder=mkdtempSync(join(tmpdir(),'atenva-permissions-'));process.env.DATAB
 const {db,run,get,ensureCompanyPipelines}=await import('../src/db.js');const {seed}=await import('../src/seed.js');seed();const {routeApi}=await import('../src/api.js');const {hashPassword,login,authenticate}=await import('../src/auth.js');const {permissionKeys,defaultRolePermissions}=await import('../public/assets/role-permission-policy.js');
 run("UPDATE users SET email='general@permissions.test',is_master=1,password_hash=? WHERE id=1",[hashPassword('PreviewPass!2026')]);
 const general={user:{id:1,role:'admin',isMaster:true,isGeneralAdmin:true,companyId:1}},agentId=Number(run("INSERT INTO users(name,email,role,is_active,password_hash,active_company_id) VALUES('Atendente','agent@permissions.test','agent',1,?,1)",[hashPassword('PreviewPass!2026')]).lastInsertRowid);run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES(1,?,'agent',1)",[agentId]);
-const agent={user:{id:agentId,role:'agent',companyId:1}},manager={user:{...agent.user,role:'manager'}},admin={user:{...agent.user,role:'admin'}},onboarding={user:{...admin.user,isMaster:true}};
+function companyActor(name,role){const id=Number(run('INSERT INTO users(name,email,role,is_active,password_hash,active_company_id) VALUES(?,?,?,1,?,1)',[name,`${name}@permissions.test`,role,hashPassword('PreviewPass!2026')]).lastInsertRowid);run('INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES(1,?,?,1)',[id,role==='admin'?'owner':role]);return {user:{id,role,companyRole:role==='admin'?'owner':role,companyId:1}};}
+const agent={user:{id:agentId,role:'agent',companyId:1}},manager=companyActor('manager','manager'),admin=companyActor('admin','admin');
 const api=(method,path,body={},ctx=general)=>routeApi({method,headers:{}},null,new URL('http://local'+path),body,ctx);
-const state=()=>api('GET','/api/company/role-permissions');const save=async changes=>{const value=await state();for(const [role,patch] of Object.entries(changes))Object.assign(value.roles[role],patch);return api('PUT','/api/company/role-permissions',value);};
+const state=()=>api('GET','/api/company/role-permissions',{},admin);const save=async changes=>{const value=await state();for(const [role,patch] of Object.entries(changes))Object.assign(value.roles[role],patch);return api('PUT','/api/company/role-permissions',value,admin);};
 const forbidden=promise=>assert.rejects(promise,e=>e.statusCode===403);
 after(()=>{db.close();rmSync(folder,{recursive:true,force:true});});
-test('only the actual General Administrator can read or modify role grants; immutable administrative levels',async()=>{
- for(const context of [agent,manager,admin,onboarding,{user:{...agent.user,isGeneralAdmin:true}}])for(const method of ['GET','PUT'])await forbidden(()=>api(method,'/api/company/role-permissions',{},context));
+test('company administrators manage grants while managers and delegated agents can only read them; administrative levels stay immutable',async()=>{
+ for(const context of [agent,manager,{user:{...agent.user,isGeneralAdmin:true,isPlatformAdmin:true,isMaster:true}}])await forbidden(()=>api('PUT','/api/company/role-permissions',{},context));
+ for(const context of [agent,{user:{...agent.user,isGeneralAdmin:true}}])await forbidden(()=>api('GET','/api/company/role-permissions',{},context));
  const value=await state();assert.deepEqual(value.roles.manager,defaultRolePermissions('manager'));assert.deepEqual(value.roles.agent,defaultRolePermissions('agent'));
+ assert.deepEqual(await api('GET','/api/company/role-permissions',{},manager),value);
  await assert.rejects(()=>api('PUT','/api/company/role-permissions',{...value,roles:{...value.roles,admin:{}}}),e=>e.statusCode===400);
  await assert.rejects(()=>api('PUT','/api/company/role-permissions',{...value,roles:{...value.roles,agent:{...value.roles.agent,'users.manage':true}}}),e=>e.statusCode===400);
  await assert.rejects(()=>api('PUT','/api/company/role-permissions',{...value,roles:{...value.roles,agent:{...value.roles.agent,'deals.delete':'true'}}}),e=>e.statusCode===400);
  const saved=await save({agent:{'deals.create':false}});assert.equal(saved.revision,value.revision+1);await assert.rejects(()=>api('PUT','/api/company/role-permissions',value),e=>e.statusCode===409);
  assert.ok(get("SELECT id FROM security_events WHERE event_type='company_role_permissions_updated'"));
+ await save({agent:{'account.view':true}});const readOnly=await state();assert.equal((await api('GET','/api/company/role-permissions',{},agent)).roles.agent['account.view'],true);await forbidden(()=>api('PUT','/api/company/role-permissions',readOnly,agent));
 });
 test('grants are company scoped, cover bulk routes and remain effective for existing authenticated sessions',async()=>{
  const session=login({email:'agent@permissions.test',password:'PreviewPass!2026',ip:'127.0.0.1',userAgent:'permissions test'});const request={headers:{cookie:session.cookie.split(';')[0]}};assert.equal(session.user.permissions['deals.create'],false);
@@ -28,7 +32,7 @@ test('grants are company scoped, cover bulk routes and remain effective for exis
 });
 test('catalog create, edit, delete and reorder are independent and cannot grant access to another tenant',async()=>{
  await save({agent:{'loss_reasons.create':true,'task_types.create':true}});
- const reason=await api('POST','/api/loss-reasons',{name:'Allowed creation',icon:'star',color:'#7744aa'},agent);const types=await api('POST','/api/task-types',{name:'Allowed task',icon:'star'},agent);const type=types.find(t=>t.name==='Allowed task');
+ const reason=await api('POST','/api/loss-reasons',{name:'Allowed creation'},agent);const types=await api('POST','/api/task-types',{name:'Allowed task',icon:'star'},agent);const type=types.find(t=>t.name==='Allowed task');
  for(const [method,path,body] of [['PATCH',`/api/loss-reasons/${reason.id}`,{name:'No'}],['DELETE',`/api/loss-reasons/${reason.id}`,{}],['PUT','/api/loss-reasons/order',{ids:[]}],['PATCH','/api/task-types',{id:type.id,name:'No'}],['DELETE','/api/task-types',{id:type.id}],['PUT','/api/task-types',{ids:[]}]])await forbidden(()=>api(method,path,body,agent));
  await save({agent:{'loss_reasons.edit':true,'loss_reasons.delete':true,'loss_reasons.reorder':true,'task_types.edit':true,'task_types.delete':true,'task_types.reorder':true}});
  await api('PATCH',`/api/loss-reasons/${reason.id}`,{name:'Updated'},agent);const reasons=await api('GET','/api/loss-reasons',{},agent);await api('PUT','/api/loss-reasons/order',{ids:reasons.map(r=>r.id).reverse()},agent);await api('DELETE',`/api/loss-reasons/${reason.id}`,{},agent);
