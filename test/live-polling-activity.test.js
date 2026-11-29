@@ -18,7 +18,7 @@ function fixture({auto=true,view='inbox'}={}){
  const listen=(map,type,handler)=>map.set(type,[...(map.get(type)||[]),handler]);
  const classes=new Set(),label={textContent:'Pronto',classList:{add:value=>classes.add(value),remove:value=>classes.delete(value)}};
  const state={view,user:{id:1,companyId:1,role:'agent',permissions:{}},inboxRequestId:1,selectedConversation:null,conversations:[],inboxListVersion:'base'};
- const context={state,csrfToken:'session-one',navigationToken:1,inboxLiveTimer:null,inboxLivePending:false,inboxDetailPending:null,pipelineLiveTimer:null,pipelineLivePending:false,URLSearchParams,mergeInboxListUpdate,
+ const context={state,organizationRefreshPending:false,refreshOrganizationData(){},csrfToken:'session-one',navigationToken:1,inboxLiveTimer:null,inboxLivePending:false,inboxDetailPending:null,pipelineLiveTimer:null,pipelineLivePending:false,URLSearchParams,mergeInboxListUpdate,
   Date:class extends Date{static now(){return clock;}},inboxPolling:createPollingPolicy(()=>clock),pipelinePolling:createPollingPolicy(()=>clock),
   navigator:{onLine:true},document:{hidden:false,addEventListener:(type,handler)=>listen(documentEvents,type,handler),querySelector:selector=>selector==='[data-inbox-live]'?label:selector==='#nav-unread'?{}:null},window:{addEventListener:(type,handler)=>listen(windowEvents,type,handler)},
   setTimeout:(callback,delay=0)=>{const id=++sequence;timers.set(id,{at:clock+Math.max(0,delay),callback});return id;},clearTimeout:id=>timers.delete(id),

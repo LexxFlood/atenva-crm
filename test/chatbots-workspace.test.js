@@ -7,6 +7,12 @@ test('new chatbot is a graph with one start and explicit text/end edges, without
  assert.deepEqual(graph.edges,[{source:graph.nodes[0].id,target:graph.nodes[1].id},{source:graph.nodes[1].id,target:graph.nodes[2].id}]);assert.ok(graph.nodes.every(node=>Number.isFinite(node.position.x)&&Number.isFinite(node.position.y)));assert.ok(graph.nodes.every(node=>/^[a-zA-Z0-9_-]{1,40}$/.test(node.id)),'Client-created identifiers must satisfy the persisted graph contract');assert.notEqual(newChatbotGraph().start_node_id,graph.start_node_id);
 });
 
+test('common output ports remain addressable without the old Continuar label while branching outputs retain their own labels',()=>{
+ for(const type of ['start','text','delay'])assert.deepEqual(chatbotPorts({type,data:{}}),[{id:'',label:''}]);
+ assert.deepEqual(chatbotPorts({type:'options',data:{options:[{id:'sales',label:'Comercial'},{id:'team',label:'Atendimento'}]}}),[{id:'sales',label:'Comercial'},{id:'team',label:'Atendimento'}]);
+ assert.deepEqual(chatbotPorts({type:'hours'}),[{id:'open',label:'Aberto'},{id:'closed',label:'Fechado'}]);
+});
+
 test('branch connections replace only their own output, preserve other branches, and reject cycles or missing destinations',()=>{
  const graph={version:1,start_node_id:'start',nodes:[{id:'start',type:'start',data:{}},{id:'options',type:'options',data:{options:[{id:'sales',label:'Comercial'},{id:'support',label:'Suporte'}]}},{id:'text',type:'text',data:{text:'Hello'}},{id:'human',type:'human',data:{}},{id:'end',type:'end',data:{}}],edges:[{source:'start',target:'options'},{source:'options',target:'human',sourceHandle:'support'}]};
  const connected=connectChatbotNodes(graph,'options','text','sales');assert.equal(graph.edges.length,2,'The original draft is not mutated');assert.ok(connected.edges.some(edge=>edge.sourceHandle==='support'&&edge.target==='human'));

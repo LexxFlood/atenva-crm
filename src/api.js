@@ -29,6 +29,7 @@ import {refreshConversationSummary,contactSummaryFields} from './conversation-su
 import {taskTypes,validTaskType,editTaskType} from './task-types.js';
 import {canProspectContact,canCreateInboundDeal,classifyContact,reconcileContactLifecycle,assertContactPipeline,contactType} from './contact-classification.js';
 import {defaultDealTitle} from './deal-title.js';
+import {updateContactDetails,contactNameSql,dealRecordVersionSql,withDealRecordVersion} from './contact-details.js';
 import {handleDealNotes} from './deal-notes.js';
 import {contactTypeSql,commercialContactSql,inboundLeadSql} from './contact-lifecycle-policy.js';
 import {commercialDealSql,historicalSalesSql} from './contact-reporting-policy.js';
@@ -64,6 +65,7 @@ import { deleteCompanyProfile, restoreCompanyProfile } from './company-lifecycle
 import { agendaNotices } from './agenda-notices.js';
 import { contactBrowser, contactRecord, searchRecords, dealRecord, dealRecords, taskRecord } from './record-browser.js';
 import {contactTransferApi} from './contact-transfer.js';
+import {conversationTransferOptions,transferContactOwner} from './contact-ownership.js';
 import {businessImportApi} from './business-import.js';
 import {instagramStatus,instagramAccounts,connectInstagram,disconnectInstagram,instagramBinding,prepareInstagramTextDelivery,configureInstagramWebhook,processInstagramWebhook} from './instagram.js';
 import { createHash, randomBytes } from 'node:crypto';
@@ -389,7 +391,7 @@ function conversationList(companyId, { id = null, limit = null, report = false }
       c.id, c.assigned_to, c.status, c.mode, c.priority, c.intent, c.sentiment, c.summary, c.next_action,c.created_at,
       last_received.id AS last_inbound_id,last_received.created_at AS last_inbound_at,${receivedSortMsSql('last_received.created_at','c.created_at')} AS inbound_sort_ms,
       c.customer_window_until, c.unread_count, c.last_message_at, CASE WHEN ib.conversation_id IS NULL THEN 'whatsapp' ELSE 'instagram' END AS channel, ib.instagram_id,
-      ct.id AS contact_id, ct.commercial_type,ct.lifecycle, ct.name, ct.phone, ct.whatsapp_id, ct.email, COALESCE(o.name,ct.company) AS company, ct.organization_id, ct.segment, ct.location, ct.notes, ct.qualification, ct.profile_picture_url, ct.whatsapp_profile_name,
+      ct.id AS contact_id, ct.commercial_type,ct.lifecycle, ct.name, ct.phone, ct.whatsapp_id, ct.email, COALESCE(o.name,ct.company) AS company, ct.organization_id, ct.segment, ct.location, ct.notes, ct.qualification, ct.profile_picture_url, ct.whatsapp_profile_name,CASE WHEN ib.conversation_id IS NULL THEN ${contactNameSql('ct')} ELSE ct.name END AS display_name,
       u.name AS assigned_name, u.avatar AS assigned_avatar,
       (SELECT json_group_array(tag) FROM contact_tags WHERE contact_id=ct.id) AS tag_names,
       (SELECT MAX(id) FROM messages WHERE conversation_id=c.id) AS last_message_id,
@@ -458,10 +460,10 @@ function dashboard(url, companyId) {
     FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=? AND p.kind='sales'
     LEFT JOIN approved_deals d ON d.stage_id=s.id AND d.status='open' AND d.contact_id IN (SELECT ct.id FROM contacts ct WHERE company_id=? AND ${commercialContactSql('ct')})
     GROUP BY s.id ORDER BY s.local_position`, [companyId,companyId]);
-  const recentActivities = all(`SELECT a.*, ct.name AS contact_name,ct.whatsapp_profile_name, ct.company, ct.phone, ct.profile_picture_url
+  const recentActivities = all(`SELECT a.*, ct.name AS contact_name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS contact_display_name, ct.company, ct.phone, ct.profile_picture_url
     FROM activities a LEFT JOIN contacts ct ON ct.id=a.contact_id
     WHERE ct.company_id=? AND ${commercialContactSql('ct')} ORDER BY a.created_at DESC LIMIT 8`, [companyId]);
-  const tasks = all(`SELECT t.*, ct.name AS contact_name,ct.whatsapp_profile_name, ct.company, u.name AS assigned_name
+  const tasks = all(`SELECT t.*, ct.name AS contact_name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS contact_display_name, ct.company, u.name AS assigned_name
     FROM tasks t LEFT JOIN contacts ct ON ct.id=t.contact_id LEFT JOIN users u ON u.id=t.assigned_to
     WHERE t.company_id=? AND t.status='pending' AND ${internalTaskSql('t')} AND (t.contact_id IS NULL OR ${commercialContactSql('ct')}) ORDER BY t.due_at LIMIT 8`, [companyId]);
   const trend = all(`WITH RECURSIVE dates(day) AS (
@@ -494,7 +496,7 @@ function dashboard(url, companyId) {
       WHERE ct.company_id=? AND ${commercialContactSql('ct')} AND c.status IN ('open','waiting') AND
         (SELECT direction FROM messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1)='inbound'
       ORDER BY c.last_message_at DESC LIMIT 6`, [companyId]),
-    pipeline_value: all(`SELECT d.id, d.title, d.value_cents, d.created_at, ct.name AS contact_name,ct.whatsapp_profile_name,
+    pipeline_value: all(`SELECT d.id, d.title, d.value_cents, d.created_at, ct.name AS contact_name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS contact_display_name,
         COALESCE(s.display_name,s.name) AS stage_name
       FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id
       WHERE ct.company_id=? AND ${commercialDealSql('d','ct')} AND d.status='open' ORDER BY d.created_at DESC LIMIT 6`, [companyId])
@@ -1047,6 +1049,7 @@ function mutateDealTransaction(method,id,body,context){
     return { deleted:true,followup_deal_id:followupDealId };
   }
   if (method === 'PATCH') {
+    let transferOwner;
     const ownedDeal=get('SELECT d.*,ct.id AS contact_id FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE d.id=? AND ct.company_id=?', [id, context.user.companyId]);
     if(ownedDeal?.admission_status==='pending'&&(body.stage_id!==undefined||body.status!==undefined))throw Object.assign(new Error('Aprove a entrada do negócio antes de avançar ou encerrar.'),{statusCode:409});
     if (!ownedDeal) throw Object.assign(new Error('Oportunidade não encontrada.'), { statusCode: 404 });
@@ -1078,24 +1081,13 @@ function mutateDealTransaction(method,id,body,context){
       run('UPDATE deals SET expected_close_at=?,updated_at=? WHERE id=?',[expected,now(),id]);
     }
     if (body.owner_id !== undefined) {
+      if(body.owner_id!==null&&body.owner_id!==''&&(!['string','number'].includes(typeof body.owner_id)||!/^[1-9]\d*$/.test(String(body.owner_id))))throw Object.assign(new Error('Responsável inválido.'),{statusCode:400});
       const ownerId=body.owner_id===null||body.owner_id===''?null:parseId(body.owner_id);
-      const unchangedOwner=ownerId===ownedDeal.owner_id,membership=unchangedOwner?Boolean(get('SELECT 1 FROM users u JOIN user_company_memberships m ON m.user_id=u.id WHERE u.id=? AND m.company_id=?',[ownerId,context.user.companyId])):availableAttendants(context.user.companyId).some(person=>person.id===ownerId);
-      if(ownerId&&!membership)throw Object.assign(new Error('O responsável não pertence a esta empresa.'),{statusCode:400});
-      if(!unchangedOwner)run('UPDATE deals SET owner_id=?,updated_at=? WHERE id=?',[ownerId,now(),id]);
-      if(!unchangedOwner&&effectivePermissions(context.user)['conversations.edit'])run("UPDATE conversations SET assigned_to=?,updated_at=? WHERE contact_id=? AND status!='closed' AND(id IN(SELECT conversation_id FROM workflow_conversation_deals WHERE company_id=? AND deal_id=? AND is_primary=1) OR(NOT EXISTS(SELECT 1 FROM workflow_conversation_deals b WHERE b.conversation_id=conversations.id AND b.is_primary=1) AND(SELECT COUNT(*) FROM deals WHERE contact_id=? AND status='open')=1))",[ownerId,now(),ownedDeal.contact_id,context.user.companyId,id,ownedDeal.contact_id]);
+      if(ownerId===ownedDeal.owner_id){if(ownerId&&!get('SELECT 1 FROM user_company_memberships WHERE user_id=? AND company_id=?',[ownerId,context.user.companyId]))throw Object.assign(new Error('O responsável não pertence a esta empresa.'),{statusCode:400});}
+      else transferOwner=ownerId;
     }
     if (body.contact && typeof body.contact==='object') {
-      const input=body.contact;const updates=[];const params=[];
-      if(input.name!==undefined){updates.push('name=?');params.push(String(input.name||'').trim().slice(0,120)||'Contato sem nome');}
-      if(input.email!==undefined){const email=String(input.email||'').trim().toLowerCase().slice(0,160);if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw Object.assign(new Error('Informe um e-mail válido.'),{statusCode:400});updates.push('email=?');params.push(email||null);}
-      if(input.phone!==undefined){const raw=String(input.phone||'').trim();const phone=raw?normalizedPhone(raw):`manual:${context.user.companyId}:${Date.now()}:${randomBytes(4).toString('hex')}`;const duplicate=get('SELECT id FROM contacts WHERE phone=? AND id<>? AND company_id=?',[phone,ownedDeal.contact_id,context.user.companyId]);if(duplicate)throw Object.assign(new Error('Este telefone já pertence a outro contato.'),{statusCode:409});updates.push('phone=?');params.push(phone);}
-      if(input.source!==undefined){const source=['manual','whatsapp','instagram','facebook','meta_ads','google_ads','indicacao','organico','outro'].includes(input.source)?input.source:'manual';updates.push('source=?');params.push(source);}
-      if(input.segment!==undefined){updates.push('segment=?');params.push(String(input.segment||'').trim().slice(0,100)||null);}
-      if(input.location!==undefined){updates.push('location=?');params.push(String(input.location||'').trim().slice(0,160)||null);}
-      if(input.custom_fields!==undefined){if(!input.custom_fields||typeof input.custom_fields!=='object'||Array.isArray(input.custom_fields))throw Object.assign(new Error('Dados complementares inválidos.'),{statusCode:400});const fields=asJson(get('SELECT custom_fields FROM contacts WHERE id=? AND company_id=?',[ownedDeal.contact_id,context.user.companyId]).custom_fields,{});for(const key of ['first_name','last_name','social','client_type','budget','payment_method','objective'])if(Object.hasOwn(input.custom_fields,key))fields[key]=String(input.custom_fields[key]??'').trim().slice(0,key==='objective'?1000:240);updates.push('custom_fields=?');params.push(JSON.stringify(fields));}
-      if(input.notes!==undefined){updates.push('notes=?');params.push(String(input.notes||'').trim().slice(0,1000)||null);}
-      if(input.company!==undefined){const company=String(input.company||'').trim().slice(0,120)||null;let organizationId=null;if(company){run('INSERT OR IGNORE INTO organizations(company_id,name) VALUES (?,?)',[context.user.companyId,company]);organizationId=get('SELECT id FROM organizations WHERE company_id=? AND lower(name)=lower(?)',[context.user.companyId,company])?.id||null;}updates.push('company=?','organization_id=?');params.push(company,organizationId);}
-      if(updates.length)run(`UPDATE contacts SET ${updates.join(',')},updated_at=? WHERE id=? AND company_id=?`,[...params,now(),ownedDeal.contact_id,context.user.companyId]);
+      updateContactDetails(context.user.companyId,ownedDeal.contact_id,body.contact,{allowCustomFields:true,allowSource:true,emptyName:'fallback'});
     }
     if(workflowEnabled(context.user.companyId,ownedDeal.stage_id)&&((body.stage_id&&Number(body.stage_id)!==Number(ownedDeal.stage_id))||(body.status&&body.status!==ownedDeal.status))){
       if(body.workflow_expected_version&&!context.workflowIdempotencyKey)throw Object.assign(new Error('Esta movimentação precisa de uma chave de operação única.'),{statusCode:400});
@@ -1144,6 +1136,7 @@ function mutateDealTransaction(method,id,body,context){
     if(body.status==='open'&&ownedDeal.status!=='open')run("UPDATE deals SET status='open',closed_at=NULL,lost_reason=NULL,loss_reason_id=NULL,recovery_strategy=NULL,updated_at=? WHERE id=?",[now(),id]);
     const updatedDeal = get('SELECT contact_id FROM deals WHERE id=?', [id]);
     if (updatedDeal) recalculateContactQualification(updatedDeal.contact_id);
+    if(transferOwner!==undefined)transferContactOwner(context,{contactId:ownedDeal.contact_id,ownerId:transferOwner,dealId:id,permission:'deals.edit'});
     if(guardedWrite)run('UPDATE deals SET workflow_version=workflow_version+1,updated_at=? WHERE id=? AND workflow_version=?',[now(),id,ownedDeal.workflow_version]);
     return get(`SELECT d.*,ct.name AS contact_name,ct.whatsapp_profile_name,COALESCE(o.name,ct.company) AS company,ct.phone,ct.email,ct.source,ct.segment,ct.notes AS sdr_notes,COALESCE(s.display_name,s.name) AS stage_name,s.pipeline_id,u.name AS owner_name,u.avatar AS owner_avatar FROM deals d JOIN contacts ct ON ct.id=d.contact_id LEFT JOIN organizations o ON o.id=ct.organization_id LEFT JOIN users u ON u.id=d.owner_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.id=?`, [id]);
   }
@@ -1383,6 +1376,12 @@ async function routeApiHandler(request, response, url, body, context) {
     return {...inboxListDelta(conversations,context,{enabled:url.searchParams.get('list_delta')==='1',bootstrap:true}),conversation};
   }
   if(method==='POST'&&path==='/api/conversations')return createManualConversation(context.user.companyId,context.user.id,body);
+  const conversationTransfer=path.match(/^\/api\/conversations\/(\d+)\/transfer$/);
+  if(conversationTransfer&&method==='GET')return conversationTransferOptions(context,parseId(conversationTransfer[1]));
+  if(conversationTransfer&&method==='POST')return transaction(()=>{
+    if(!body||typeof body!=='object'||Array.isArray(body)||!Object.hasOwn(body,'owner_id')||Object.keys(body).some(key=>key!=='owner_id'))throw Object.assign(new Error('Informe somente o responsável para a transferência.'),{statusCode:400});
+    const id=parseId(conversationTransfer[1]),options=conversationTransferOptions(context,id),transfer=transferContactOwner(context,{contactId:options.contact_id,ownerId:body.owner_id,conversationId:id});return {conversation:getConversation(id,context.user.companyId),transfer,...transfer};
+  });
   const businessFields=path.match(/^\/api\/conversations\/(\d+)\/business-fields$/);if(businessFields&&method==='PATCH')return updateConversationBusiness({...context,workflowIdempotencyKey:request.headers?.['idempotency-key'],workflowExpectedVersion:request.headers?.['if-match']},parseId(businessFields[1]),body);
   if (method === 'GET' && path === '/api/conversations') return decorateInbox(context.user.companyId,context.user.id,conversationList(context.user.companyId));
   if(method==='GET'&&path==='/api/inbox/notifications')return inboxNotifications(context.user.companyId,context.user.id);
@@ -1420,18 +1419,18 @@ async function routeApiHandler(request, response, url, body, context) {
   if (method === 'GET' && match) {
     return readConversationPage(url, context);
   }
-  if (method === 'PATCH' && match) {
+  if (method === 'PATCH' && match) {return transaction(()=>{
     const id = parseId(match[1]);
     const owned=conversationList(context.user.companyId,{id,limit:1})[0];if(!owned)throw Object.assign(new Error('Conversa não encontrada.'),{statusCode:404});
     if(owned.channel==='instagram'&&body?.mode&&body.mode!=='human')throw Object.assign(new Error('O Direct está disponível para atendimento humano. A automação de WhatsApp não se aplica a este canal.'),{statusCode:409});
     if(body?.mode&&!['human','autopilot','copilot'].includes(body.mode))throw Object.assign(new Error('Modo de atendimento inválido.'),{statusCode:400});
-    if(body.assigned_to!==undefined&&body.assigned_to!==null&&!availableAttendants(context.user.companyId).some(person=>person.id===Number(body.assigned_to)))throw Object.assign(new Error('Selecione um atendente ativo desta empresa.'),{statusCode:400});
     const allowed = ['status', 'mode', 'priority', 'assigned_to', 'next_action'];
     const entries = Object.entries(body || {}).filter(([key]) => allowed.includes(key));
     if (!entries.length) throw Object.assign(new Error('Nenhum campo permitido foi informado'), { statusCode: 400 });
-    const sets = entries.map(([key]) => `${key}=?`).join(', ');
+    if(body.assigned_to!==undefined)transferContactOwner(context,{contactId:owned.contact_id,ownerId:body.assigned_to,conversationId:id});const otherEntries=entries.filter(([key])=>key!=='assigned_to');
+    const sets = otherEntries.map(([key]) => `${key}=?`).join(', ');
     if(body.mode!==undefined||body.status==='closed')cancelConversationChatbot(context.user.companyId,id,body.status==='closed'?'conversation_closed':'operator_mode_changed');
-    run(`UPDATE conversations SET ${sets}, updated_at=? WHERE id=?`, [...entries.map(([, value]) => value), now(), id]);
+    if(otherEntries.length)run(`UPDATE conversations SET ${sets}, updated_at=? WHERE id=?`, [...otherEntries.map(([, value]) => value), now(), id]);
     if (body.mode === 'human') {
       run("UPDATE scheduled_messages SET status='cancelled',payload=json_set(payload,'$.cancel_reason','conversation_paused') WHERE conversation_id=? AND status='scheduled' AND claimed_at IS NULL AND json_extract(payload,'$.automatic')=1",[id]);
       const item = owned;
@@ -1439,7 +1438,7 @@ async function routeApiHandler(request, response, url, body, context) {
         VALUES (?, ?, 'human', 'human_takeover', 'Atendimento assumido por uma pessoa.')`, [item.contact_id, id]);
     }
     return url.searchParams.get('compact')==='1'?{id,mode:get('SELECT mode FROM conversations WHERE id=?',[id]).mode,chatbot_run:conversationChatbotState(context.user.companyId,id),agent_available:conversationAgentAvailable(context.user.companyId)}:getConversation(id, context.user.companyId);
-  }
+  });}
 
   match = path.match(/^\/api\/conversations\/(\d+)\/schedules$/);
   if (method === 'GET' && match) return getConversation(parseId(match[1]),context.user.companyId).schedules;
@@ -1504,8 +1503,8 @@ async function routeApiHandler(request, response, url, body, context) {
       .map(row=>({...JSON.parse(row.payload),deleted_archive_id:row.id,deleted_at:row.deleted_at,status:'deleted'}))
       .filter(deal=>!periodStart||String(deal.deleted_at||deal.closed_at||'').slice(0,10)>=periodStart&&String(deal.deleted_at||deal.closed_at||'').slice(0,10)<=periodEnd);
     if(url.searchParams.get('order_only')==='1'){
-      const records=requestedStatus==='deleted'?readDeleted():all(`SELECT d.id,d.workflow_uuid,d.contact_id,d.stage_id,d.status,d.created_at FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE s.pipeline_id=? AND ct.company_id=? ${statusClause} ${periodClause}`,[pipeline.id,companyId,...(periodStart?[periodStart,periodEnd]:[])]);
-      const order=withContactReceivedOrder(companyId,records).map(({id,workflow_uuid,contact_id,stage_id,status,last_inbound_at,last_inbound_id,inbound_sort_ms,deleted_archive_id})=>({id,workflow_uuid:workflow_uuid??null,contact_id,stage_id,status,last_inbound_at,last_inbound_id,inbound_sort_ms,...(deleted_archive_id?{deleted_archive_id}:{})}));
+      const records=requestedStatus==='deleted'?readDeleted():all(`SELECT d.id,d.workflow_uuid,d.contact_id,d.stage_id,d.status,d.created_at,${dealRecordVersionSql()} AS record_version FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE s.pipeline_id=? AND ct.company_id=? ${statusClause} ${periodClause}`,[pipeline.id,companyId,...(periodStart?[periodStart,periodEnd]:[])]);
+      const order=withContactReceivedOrder(companyId,records.map(withDealRecordVersion)).map(({id,workflow_uuid,record_version,contact_id,stage_id,status,last_inbound_at,last_inbound_id,inbound_sort_ms,deleted_archive_id})=>({id,workflow_uuid:workflow_uuid??null,...(record_version?{record_version}:{}),contact_id,stage_id,status,last_inbound_at,last_inbound_id,inbound_sort_ms,...(deleted_archive_id?{deleted_archive_id}:{})}));
       const order_version=createHash('sha256').update(JSON.stringify({companyId,pipeline:pipeline.id,status:requestedStatus||null,start:periodStart,end:periodEnd,order})).digest('hex');
       return {order_version,order:url.searchParams.get('order_version')===order_version?null:order};
     }
@@ -1519,7 +1518,7 @@ async function routeApiHandler(request, response, url, body, context) {
     if (requestedStatus === 'deleted') {
       deals = readDeleted();
     } else {
-      deals = all(`SELECT d.*, ct.name AS contact_name,ct.whatsapp_profile_name, COALESCE(o.name,ct.company) AS company, ct.phone,ct.email,ct.commercial_type,ct.lifecycle,ct.source,ct.segment,ct.notes AS sdr_notes,ct.organization_id, u.name AS owner_name, u.avatar AS owner_avatar,
+      deals = all(`SELECT d.*,${dealRecordVersionSql()} AS record_version, ct.name AS contact_name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS contact_display_name, COALESCE(o.name,ct.company) AS company, ct.phone,ct.email,ct.commercial_type,ct.lifecycle,ct.source,ct.segment,ct.notes AS sdr_notes,ct.organization_id, u.name AS owner_name, u.avatar AS owner_avatar,
         cv.id AS conversation_id, cv.summary AS ai_summary, cv.next_action
         FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id LEFT JOIN organizations o ON o.id=ct.organization_id LEFT JOIN users u ON u.id=d.owner_id
         LEFT JOIN conversations cv ON cv.id=(SELECT id FROM conversations WHERE contact_id=d.contact_id ORDER BY id DESC LIMIT 1)
@@ -1527,7 +1526,7 @@ async function routeApiHandler(request, response, url, body, context) {
         [pipeline.id,companyId,...(periodStart ? [periodStart,periodEnd] : [])]);
       deals = decorateDealSources(companyId,deals,sources);
     }
-    deals = withContactReceivedOrder(companyId,deals);
+    deals = withContactReceivedOrder(companyId,deals.map(withDealRecordVersion));
     const closed = get(`SELECT SUM(CASE WHEN d.status='won' THEN 1 ELSE 0 END) AS won, SUM(CASE WHEN d.status='lost' THEN 1 ELSE 0 END) AS lost
       FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE s.pipeline_id=? AND ct.company_id=?`, [pipeline.id, context.user.companyId]);
     const result={ pipeline, stages, workflow_enabled:workflowEnabled(companyId,stages[0]?.id||0), deals:attachDealTaskActivity(context.user.companyId,deals), closed: { won: Number(closed?.won || 0), lost: Number(closed?.lost || 0) } };
@@ -1683,7 +1682,7 @@ async function routeApiHandler(request, response, url, body, context) {
   const contactRead=path.match(/^\/api\/contacts\/(\d+)$/);
   if(method==='GET'&&contactRead)return contactRecord(context.user.companyId,parseId(contactRead[1]));
   if (method === 'GET' && path === '/api/contacts') {
-    return all(`SELECT ct.*, COALESCE(o.name,ct.company) AS company, o.id AS organization_id, o.phone AS company_phone,o.email AS company_email,o.socials AS company_socials,o.website AS company_website,o.segment AS company_segment,GROUP_CONCAT(t.tag) AS tags,
+    return all(`SELECT ct.*,${contactNameSql('ct')} AS display_name, COALESCE(o.name,ct.company) AS company, o.id AS organization_id, o.phone AS company_phone,o.email AS company_email,o.socials AS company_socials,o.website AS company_website,o.segment AS company_segment,GROUP_CONCAT(t.tag) AS tags,
       CASE ct.source WHEN 'whatsapp' THEN 'WhatsApp' WHEN 'instagram' THEN 'Instagram' WHEN 'facebook' THEN 'Facebook' WHEN 'meta_ads' THEN 'Meta Ads' WHEN 'google_ads' THEN 'Google Ads' WHEN 'indicacao' THEN 'Indicação' WHEN 'organico' THEN 'Orgânico' WHEN 'outro' THEN 'Outro' ELSE 'Cadastro manual' END AS acquisition_channel,
       d.value_cents, d.score, d.status AS deal_status, d.lost_reason, COALESCE(s.display_name,s.name) AS stage_name,p.id AS pipeline_id,p.name AS pipeline_name
       FROM contacts ct LEFT JOIN contact_tags t ON t.contact_id=ct.id
@@ -1720,18 +1719,9 @@ async function routeApiHandler(request, response, url, body, context) {
   }
   match = path.match(/^\/api\/contacts\/(\d+)$/);
   if (method === 'PATCH' && match) {
-    const id=parseId(match[1]); if(!get('SELECT 1 FROM contacts WHERE id=? AND company_id=?',[id,context.user.companyId]))throw Object.assign(new Error('Contato não encontrado.'),{statusCode:404});
-    const input={...(body||{})};
-    if(input.name!==undefined){input.name=String(input.name||'').trim().slice(0,120);if(!input.name)throw Object.assign(new Error('Informe o nome do contato.'),{statusCode:400});}
-    if(input.phone!==undefined&&String(input.phone||'').trim())input.phone=normalizedPhone(input.phone);
-    if(input.profile_picture_url!==undefined){input.profile_picture_url=String(input.profile_picture_url||'').trim().slice(0,1000)||null;if(input.profile_picture_url&&!/^https:\/\//i.test(input.profile_picture_url))throw Object.assign(new Error('A foto precisa usar uma URL HTTPS válida.'),{statusCode:400});}
-    if(input.company!==undefined){const company=String(input.company||'').trim().slice(0,120);input.company=company||null;if(company){run('INSERT OR IGNORE INTO organizations(company_id,name) VALUES (?,?)',[context.user.companyId,company]);input.organization_id=get('SELECT id FROM organizations WHERE company_id=? AND lower(name)=lower(?)',[context.user.companyId,company])?.id||null;}else input.organization_id=null;}
-    if(input.organization_id&&!get('SELECT 1 FROM organizations WHERE id=? AND company_id=?',[Number(input.organization_id),context.user.companyId]))throw Object.assign(new Error('Empresa não encontrada.'),{statusCode:404});
-    if(input.organization_id&&input.company===undefined)input.company=get('SELECT name FROM organizations WHERE id=? AND company_id=?',[Number(input.organization_id),context.user.companyId])?.name||null;
-    const allowed=['name','phone','email','company','segment','location','organization_id','notes','consent_status','profile_picture_url']; const entries=Object.entries(input).filter(([key])=>allowed.includes(key));
-    if(!entries.length)throw Object.assign(new Error('Nenhum campo permitido foi informado.'),{statusCode:400});
-    run(`UPDATE contacts SET ${entries.map(([key])=>`${key}=?`).join(',')},updated_at=? WHERE id=?`,[...entries.map(([,value])=>value===''?null:value),now(),id]);
-    return get('SELECT * FROM contacts WHERE id=?',[id]);
+    const id=parseId(match[1]),allowed=['name','phone','email','company','segment','location','organization_id','notes','consent_status','profile_picture_url'];
+    if(!Object.keys(body||{}).some(name=>allowed.includes(name)))throw Object.assign(new Error('Nenhum campo permitido foi informado.'),{statusCode:400});
+    return updateContactDetails(context.user.companyId,id,body,{allowPicture:true,allowConsent:true,allowOrganization:true});
   }
 
   if(path==='/api/preferences/message-signature'){
@@ -1931,7 +1921,7 @@ async function routeApiHandler(request, response, url, body, context) {
   }
 
   if (method === 'GET' && path === '/api/agent/runs') {
-    return all(`SELECT r.*, ct.name AS contact_name,ct.whatsapp_profile_name, c.intent AS current_intent,
+    return all(`SELECT r.*, ct.name AS contact_name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS contact_display_name, c.intent AS current_intent,
       (SELECT COUNT(*) FROM tool_calls t WHERE t.run_id=r.id) AS tools,
       (SELECT GROUP_CONCAT(tool_name, ', ') FROM tool_calls t WHERE t.run_id=r.id) AS tool_names
       FROM agent_runs r JOIN conversations c ON c.id=r.conversation_id JOIN contacts ct ON ct.id=c.contact_id
@@ -1949,7 +1939,7 @@ async function routeApiHandler(request, response, url, body, context) {
       if(url.searchParams.get('end')){where.push(undated?'(t.due_at IS NULL OR date(t.due_at)<=?)':'date(t.due_at)<=?');params.push(url.searchParams.get('end'));}
     }
     if (url.searchParams.get('assigned_to')) { where.push('t.assigned_to=?'); params.push(parseId(url.searchParams.get('assigned_to'))); }
-    return all(`SELECT t.*, ${taskSourceSql('t')} AS source, ct.name AS contact_name,ct.whatsapp_profile_name, ct.company, d.title AS deal_title,u.name AS assigned_name
+    return all(`SELECT t.*, ${taskSourceSql('t')} AS source, ct.name AS contact_name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS contact_display_name, ct.company, d.title AS deal_title,u.name AS assigned_name
       FROM tasks t${relation.where==='1=1'?'':' NOT INDEXED'} LEFT JOIN contacts ct ON ct.id=t.contact_id AND ct.company_id=t.company_id LEFT JOIN users u ON u.id=t.assigned_to LEFT JOIN deals d ON d.id=t.deal_id AND EXISTS(SELECT 1 FROM contacts task_deal_contact WHERE task_deal_contact.id=d.contact_id AND task_deal_contact.company_id=t.company_id)
       ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY t.status, t.due_at`, params);
   }

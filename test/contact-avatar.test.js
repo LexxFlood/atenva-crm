@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
+import {contactName} from '../public/assets/contact-name.js';
 
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 function runtime() {
@@ -9,7 +10,7 @@ function runtime() {
   const document = { addEventListener(type, listener, capture) { listeners.set(type, { listener, capture }); } };
   const source = app.slice(app.indexOf('function initials('), app.indexOf('function robustBarHeight('));
   const escape = app.slice(app.indexOf('function escapeHtml('), app.indexOf('function parseJson('));
-  return { ...runInNewContext(`${escape}\n${source}\n({contactAvatar})`, { document, URL }), listeners };
+  return { ...runInNewContext(`${escape}\n${source}\n({contactAvatar})`, { document, URL, contactName }), listeners };
 }
 
 test('avatar mostra nome acessível, iniciais e foto HTTPS sem scripts inline', () => {

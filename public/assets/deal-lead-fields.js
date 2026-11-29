@@ -1,6 +1,7 @@
 import {taskIcon} from './task-policy.js';
+import {contactName} from './contact-name.js';
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-export function dealPersonName(deal){const candidates=[deal.whatsapp_profile_name,deal.contact_name,deal.phone,deal.title];return candidates.map(value=>String(value||'').replace(/\s*[·•-]\s*whatsapp\s*$/i,'').trim()).find(value=>/[\p{L}\p{N}]/u.test(value))||'Contato sem nome';}
+export function dealPersonName(deal){const candidates=[contactName(deal),deal.phone,deal.title];return candidates.map(value=>String(value||'').replace(/\s*[·•-]\s*whatsapp\s*$/i,'').trim()).find(value=>/[\p{L}\p{N}]/u.test(value))||'Contato sem nome';}
 export function dealBusinessName(deal){
  const title=String(deal.title||'').trim(),legacy=title.match(/^(.*?)\s*[·•-]\s*whatsapp\s*$/i),key=value=>String(value||'').normalize('NFKC').trim().replace(/\s+/g,' ').toLocaleLowerCase('pt-BR');
  const generated=legacy&&[deal.contact_name,deal.whatsapp_profile_name,'Novo contato','Contato sem nome'].some(name=>key(name)&&key(name)===key(legacy[1]));

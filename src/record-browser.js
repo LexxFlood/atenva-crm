@@ -3,10 +3,11 @@ import {decorateDealSources} from './lead-sources.js';
 import { all, get } from './db.js';
 import {withContactReceivedOrder} from './received-order.js';
 import {attachDealTaskActivity} from './task-relations.js';
+import {contactNameSql,dealRecordVersionSql,withDealRecordVersion} from './contact-details.js';
 export {searchRecords} from './global-search.js';
 
 const acquisitionChannel="CASE ct.source WHEN 'whatsapp' THEN 'WhatsApp' WHEN 'instagram' THEN 'Instagram' WHEN 'facebook' THEN 'Facebook' WHEN 'meta_ads' THEN 'Meta Ads' WHEN 'google_ads' THEN 'Google Ads' WHEN 'indicacao' THEN 'Indicação' WHEN 'organico' THEN 'Orgânico' WHEN 'outro' THEN 'Outro' ELSE 'Cadastro manual' END";
-const projection = `SELECT ct.id,ct.company_id,ct.whatsapp_id,ct.phone,ct.name,ct.whatsapp_profile_name,ct.commercial_type,ct.email,ct.segment,ct.location,ct.profile_picture_url,ct.source,ct.lifecycle,ct.qualification,ct.consent_status,ct.notes,ct.custom_fields,ct.created_at,ct.updated_at,ct.last_seen_at, COALESCE(o.name,ct.company) AS company, o.id AS organization_id, o.phone AS company_phone,o.email AS company_email,o.socials AS company_socials,o.website AS company_website,o.segment AS company_segment,GROUP_CONCAT(t.tag) AS tags,
+const projection = `SELECT ct.id,ct.company_id,ct.whatsapp_id,ct.phone,ct.name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS display_name,ct.commercial_type,ct.email,ct.segment,ct.location,ct.profile_picture_url,ct.source,ct.lifecycle,ct.qualification,ct.consent_status,ct.notes,ct.custom_fields,ct.created_at,ct.updated_at,ct.last_seen_at, COALESCE(o.name,ct.company) AS company, o.id AS organization_id, o.phone AS company_phone,o.email AS company_email,o.socials AS company_socials,o.website AS company_website,o.segment AS company_segment,GROUP_CONCAT(t.tag) AS tags,
       ${acquisitionChannel} AS acquisition_channel,
       d.id AS deal_id,d.lead_temperature,d.value_cents, d.score, d.status AS deal_status, d.lost_reason, COALESCE(ps.display_name,s.display_name,s.name) AS stage_name,p.id AS pipeline_id,p.name AS pipeline_name
       FROM contacts ct LEFT JOIN contact_tags t ON t.contact_id=ct.id
@@ -66,7 +67,7 @@ export function contactRecord(companyId,id) {
 // Optional UUIDs keep idempotent replays from reading a recycled numeric ID.
 export function dealRecords(companyId,identities) {
  if(!identities.length)return [];
- const records=all(`SELECT d.*,ct.name AS contact_name,ct.whatsapp_profile_name,ct.commercial_type,ct.lifecycle,ct.qualification,ct.custom_fields,ct.location,COALESCE(o.name,ct.company) AS company,ct.phone,ct.email,ct.source,ct.segment,ct.notes AS sdr_notes,o.id AS organization_id,
+ const records=all(`SELECT d.*,${dealRecordVersionSql()} AS record_version,ct.name AS contact_name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS contact_display_name,ct.commercial_type,ct.lifecycle,ct.qualification,ct.custom_fields,ct.location,COALESCE(o.name,ct.company) AS company,ct.phone,ct.email,ct.source,ct.segment,ct.notes AS sdr_notes,o.id AS organization_id,
    COALESCE(ps.display_name,s.display_name,s.name) AS stage_name,s.pipeline_id,p.name AS pipeline_name,p.kind AS pipeline_kind,u.name AS owner_name,u.avatar AS owner_avatar,
    cv.id AS conversation_id,cv.summary AS ai_summary,cv.next_action
    FROM json_each(?) requested JOIN deals d ON d.id=json_extract(requested.value,'$.id') AND (json_extract(requested.value,'$.workflow_uuid') IS NULL OR d.workflow_uuid=json_extract(requested.value,'$.workflow_uuid'))
@@ -76,7 +77,7 @@ export function dealRecords(companyId,identities) {
    LEFT JOIN conversations cv ON cv.id=COALESCE((SELECT b.conversation_id FROM workflow_conversation_deals b JOIN conversations linked ON linked.id=b.conversation_id AND linked.contact_id=ct.id WHERE b.company_id=ct.company_id AND b.deal_id=d.id AND b.is_primary=1 ORDER BY linked.id DESC LIMIT 1),(SELECT id FROM conversations WHERE contact_id=ct.id ORDER BY id DESC LIMIT 1))
    WHERE ct.company_id=? ORDER BY CAST(requested.key AS INTEGER)`,[JSON.stringify(identities),companyId]);
  if(!records.length)return [];
- return attachDealTaskActivity(companyId,withContactReceivedOrder(companyId,decorateDealSources(companyId,records),{sort:false}));
+ return attachDealTaskActivity(companyId,withContactReceivedOrder(companyId,decorateDealSources(companyId,records.map(withDealRecordVersion)),{sort:false}));
 }
 export function dealRecord(companyId,id) {
  const [record]=dealRecords(companyId,[{id}]);

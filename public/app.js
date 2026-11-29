@@ -1,6 +1,7 @@
 import {inboxBusinessPill,openInboxBusiness,contactBusinessFields,originFilterOptions,createOriginCatalog} from './assets/inbox-business.js';
 import {dealOriginDetails} from './assets/deal-origin.js';
 import {dealPersonName,dealBusinessName,dealLeadFields,leadSourceOptions,temperatureOptions,bindDealLeadControls} from './assets/deal-lead-fields.js';
+import {contactName} from './assets/contact-name.js';
 import { CONTENT_APPROVAL_COMPANY_SLUG } from './assets/content-approval-scope.js';
 import {canUse} from './assets/role-permission-policy.js';
 import {isPlatformOperator,hasActiveCompany,canOpenAccountSettings} from './assets/account-access-policy.js';
@@ -197,7 +198,8 @@ const pipelinePolling=createPollingPolicy();
 let pipelineLiveTimer=null,pipelineLivePending=false,pipelineLiveRevision=0,pipelineSession=0,pipelineOrderVersion='',pipelineLiveKey='';
 const pipelineWrites=createScopedWrites();
 const reportsSync=createReportSync({isVisible:()=>Boolean(state.user)&&state.view==='qualification'&&!document.hidden&&navigator.onLine!==false,canRefresh:()=>canRefreshQualification(),refresh:()=>renderQualification({background:true}),pollInterval:30000,onError:error=>{if(!error.staleRequest&&!error.sessionExpired)toast('Não foi possível atualizar os relatórios',error.message,'error');}});
-const reportChanges=createReportChangeChannel({getCompanyId:()=>state.user?.companyId||state.user?.company_id,onChange:()=>{requestPool.clearCache(key=>{try{return /^\/api\/(?:insights|revenue)(?:\/|\?|$)/.test(JSON.parse(key)[0]);}catch{return true;}});recentViews.delete('qualification');reportsSync.changed();}});
+const reportChanges=createReportChangeChannel({getCompanyId:()=>state.user?.companyId||state.user?.company_id,onChange:refreshOrganizationData});
+let refreshVisibleContactPage=null,organizationRefreshPending=false;
 function pipelineWriteScope(){return `${scopedPreference('pipeline-write')}:${pipelineSession}`;}
 function stopPipelineLive(){clearTimeout(pipelineLiveTimer);pipelineLiveTimer=null;}
 function schedulePipelineLive(delay=pipelinePolling.delay()){stopPipelineLive();if(state.user&&state.view==='pipeline'&&!document.hidden&&navigator.onLine!==false)pipelineLiveTimer=setTimeout(refreshPipelineLive,delay);}
@@ -306,8 +308,8 @@ async function refreshInboxLive() {
     Object.assign(state.selectedConversation,result.conversation,{messages});
     const header=document.querySelector('.chat-header'),profile=state.selectedConversation;
     if(header){const title=header.querySelector('.chat-header-copy strong');if(title)title.textContent=contactDisplayName(profile);const avatar=header.querySelector('.contact-avatar');if(avatar&&(avatar.getAttribute('aria-label')!==contactDisplayName(profile)||(avatar.querySelector('img')?.getAttribute('src')||'')!==(profile.profile_picture_url||'')))avatar.outerHTML=contactAvatar(profile);}
-    syncContactSummary(profile);
-    syncConversationMode();const businessFields=document.querySelector('#contact-business-fields');const businessKey=JSON.stringify([profile.business_deal_id,profile.commercial_type,profile.lead_source_id,profile.lead_source?.name,profile.lead_source?.color,profile.lead_source?.icon,profile.lead_temperature,profile.business?.title,profile.business?.pipeline_name,profile.business?.stage_name,profile.business?.currency,profile.business?.value_cents,profile.business?.score,profile.business?.owner_id,profile.business?.owner_name]);if(businessFields&&businessFields.dataset.businessKey!==businessKey&&!businessFields.contains(document.activeElement)){businessFields.innerHTML=contactBusinessFields(profile);businessFields.dataset.businessKey=businessKey;}const stageLabel=document.querySelector('[data-contact-stage]');if(stageLabel)stageLabel.textContent=state.selectedConversation.stage_name?`${state.selectedConversation.pipeline_name} · ${state.selectedConversation.stage_name}`:'Sem etapa no funil';
+    syncContactIdentity(profile);syncContactSummary(profile);
+    syncConversationMode();syncContactOwnerTransfer(profile);const businessFields=document.querySelector('#contact-business-fields');const businessKey=JSON.stringify([profile.business_deal_id,profile.commercial_type,profile.lead_source_id,profile.lead_source?.name,profile.lead_source?.color,profile.lead_source?.icon,profile.lead_temperature,profile.business?.title,profile.business?.pipeline_name,profile.business?.stage_name,profile.business?.currency,profile.business?.value_cents,profile.business?.score,profile.business?.owner_id,profile.business?.owner_name]);if(businessFields&&businessFields.dataset.businessKey!==businessKey&&!businessFields.contains(document.activeElement)){businessFields.innerHTML=contactBusinessFields(profile);businessFields.dataset.businessKey=businessKey;}const stageLabel=document.querySelector('[data-contact-stage]');if(stageLabel)stageLabel.textContent=state.selectedConversation.stage_name?`${state.selectedConversation.pipeline_name} · ${state.selectedConversation.stage_name}`:'Sem etapa no funil';
     if(document.hasFocus()&&state.selectedConversation.unread_count>0)acknowledgeInboxRead(state.selectedConversation);
     if(changed){messages.sort((a,b)=>dateFromUtc(a.created_at)-dateFromUtc(b.created_at)||Number(a.id)-Number(b.id));voicePlayersCleanup=bindVoicePlayers(document.querySelector('#view-inbox'));}
 
@@ -318,13 +320,14 @@ async function refreshInboxLive() {
   }finally{inboxLivePending=false;scheduleInboxLive(retryDelay);}
 }
 
-document.addEventListener('visibilitychange',()=>{if(document.hidden){stopInboxLive();stopPipelineLive();reportsSync.stop();}else{scheduleInboxLive(0);schedulePipelineLive(0);reportsSync.schedule(0);}});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){stopInboxLive();stopPipelineLive();reportsSync.stop();}else{scheduleInboxLive(0);schedulePipelineLive(0);reportsSync.schedule(0);if(organizationRefreshPending)refreshOrganizationData();}});
 window.addEventListener('offline',()=>{stopInboxLive();stopPipelineLive();reportsSync.stop();});
-window.addEventListener('online',()=>{inboxPolling.activity();pipelinePolling.activity();scheduleInboxLive(0);schedulePipelineLive(0);reportsSync.schedule(0);});
+window.addEventListener('online',()=>{inboxPolling.activity();pipelinePolling.activity();scheduleInboxLive(0);schedulePipelineLive(0);reportsSync.schedule(0);if(organizationRefreshPending)refreshOrganizationData();});
 window.addEventListener('focus',()=>reportsSync.schedule(0));
 for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=>{if(state.view==='inbox'){if(!inboxLivePending&&inboxLiveTimer===null)scheduleInboxLive();}else if(state.view==='pipeline'){if(!pipelineLivePending&&pipelineLiveTimer===null)schedulePipelineLive();}},{passive:true});
 
 function resetCompanyScopedState() {
+  organizationRefreshPending=false;refreshVisibleContactPage=null;
   supportWorkspace?.destroy();
   chatbotsWorkspaceController?.destroy();chatbotsWorkspaceController=null;
   document.querySelectorAll('.agent-settings-dialog, .conversation-learning-dialog').forEach(dialog=>dialog.close());
@@ -1022,10 +1025,20 @@ function initials(name = '') {
   return String(name || '').match(/[\p{L}\p{N}]+/gu)?.slice(0, 2).map(part => part[0]).join('').toUpperCase() || 'WA';
 }
 function contactDisplayName(contact = {}) {
-  const name = String(contact.channel==='instagram'?contact.name:(contact.whatsapp_profile_name||contact.name)||'').trim();
+  const name = contactName(contact);
   if (/[\p{L}\p{N}]/u.test(name)) return name;
   const digits = String(contact.phone || '').replace(/\D/g, '');
   return digits ? `Contato • ${digits.slice(-4)}` : 'Contato do WhatsApp';
+}
+function syncContactIdentity(conversation){
+ if(Number(state.selectedConversation?.id)!==Number(conversation.id))return;
+ const panel=document.querySelector('#contact-detail');if(!panel)return;
+ const profile=panel.querySelector('.detail-profile');
+ if(profile){const name=profile.querySelector('h3'),company=profile.querySelector('p'),avatar=profile.querySelector('.contact-avatar');if(name)name.textContent=contactDisplayName(conversation);if(company)company.textContent=conversation.company||'Sem empresa informada';if(avatar&&(avatar.getAttribute('aria-label')!==contactDisplayName(conversation)||(avatar.querySelector('img')?.getAttribute('src')||'')!==(conversation.profile_picture_url||'')))avatar.outerHTML=contactAvatar(conversation);}
+ const fields=panel.querySelectorAll('#contact-detail-values .detail-field strong');
+ for(const [index,value] of [conversation.channel==='instagram'?'Direct':conversation.phone,conversation.email||'Adicionar',conversation.segment||'Adicionar',conversation.location||'Adicionar'].entries())if(fields[index])fields[index].textContent=value||'';
+ const form=panel.querySelector('#contact-side-form');
+ if(form?.hidden)for(const key of ['name','company','phone','email','segment','location','profile_picture_url'])if(form.elements[key])form.elements[key].value=conversation[key]||'';
 }
 function contactAvatar(contact, className='conversation-avatar') {
   const name = contactDisplayName(contact || {});
@@ -1644,12 +1657,32 @@ function renderContactDetail(c) {
   return `<aside class="detail-column ${contactDetailsAreOpen() ? 'open' : ''}" id="contact-detail" aria-label="Informações do contato" ${contactDetailsAreOpen() ? '' : 'hidden'}><div class="contact-detail-heading"><strong>Informações do contato</strong><button type="button" class="detail-close" id="detail-close" aria-label="Fechar informações do contato" title="Fechar informações do contato">${icon('x')}</button></div><div class="detail-profile">${contactAvatar(c)}<h3>${escapeHtml(contactDisplayName(c))}</h3><p>${escapeHtml(c.company || 'Sem empresa informada')}</p></div>
     <div class="detail-section contact-detail-section"><header><h4>Contato</h4><button type="button" class="detail-edit-button" id="edit-contact-side">${icon('sliders')} Editar dados</button></header><label class="contact-commercial-label">Tipo de contato<select id="contact-commercial-type" aria-label="Tipo de contato" ${canUse(state.user,'deals.edit')?'':'disabled'}>${contactTypes.map(([value,label])=>`<option value="${value}" ${contactType(c)===value?'selected':''}>${label}</option>`).join('')}</select><small>Lead: novas oportunidades. Prospect: prospecção ativa. Clientes ficam no funil de clientes; colaboradores, parceiros e outros ficam apenas nas conversas.</small></label><div id="contact-detail-values"><div class="detail-field"><span>${c.channel==='instagram'?'Instagram':'WhatsApp'}</span><strong>${escapeHtml(c.channel==='instagram'?'Direct':c.phone)}</strong></div><div class="detail-field"><span>E-mail</span><strong>${escapeHtml(c.email || 'Adicionar')}</strong></div><div class="detail-field"><span>Segmento</span><strong>${escapeHtml(c.segment || 'Adicionar')}</strong></div><div class="detail-field"><span>Local</span><strong>${escapeHtml(c.location || 'Adicionar')}</strong></div></div><form class="contact-side-form" id="contact-side-form" hidden><label>Nome<input name="name" maxlength="120" value="${escapeHtml(c.name||'')}" required></label><label>Foto do contato (URL HTTPS)<input name="profile_picture_url" type="url" maxlength="1000" value="${escapeHtml(c.profile_picture_url||'')}" placeholder="https://..."></label><label>Empresa<input name="company" maxlength="120" value="${escapeHtml(c.company||'')}" placeholder="Adicionar empresa"></label><label>WhatsApp<input name="phone" maxlength="30" value="${escapeHtml(c.phone||'')}" required></label><label>E-mail<input name="email" type="email" maxlength="160" value="${escapeHtml(c.email||'')}" placeholder="Adicionar e-mail"></label><label>Segmento<input name="segment" maxlength="100" value="${escapeHtml(c.segment||'')}" placeholder="Adicionar segmento"></label><label>Local<input name="location" maxlength="160" value="${escapeHtml(c.location||'')}" placeholder="Cidade, UF"></label><label>Observações<textarea name="notes" rows="3" maxlength="1000" placeholder="Contexto e informações importantes">${escapeHtml(c.notes||'')}</textarea></label><div class="contact-side-actions"><button type="button" class="ghost-button" id="cancel-contact-side">Cancelar</button><button type="submit" class="primary-button">Salvar</button></div></form></div>
     <div class="detail-section" data-contact-business-section ${businessAllowed?'':'hidden'}><h4>Negócio</h4><div id="contact-business-fields">${contactBusinessFields(c)}</div><div id="conversation-business-context" class="workflow-business-context"></div></div>
+    <div class="detail-section contact-owner-transfer" id="contact-owner-transfer"><h4>Transferir o contato</h4><p class="contact-owner-transfer-note" role="status">Abra as informações do contato para escolher o responsável.</p></div>
     <div class="detail-section"><h4>Resumo do ${escapeHtml(agentLabel())}</h4><div class="ai-summary" aria-live="polite"><p data-contact-summary>${escapeHtml(c.grounded_summary || (Object.hasOwn(c,'tasks')?'Ainda não há informações suficientes.':'Carregando resumo…'))}</p><strong>Próxima ação</strong><p data-contact-next-action>${escapeHtml(c.summary_next_action || 'Atualize o resumo para definir o próximo passo.')}</p><small data-contact-summary-progress ${contactSummaryProgressText(c.summary_progress)?'':'hidden'}>${escapeHtml(contactSummaryProgressText(c.summary_progress))}</small><button type="button" class="link-button" id="refresh-summary" ${canUse(state.user,'conversations.edit')?'':'disabled'}>${icon('spark')} Atualizar resumo</button></div></div>
     <div class="detail-section contact-activity-section"><h4>Atividades do contato</h4><div class="conversation-reminder-actions"><button type="button" class="soft-button" id="schedule-conversation-side" ${canUse(state.user,'conversations.edit')?'':'disabled'}>${icon('send')} Agendar mensagem</button><button type="button" class="soft-button" id="chat-view-tasks">${icon('calendar')} Ver tarefas do contato</button><button type="button" class="soft-button" id="chat-new-task" ${canUse(state.user,'tasks.create')?'':'disabled'}>${icon('plus')} Criar tarefa</button></div><div class="conversation-reminder-list" id="contact-activity-list">${contactActivityList(c)}</div></div>
 
     ${c.channel==='instagram'?'':'<div class="detail-section conversation-chatbot" id="conversation-chatbot"><h4>Chatbot</h4><p class="conversation-chatbot-note" role="status">Abra as informações do contato para escolher um chatbot.</p></div>'}
     <div class="detail-section"><button type="button" class="soft-button" id="toggle-mode" style="width:100%" ${canUse(state.user,'conversations.edit')?'':'disabled'}>${c.mode !== 'autopilot' ? `${icon('spark')} Devolver para o ${escapeHtml(agentLabel())}` : `${icon('users')} Assumir conversa`}</button></div>
   </aside>`;
+}
+
+const contactOwnerTransferBindings=new WeakMap();
+function syncContactOwnerTransfer(conversation){const root=document.querySelector('#contact-owner-transfer');if(root&&conversation.id===state.selectedConversation?.id&&Object.hasOwn(conversation,'assigned_to'))contactOwnerTransferBindings.get(root)?.sync(conversation.assigned_to);}
+async function mountContactOwnerTransfer(){
+ const root=document.querySelector('#contact-owner-transfer'),conversation=state.selectedConversation,id=conversation?.id;
+ if(!root||!id||!contactDetailsAreOpen()||root.dataset.ownerLoading||contactOwnerTransferBindings.has(root))return;
+ root.dataset.ownerLoading='1';const context=lazyWorkspaceContext('inbox'),current=()=>context.isCurrent()&&state.selectedConversation?.id===id&&root.isConnected;
+ try{const {createContactOwnerTransfer}=await import('./assets/contact-owner-transfer.js');if(!current())return;const binding=createContactOwnerTransfer({root,conversationId:id,ownerId:conversation.assigned_to,api:context.api,isCurrent:current,canEdit:()=>canUse(state.user,'conversations.edit'),escapeHtml,icon,onChange:result=>{
+  if(!current())return;const transfer=result.transfer||result,ownerId=Number(transfer.owner_id),ownerName=transfer.owner_name||result.owner_name||'',contactId=Number(transfer.contact_id||result.contact_id||conversation.contact_id),conversationIds=new Set((transfer.conversation_ids||result.conversation_ids||[id]).map(Number));
+  const {messages,message_page,...profile}=result.conversation||{};
+  Object.assign(conversation,profile,{assigned_to:ownerId});Object.assign(state.selectedConversation,profile,{assigned_to:ownerId});syncContactIdentity(state.selectedConversation);
+  for(const item of state.conversations){if(Number(item.contact_id)===contactId||conversationIds.has(Number(item.id))){item.assigned_to=ownerId;if(item.business)item.business={...item.business,owner_id:ownerId,owner_name:ownerName};}}
+  for(const conversationId of conversationIds){conversationReads.invalidatePrefix(conversationReadPrefix(conversationId));conversationSnapshots.invalidatePrefix(conversationReadPrefix(conversationId));}conversationSnapshotRevision++;
+  const fields=document.querySelector('#contact-business-fields');if(fields)fields.innerHTML=contactBusinessFields(state.selectedConversation);
+  state.inboxListVersion='';state.conversationsLoadedAt=0;scheduleInboxLive(0);toast('Contato transferido',`${ownerName||'A pessoa selecionada'} agora é responsável pelo contato e pelos negócios em aberto.`);
+ }});contactOwnerTransferBindings.set(root,binding);await binding.load();}
+ catch(error){if(current()){root.innerHTML=`<h4>Transferir o contato</h4><p class="contact-owner-transfer-note" role="alert">${escapeHtml(error.message||'Não foi possível carregar os responsáveis.')}</p><button type="button" class="ghost-button" data-owner-retry>Tentar novamente</button>`;root.querySelector('[data-owner-retry]').onclick=()=>void mountContactOwnerTransfer();}}
+ finally{delete root.dataset.ownerLoading;}
 }
 
 const conversationChatbotBindings=new WeakMap();
@@ -1665,7 +1698,7 @@ async function mountConversationChatbot(){
  catch(error){if(current()){root.innerHTML=`<h4>Chatbot</h4><p class="conversation-chatbot-note" role="alert">${escapeHtml(error.message||'Não foi possível carregar os chatbots.')}</p><button type="button" class="ghost-button" data-chatbot-retry>Tentar novamente</button>`;root.querySelector('[data-chatbot-retry]').onclick=()=>void mountConversationChatbot();}}
  finally{delete root.dataset.chatbotLoading;}
 }
-async function mountBusinessContext(){void mountConversationChatbot();const root=document.querySelector('#conversation-business-context'),conversation=state.selectedConversation,id=conversation?.id;if(!root||!id||!['lead','prospect','customer'].includes(contactType(conversation))||!contactDetailsAreOpen()||root.dataset.loading)return;root.dataset.loading='1';if(conversation.business_count<=1&&conversation.business_deal_id){root.innerHTML='<button type="button" class="ghost-button">Histórico e automação</button>';root.querySelector('button').onclick=()=>void openBusinessWorkflow(conversation.business_deal_id);return;}const context=workflowContext(),{mountConversationBusiness}=await import('./assets/pipeline-workflow.js');await mountConversationBusiness({root,...context,conversationId:id,isCurrent:()=>context.isCurrent()&&state.selectedConversation?.id===id,onOpen:dealId=>void openBusinessWorkflow(dealId),onChange:()=>{state.inboxListVersion='';void refreshInboxLive();}});}
+async function mountBusinessContext(){void mountContactOwnerTransfer();void mountConversationChatbot();const root=document.querySelector('#conversation-business-context'),conversation=state.selectedConversation,id=conversation?.id;if(!root||!id||!['lead','prospect','customer'].includes(contactType(conversation))||!contactDetailsAreOpen()||root.dataset.loading)return;root.dataset.loading='1';if(conversation.business_count<=1&&conversation.business_deal_id){root.innerHTML='<button type="button" class="ghost-button">Histórico e automação</button>';root.querySelector('button').onclick=()=>void openBusinessWorkflow(conversation.business_deal_id);return;}const context=workflowContext(),{mountConversationBusiness}=await import('./assets/pipeline-workflow.js');await mountConversationBusiness({root,...context,conversationId:id,isCurrent:()=>context.isCurrent()&&state.selectedConversation?.id===id,onOpen:dealId=>void openBusinessWorkflow(dealId),onChange:()=>{state.inboxListVersion='';void refreshInboxLive();}});}
 
 function bindInbox({bindList=true}={}) {
   document.querySelector('#contact-business-fields')?.addEventListener('click',event=>{if(event.target.closest('[data-edit-business]'))void editInboxBusiness(state.selectedConversation);});
@@ -1969,13 +2002,13 @@ async function refreshPipelineLive(){
   const result=await api('/api/pipeline?'+query,{fresh:true,timeoutMs:12000});if(!current())return;
   if(typeof result.order_version!=='string'||result.order!==null&&!Array.isArray(result.order))throw new Error('Ordenação indisponível.');
   if(result.order===null){pipelineOrderVersion=result.order_version;pipelinePolling.success(false);return;}
-  const order=sortInboundActivity(result.order),known=new Map(state.pipeline.deals.map(deal=>[deal.id,deal])),changed=order.length!==state.pipeline.deals.length||order.some((row,index)=>{const old=state.pipeline.deals[index];return !old||['id','contact_id','workflow_uuid','deleted_archive_id','stage_id','status','last_inbound_at','last_inbound_id','inbound_sort_ms'].some(field=>old[field]!==row[field]);});
+  const order=sortInboundActivity(result.order),known=new Map(state.pipeline.deals.map(deal=>[deal.id,deal])),changed=order.length!==state.pipeline.deals.length||order.some((row,index)=>{const old=state.pipeline.deals[index];return !old||['id','contact_id','workflow_uuid','record_version','deleted_archive_id','stage_id','status','last_inbound_at','last_inbound_id','inbound_sort_ms'].some(field=>old[field]!==row[field]);});
   if(!changed){pipelineOrderVersion=result.order_version;pipelinePolling.success(false);return;}
   for(const row of order){const old=known.get(row.id);if(old&&['contact_id','workflow_uuid'].some(field=>old[field]!==row[field]))pipelineSelected.delete(row.id);}
-  const missing=order.filter(row=>!known.has(row.id)||['contact_id','workflow_uuid','status'].some(field=>known.get(row.id)[field]!==row[field])),stages=new Set(state.pipeline.stages.map(stage=>stage.id));
+  const missing=order.filter(row=>!known.has(row.id)||['contact_id','workflow_uuid','record_version','status'].some(field=>known.get(row.id)[field]!==row[field])),stages=new Set(state.pipeline.stages.map(stage=>stage.id));
   if(pipelineFilter.status==='deleted'||missing.length>5||missing.some(row=>row.status==='deleted')||order.some(row=>!stages.has(row.stage_id))){pipelinePolling.success(true);await renderPipeline({preserve:true,fresh:true});if(key===pipelineLiveContext()&&state.view==='pipeline')pipelineOrderVersion=result.order_version;return;}
   const hydrated=await Promise.all(missing.map(row=>api(`/api/deals/${row.id}`,{fresh:true,timeoutMs:12000})));if(!current())return;
-  if(hydrated.some(deal=>{const row=order.find(row=>row.id===deal.id);return !row||['contact_id','workflow_uuid','stage_id','status'].some(field=>deal[field]!==row[field]);})){pipelineOrderVersion='';pipelinePolling.success(true);return;}
+  if(hydrated.some(deal=>{const row=order.find(row=>row.id===deal.id);return !row||['contact_id','workflow_uuid','record_version','stage_id','status'].some(field=>deal[field]!==row[field]);})){pipelineOrderVersion='';pipelinePolling.success(true);return;}
   state.pipeline.deals=mergeInboundOrder(state.pipeline.deals,order,hydrated);
   for(const row of missing){document.querySelector(`#view-pipeline [data-deal="${row.id}"]`)?.remove();document.querySelector(`#view-pipeline [data-deal-list-row="${row.id}"]`)?.remove();}
   reconcilePipelineOrder();pipelineOrderVersion=result.order_version;pipelinePolling.success(true);
@@ -2224,7 +2257,7 @@ function openDealPage(id,record=null){closeModals();return navigate('deal',{deal
 let dealWorkspaceController=null;
 async function renderDealPage(payload={}){
  const dealId=Number(payload?.dealId||dealIdFromHash(location.hash)||state.activeDealId);if(!Number.isSafeInteger(dealId)||dealId<1)throw new Error('Negócio não encontrado.');state.activeDealId=dealId;
- const scope=scopedPreference('deal-page'),token=navigationToken,user=state.user,session=csrfToken,headers={...companyRequestHeaders(),'X-CSRF-Token':session},isCurrent=()=>scope===scopedPreference('deal-page')&&token===navigationToken&&state.view==='deal'&&state.activeDealId===dealId&&state.user===user&&csrfToken===session;
+ const scope=scopedPreference('deal-page'),token=navigationToken,user=state.user,session=csrfToken,context=lazyWorkspaceContext('deal'),headers={...companyRequestHeaders(),'X-CSRF-Token':session},isCurrent=()=>context.isCurrent()&&scope===scopedPreference('deal-page')&&token===navigationToken&&state.view==='deal'&&state.activeDealId===dealId&&state.user===user&&csrfToken===session;
  const scopedApi=(path,options={})=>{if(!isCurrent())throw Object.assign(new Error('A visualização mudou.'),{staleRequest:true});return api(path,{...options,headers:{...headers,...options.headers}});};
  const {renderDealWorkspace}=await import('./assets/deal-workspace.js');if(!isCurrent())return;
  const controller=await renderDealWorkspace(document.querySelector('#view-deal'),{dealId,api:scopedApi,isCurrent,canEdit:canUse(state.user,'deals.edit'),canDelete:canUse(state.user,'deals.delete'),icon,notify:toast,
@@ -2280,6 +2313,7 @@ function bindContactViewSelector(contactScope){
  select.onchange=()=>{if(contactScope!==scopedPreference('contact-browser'))return;state.contactViewChoice=Boolean(select.value);state.contactView=select.value==='companies'?'companies':'people';try{const saved=JSON.parse(localStorage.getItem(contactScope)||'{}')||{};localStorage.setItem(contactScope,JSON.stringify({...saved,view:select.value}));}catch{}void renderContacts();};
 }
 async function renderContacts() {
+  refreshVisibleContactPage=null;
   setLoading('#view-contacts');
   const {contactScope,browserPrefs,initialQuery,activeFilters:storedFilters}=contactReadQuery();let activeFilters=storedFilters;
   const [initialContacts,organizations]=await Promise.all([api(`/api/contacts/page?${initialQuery}`),api('/api/organizations')]);
@@ -2337,6 +2371,7 @@ async function renderContacts() {
       toast('Contatos não atualizados',error.message,'error');
     }
   };
+  refreshVisibleContactPage=()=>{if(contactScope===scopedPreference('contact-browser')&&state.view==='contacts'&&contactBody.isConnected)void requestContactPage(contactPageNumber);};
   const applyContactFilters=()=>{clearTimeout(searchTimer);requestVersion++;contactPageNumber=1;saveBrowserPrefs();searchTimer=setTimeout(()=>requestContactPage(1),180);};
   document.querySelector('#contact-page-prev').onclick=()=>requestContactPage(Math.max(1,contactPageNumber-1));
   document.querySelector('#contact-page-next').onclick=()=>requestContactPage(contactPageNumber+1);
@@ -2474,6 +2509,18 @@ function invalidateViewData(path=''){
   return;
  }
  requestPool.clearCache();conversationReads.clear();conversationSnapshots.clear();conversationSnapshotRevision++;viewLoads.clear();taskWindows.clear();taskLoads.clear();recentViews.clear();taskLoadVersion++;taskRenderVersion++;if(taskPaintFrame!==null)cancelAnimationFrame(taskPaintFrame);taskPaintFrame=null;
+}
+function refreshOrganizationData(){
+ if(!state.user)return;
+ organizationRefreshPending=true;
+ invalidateViewData();state.inboxListVersion='';state.conversationsLoadedAt=0;pipelineOrderVersion='';pipelineLiveRevision++;
+ if(document.hidden||navigator.onLine===false)return;
+ organizationRefreshPending=false;
+ if(state.view==='inbox')scheduleInboxLive(0);
+ else if(state.view==='pipeline')schedulePipelineLive(0);
+ else if(state.view==='contacts')refreshVisibleContactPage?.();
+ else if(state.view==='deal')void dealWorkspaceController?.refreshExternal?.();
+ else if(state.view==='overview'&&!overviewLayoutController?.isEditing?.()&&!overviewLayoutController?.isDirty?.())void renderOverview().catch(()=>{});
 }
 function calendarCompanyKey(){return `${state.user?.companyId||state.user?.company_id||''}:${state.user?.id||''}:${JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),Boolean(state.user?.isPlatformAdmin),Boolean(state.user?.isPlatformOwner),state.user?.permissions])}:${state.taskOwnerFilter||''}:${state.taskView==='list'?'tasks':'calendar'}`;}
 function scopedPreference(key){return `atenva:${key}:${state.user?.companyId||state.user?.company_id||state.activeCompany?.id||''}:${state.user?.id||''}`;}

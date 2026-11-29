@@ -38,7 +38,17 @@ function archive(f,contactId,pipeline,{deleted=6,created=2}={}){
  const id=++archivedDealId;run('INSERT INTO deleted_deals(company_id,pipeline_id,deleted_at,payload) VALUES(?,?,?,?)',[f.company,pipeline.id,at(deleted),JSON.stringify({id,contact_id:contactId,stage_id:pipeline.stages[0],title:'Negócio arquivado',created_at:at(created)})]);return id;
 }
 const ids=rows=>rows.map(row=>row.id);
-const projection=row=>({id:row.id,contact_id:row.contact_id,stage_id:row.stage_id,status:row.status,workflow_uuid:row.workflow_uuid??null,last_inbound_at:row.last_inbound_at,last_inbound_id:row.last_inbound_id,inbound_sort_ms:row.inbound_sort_ms,...(row.deleted_archive_id?{deleted_archive_id:row.deleted_archive_id}:{})});
+const projection=row=>({id:row.id,contact_id:row.contact_id,stage_id:row.stage_id,status:row.status,workflow_uuid:row.workflow_uuid??null,...(row.record_version?{record_version:row.record_version}:{}),last_inbound_at:row.last_inbound_at,last_inbound_id:row.last_inbound_id,inbound_sort_ms:row.inbound_sort_ms,...(row.deleted_archive_id?{deleted_archive_id:row.deleted_archive_id}:{})});
+test('live metadata versions detect contact field changes at the same timestamp without returning contact details',async()=>{
+ const f=fixture(),person=contact(f),id=deal(person,f.a),query={pipeline_id:f.a.id,status:'open'};
+ const before=await read({...query,order_only:'1'},f.context),stamp=get('SELECT updated_at FROM contacts WHERE id=?',[person]).updated_at;
+ run('UPDATE contacts SET email=?,phone=?,updated_at=? WHERE id=?',['updated@example.test','+5511999992222',stamp,person]);
+ const after=await read({...query,order_only:'1',order_version:before.order_version},f.context);
+ assert.notEqual(after.order_version,before.order_version);assert.notEqual(after.order[0].record_version,before.order[0].record_version);assert.match(after.order[0].record_version,/^[A-Za-z0-9_-]{43}$/);
+ assert.deepEqual(ids(after.order),[id]);assert.doesNotMatch(JSON.stringify(after.order),/updated@example|5511999992222/);
+ const full=await read(query,f.context);assert.equal(full.deals[0].record_version,after.order[0].record_version);
+ const unchanged=await read({...query,order_only:'1',order_version:after.order_version},f.context);assert.equal(unchanged.order,null);
+});
 async function parity(f,query,expected){
  const normal=await read(query,f.context),live=await read({...query,order_only:'1'},f.context);
  assert.deepEqual(Object.keys(live).sort(),['order','order_version']);assert.equal(typeof live.order_version,'string');assert.ok(live.order_version.length>0);
@@ -66,7 +76,7 @@ test('the lean order endpoint matches normal funnel reads for pipeline, status a
  const empty=actual.order.find(row=>row.id===fallbackOpen);assert.equal(empty.last_inbound_at,null);assert.equal(empty.last_inbound_id,null);assert.equal(empty.inbound_sort_ms,Date.parse(at(12)));
 });
 
-test('an inbound in another thread promotes every deal for its contact, while outbound and edits leave the order version unchanged',async()=>{
+test('an inbound in another thread promotes every contact deal while metadata changes refresh cards without reordering',async()=>{
  const f=fixture(),one=contact(f),two=contact(f),firstThread=thread(one),secondThread=thread(one),otherThread=thread(two);
  message(firstThread,5);message(otherThread,10);
  const oneOpen=deal(one,f.a),oneSecond=deal(one,f.a,{stage:1}),oneWon=deal(one,f.a,{status:'won'}),twoOpen=deal(two,f.a);
@@ -84,8 +94,8 @@ test('an inbound in another thread promotes every deal for its contact, while ou
  run('UPDATE contacts SET name=?,updated_at=? WHERE id=?',['Contato renomeado',at(22),one]);
  run('UPDATE deals SET title=?,updated_at=? WHERE id=?',['Título editado depois da mensagem',at(22),twoOpen]);
  run('UPDATE messages SET content=? WHERE id=?',['Conteúdo corrigido sem mudar a data de recebimento',newest]);
- const unchanged=await read({...query,order_only:'1',order_version:promoted.order_version},f.context);assert.equal(unchanged.order_version,promoted.order_version);assert.equal(unchanged.order,null);
- const normal=await read(query,f.context);assert.deepEqual(normal.deals.map(projection),promoted.order);assert.equal(normal.deals.find(row=>row.id===twoOpen).title,'Título editado depois da mensagem');
+ const updated=await read({...query,order_only:'1',order_version:promoted.order_version},f.context);assert.notEqual(updated.order_version,promoted.order_version);assert.deepEqual(updated.order.map(({record_version,...row})=>row),promoted.order.map(({record_version,...row})=>row),'Metadata changes refresh cards without changing received-message order');
+ const normal=await read(query,f.context);assert.deepEqual(normal.deals.map(projection),updated.order);assert.equal(normal.deals.find(row=>row.id===twoOpen).title,'Título editado depois da mensagem');
 });
 
 test('order versions stay isolated by company and filter, and a foreign pipeline remains inaccessible',async()=>{
@@ -121,6 +131,6 @@ test('recreating the same deal ID and contact changes its live order identity ev
  const replacement=get('SELECT * FROM deals WHERE id=?',[id]);assert.ok(replacement.workflow_uuid);assert.notEqual(replacement.workflow_uuid,original.workflow_uuid);
  const changed=await read({...query,order_only:'1',order_version:before.order_version},f.context);
  assert.notEqual(changed.order_version,before.order_version);assert.deepEqual(ids(changed.order),[id]);assert.equal(changed.order[0].workflow_uuid,replacement.workflow_uuid);
- assert.deepEqual({...changed.order[0],workflow_uuid:original.workflow_uuid},before.order[0],'Only the durable identity changed; numeric ID, contact and received ordering stayed equal');
+ assert.deepEqual({...changed.order[0],workflow_uuid:original.workflow_uuid,record_version:before.order[0].record_version},before.order[0],'Only the durable identity changed; numeric ID, contact and received ordering stayed equal');
  const normal=await read(query,f.context);assert.equal(normal.deals[0].workflow_uuid,replacement.workflow_uuid);assert.deepEqual(changed.order,normal.deals.map(projection));await parity(f,query,[id]);
 });

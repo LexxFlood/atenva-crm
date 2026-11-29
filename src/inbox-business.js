@@ -9,6 +9,7 @@ import {classifyContact,contactType} from './contact-classification.js';
 import {contactTypes} from '../public/assets/contact-type-policy.js';
 import {withInboxFunnelPositions} from './inbox-funnel.js';
 import {preferredDealTitle} from './deal-title.js';
+import {contactNameSql} from './contact-details.js';
 const fail=(message,statusCode=400)=>Object.assign(new Error(message),{statusCode});
 // Historical assignment is shown only when the owner belongs to this company;
 // visiting another active workspace never changes the assigned person's name.
@@ -24,7 +25,7 @@ export function attachConversationBusinesses(companyId,conversations){
  return conversations.map(c=>{const choices=byContact.get(c.contact_id)||[],open=choices.filter(d=>d.status==='open'),bound=byId.get(bindings.get(c.id)),business=bound?.contact_id===c.contact_id?bound:open.length===1?open[0]:choices.length===1?choices[0]:null;return {...c,business_deal_id:business?.id||null,business_deal_uuid:business?.workflow_uuid||null,business_count:choices.length,business,lead_source_id:business?.lead_source_id||null,lead_temperature:business?.lead_temperature||null,lead_source:sources.get(business?.lead_source_id)||null};});
 }
 function conversationContact(companyId,conversationId){
- const row=get('SELECT c.id,c.contact_id,ct.name,ct.whatsapp_profile_name,ct.phone,ct.custom_fields,ct.updated_at AS contact_updated_at,ct.commercial_type,ct.lifecycle,ct.qualification FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.company_id=?',[conversationId,companyId]);
+ const row=get(`SELECT c.id,c.contact_id,ct.name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS display_name,ct.phone,ct.custom_fields,ct.updated_at AS contact_updated_at,ct.commercial_type,ct.lifecycle,ct.qualification FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.company_id=?`,[conversationId,companyId]);
  if(!row)throw fail('Conversa não encontrada.',404);return row;
 }
 export function conversationBusinessFields(companyId,conversationId){
@@ -40,7 +41,7 @@ export function conversationBusinessContext(companyId,conversationId){
  WHERE d.contact_id=? AND ct.company_id=? ORDER BY d.id DESC`,[row.contact_id,companyId]);
  const pipelines=[...new Set(deals.map(deal=>deal.pipeline_id))];
  const stages=pipelines.length?all(`SELECT s.id,s.pipeline_id,p.name AS pipeline_name,COALESCE(ps.display_name,s.display_name,s.name) AS name,s.is_closed,s.probability,COALESCE(ps.local_position,s.local_position,s.position) AS local_position,w.config FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=s.company_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=s.company_id LEFT JOIN workflow_stage_policies w ON w.stage_id=s.id AND w.company_id=s.company_id WHERE s.company_id=? AND s.pipeline_id IN(${pipelines.map(()=>'?').join(',')}) AND COALESCE(ps.is_visible,1)=1 ORDER BY p.id,local_position,s.id`,[companyId,...pipelines]).map(({config,...stage})=>{let policy={};try{policy=JSON.parse(config||'{}');}catch{}return {...stage,type:policy?.stage_type||defaultWorkflowStage(stage).stage_type};}):[];
- return {selected_deal_id:row.business_deal_id,deals,stages,contact:{id:row.contact_id,name:row.name,whatsapp_profile_name:row.whatsapp_profile_name,phone:row.phone,preferred_deal_title:row.preferred_deal_title,updated_at:row.contact_updated_at,commercial_type:row.commercial_type,lifecycle:row.lifecycle,qualification:row.qualification}};
+ return {selected_deal_id:row.business_deal_id,deals,stages,contact:{id:row.contact_id,name:row.name,whatsapp_profile_name:row.whatsapp_profile_name,display_name:row.display_name,phone:row.phone,preferred_deal_title:row.preferred_deal_title,updated_at:row.contact_updated_at,commercial_type:row.commercial_type,lifecycle:row.lifecycle,qualification:row.qualification}};
 }
 const positiveId=(value,label)=>{if(!['number','string'].includes(typeof value)||!/^\d+$/.test(String(value))||!Number.isSafeInteger(Number(value))||Number(value)<1)throw fail(`${label} inválido.`);return Number(value);};
 export function updateConversationBusiness(context,conversationId,input){

@@ -5,7 +5,7 @@ import {runInNewContext} from 'node:vm';
 import {sortInboundActivity,mergeInboundOrder,createScopedWrites} from '../public/assets/inbound-order.js';
 const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8'),fn=name=>app.match(new RegExp(`function ${name}\\([^]*?\\n}`))[0];
 const deal=(id,ms)=>({id,contact_id:id,workflow_uuid:`business-${id}`,stage_id:10,status:'open',last_inbound_at:`2026-11-23T12:00:${String(ms).padStart(2,'0')}Z`,last_inbound_id:id,inbound_sort_ms:ms});
-const row=item=>Object.fromEntries(['id','contact_id','workflow_uuid','stage_id','status','last_inbound_at','last_inbound_id','inbound_sort_ms','deleted_archive_id'].filter(key=>key in item).map(key=>[key,item[key]]));
+const row=item=>Object.fromEntries(['id','contact_id','workflow_uuid','record_version','stage_id','status','last_inbound_at','last_inbound_id','inbound_sort_ms','deleted_archive_id'].filter(key=>key in item).map(key=>[key,item[key]]));
 
 test('incoming activity alone controls ordering, including creation fallback and stable ties',()=>{
  const items=[{...deal(1,10),updated_at:'2099-01-01',last_message_at:'2099-01-01',inbox_preferences:{pinned:true}},deal(2,20),{id:3,created_at:'1970-01-01T00:00:00.015Z',last_message_at:'2099-01-01'},{...deal(4,20),last_inbound_id:99},{...deal(5,20),last_inbound_id:99}];
@@ -33,6 +33,13 @@ function subject(){
  context.api=async(path,options)=>{calls.push({path,options});return context.result;};
  const refresh=runInNewContext(`(async ${fn('refreshPipelineLive')})`,context);return {context,calls,success,failure,refresh};
 }
+test('live contact or owner metadata hydrates only its changed card and preserves received order and selection',async()=>{
+ const s=subject(),previous={...deal(1,10),record_version:'before',owner_name:'Responsável anterior',contact_name:'Nome anterior'},other={...deal(2,5),record_version:'unchanged'};
+ s.context.state.pipeline.deals=[previous,other];
+ const fresh={...previous,record_version:'after',owner_name:'Nova gestora',contact_name:'Nome atualizado'};
+ s.context.api=async path=>{s.calls.push(path);return path.startsWith('/api/deals/')?fresh:{order_version:'metadata-change',order:[row(fresh),row(other)]};};
+ await s.refresh();assert.equal(s.calls.length,2);assert.equal(s.calls[1],'/api/deals/1');assert.equal(s.context.reloads,0);assert.equal(s.context.state.pipeline.deals[0].owner_name,'Nova gestora');assert.equal(s.context.state.pipeline.deals[0].contact_name,'Nome atualizado');assert.deepEqual(s.context.state.pipeline.deals.map(item=>item.id),[1,2]);assert.deepEqual([...s.context.pipelineSelected],[1,2]);
+});
 test('live promotion uses only lightweight order reads and unchanged cursors do not rebuild the UI',async()=>{
  const s=subject();s.context.result={order_version:'inbound1',order:[row(deal(2,20)),row(deal(1,10))]};await s.refresh();assert.deepEqual(s.context.state.pipeline.deals.map(item=>item.id),[2,1]);assert.equal(s.context.reconciles,1);assert.equal(s.context.reloads,0);assert.deepEqual([...s.context.pipelineSelected],[1,2],'Incoming activity for the same business preserves bulk selection');assert.equal(s.calls.length,1);assert.match(s.calls[0].path,/order_only=1/);assert.equal(s.calls[0].options.fresh,true);
  s.context.result={order_version:'inbound1',order:null};await s.refresh();assert.equal(s.context.reconciles,1);assert.match(s.calls[1].path,/order_version=inbound1/);assert.deepEqual(s.success,[true,false]);

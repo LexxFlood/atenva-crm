@@ -1,4 +1,5 @@
 import {all,db} from './db.js';
+import {contactNameSql} from './contact-details.js';
 
 const registered=new WeakSet();
 const fold=value=>String(value??'').normalize('NFKD').replace(/\p{M}/gu,'').toLocaleLowerCase('pt-BR').replace(/\s+/g,' ').trim();
@@ -61,14 +62,14 @@ export function searchRecords(companyId,value){
  if(!tokens.length||tokens.some(token=>!token.text))return {results:[]};
  const read=options=>category(companyId,query,tokens,options);
  const contacts=contactLinks(companyId,read({type:'contact',
-  projection:`ct.id,ct.id AS contact_id,ct.name AS title,ct.phone AS subtitle,ct.phone,ct.whatsapp_id,ct.whatsapp_profile_name,COALESCE(o.name,ct.company) AS company,COALESCE(o.name,ct.company) AS company_name,o.id AS organization_id,${conversationFor('ct')} AS conversation_id`,
+  projection:`ct.id,ct.id AS contact_id,ct.name AS title,${contactNameSql('ct')} AS display_name,ct.phone AS subtitle,ct.phone,ct.whatsapp_id,ct.whatsapp_profile_name,COALESCE(o.name,ct.company) AS company,COALESCE(o.name,ct.company) AS company_name,o.id AS organization_id,${conversationFor('ct')} AS conversation_id`,
   from:`contacts ct ${organizationJoin()}`,where:'ct.company_id=?',primary:'ct.name',secondary:'ct.whatsapp_profile_name',recent:'ct.updated_at',
   fields:['ct.name','ct.whatsapp_profile_name','ct.phone','ct.whatsapp_id','ct.email','ct.company','o.name'],phones:['ct.phone','ct.whatsapp_id']
  }));
  const companies=read({type:'company',projection:"o.id,o.id AS organization_id,o.name AS title,COALESCE(o.website,o.email,'') AS subtitle,o.phone",
   from:'organizations o',where:'o.company_id=?',primary:'o.name',recent:'o.updated_at',fields:['o.name','o.phone','o.email','o.website','o.domain'],phones:['o.phone']});
  const deals=read({type:'deal',
-  projection:`d.id,d.id AS deal_id,d.contact_id,d.title,ct.name AS subtitle,ct.name AS contact_name,ct.phone,ct.whatsapp_id,ct.whatsapp_profile_name,COALESCE(o.name,ct.company) AS company,COALESCE(o.name,ct.company) AS company_name,o.id AS organization_id,s.pipeline_id,d.stage_id,p.name AS pipeline_name,${stageName} AS stage_name,owner.name AS owner_name,
+  projection:`d.id,d.id AS deal_id,d.contact_id,d.title,ct.name AS subtitle,ct.name AS contact_name,${contactNameSql('ct')} AS contact_display_name,ct.phone,ct.whatsapp_id,ct.whatsapp_profile_name,COALESCE(o.name,ct.company) AS company,COALESCE(o.name,ct.company) AS company_name,o.id AS organization_id,s.pipeline_id,d.stage_id,p.name AS pipeline_name,${stageName} AS stage_name,owner.name AS owner_name,
    COALESCE((SELECT linked.id FROM workflow_conversation_deals b JOIN conversations linked ON linked.id=b.conversation_id AND linked.contact_id=ct.id WHERE b.company_id=ct.company_id AND b.deal_id=d.id AND b.is_primary=1 ORDER BY linked.id DESC LIMIT 1),${conversationFor('ct')}) AS conversation_id`,
   from:`approved_deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id AND s.company_id=ct.company_id JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=ct.company_id
    LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=ct.company_id ${organizationJoin()}
@@ -76,7 +77,7 @@ export function searchRecords(companyId,value){
   where:'ct.company_id=?',primary:'d.title',secondary:'ct.name',recent:'d.updated_at',
   fields:['d.title','ct.name','ct.whatsapp_profile_name','ct.phone','ct.whatsapp_id','ct.company','o.name','p.name',stageName,'owner.name'],phones:['ct.phone','ct.whatsapp_id']});
  const tasks=read({type:'task',
-  projection:`t.id,t.id AS task_id,t.title,t.due_at AS subtitle,related.id AS contact_id,d.id AS deal_id,d.title AS deal_title,related.phone,related.whatsapp_id,related.name AS contact_name,COALESCE(o.name,related.company) AS company,COALESCE(o.name,related.company) AS company_name,o.id AS organization_id,s.pipeline_id,s.id AS stage_id,p.name AS pipeline_name,${stageName} AS stage_name,owner.name AS owner_name,owner.name AS assigned_name,COALESCE(cv.id,${conversationFor('related')}) AS conversation_id`,
+  projection:`t.id,t.id AS task_id,t.title,t.due_at AS subtitle,related.id AS contact_id,d.id AS deal_id,d.title AS deal_title,related.phone,related.whatsapp_id,related.name AS contact_name,${contactNameSql('related')} AS contact_display_name,COALESCE(o.name,related.company) AS company,COALESCE(o.name,related.company) AS company_name,o.id AS organization_id,s.pipeline_id,s.id AS stage_id,p.name AS pipeline_name,${stageName} AS stage_name,owner.name AS owner_name,owner.name AS assigned_name,COALESCE(cv.id,${conversationFor('related')}) AS conversation_id`,
   from:`tasks t LEFT JOIN contacts ct ON ct.id=t.contact_id AND ct.company_id=t.company_id
    LEFT JOIN approved_deals d ON d.id=t.deal_id AND (t.contact_id IS NULL OR d.contact_id=ct.id) AND EXISTS(SELECT 1 FROM contacts owned WHERE owned.id=d.contact_id AND owned.company_id=t.company_id)
    LEFT JOIN conversations cv ON cv.id=t.conversation_id AND EXISTS(SELECT 1 FROM contacts owned WHERE owned.id=cv.contact_id AND owned.company_id=t.company_id) AND(t.contact_id IS NULL OR cv.contact_id=ct.id) AND(t.deal_id IS NULL OR cv.contact_id=d.contact_id)
