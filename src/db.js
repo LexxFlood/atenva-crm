@@ -126,8 +126,12 @@ normalizeCanonicalCompanySlugs(db);
 db.prepare(`INSERT OR IGNORE INTO user_company_memberships (company_id,user_id,role,is_active)
   SELECT 1,id,CASE WHEN role='admin' THEN 'owner' ELSE role END,1 FROM users
   WHERE active_company_id IS NULL AND is_master=0
+    AND NOT EXISTS(SELECT 1 FROM settings WHERE key='platform-staff-removed:'||users.id)
+    AND NOT EXISTS(SELECT 1 FROM settings WHERE key='platform-staff-disabled:'||users.id)
     AND NOT EXISTS(SELECT 1 FROM user_company_memberships m WHERE m.user_id=users.id)`).run();
 db.prepare(`UPDATE users SET active_company_id=1 WHERE active_company_id IS NULL AND is_master=0
+  AND NOT EXISTS(SELECT 1 FROM settings WHERE key='platform-staff-removed:'||users.id)
+  AND NOT EXISTS(SELECT 1 FROM settings WHERE key='platform-staff-disabled:'||users.id)
   AND EXISTS(SELECT 1 FROM user_company_memberships m WHERE m.user_id=users.id AND m.company_id=1)
   AND NOT EXISTS(SELECT 1 FROM user_company_memberships m WHERE m.user_id=users.id AND m.company_id<>1)`).run();
 

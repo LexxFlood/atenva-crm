@@ -73,7 +73,7 @@ export function ensureAdminCredentials() {
     const created = run(`INSERT INTO users (name,email,role,avatar,status,is_active,is_master,active_company_id)
       VALUES (?,?, 'admin', ?, 'online', 1, ?, ?)`, [name, email, name.split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase(), hasExplicitAdmin ? 1 : 0,hasExplicitAdmin?null:1]);
     user = { id: Number(created.lastInsertRowid), password_hash: null };
-  } else if (hasExplicitAdmin) {
+  } else if (hasExplicitAdmin&&!get('SELECT 1 FROM settings WHERE key IN(?,?)',[`platform-staff-removed:${user.id}`,`platform-staff-disabled:${user.id}`])) {
     run("UPDATE users SET role='admin',is_active=1,is_master=1 WHERE id=?", [user.id]);
   }
   if (!user.password_hash || process.env.RESET_ADMIN_PASSWORD === 'true') {
@@ -82,8 +82,12 @@ export function ensureAdminCredentials() {
   run(`INSERT OR IGNORE INTO user_company_memberships (company_id,user_id,role,is_active)
     SELECT 1,u.id,CASE WHEN u.role='admin' THEN 'owner' ELSE u.role END,1 FROM users u
     WHERE u.active_company_id IS NULL AND u.is_master=0
+      AND NOT EXISTS(SELECT 1 FROM settings WHERE key='platform-staff-removed:'||u.id)
+      AND NOT EXISTS(SELECT 1 FROM settings WHERE key='platform-staff-disabled:'||u.id)
       AND NOT EXISTS(SELECT 1 FROM user_company_memberships m WHERE m.user_id=u.id)`);
   run(`UPDATE users SET active_company_id=1 WHERE active_company_id IS NULL AND is_master=0
+    AND NOT EXISTS(SELECT 1 FROM settings WHERE key='platform-staff-removed:'||users.id)
+    AND NOT EXISTS(SELECT 1 FROM settings WHERE key='platform-staff-disabled:'||users.id)
     AND EXISTS(SELECT 1 FROM user_company_memberships m WHERE m.user_id=users.id AND m.company_id=1 AND m.is_active=1)
     AND NOT EXISTS(SELECT 1 FROM user_company_memberships m WHERE m.user_id=users.id AND m.company_id<>1)`);
 }
@@ -100,7 +104,7 @@ export function promoteConfiguredMasters() {
   let changed = 0;
   for (const email of new Set(emails)) {
     const user = get('SELECT id,is_master FROM users WHERE lower(email)=?', [email]);
-    if (!user || user.is_master) continue;
+    if (!user || user.is_master||get('SELECT 1 FROM settings WHERE key IN(?,?)',[`platform-staff-removed:${user.id}`,`platform-staff-disabled:${user.id}`])) continue;
     run("UPDATE users SET role='admin',is_master=1,is_active=1,status='online' WHERE id=?", [user.id]);
     run("UPDATE user_company_memberships SET role='owner',is_active=1 WHERE user_id=?", [user.id]);
     run(`INSERT INTO security_events (user_id,event_type,details) VALUES (?, 'master_access_promoted', ?)`,

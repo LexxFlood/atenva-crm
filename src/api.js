@@ -1155,8 +1155,11 @@ async function routeApiHandler(request, response, url, body, context) {
   let path = url.pathname;
   const platformStaffOnly=method==='POST'&&/^\/api\/platform\/staff(?:\/\d+\/promote)?$/.test(path);
   if(platformStaffOnly)requirePlatformOwner(context);
+  const staffManagementMatch=['PATCH','DELETE'].includes(method)&&path.match(/^\/api\/platform\/users\/(\d+)$/);
+  const platformStaffManagement=Boolean(staffManagementMatch&&(get('SELECT is_master FROM users WHERE id=?',[Number(staffManagementMatch[1])])?.is_master||get("SELECT 1 FROM settings WHERE key IN(?,?) AND value='1'",[`platform-staff-disabled:${Number(staffManagementMatch[1])}`,`platform-staff-removed:${Number(staffManagementMatch[1])}`])));
+  if(platformStaffManagement)requirePlatformOwner(context);
   const privatePath=path.replace(/^\/api\/platform\/(invitations|users|companies)(?=\/|$)/,'/api/$1');
-  guardPrivateRoute(method,privatePath,body,context,{platformStaffOnly});
+  guardPrivateRoute(method,privatePath,body,context,{platformStaffOnly,platformStaffManagement});
   if(method==='POST'&&['/api/invitations','/api/users'].includes(privatePath)){
     for(const item of [body,...(Array.isArray(body?.users)?body.users:[])]){
       if(item?.company_id&&isPrivateCompany(get('SELECT slug FROM company_profiles WHERE id=?',[item.company_id])?.slug))throw Object.assign(new Error('Este ambiente não aceita outros acessos.'),{statusCode:403});
@@ -2547,7 +2550,7 @@ export async function routeApi(...args){
  const result=await routeApiHandler(...args),method=args[0].method,path=String(args[2]?.pathname||'');
  if(['POST','PATCH','PUT','DELETE'].includes(method)){
   const companyId=args[4]?.user?.companyId||null;
-  if(companyId&&!path.startsWith('/api/platform/')&&!path.startsWith('/api/support/')&&!path.startsWith('/api/knowledge/conversation-learning')&&!path.startsWith('/api/chatbots')&&!/^\/api\/conversations\/\d+\/chatbot$/.test(path)){flushWorkflowEvents({companyId});processSalesAutomation({companyId});flushRevenueDomainEvents({companyId});}
+  if(companyId&&!path.startsWith('/api/platform/')&&!path.startsWith('/api/support/')&&!path.startsWith('/api/knowledge/conversation-learning')&&!path.startsWith('/api/chatbots')&&!/^\/api\/conversations\/\d+\/(?:chatbot|summary)$/.test(path)){flushWorkflowEvents({companyId});processSalesAutomation({companyId});flushRevenueDomainEvents({companyId});}
   const business=path.match(/^\/api\/conversations\/(\d+)\/business-fields$/);
   if(business&&companyId&&method==='PATCH')return conversationBusinessFields(companyId,Number(business[1]));
   if(companyId&&method==='PATCH'&&/^\/api\/deals\/\d+$/.test(path)&&result?.workflow_uuid){

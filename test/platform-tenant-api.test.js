@@ -135,7 +135,8 @@ test('only platform owner creates or changes global staff; password reset revoke
  assert.equal(get('SELECT active_company_id FROM users WHERE id=?',[created.id]).active_company_id,null);
  assert.equal(get('SELECT 1 FROM user_company_memberships WHERE user_id=?',[created.id]),undefined);
  await reject(call('PATCH',`/api/platform/users/${created.id}`,{is_active:false},context(operator,null)),403);
- await reject(call('PATCH',`/api/platform/users/${principal}`,{password:'Changed12345'}),403);
+ await call('PATCH',`/api/platform/users/${principal}`,{password:'Changed12345'});
+ assert.ok(verifyPassword('Changed12345',get('SELECT password_hash FROM users WHERE id=?',[principal]).password_hash));
  const target=person('reset-target','agent',a);run('UPDATE users SET password_hash=? WHERE id=?',[hashPassword('OldPassword123'),target]);
  const session=login({email:'reset-target@platform-tenant.test',password:'OldPassword123',ip:'fixture'}),request={headers:{cookie:session.cookie.split(';')[0]}};
  assert.equal(authenticate(request).user.id,target);

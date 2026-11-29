@@ -10,11 +10,13 @@ export function privateCompanyAllowed(companyId,user){
  return !isPrivateCompany(get('SELECT slug FROM company_profiles WHERE id=?',[companyId])?.slug)||isPrivateOwner(user);
 }
 const deny=()=>{throw Object.assign(new Error('Este ambiente é exclusivo do seu proprietário.'),{statusCode:403});};
-export function guardPrivateRoute(method,path,body,context,{platformStaffOnly=false}={}){
+export function guardPrivateRoute(method,path,body,context,{platformStaffOnly=false,platformStaffManagement=false}={}){
  const actor=context?.user;
  // The caller enables this only after a fresh platform-owner check. It grants
  // no tenant membership and does not relax destination-company restrictions.
- const globalStaff=platformStaffOnly&&method==='POST'&&/^\/api\/platform\/staff(?:\/\d+\/promote)?$/.test(path);
+ const staffPath=path.match(/^\/api\/(?:platform\/)?users\/(\d+)$/),staffTarget=platformStaffManagement&&['PATCH','DELETE'].includes(method)&&staffPath?get('SELECT id,email,is_master FROM users WHERE id=?',[Number(staffPath[1])]):null;
+ const managingStaff=Boolean(staffTarget&&(staffTarget.is_master||isPrivateOwner(staffTarget)&&get("SELECT 1 FROM settings WHERE key=? AND value='1'",[`platform-staff-disabled:${staffTarget.id}`])||get("SELECT 1 FROM settings WHERE key=? AND value='1'",[`platform-staff-removed:${staffTarget.id}`])));
+ const globalStaff=platformStaffOnly&&method==='POST'&&/^\/api\/platform\/staff(?:\/\d+\/promote)?$/.test(path)||managingStaff;
  const privateContext=isPrivateCompany(actor?.companySlug);
  if(privateContext&&!isPrivateOwner(actor))deny();
  // Even the owner cannot accidentally create additional logins or invitations.
@@ -29,6 +31,6 @@ export function guardPrivateRoute(method,path,body,context,{platformStaffOnly=fa
  const userPath=path.match(/^\/api\/(?:platform\/)?users\/(\d+)$/);
  if(userPath&&method!=='GET'){
   const target=get('SELECT email FROM users WHERE id=?',[Number(userPath[1])]);
-  if(isPrivateOwner(target)&&!isPrivateOwner(actor))deny();
+  if(isPrivateOwner(target)&&!isPrivateOwner(actor)&&!managingStaff)deny();
  }
 }

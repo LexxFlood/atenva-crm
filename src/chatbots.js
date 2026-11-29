@@ -18,13 +18,26 @@ const object=value=>value&&typeof value==='object'&&!Array.isArray(value);
 const idPattern=/^[a-zA-Z0-9_-]{1,40}$/;
 const positive=value=>Number.isSafeInteger(Number(value))&&Number(value)>0?Number(value):null;
 const text=(value,max,label,required=true)=>{if(typeof value!=='string'||value.includes('\0')||value.length>max||required&&!value.trim())throw fail(`${label} inválido.`);return value.trim();};
+function nodeGeometry(raw){
+ const position=raw.position||{x:0,y:0};
+ if(!object(position)||!Number.isFinite(position.x)||!Number.isFinite(position.y)||Math.abs(position.x)>100000||Math.abs(position.y)>100000)throw fail('Posição do bloco inválida.');
+ const geometry={position:{x:position.x,y:position.y}};
+ // Existing graphs keep their implicit dimensions. Explicit dimensions must
+ // contain both finite numbers; geometry never changes the execution graph.
+ if(raw.size!==undefined){
+  const size=raw.size;
+  if(!object(size)||!Number.isFinite(size.width)||!Number.isFinite(size.height)||size.width<240||size.width>1000||size.height<160||size.height>1600)throw fail('Dimensões do bloco inválidas.');
+  geometry.size={width:size.width,height:size.height};
+ }
+ return geometry;
+}
 
 export function validateChatbotGraph(input,{complete=false}={}){
  if(!object(input)||input.version!==1||!Array.isArray(input.nodes)||!Array.isArray(input.edges)||input.nodes.length>80||input.edges.length>160)throw fail('Informe um fluxo com até 80 blocos.');
  const nodes=[],byId=new Map();
  for(const raw of input.nodes){
   if(!object(raw)||!idPattern.test(raw.id)||!types.has(raw.type)||byId.has(raw.id))throw fail('Os blocos precisam de identificadores únicos e tipos válidos.');
-  const position=raw.position||{x:0,y:0};if(!object(position)||!Number.isFinite(position.x)||!Number.isFinite(position.y)||Math.abs(position.x)>100000||Math.abs(position.y)>100000)throw fail('Posição do bloco inválida.');
+  const geometry=nodeGeometry(raw);
   const source=object(raw.data)?raw.data:{},data={};
   if(['text','options'].includes(raw.type)){data.text=text(source.text??'',raw.type==='options'?1024:4000,'Texto do bloco',complete);}
   if(raw.type==='delay'){data.seconds=source.seconds??1;if(!Number.isInteger(data.seconds)||data.seconds<1||data.seconds>86400)throw fail('A espera deve durar de 1 segundo a 24 horas.');}
@@ -37,7 +50,7 @@ export function validateChatbotGraph(input,{complete=false}={}){
    data.days=source.days??[1,2,3,4,5];if(!Array.isArray(data.days)||!data.days.length||data.days.some(day=>!Number.isInteger(day)||day<1||day>7)||new Set(data.days).size!==data.days.length)throw fail('Selecione dias da semana válidos.');
    data.start=source.start??'09:00';data.end=source.end??'18:00';if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(data.start)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(data.end)||data.end<=data.start)throw fail('Informe um horário final posterior ao inicial no mesmo dia.');
   }
-  const node={id:raw.id,type:raw.type,position:{x:position.x,y:position.y},data};nodes.push(node);byId.set(node.id,node);
+  const node={id:raw.id,type:raw.type,...geometry,data};nodes.push(node);byId.set(node.id,node);
  }
  const start=input.start_node_id??nodes.find(node=>node.type==='start')?.id??'';
  if(start&&!byId.has(start)||start&&byId.get(start).type!=='start'||nodes.filter(node=>node.type==='start').length>1||complete&&!start)throw fail('Defina um único bloco de início.');

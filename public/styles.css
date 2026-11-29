@@ -1800,7 +1800,8 @@ html[data-theme="dark"] .message-bubble a.message-link{color:#7dcfff}
 #contact-detail .contact-activity-section .conversation-reminder-actions{display:grid;grid-template-columns:1fr;gap:7px;margin:0 0 14px}
 #contact-detail .contact-activity-section .conversation-reminder-actions button{justify-content:flex-start;gap:9px;min-height:39px;padding:9px 12px;text-align:left;font-size:12px}
 #contact-detail .contact-activity-section .conversation-reminder-actions svg{flex:0 0 17px;width:17px;height:17px}
-#contact-detail .ai-summary>[data-contact-summary],#contact-detail .ai-summary>[data-contact-next-action]{white-space:normal;line-height:1.55}
+#contact-detail .ai-summary>[data-contact-summary],#contact-detail .ai-summary>[data-contact-next-action]{white-space:pre-line;line-height:1.55}
+.ai-summary [data-contact-summary-progress]{display:block;color:var(--muted);font-size:.5rem;line-height:1.5;margin:8px 0}.ai-summary [data-contact-summary-progress][hidden]{display:none}
 #contact-detail #refresh-summary[aria-busy=true]{color:var(--muted);cursor:progress}
 .schedule-message-row>.form-grid-two{grid-template-columns:1fr}
 /* No activity yet: a small warning triangle, distinct from deadline status dots. */

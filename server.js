@@ -9,6 +9,9 @@ import {trackingDestination} from './src/lead-tracking.js';
 import { authorizeContentUpload, issueContentUpload, signedContentMedia, verifyContentPreview } from './src/content-media.js';
 import { processApprovedContent } from './src/content-publishing.js';
 import {processConversationLearningJobs,requireConversationLearningAccess} from './src/conversation-learning-worker.js';
+import {processConversationSummary} from './src/conversation-summary-worker.js';
+import {requirePermission} from './src/role-permissions.js';
+import {privateCompanyAllowed} from './src/private-company.js';
 import {processChatbotJobs} from './src/chatbot-worker.js';
 import {conversationHasChatbot,cancelConversationChatbot} from './src/chatbots.js';
 import {prepareSupportTicket,uploadSupportTicketMedia,finishSupportTicket,cleanupSupportTicketMedia,prepareSupportAttachment,loadSupportAttachment,validateSupportAttachment} from './src/support.js';
@@ -126,6 +129,36 @@ function scheduleChatbotConversation(companyId,conversationId){
  if(process.env.NODE_ENV==='test')return;
  const task=()=>startChatbotConversation(companyId,conversationId);
  if(!registerBackgroundTask(task)&&!process.env.VERCEL)void task();
+}
+async function handleConversationSummaryRequest(request,response,url){
+ try{
+  if(!sameOrigin(request))return sendJson(response,403,{error:'Origem da solicitação recusada.'});
+  if(!allowRate(`conversation-summary:${clientIp(request)}`,30,60000))return sendJson(response,429,{error:'Aguarde antes de atualizar outro resumo.'});
+  let body;try{const raw=await readBody(request,{maxBytes:4096});body=raw.length?JSON.parse(raw.toString('utf8')):{};}catch(error){if(error.statusCode)throw error;return sendJson(response,400,{error:'JSON inválido.'});}
+  if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(key=>key!=='resume')||body.resume!==undefined&&typeof body.resume!=='boolean')return sendJson(response,400,{error:'Solicitação de resumo inválida.'});
+  const conversationId=Number(url.pathname.match(/^\/api\/conversations\/(\d+)\/summary$/)[1]);let actor;
+  if(!Number.isSafeInteger(conversationId)||conversationId<1)return sendJson(response,400,{error:'Conversa inválida.'});
+  const authorize=()=>{
+   const auth=authenticate(request);if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});
+   if(request.headers['x-csrf-token']!==auth.csrfToken)throw Object.assign(new Error('Atualize a sessão para continuar.'),{statusCode:403});
+   const companyId=Number(auth.user.companyId),user=get('SELECT * FROM users WHERE id=? AND is_active=1',[auth.user.id]);
+   const company=get("SELECT id FROM company_profiles WHERE id=? AND deleted_at IS NULL AND(status='active' OR(status='trial' AND(trial_ends_at IS NULL OR julianday(trial_ends_at)>julianday('now'))))",[companyId]);
+   if(!user||!company||!privateCompanyAllowed(companyId,user)||!user.is_master&&!get('SELECT 1 FROM user_company_memberships WHERE company_id=? AND user_id=? AND is_active=1',[companyId,user.id]))throw Object.assign(new Error('Acesso indisponível nesta empresa.'),{statusCode:403});
+   requirePermission(auth,'conversations.edit');
+   const identity=`${user.id}:${companyId}:${auth.csrfToken}`;
+   if(actor&&actor.identity!==identity)throw Object.assign(new Error('A sessão ou a empresa mudou durante a atualização.'),{statusCode:403});
+   actor={identity,companyId};return auth;
+  };
+  const read=callback=>withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},callback);
+  const write=callback=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{const value=await callback();await persistDatabaseSnapshot(databasePath,db);return value;});
+  await read(authorize);
+  const result=await processConversationSummary({read,write,companyId:actor.companyId,conversationId,authorize,deadline:Date.now()+65000,maxBatches:2,force:body.resume!==true});
+  await read(authorize);
+  return sendJson(response,200,result);
+ }catch(error){
+  if(!error.statusCode||error.statusCode>=500)console.error('[conversation-summary]',error.code||'SUMMARY_PROCESSING_FAILED');
+  return sendJson(response,error.statusCode||503,{error:error.statusCode?error.message:'Não foi possível atualizar o resumo. Tente novamente.',...(error.code==='SUMMARY_EVIDENCE_CHANGED'?{code:error.code}:{})});
+ }
 }
 async function handleConversationLearningRequest(request,response,url){
  try{
@@ -917,6 +950,7 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
       return response.end();
     } catch { return sendJson(response,502,{error:'Mídia temporariamente indisponível.'}); }
   }
+  if(request.method==='POST'&&/^\/api\/conversations\/\d+\/summary$/.test(url.pathname))return handleConversationSummaryRequest(request,response,url);
   if(request.method==='POST'&&/^\/api\/conversations\/\d+\/messages$/.test(url.pathname))return keepConversationSendAlive(handleConversationTextRequest(request,response,url));
   if(request.method==='POST'&&/^\/api\/conversations\/\d+\/attachments$/.test(url.pathname))return keepConversationSendAlive(handleConversationAttachmentRequest(request,response,url));
   if(request.method==='POST'&&/^\/api\/conversations\/\d+\/audio$/.test(url.pathname))return keepConversationSendAlive(handleConversationAudioRequest(request,response,url));

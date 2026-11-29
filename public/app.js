@@ -1589,26 +1589,35 @@ function bindContactActivityActions(){
   finally{if(button.isConnected)button.disabled=false;}
  });
 }
+function contactSummaryProgressText(progress){
+ if(!progress||progress.complete!==false)return '';
+ const total=Number(progress.total_characters)||Number(progress.total_messages)||0;
+ const processed=Number(progress.total_characters)?Number(progress.processed_characters)||0:Number(progress.processed_messages)||0;
+ const percent=total?Math.max(0,Math.min(99,Math.floor(processed/total*100))):0;
+ return `Analisado: ${percent}% da conversa. Atualize novamente para continuar e concluir o resumo.`;
+}
 function syncContactSummary(conversation){
  if(Object.hasOwn(conversation,'chatbot_run'))syncConversationChatbot(conversation);
  const summary=document.querySelector('[data-contact-summary]'),action=document.querySelector('[data-contact-next-action]');
  if(summary&&conversation.grounded_summary)summary.textContent=conversation.grounded_summary;
  if(action&&conversation.summary_next_action)action.textContent=conversation.summary_next_action;
+ const progress=document.querySelector('[data-contact-summary-progress]');if(progress){const text=contactSummaryProgressText(conversation.summary_progress);progress.textContent=text;progress.hidden=!text;}
  const activity=document.querySelector('#contact-activity-list'),key=JSON.stringify([conversation.schedules,conversation.tasks]);if(activity&&activity.dataset.activityKey!==key&&!activity.contains(document.activeElement)){activity.innerHTML=contactActivityList(conversation);activity.dataset.activityKey=key;bindContactActivityActions();}
  const section=document.querySelector('[data-contact-business-section]');if(section)section.hidden=!['lead','prospect','customer'].includes(contactType(conversation));
 }
 async function refreshContactSummary(event){
- const conversation=state.selectedConversation,button=event.currentTarget,scope=scopedPreference('contact-summary'),headers=companyRequestHeaders();
- if(!conversation||button.disabled)return;button.disabled=true;button.setAttribute('aria-busy','true');button.innerHTML=`${icon('spark')} Atualizando…`;
+ const conversation=state.selectedConversation,button=event.currentTarget,context=lazyWorkspaceContext('inbox'),headers=companyRequestHeaders();
+ const current=()=>context.isCurrent()&&Number(state.selectedConversation?.id)===Number(conversation?.id);
+ if(!conversation||button.disabled||!current())return;button.disabled=true;button.setAttribute('aria-busy','true');button.innerHTML=`${icon('spark')} Atualizando…`;
  try{
-  const result=await api(`/api/conversations/${conversation.id}/summary`,{method:'POST',headers,timeoutMs:12000});
-  if(scope!==scopedPreference('contact-summary')||state.view!=='inbox'||state.selectedConversation?.id!==conversation.id)return;
-  Object.assign(conversation,{summary:result.summary,grounded_summary:result.grounded_summary,summary_next_action:result.summary_next_action,summary_updated_at:result.summary_updated_at});
-  const summary=document.querySelector('[data-contact-summary]'),action=document.querySelector('[data-contact-next-action]');
-  if(summary)summary.textContent=result.grounded_summary;if(action)action.textContent=result.summary_next_action;
-  toast('Resumo atualizado','Conversa, negócio e tarefas foram revisados.');
- }catch(error){if(scope===scopedPreference('contact-summary')&&state.selectedConversation?.id===conversation.id)toast('Não foi possível atualizar o resumo',error.message,'error');}
- finally{if(button.isConnected){button.disabled=!canUse(state.user,'conversations.edit');button.removeAttribute('aria-busy');button.innerHTML=`${icon('spark')} Atualizar resumo`;}}
+  const result=await context.api(`/api/conversations/${conversation.id}/summary`,{method:'POST',headers,timeoutMs:90000,body:{resume:conversation.summary_progress?.complete===false}});
+  if(!current())return;
+  const values={summary:result.summary,grounded_summary:result.grounded_summary,summary_next_action:result.summary_next_action,summary_updated_at:result.summary_updated_at,summary_method:result.summary_method,summary_progress:result.summary_progress};
+  Object.assign(conversation,values);Object.assign(state.selectedConversation,values);
+  syncContactSummary(state.selectedConversation);
+  toast(result.summary_progress?.complete===false?'Resumo em atualização':'Resumo atualizado',result.summary_progress?.complete===false?'O progresso foi salvo. Atualize novamente para concluir a leitura.':'O contexto da conversa e o próximo passo foram revisados.');
+ }catch(error){if(current()&&!error.staleRequest)toast('Não foi possível atualizar o resumo',error.message,'error');}
+ finally{if(current()&&button.isConnected){button.disabled=!canUse(state.user,'conversations.edit');button.removeAttribute('aria-busy');button.innerHTML=`${icon('spark')} Atualizar resumo`;}}
 }
 async function classifySidebarContact(event){
  const select=event.target,conversation=state.selectedConversation,previous=contactType(conversation),scope=scopedPreference('contact-classification'),headers=companyRequestHeaders();
@@ -1635,7 +1644,7 @@ function renderContactDetail(c) {
   return `<aside class="detail-column ${contactDetailsAreOpen() ? 'open' : ''}" id="contact-detail" aria-label="Informações do contato" ${contactDetailsAreOpen() ? '' : 'hidden'}><div class="contact-detail-heading"><strong>Informações do contato</strong><button type="button" class="detail-close" id="detail-close" aria-label="Fechar informações do contato" title="Fechar informações do contato">${icon('x')}</button></div><div class="detail-profile">${contactAvatar(c)}<h3>${escapeHtml(contactDisplayName(c))}</h3><p>${escapeHtml(c.company || 'Sem empresa informada')}</p></div>
     <div class="detail-section contact-detail-section"><header><h4>Contato</h4><button type="button" class="detail-edit-button" id="edit-contact-side">${icon('sliders')} Editar dados</button></header><label class="contact-commercial-label">Tipo de contato<select id="contact-commercial-type" aria-label="Tipo de contato" ${canUse(state.user,'deals.edit')?'':'disabled'}>${contactTypes.map(([value,label])=>`<option value="${value}" ${contactType(c)===value?'selected':''}>${label}</option>`).join('')}</select><small>Lead: novas oportunidades. Prospect: prospecção ativa. Clientes ficam no funil de clientes; colaboradores, parceiros e outros ficam apenas nas conversas.</small></label><div id="contact-detail-values"><div class="detail-field"><span>${c.channel==='instagram'?'Instagram':'WhatsApp'}</span><strong>${escapeHtml(c.channel==='instagram'?'Direct':c.phone)}</strong></div><div class="detail-field"><span>E-mail</span><strong>${escapeHtml(c.email || 'Adicionar')}</strong></div><div class="detail-field"><span>Segmento</span><strong>${escapeHtml(c.segment || 'Adicionar')}</strong></div><div class="detail-field"><span>Local</span><strong>${escapeHtml(c.location || 'Adicionar')}</strong></div></div><form class="contact-side-form" id="contact-side-form" hidden><label>Nome<input name="name" maxlength="120" value="${escapeHtml(c.name||'')}" required></label><label>Foto do contato (URL HTTPS)<input name="profile_picture_url" type="url" maxlength="1000" value="${escapeHtml(c.profile_picture_url||'')}" placeholder="https://..."></label><label>Empresa<input name="company" maxlength="120" value="${escapeHtml(c.company||'')}" placeholder="Adicionar empresa"></label><label>WhatsApp<input name="phone" maxlength="30" value="${escapeHtml(c.phone||'')}" required></label><label>E-mail<input name="email" type="email" maxlength="160" value="${escapeHtml(c.email||'')}" placeholder="Adicionar e-mail"></label><label>Segmento<input name="segment" maxlength="100" value="${escapeHtml(c.segment||'')}" placeholder="Adicionar segmento"></label><label>Local<input name="location" maxlength="160" value="${escapeHtml(c.location||'')}" placeholder="Cidade, UF"></label><label>Observações<textarea name="notes" rows="3" maxlength="1000" placeholder="Contexto e informações importantes">${escapeHtml(c.notes||'')}</textarea></label><div class="contact-side-actions"><button type="button" class="ghost-button" id="cancel-contact-side">Cancelar</button><button type="submit" class="primary-button">Salvar</button></div></form></div>
     <div class="detail-section" data-contact-business-section ${businessAllowed?'':'hidden'}><h4>Negócio</h4><div id="contact-business-fields">${contactBusinessFields(c)}</div><div id="conversation-business-context" class="workflow-business-context"></div></div>
-    <div class="detail-section"><h4>Resumo do ${escapeHtml(agentLabel())}</h4><div class="ai-summary" aria-live="polite"><p data-contact-summary>${escapeHtml(c.grounded_summary || (Object.hasOwn(c,'tasks')?'Ainda não há informações suficientes.':'Carregando resumo…'))}</p><strong>Próxima ação</strong><p data-contact-next-action>${escapeHtml(c.summary_next_action || 'Atualize o resumo para definir o próximo passo.')}</p><button type="button" class="link-button" id="refresh-summary" ${canUse(state.user,'conversations.edit')?'':'disabled'}>${icon('spark')} Atualizar resumo</button></div></div>
+    <div class="detail-section"><h4>Resumo do ${escapeHtml(agentLabel())}</h4><div class="ai-summary" aria-live="polite"><p data-contact-summary>${escapeHtml(c.grounded_summary || (Object.hasOwn(c,'tasks')?'Ainda não há informações suficientes.':'Carregando resumo…'))}</p><strong>Próxima ação</strong><p data-contact-next-action>${escapeHtml(c.summary_next_action || 'Atualize o resumo para definir o próximo passo.')}</p><small data-contact-summary-progress ${contactSummaryProgressText(c.summary_progress)?'':'hidden'}>${escapeHtml(contactSummaryProgressText(c.summary_progress))}</small><button type="button" class="link-button" id="refresh-summary" ${canUse(state.user,'conversations.edit')?'':'disabled'}>${icon('spark')} Atualizar resumo</button></div></div>
     <div class="detail-section contact-activity-section"><h4>Atividades do contato</h4><div class="conversation-reminder-actions"><button type="button" class="soft-button" id="schedule-conversation-side" ${canUse(state.user,'conversations.edit')?'':'disabled'}>${icon('send')} Agendar mensagem</button><button type="button" class="soft-button" id="chat-view-tasks">${icon('calendar')} Ver tarefas do contato</button><button type="button" class="soft-button" id="chat-new-task" ${canUse(state.user,'tasks.create')?'':'disabled'}>${icon('plus')} Criar tarefa</button></div><div class="conversation-reminder-list" id="contact-activity-list">${contactActivityList(c)}</div></div>
 
     ${c.channel==='instagram'?'':'<div class="detail-section conversation-chatbot" id="conversation-chatbot"><h4>Chatbot</h4><p class="conversation-chatbot-note" role="status">Abra as informações do contato para escolher um chatbot.</p></div>'}

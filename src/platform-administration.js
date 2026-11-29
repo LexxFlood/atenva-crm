@@ -1,9 +1,22 @@
 import {isPrivateCompany,isPrivateOwner,privateOwnerEmail} from './private-company.js';
 import {all,get,run,transaction,now} from './db.js';
-import {assertCanManageAccess,isGeneralAdmin,isGeneralAdminUser,primaryAdminEmail,requirePlatformAdmin,requirePlatformOwner} from './access-levels.js';
+import {assertCanManageAccess,isGeneralAdmin,isGeneralAdminUser,isProtectedPlatformOwner,primaryAdminEmail,requirePlatformAdmin,requirePlatformOwner} from './access-levels.js';
 import {hashPassword} from './auth.js';
 const fail=(message,statusCode)=>Object.assign(new Error(message),{statusCode});
 const requireMaster=requirePlatformAdmin;
+const disabledStaffKey=id=>`platform-staff-disabled:${id}`;
+const removedStaffKey=id=>`platform-staff-removed:${id}`;
+function privateOwnerMembership(user){return isPrivateOwner(user)?get("SELECT m.company_id FROM user_company_memberships m JOIN company_profiles c ON c.id=m.company_id WHERE m.user_id=? AND c.slug='padock-camiseteria' AND c.deleted_at IS NULL",[user.id]):null;}
+function disabledPlatformStaff(user){return Boolean(isPrivateOwner(user)&&get('SELECT 1 FROM settings WHERE key=? AND value=\'1\'',[disabledStaffKey(user.id)]));}
+function removedPlatformStaff(user){return Boolean(!user.is_master&&!user.is_active&&get("SELECT 1 FROM settings WHERE key=? AND value='1'",[removedStaffKey(user.id)]));}
+function removePrivatePlatformAccess(context,user,{disabled=false}={}){
+ const membership=privateOwnerMembership(user);if(!membership)return false;
+ run("UPDATE users SET is_master=0,role='admin',active_company_id=? WHERE id=?",[membership.company_id,user.id]);
+ if(disabled)run("INSERT INTO settings(key,value,updated_at) VALUES(?,'1',?) ON CONFLICT(key) DO UPDATE SET value='1',updated_at=excluded.updated_at",[disabledStaffKey(user.id),now()]);
+ else run('DELETE FROM settings WHERE key=?',[disabledStaffKey(user.id)]);
+ run('DELETE FROM sessions WHERE user_id=?',[user.id]);run('DELETE FROM settings WHERE key=?',[`platform-admin-team:${user.id}`]);
+ run("INSERT INTO security_events(user_id,event_type,details) VALUES(?,'platform_staff_access_removed',?)",[context.user.id,JSON.stringify({target_user_id:user.id,disabled,preserved_company_access:true})]);return true;
+}
 // Team visibility is independent of active_company_id (the company being visited).
 export function companyTeam(companyId,includeInactive=false){
  if(isPrivateCompany(get('SELECT slug FROM company_profiles WHERE id=?',[companyId])?.slug))return all(`SELECT u.id,u.name,u.email,'owner' AS role,u.avatar,u.status,u.is_active,0 AS is_master,c.id AS company_id,c.name AS company_name,'owner' AS company_role,0 AS identity_editable FROM users u JOIN user_company_memberships m ON m.user_id=u.id JOIN company_profiles c ON c.id=m.company_id WHERE c.id=? AND lower(u.email)=? AND m.is_active=1 AND u.is_active=1`,[companyId,privateOwnerEmail]);
@@ -24,20 +37,23 @@ export function platformUsers(context){
  return all(`SELECT u.id,u.name,u.email,u.role,u.avatar,u.status,u.is_active,u.is_master,u.active_company_id AS company_id,
  CASE WHEN u.is_master=1 THEN home.name ELSE current.name END AS company_name,
  CASE WHEN u.is_master=1 THEN CAST(visibility.value AS INTEGER) ELSE u.active_company_id END AS team_company_id,
- m.role AS company_role,current.slug AS _active_company_slug,home.slug AS _team_company_slug FROM users u
+ m.role AS company_role,current.slug AS _active_company_slug,home.slug AS _team_company_slug,CASE WHEN disabled.value='1' THEN 1 ELSE 0 END AS _platform_staff_disabled FROM users u
  LEFT JOIN settings visibility ON visibility.key='platform-admin-team:'||u.id
  LEFT JOIN company_profiles home ON home.id=CAST(visibility.value AS INTEGER)
  LEFT JOIN company_profiles current ON current.id=u.active_company_id
+ LEFT JOIN settings disabled ON disabled.key='platform-staff-disabled:'||u.id
  LEFT JOIN user_company_memberships m ON m.user_id=u.id AND m.company_id=CASE WHEN u.is_master=1 THEN home.id ELSE current.id END
- ORDER BY u.is_master DESC,CASE WHEN lower(u.email)=? THEN 0 ELSE 1 END,u.name`,[primaryAdminEmail()]).filter(user=>!isPrivateOwner(user)||isPrivateOwner(context.user)||user.is_master||generalAdmin).map(({_active_company_slug,_team_company_slug,...user})=>{
-  const principal=isGeneralAdminUser(user),own=Number(user.id)===Number(context.user.id);
+ ORDER BY u.is_master DESC,CASE WHEN lower(u.email)=? THEN 0 ELSE 1 END,u.name`,[primaryAdminEmail()]).filter(user=>!isPrivateOwner(user)||isPrivateOwner(context.user)||user.is_master||user._platform_staff_disabled||generalAdmin).map(({_active_company_slug,_team_company_slug,_platform_staff_disabled,...user})=>{
+  const principal=isProtectedPlatformOwner(user),own=Number(user.id)===Number(context.user.id),disabled=Boolean(isPrivateOwner(user)&&_platform_staff_disabled&&!user.is_master),staff=Boolean(user.is_master||disabled);
   const protectedPrivate=isPrivateOwner(user)&&!isPrivateOwner(context.user);
+  const identityAllowed=staff?Boolean(generalAdmin&&(!principal||own)):!protectedPrivate;
+  const accessAllowed=!own&&!principal&&(staff?generalAdmin:!protectedPrivate);
   const privatePointer=(isPrivateCompany(_active_company_slug)||isPrivateCompany(_team_company_slug))&&!isPrivateOwner(context.user);
-  return {...user,...(privatePointer?{company_id:null,company_name:null,company_role:null,team_company_id:null}:{}),memberships:memberships.get(user.id)||[],is_general_admin:principal,platform_role:user.is_master?(principal?'general_admin':'onboarding_manager'):null,
-   can_promote_to_platform:Boolean(generalAdmin&&!user.is_master&&user.is_active&&!principal),
-   can_edit_identity:!protectedPrivate&&(!user.is_master||generalAdmin&&(!principal||own)),
-   can_manage_access:!protectedPrivate&&!own&&!principal&&(!user.is_master||generalAdmin),
-   can_edit_team:Boolean(!protectedPrivate&&user.is_master&&generalAdmin&&(own||!principal))};
+  return {...user,...(privatePointer?{company_id:null,company_name:null,company_role:null,team_company_id:null}:{}),memberships:memberships.get(user.id)||[],is_general_admin:principal,platform_role:staff?(principal?'general_admin':'onboarding_manager'):null,is_platform_staff:staff,platform_access_disabled:disabled,
+   can_promote_to_platform:Boolean(generalAdmin&&!staff&&user.is_active&&!principal),
+   can_edit_identity:identityAllowed,can_set_password:identityAllowed,can_edit_email:Boolean(identityAllowed&&!principal&&!isPrivateOwner(user)),
+   can_manage_access:accessAllowed,can_delete:accessAllowed,can_edit_role:Boolean(accessAllowed&&!isPrivateOwner(user)),
+   can_edit_team:Boolean(!protectedPrivate&&user.is_master&&generalAdmin&&!principal)};
  });
 }
 
@@ -85,6 +101,8 @@ export function promotePlatformStaff(context,id,input={}){
  if(!user.password_hash)throw fail('Este acesso ainda não possui senha. Conclua a ativação do acesso existente antes de promovê-lo.',409);
  transaction(()=>{
   run("UPDATE users SET is_master=1,role='admin',active_company_id=NULL WHERE id=?",[id]);
+  run('DELETE FROM settings WHERE key=?',[disabledStaffKey(id)]);
+  run('DELETE FROM settings WHERE key=?',[removedStaffKey(id)]);
   run('DELETE FROM sessions WHERE user_id=?',[id]);
   run("INSERT INTO security_events(user_id,event_type,details) VALUES(?,'platform_staff_promoted',?)",[context.user.id,JSON.stringify({target_user_id:id,password_changed:false})]);
  });
@@ -93,7 +111,8 @@ export function promotePlatformStaff(context,id,input={}){
 function validatedIdentity(user,input){
  const name=String(input.name??user.name).trim().slice(0,120),email=String(input.email??user.email).trim().toLowerCase();
  if(name.length<2)throw fail('Informe o nome do usuário.',400);
- if(email!==user.email.toLowerCase()&&(isGeneralAdminUser(user)||email===primaryAdminEmail()))throw fail('O e-mail do Administrador Geral é definido na configuração da plataforma.',403);
+ if(email!==user.email.toLowerCase()&&(isProtectedPlatformOwner(user)||email===primaryAdminEmail()))throw fail('O e-mail do Proprietário da plataforma é definido na configuração da plataforma.',403);
+ if(email!==user.email.toLowerCase()&&isPrivateOwner(user))throw fail('O e-mail deste acesso preserva a propriedade do ambiente privado.',403);
  if(email!==user.email.toLowerCase()&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw fail('Informe um e-mail válido.',400);
  if(email.length>254||get('SELECT id FROM users WHERE lower(email)=? AND id<>?',[email,user.id]))throw fail('Este e-mail já está em uso ou é inválido.',409);
  return {name,email};
@@ -118,10 +137,14 @@ export function updatePlatformUser(context,id,input={}){
  requireMaster(context);
  const user=get('SELECT * FROM users WHERE id=?',[id]);if(!user)throw fail('Acesso não encontrado.',404);
  assertCanManageAccess(context,user,{identity:true});
- if(user.is_master)requirePlatformOwner(context);
+ const disabledStaff=disabledPlatformStaff(user),staff=Boolean(user.is_master||disabledStaff),privateMembership=privateOwnerMembership(user);
+ if(staff||removedPlatformStaff(user))requirePlatformOwner(context);
  const accessFields=['role','is_active','password'];
  const changesAccess=accessFields.some(field=>Object.hasOwn(input,field));
- if(changesAccess){assertCanManageAccess(context,user);if(user.is_master||input.role==='master')requirePlatformOwner(context);}
+ const changesStatus=Object.hasOwn(input,'role')||Object.hasOwn(input,'is_active');
+ if(changesStatus){assertCanManageAccess(context,user);if(staff||input.role==='master')requirePlatformOwner(context);}
+ if(isProtectedPlatformOwner(user)&&Object.hasOwn(input,'team_company_id'))throw fail('A identidade do Proprietário da plataforma é protegida.',403);
+ if(staff&&privateMembership&&(Object.hasOwn(input,'team_company_id')||input.role&&input.role!=='master'))throw fail('O vínculo com o ambiente privado deve ser preservado.',403);
  let role=null,active=null,passwordHash=null,accessCompany=null;
  if(Object.hasOwn(input,'role')){
   if(!['master','admin','manager','agent'].includes(input.role))throw fail('Nível de acesso inválido.',400);
@@ -144,7 +167,7 @@ export function updatePlatformUser(context,id,input={}){
   const members=get('SELECT count(*) AS total FROM user_company_memberships m JOIN users u ON u.id=m.user_id WHERE m.company_id=? AND m.is_active=1 AND u.is_active=1 AND u.is_master=0 AND u.id<>?',[companyId,user.id]).total;
   if((active??user.is_active)&&members>=accessCompany.max_users)throw fail('O plano desta empresa atingiu o limite de usuários.',409);
  }
- if(!user.is_master&&user.is_active&&(active===0||role&&role!=='admin')){
+ if(!staff&&user.is_active&&(active===0||role&&role!=='admin')){
   const adminMemberships=all("SELECT company_id FROM user_company_memberships WHERE user_id=? AND is_active=1 AND role IN('owner','admin')",[id]);
   for(const membership of adminMemberships){
    if(active!==0&&role!=='master'&&membership.company_id!==accessCompany?.id)continue;
@@ -162,13 +185,18 @@ export function updatePlatformUser(context,id,input={}){
  }
  transaction(()=>{
   saveIdentity(context,user,identity,'platform_user_updated');
-  if(role==='master')run("UPDATE users SET is_master=1,role='admin',active_company_id=NULL WHERE id=?",[id]);
+  if(role==='master'){run("UPDATE users SET is_master=1,role='admin',active_company_id=NULL WHERE id=?",[id]);run('DELETE FROM settings WHERE key IN(?,?)',[disabledStaffKey(id),removedStaffKey(id)]);}
   else if(role){
    run('UPDATE users SET is_master=0,role=?,active_company_id=? WHERE id=?',[role,accessCompany.id,id]);
    run(`INSERT INTO user_company_memberships(company_id,user_id,role,is_active,invited_by) VALUES(?,?,?,1,?) ON CONFLICT(company_id,user_id) DO UPDATE SET role=excluded.role,is_active=1`,[accessCompany.id,id,role,context.user.id]);
    run('DELETE FROM settings WHERE key=?',[`platform-admin-team:${id}`]);
+   run('DELETE FROM settings WHERE key=?',[removedStaffKey(id)]);
   }
-  if(active!==null)run('UPDATE users SET is_active=? WHERE id=?',[active,id]);
+  if(active!==null){
+   if(staff&&privateMembership&&active===0)removePrivatePlatformAccess(context,user,{disabled:true});
+   else if(disabledStaff&&active===1){run("UPDATE users SET is_master=1,role='admin',active_company_id=NULL WHERE id=?",[id]);run('DELETE FROM settings WHERE key=?',[disabledStaffKey(id)]);}
+   else run('UPDATE users SET is_active=? WHERE id=?',[active,id]);
+  }
   if(passwordHash)run('UPDATE users SET password_hash=?,failed_login_count=0,locked_until=NULL WHERE id=?',[passwordHash,id]);
   if(changesAccess){run('DELETE FROM sessions WHERE user_id=?',[id]);run("INSERT INTO security_events(user_id,event_type,details) VALUES(?,'platform_user_access_updated',?)",[context.user.id,JSON.stringify({target_user_id:id,company_id:accessCompany?.id||null,role,is_active:active,password_reset:Boolean(passwordHash)})]);}
   if(hasVisibility){
@@ -185,7 +213,9 @@ export function deletePlatformUser(context,id){
  const user=get('SELECT * FROM users WHERE id=?',[id]);if(!user)throw fail('Acesso não encontrado.',404);
  assertCanManageAccess(context,user);
  if(Number(id)===Number(context.user.id))throw fail('Você não pode excluir o próprio acesso.',400);
- if(user.is_master)requirePlatformOwner(context);
+ if(removedPlatformStaff(user)){requirePlatformOwner(context);return {deleted:true,preserved_history:true};}
+ const staff=Boolean(user.is_master||disabledPlatformStaff(user));if(staff)requirePlatformOwner(context);
+ if(staff&&privateOwnerMembership(user))return transaction(()=>{removePrivatePlatformAccess(context,user);return {deleted:true,platform_access_removed:true,preserved_company_access:true};});
  const memberships=all('SELECT company_id,role,is_active FROM user_company_memberships WHERE user_id=?',[id]);
  for(const membership of memberships){
   if(!user.is_master&&user.is_active&&membership.is_active&&['owner','admin'].includes(membership.role)&&!get("SELECT 1 FROM user_company_memberships m JOIN users u ON u.id=m.user_id WHERE m.company_id=? AND m.user_id<>? AND m.is_active=1 AND u.is_active=1 AND u.is_master=0 AND m.role IN('owner','admin')",[membership.company_id,id]))throw fail('Mantenha ao menos um administrador ativo na empresa.',409);
@@ -197,7 +227,16 @@ export function deletePlatformUser(context,id){
    return {deleted:true};
   });
  }catch(error){
-  if(error?.errcode===787||error?.code==='SQLITE_CONSTRAINT_FOREIGNKEY'||/FOREIGN KEY constraint failed/i.test(String(error?.message||'')))throw fail('Este acesso possui histórico vinculado. Desative o acesso para preservar os registros.',409);
+  if(error?.errcode===787||error?.code==='SQLITE_CONSTRAINT_FOREIGNKEY'||/FOREIGN KEY constraint failed/i.test(String(error?.message||''))){
+   if(staff)return transaction(()=>{
+    run('UPDATE users SET is_master=0,is_active=0 WHERE id=?',[id]);
+    run('DELETE FROM sessions WHERE user_id=?',[id]);run('DELETE FROM settings WHERE key IN(?,?)',[`platform-admin-team:${id}`,disabledStaffKey(id)]);
+    run("INSERT INTO settings(key,value,updated_at) VALUES(?,'1',?) ON CONFLICT(key) DO UPDATE SET value='1',updated_at=excluded.updated_at",[removedStaffKey(id),now()]);
+    run("INSERT INTO security_events(user_id,event_type,details) VALUES(?,'platform_staff_access_deleted',?)",[context.user.id,JSON.stringify({target_user_id:id,preserved_history:true})]);
+    return {deleted:true,preserved_history:true};
+   });
+   throw fail('Este acesso possui histórico vinculado. Desative o acesso para preservar os registros.',409);
+  }
   throw error;
  }
 }
