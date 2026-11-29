@@ -1,0 +1,11 @@
+.agent-settings-dialog{width:min(760px,calc(100vw - 32px));max-height:calc(100dvh - 32px);overflow:auto}
+.agent-settings-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.agent-settings-fields label{display:flex;flex-direction:column;gap:6px;min-width:0;color:var(--muted)}
+.agent-settings-fields input,.agent-settings-fields textarea,.agent-settings-fields select{width:100%;min-width:0}
+.agent-settings-fields .agent-settings-wide{grid-column:1/-1}
+.agent-settings-fields .agent-settings-check{flex-direction:row;align-items:center}
+.agent-settings-fields .agent-settings-check input{width:auto}
+.agent-settings-dialog [role=alert]{color:var(--danger,#b53c45)}
+.agent-command-context #open-agent-settings{margin-top:10px}
+@media(max-width:1180px){.agent-command-shell{grid-template-rows:minmax(0,1fr) auto}.agent-command-context{display:flex;grid-column:1/-1;flex-direction:column;padding:12px 16px;border-left:0;border-top:1px solid var(--line)}.agent-command-context>div,.agent-command-context>dl,.agent-command-context>.agent-command-note{display:none}}
+@media(max-width:560px){.agent-settings-fields{grid-template-columns:minmax(0,1fr)}.agent-settings-dialog footer{flex-wrap:wrap}.agent-settings-dialog footer button{flex:1}}

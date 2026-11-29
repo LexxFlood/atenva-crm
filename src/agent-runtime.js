@@ -1,5 +1,14 @@
-import { asJson, get, run } from './db.js';
+import {createHash} from 'node:crypto';
+import { all, asJson, get, run } from './db.js';
 import {workflowAgentPolicy} from './pipeline-workflow.js';
+
+// Compare actual prompt inputs, including edits made within the same timestamp.
+// No cached configuration or cross-company generation state is retained.
+export function agentBehaviorVersion(companyId){
+ const config=get('SELECT * FROM company_agent_config WHERE company_id=?',[companyId]);
+ const rules=all("SELECT id,instruction,applies_to,example_question,corrected_response,source_type FROM agent_learning_rules WHERE company_id=? AND status='approved' ORDER BY updated_at DESC,id DESC",[companyId]);
+ return createHash('sha256').update(JSON.stringify([config,rules])).digest('hex');
+}
 
 // Persisted in the existing tenant settings so no destructive schema migration
 // is needed. A frequent worker is still required to honor sub-minute timings.
@@ -39,7 +48,7 @@ export function queueAgentInbound(conversationId, messageId) {
   return true;
 }
 
-export function generationBlockReason(conversationId, triggerMessageId, { allowHandoff = false, expectedMode = null,analysisOnly=false } = {}) {
+export function generationBlockReason(conversationId, triggerMessageId, { allowHandoff = false, expectedMode = null,analysisOnly=false,expectedBehaviorVersion=null } = {}) {
   const current = get(`SELECT c.mode,c.status,ct.consent_status,a.autonomy_level,a.enabled FROM conversations c
     JOIN contacts ct ON ct.id=c.contact_id LEFT JOIN company_agent_config a ON a.company_id=ct.company_id WHERE c.id=?`, [conversationId]);
   if (!current || current.status === 'closed') return 'conversation_closed';
@@ -50,6 +59,7 @@ export function generationBlockReason(conversationId, triggerMessageId, { allowH
   if (current.mode === 'human' && !allowHandoff) return 'human_takeover';
   if (expectedMode && current.autonomy_level === 0) return 'agent_disabled';
   if (expectedMode && current.mode !== expectedMode && !(allowHandoff && current.mode === 'human')) return 'mode_changed';
+  if(expectedBehaviorVersion&&agentBehaviorVersion(contact.company_id)!==expectedBehaviorVersion)return 'agent_config_changed';
   if (get(`SELECT id FROM messages WHERE conversation_id=? AND id>? AND
     ((direction='inbound' AND sender_type='contact') OR (direction='outbound' AND sender_type='human')) LIMIT 1`, [conversationId, triggerMessageId])) return 'newer_message';
   return null;

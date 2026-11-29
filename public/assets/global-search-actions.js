@@ -1,5 +1,5 @@
 import {canUse} from './role-permission-policy.js';
-import {canOpenAccountSettings,isPlatformOperator} from './account-access-policy.js';
+import {canOpenAccountSettings,isPlatformOperator,hasActiveCompany} from './account-access-policy.js';
 
 const aliases={
  overview:'visão geral inicio dashboard painel indicadores resumo',inbox:'conversas whatsapp mensagens atendimento caixa de entrada chat contatos',
@@ -10,7 +10,7 @@ const aliases={
  forms:'formulário formulários pesquisas respostas modelos captação leads',knowledge:'conhecimento playbook fontes documentos qualificação regras MQL SQL',
  agent:'agente atenva inteligência artificial IA autonomia copiloto atendimento',meta:'integrações conectar contas whatsapp facebook instagram meta google agenda anúncios',
  'meta-ads':'canais aquisição tráfego meta ads google ads anúncios campanhas investimento',administration:'configurações da conta empresa preferências acessos convites usuários permissões whatsapp fluxo número',
- 'platform-administration':'administração atenva plataforma empresas organizações contas clientes acessos globais',
+ 'platform-administration':'administração atenva plataforma empresas organizações contas clientes acessos globais',support:'contato suporte ajuda erro problema solicitação chamado atendimento prints',
  'content-approval':'aprovação conteúdo publicações campanhas revisão',
  'padock-orders':'pedidos encomendas produção','padock-quotes':'orçamentos propostas','padock-clients':'clientes empresas','padock-finance':'financeiro pagamentos recebimentos','padock-fiscal':'notas fiscais nfe','padock-print':'ordens produção impressão'
 };
@@ -21,6 +21,7 @@ export function buildSearchActions(user,visibleViews=[]){
  const visible=new Map(visibleViews.filter(item=>item?.view&&item?.label).map(item=>[item.view,item]));
  const admin=Boolean(isPlatformOperator(user)||user?.role==='admin'||['owner','admin'].includes(user?.companyRole));
  const platform=isPlatformOperator(user),settings=canOpenAccountSettings(user),readOnly=!platform&&(user?.companyRole||user?.role)==='agent';
+ if(hasActiveCompany(user))visible.set('support',{view:'support',label:'Contato com suporte'});else visible.delete('support');
  if(!settings)visible.delete('administration');else if(visible.has('administration'))visible.set('administration',{...visible.get('administration'),label:'Configurações da Conta'});
  if(!platform)visible.delete('platform-administration');
  const actions=[...visible.values()].map(item=>({id:`view:${item.view}`,view:item.view,label:item.label,keywords:aliases[item.view]||item.label,description:'Abrir menu',action:'view'}));
@@ -45,6 +46,7 @@ export function buildSearchActions(user,visibleViews=[]){
  add('knowledge','knowledge:playbook','Playbook de qualificação','critérios regras classificação MQL SQL qualificação pontuação score fit',{action:'playbook'});
  add('automations','automations:relationships','Relacionamentos e cadências','relacionamento base clientes cadências sequências mensagens follow up',{action:'automationTab',tab:'relationships'});
  add('automations','automations:campaigns','Disparos e campanhas','disparo disparos campanhas mensagens modelos whatsapp envio em massa',{action:'automationTab',tab:'campaigns'});
+ if(canUse(user,'pipelines.edit'))add('automations','automations:distribution','Distribuição de leads','rodízio distribuição leads atendentes ativos responsáveis plantão',{action:'automationTab',tab:'distribution'});
  add('automations','automations:pipelines','Avanço automático por etapas','automação regras funil avanço etapas critérios gatilhos',{action:'automationTab',tab:'pipelines'});
  add('automations','automations:outcomes','Automações de ganho e perda','ganho perda automações pós venda recuperação clientes',{action:'automationTab',tab:'outcomes'});
  for(const [id,label,keywords,expanded] of [
@@ -79,6 +81,7 @@ export function buildSearchActions(user,visibleViews=[]){
    ['access','Acessos das organizações','usuários contas acessos clientes empresas administradores gestores atendentes','#platform-tab-access'],
    ['staff','Equipe Atenva','equipe atenva plataforma administradores globais suporte','#platform-tab-staff'],
    ['system','Operação da plataforma','sistema plataforma email transacional suporte configuração global','#platform-tab-system'],
+   ['support','Suporte das organizações','chamados solicitações suporte problemas prints atendimento concluído','#platform-tab-support'],
    ['new-company','Nova organização','criar cadastrar cliente empresa organização ambiente','[data-platform-create-company]']
   ])add('platform-administration',`platform:${id}`,label,keywords,{action:'selector',selector});
  }

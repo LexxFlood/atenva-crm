@@ -28,6 +28,30 @@ function withCommittedSnapshot(callback){
  const verified=new DatabaseSync(file,{readOnly:true});
  try{return callback(verified,snapshot);}finally{verified.close();}
 }
+function payloadThatFitsOnlyAfterRepacking(){
+ // Measure the actual schema overhead instead of assuming a fixed number of
+ // tables. Keep the payload close to the provider limit at 2048-byte pages.
+ const maximumBytes=15_000_000,pageSize=2048,file=join(directory,'packing-probe.sqlite');
+ data.db.prepare('VACUUM INTO ?').run(file);
+ const probe=new DatabaseSync(file);
+ try{
+  probe.exec('PRAGMA journal_mode=DELETE; PRAGMA page_size=2048; VACUUM');
+  let payloadBytes=maximumBytes-statSync(file).size,packedBytes;
+  assert.ok(payloadBytes>0);
+  probe.prepare('INSERT INTO transient_capacity_fixture VALUES (zeroblob(?))').run(payloadBytes);
+  for(let attempt=0;attempt<8;attempt++){
+   probe.exec('VACUUM');packedBytes=statSync(file).size;
+   if(packedBytes<=maximumBytes)break;
+   payloadBytes-=Math.ceil((packedBytes-maximumBytes)/pageSize)*pageSize;
+   assert.ok(payloadBytes>0);
+   probe.prepare('UPDATE transient_capacity_fixture SET value=zeroblob(?)').run(payloadBytes);
+  }
+  assert.ok(packedBytes<=maximumBytes,'the measured payload must fit with 2048-byte pages');
+  probe.exec('PRAGMA page_size=4096; VACUUM');
+  assert.ok(statSync(file).size>maximumBytes,'the same payload must exceed the limit with compact 4096-byte pages');
+  return payloadBytes;
+ }finally{probe.close();rmSync(file,{force:true});}
+}
 
 test('creating and editing access survives compaction, confirmed Oracle persistence and a worker reload',async()=>{
  const original=data.get('SELECT password_hash FROM users WHERE id=?',[principal]).password_hash;
@@ -44,24 +68,24 @@ test('creating and editing access survives compaction, confirmed Oracle persiste
  await withCommittedSnapshot(verified=>assert.equal(verified.prepare('SELECT name FROM users WHERE id=?').get(created.id).name,'Equipe Editada'));
 });
 test('page repacking preserves records and WAL when fragmentation compaction alone does not fit',async()=>{
- // Leave room for the workflow audit schema while still exceeding the 15 MB
- // provider limit with 4096-byte pages and fitting after a 2048-byte repack.
- const fixtureBytes=14_300_000;
+ const fixtureBytes=payloadThatFitsOnlyAfterRepacking();
  const principalBefore=data.get('SELECT name,email,password_hash FROM users WHERE id=?',[principal]);
- await write(()=>{
-  data.db.exec(`INSERT INTO transient_capacity_fixture VALUES (zeroblob(${fixtureBytes}))`);
-  data.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
-  assert.ok(statSync(data.databasePath).size>15_000_000);
- });
- assert.equal(data.db.prepare('PRAGMA journal_mode').get().journal_mode,'wal');
- await withCommittedSnapshot(verified=>{
-  assert.equal(verified.prepare('PRAGMA page_size').get().page_size,2048);
-  assert.equal(verified.prepare('PRAGMA quick_check').get().quick_check,'ok');
-  assert.equal(verified.prepare('SELECT length(value) AS bytes FROM transient_capacity_fixture').get().bytes,fixtureBytes);
-  assert.deepEqual({...verified.prepare('SELECT name,email,password_hash FROM users WHERE id=?').get(principal)},{...principalBefore});
- });
- assert.ok(store.read().body.length<15_000_000);
- await write(()=>data.db.exec('DELETE FROM transient_capacity_fixture'));
+ try{
+  await write(()=>{
+   assert.equal(data.db.prepare('PRAGMA page_size').get().page_size,4096);
+   data.db.prepare('INSERT INTO transient_capacity_fixture VALUES (zeroblob(?))').run(fixtureBytes);
+   data.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
+   assert.ok(statSync(data.databasePath).size>15_000_000);
+  });
+  assert.equal(data.db.prepare('PRAGMA journal_mode').get().journal_mode,'wal');
+  await withCommittedSnapshot(verified=>{
+   assert.equal(verified.prepare('PRAGMA page_size').get().page_size,2048);
+   assert.equal(verified.prepare('PRAGMA quick_check').get().quick_check,'ok');
+   assert.equal(verified.prepare('SELECT length(value) AS bytes FROM transient_capacity_fixture').get().bytes,fixtureBytes);
+   assert.deepEqual({...verified.prepare('SELECT name,email,password_hash FROM users WHERE id=?').get(principal)},{...principalBefore});
+  });
+  assert.ok(store.read().body.length<15_000_000);
+ }finally{await write(()=>data.db.exec('DELETE FROM transient_capacity_fixture'));}
 });
 test('a genuinely full database never uploads or overwrites the confirmed snapshot',async()=>{
  const before=store.read();

@@ -1026,8 +1026,8 @@ test('laboratório do agente usa sessões e aplica comandos auditáveis ao Whats
   assert.equal(session.company_id,company.id);
   const response=await routeApi({method:'POST'},null,new URL(`http://local/api/agent/command/sessions/${session.id}/messages`),{content:'Sempre termine as respostas comerciais com uma pergunta.'},admin);
   assert.equal(response.actions[0].action_type,'add_learning_rule');
-  assert.equal(response.actions[0].status,'pending');
-  await routeApi({method:'POST'},null,new URL(`http://local/api/agent/command/actions/${response.actions[0].id}/apply`),{},admin);
+  assert.equal(response.actions[0].status,'applied');
+  await assert.rejects(()=>routeApi({method:'POST'},null,new URL(`http://local/api/agent/command/actions/${response.actions[0].id}/apply`),{},admin),{statusCode:409});
   assert.ok(get("SELECT 1 AS found FROM agent_learning_rules WHERE company_id=? AND instruction LIKE '%pergunta%' AND status='approved'",[company.id]).found);
   const detail=await routeApi({method:'GET'},null,new URL(`http://local/api/agent/command/sessions/${session.id}`),null,admin);
   assert.equal(detail.messages.length,2);
@@ -1077,7 +1077,7 @@ test('quando a Groq falha, o agente ainda consulta métricas e prepara tarefas s
     const metrics=await routeApi({method:'POST'},null,new URL(`http://local/api/agent/command/sessions/${session.id}/messages`),{content:'Quantos contatos e tarefas temos no CRM?'},context);
     assert.match(metrics.message.content,/No CRM há/);
     assert.match(metrics.message.content,/modo local foi usado/);
-    assert.match(metrics.message.metadata.model.error,/Provedor indisponível/);
+    assert.match(metrics.message.metadata.model.error,/modelo de IA não respondeu/);assert.equal(metrics.message.metadata.model.error_code,'AGENT_MODEL_UNAVAILABLE');
     const contact=get('SELECT id,name FROM contacts WHERE company_id=? LIMIT 1',[company.id]);
     const task=await routeApi({method:'POST'},null,new URL(`http://local/api/agent/command/sessions/${session.id}/messages`),{content:`Crie uma tarefa para retornar para ${contact.name} amanhã às 10h`},context);
     assert.equal(task.actions[0].action_type,'create_task');

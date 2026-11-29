@@ -5,6 +5,8 @@ import {applyRevenueSchema} from './revenue-schema.js';
 import {applyLeadSourceSchema} from './lead-source-schema.js';
 import {applyCommercialContactSchema} from './commercial-contact-schema.js';
 import {applyLossReasonSchema} from './loss-reason-schema.js';
+import {applySupportSchema} from './support-schema.js';
+import {applyConversationLearningSchema} from './conversation-learning-schema.js';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -376,6 +378,8 @@ applyRevenueSchema(db);
 applyPipelineWorkflowSchema(db);
 applyPasswordRecoverySchema(db);
 applyPipelineOutcomeSchema(db);
+applySupportSchema(db);
+applyConversationLearningSchema(db);
 db.exec(`INSERT OR IGNORE INTO tag_definitions (name, category, campaign_name)
   SELECT DISTINCT tag, CASE WHEN lower(tag) IN ('inbound','google ads','meta ads') THEN 'campaign' ELSE 'manual' END,
     CASE WHEN lower(tag) IN ('inbound','google ads','meta ads') THEN tag ELSE NULL END
@@ -513,6 +517,8 @@ export async function reloadDatabaseFromSnapshot(leaseToken = '') {
     applyPasswordRecoverySchema(db);
     applyPipelineOutcomeSchema(db);
     applyCommercialContactSchema(db);
+    applySupportSchema(db);
+    applyConversationLearningSchema(db);
     ensurePerformanceIndexes();
     return true;
   } catch (error) {

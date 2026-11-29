@@ -58,6 +58,8 @@
 <link rel="stylesheet" href="/assets/account-settings.css?v=20261128.1" />
 <link rel="stylesheet" href="/assets/platform-administration-workspace.css?v=20261128.1" />
 <link rel="stylesheet" href="/assets/account-navigation.css?v=20261128.1" />
+<link rel="stylesheet" href="/assets/support-workspace.css?v=20261129.1" />
+<link rel="stylesheet" href="/assets/agent-settings.css?v=20261129.1" />
 </head>
   <body>
     <section class="app-boot" id="app-boot" aria-live="polite">
@@ -152,7 +154,7 @@
             <span><small id="profile-context-label">Perfil da empresa</small><strong id="profile-name">Atenva</strong><small id="profile-role">Perfil atual</small></span>
             <i data-icon="chevron"></i>
           </button>
-          <div class="profile-popover" id="profile-popover" hidden><div id="company-switcher" class="company-switcher"></div><button id="new-company-button" class="profile-neutral platform-only" hidden><i data-icon="plus"></i>Cadastrar nova organização</button><button id="logout-button"><i data-icon="arrow"></i>Terminar sessão</button></div>
+          <div class="profile-popover" id="profile-popover" hidden><div id="company-switcher" class="company-switcher"></div><button id="new-company-button" class="profile-neutral platform-only" hidden><i data-icon="plus"></i>Cadastrar nova organização</button><button type="button" id="contact-support-button" class="profile-neutral company-support-only" hidden><i data-icon="info"></i>Contato com suporte</button><button id="logout-button"><i data-icon="arrow"></i>Terminar sessão</button></div>
         </div>
 
         <nav class="main-nav" aria-label="Navegação principal">
@@ -217,6 +219,7 @@
         <section class="view" id="view-meta"></section>
         <section class="view" id="view-administration"></section>
         <section class="view" id="view-platform-administration"></section>
+        <section class="view" id="view-support"></section>
 <section class="view" id="view-padock-orders"></section>
 <section class="view" id="view-padock-quotes"></section>
 <section class="view" id="view-padock-clients"></section>

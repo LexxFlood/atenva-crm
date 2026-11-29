@@ -16,9 +16,10 @@ export function mutationAffectedViews(path=''){
  if(path==='/api/user/preferences/sidebar-order'||/^\/api\/companies\/\d+\/activate$/.test(path))return [];
  return null; // Unknown writes invalidate everything; never guess dependencies.
 }
-export const workspaceWarmReads={'content-approval':[],'padock-orders':[],'padock-quotes':[],'padock-clients':[],'padock-finance':[],'padock-fiscal':[],'padock-print':[],overview:[],inbox:[],email:[],pipeline:['/api/loss-reasons'],qualification:[],contacts:['/api/organizations'],forms:['/api/forms?summary=1'],automations:['/api/automations/overview?offset=0&segment=all'],tasks:['/api/task-types?include_inactive=1','/api/users?scope=team'],agent:[],knowledge:['/api/knowledge'], 'meta-ads':[],meta:['/api/integrations/status'],administration:['/api/administration/workspace'],'platform-administration':['/api/platform/workspace']};
+export const workspaceWarmReads={'content-approval':[],'padock-orders':[],'padock-quotes':[],'padock-clients':[],'padock-finance':[],'padock-fiscal':[],'padock-print':[],overview:[],inbox:[],email:[],pipeline:['/api/loss-reasons'],qualification:[],contacts:['/api/organizations'],forms:['/api/forms?summary=1'],automations:['/api/automations/overview?offset=0&segment=all'],tasks:['/api/task-types?include_inactive=1','/api/users?scope=team'],agent:[],knowledge:['/api/knowledge'], 'meta-ads':[],meta:['/api/integrations/status'],administration:['/api/administration/workspace'],'platform-administration':['/api/platform/workspace'],support:[]};
 export function workspaceWarmReadOptions(path){return path==='/api/integrations/status'?{timeoutMs:5000,suppressSessionExpiry:true}:{};}
 const workspaceCodeWarmers={
+ support:()=>import('./support-workspace.js'),
  administration:()=>import('./administration-workspace.js'),
  'platform-administration':()=>import('./platform-administration-workspace.js'),
  agent:()=>import('./agent-workspace.js'),

@@ -10,8 +10,11 @@ export function privateCompanyAllowed(companyId,user){
  return !isPrivateCompany(get('SELECT slug FROM company_profiles WHERE id=?',[companyId])?.slug)||isPrivateOwner(user);
 }
 const deny=()=>{throw Object.assign(new Error('Este ambiente é exclusivo do seu proprietário.'),{statusCode:403});};
-export function guardPrivateRoute(method,path,body,context){
+export function guardPrivateRoute(method,path,body,context,{platformStaffOnly=false}={}){
  const actor=context?.user;
+ // The caller enables this only after a fresh platform-owner check. It grants
+ // no tenant membership and does not relax destination-company restrictions.
+ const globalStaff=platformStaffOnly&&method==='POST'&&/^\/api\/platform\/staff(?:\/\d+\/promote)?$/.test(path);
  const privateContext=isPrivateCompany(actor?.companySlug);
  if(privateContext&&!isPrivateOwner(actor))deny();
  // Even the owner cannot accidentally create additional logins or invitations.
@@ -21,7 +24,7 @@ export function guardPrivateRoute(method,path,body,context){
  for(const item of [body,...(Array.isArray(body?.users)?body.users:[])]){
   const id=item?.company_id||item?.team_company_id;
   if(id&&!privateCompanyAllowed(Number(id),actor))deny();
-  if(method!=='GET'&&String(item?.email||item?.admin_email||'').toLowerCase()===privateOwnerEmail&&!isPrivateOwner(actor))deny();
+  if(!globalStaff&&method!=='GET'&&String(item?.email||item?.admin_email||'').trim().toLowerCase()===privateOwnerEmail&&!isPrivateOwner(actor))deny();
  }
  const userPath=path.match(/^\/api\/(?:platform\/)?users\/(\d+)$/);
  if(userPath&&method!=='GET'){

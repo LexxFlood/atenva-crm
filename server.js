@@ -8,6 +8,8 @@ import {processRevenueExports} from './src/revenue-conversions.js';
 import {trackingDestination} from './src/lead-tracking.js';
 import { authorizeContentUpload, issueContentUpload, signedContentMedia, verifyContentPreview } from './src/content-media.js';
 import { processApprovedContent } from './src/content-publishing.js';
+import {processConversationLearningJobs,requireConversationLearningAccess} from './src/conversation-learning-worker.js';
+import {prepareSupportTicket,uploadSupportTicketMedia,finishSupportTicket,cleanupSupportTicketMedia,prepareSupportAttachment,loadSupportAttachment,validateSupportAttachment} from './src/support.js';
 import { publicContentApproval } from './src/content-approval.js';
 import {isUnknownWebhookPath} from './src/webhook-paths.js';
 import {MAX_CHAT_UPLOAD_REQUEST_BYTES} from './public/assets/chat-upload-policy.js';
@@ -30,7 +32,7 @@ import {instagramChallenge,verifyInstagramSignature} from './src/instagram.js';
 import { createServer } from 'node:http';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { beginAgentCommandMessage, finishAgentCommandMessage, prepareConversationTextDelivery, finishConversationTextDelivery, prepareConversationAttachmentDelivery, finishConversationAttachmentDelivery, processScheduledMessages, prepareConversationMedia, prepareConversationTranscription, saveConversationTranscription, readConversationPage, routeApi } from './src/api.js';
+import { beginAgentCommandMessage, refreshAgentCommandMessage, finishAgentCommandMessage, prepareConversationTextDelivery, finishConversationTextDelivery, prepareConversationAttachmentDelivery, finishConversationAttachmentDelivery, processScheduledMessages, prepareConversationMedia, prepareConversationTranscription, saveConversationTranscription, readConversationPage, routeApi } from './src/api.js';
 import { seed } from './src/seed.js';
 import { verifyChallenge, verifySignature, whatsappDeliveryStatus } from './src/whatsapp.js';
 import { authenticate, clearCookie, ensureAdminCredentials, prepareLogin, finishLogin, logout, promoteConfiguredMasters, refreshCookie } from './src/auth.js';
@@ -40,6 +42,7 @@ import { db, databasePath, get, run, now, reloadDatabaseFromSnapshot, withChatDa
 import { persistDatabaseSnapshot, withSynchronizedDatabase } from './src/remote-snapshot.js';
 import { completeGoogleAuthorization, prepareGoogleRead, executeGoogleRead, finishGoogleRead } from './src/google-calendar.js';
 import { agentModelStatus, completeAgentCommand, completeAgentPreview, prepareAgentPreview, processPendingInboundMessagesWithDatabase } from './src/agent.js';
+import {agentBehaviorVersion} from './src/agent-runtime.js';
 import {syncConnectedGoogleAds} from './src/google-ads.js';
 import { runWithRequestContext } from './src/request-context.js';
 import { createStaticAssetHandler } from './src/static-assets.js';
@@ -66,6 +69,81 @@ if(process.env.NODE_ENV==='production')logRecentAudioDeliveryFailures();
 const rateBuckets = new Map();
 const unsafeMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 let nextRateBucketCleanup = 0;
+
+const conversationLearningRuns=new Map();
+function scheduleConversationLearning(companyId,jobId){
+ const key=`${companyId}:${jobId}`;if(conversationLearningRuns.has(key))return;
+ const task=async()=>{
+  conversationLearningRuns.set(key,true);
+  const read=callback=>withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},callback);
+  const write=callback=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{const result=callback();await persistDatabaseSnapshot(databasePath,db);return result;});
+  try{await processConversationLearningJobs({read,write,companyId,jobId,deadline:Date.now()+70000,maxBatches:2});}
+  catch(error){console.error('[conversation-learning]',error.code||'LEARNING_PROCESSING_FAILED');}
+  finally{conversationLearningRuns.delete(key);}
+ };
+ if(!registerBackgroundTask(task)&&!process.env.VERCEL)void task();
+}
+async function handleConversationLearningRequest(request,response,url){
+ try{
+  if(!sameOrigin(request))return sendJson(response,403,{error:'Origem da solicitação recusada.'});
+  if(!allowRate(`learning-process:${clientIp(request)}`,30,60000))return sendJson(response,429,{error:'Aguarde antes de retomar a análise.'});
+  const raw=await readBody(request,{maxBytes:4096});if(raw.length){try{JSON.parse(raw.toString());}catch{return sendJson(response,400,{error:'JSON inválido.'});}}
+  const jobId=Number(url.pathname.match(/\/(\d+)\/process$/)[1]);let actor;
+  const authorize=companyId=>{
+   const auth=authenticate(request);if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});
+   if(request.headers['x-csrf-token']!==auth.csrfToken)throw Object.assign(new Error('Atualize a sessão para continuar.'),{statusCode:403});
+   const access=requireConversationLearningAccess(auth);
+   if(actor&&(actor.userId!==access.userId||actor.companyId!==access.companyId||actor.csrfToken!==auth.csrfToken)||companyId&&access.companyId!==companyId)throw Object.assign(new Error('A empresa ou sessão mudou durante a análise.'),{statusCode:403});
+   actor={...access,csrfToken:auth.csrfToken};return access;
+  };
+  const read=callback=>withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},callback);
+  const write=callback=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{const result=callback();await persistDatabaseSnapshot(databasePath,db);return result;});
+  await read(()=>authorize());
+  const result=await processConversationLearningJobs({read,write,companyId:actor.companyId,jobId,authorize,deadline:Date.now()+65000,maxBatches:1});
+  await read(()=>authorize(actor.companyId));
+  return sendJson(response,200,result);
+ }catch(error){console.error('[conversation-learning]',error.code||'LEARNING_PROCESSING_FAILED');return sendJson(response,error.statusCode||503,{error:error.statusCode?error.message:'Não foi possível continuar a análise. O progresso anterior foi preservado.'});}
+}
+
+async function handleSupportRequest(request,response,url){
+ const uploading=request.method==='POST';let prepared,commitStarted=false,durable=false,actor;
+ try{
+  if(uploading&&!sameOrigin(request))return sendJson(response,403,{error:'Origem da solicitação recusada.'});
+  if(!allowRate(`support:${clientIp(request)}`,uploading?20:120,60000))return sendJson(response,429,{error:'Aguarde antes de fazer outra solicitação ao suporte.'});
+  const read=callback=>withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},callback);
+  const authenticateCurrent=()=>{
+   const auth=authenticate(request);if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});
+   if(uploading&&request.headers['x-csrf-token']!==auth.csrfToken)throw Object.assign(new Error('Atualize a sessão para continuar.'),{statusCode:403});
+   const identity=`${auth.user.id}:${auth.user.companyId}:${auth.csrfToken}`;
+   if(actor&&actor!==identity)throw Object.assign(new Error('A empresa ou sessão mudou durante o envio.'),{statusCode:403});actor=identity;return auth;
+  };
+  if(uploading){
+   let body;try{body=JSON.parse((await readBody(request,{maxBytes:3000000})).toString('utf8'));}catch(error){if(error.statusCode)throw error;return sendJson(response,400,{error:'JSON inválido.'});}
+   prepared=await read(()=>prepareSupportTicket(authenticateCurrent(),body));
+   if(prepared.existing)return sendJson(response,200,prepared.existing);
+   const receipts=await uploadSupportTicketMedia(prepared);
+   const ticket=await withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{
+    const auth=authenticateCurrent();commitStarted=true;const result=finishSupportTicket(auth,prepared,receipts);
+    await persistDatabaseSnapshot(databasePath,db);durable=true;return result;
+   });
+   // A replay can upload its own attempt before another request wins the
+   // durable receipt. Cleanup never touches the winning ticket's objects.
+   await cleanupSupportTicketMedia(prepared).catch(()=>{});
+   return sendJson(response,200,ticket);
+  }
+  const match=url.pathname.match(/^\/api\/(platform\/)?support\/tickets\/(\d+)\/attachments\/(\d+)$/);
+  prepared=await read(()=>prepareSupportAttachment(authenticateCurrent(),match[2],match[3],{platform:Boolean(match[1])}));
+  const attachment=await loadSupportAttachment(prepared);
+  await read(()=>validateSupportAttachment(authenticateCurrent(),prepared));
+  return sendJson(response,200,attachment);
+ }catch(error){
+  // After an attempted database commit, an uncertain acknowledgement may
+  // still refer to durable objects. Never delete them on that error path.
+  if(uploading&&prepared&&(!commitStarted||durable))await cleanupSupportTicketMedia(prepared).catch(()=>{});
+  if(!error.statusCode||error.statusCode>=500)console.error('[support]',error.code||'SUPPORT_REQUEST_FAILED');
+  return sendJson(response,error.statusCode||503,{error:error.statusCode?error.message:'Não foi possível concluir a solicitação ao suporte. Tente novamente.'});
+ }
+}
 
 const workflowContextRuns=new Map();
 setWorkflowContextJobListener(job=>{
@@ -95,7 +173,7 @@ function securityHeaders(contentType = '') {
     // O Embedded Signup da Meta abre um popup e devolve os dados por postMessage.
     // `same-origin` isolava o popup e a CSP impedia o SDK oficial de carregar.
     'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
-    'Content-Security-Policy': "default-src 'self'; script-src 'self' https://connect.facebook.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: https:; media-src 'self' data: blob: https:; connect-src 'self' https://graph.facebook.com https://www.facebook.com https://vercel.com/api/blob/ https://*.blob.vercel-storage.com; frame-src 'self' https://www.facebook.com https://web.facebook.com; font-src 'self' https://fonts.gstatic.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+    'Content-Security-Policy': "default-src 'self'; script-src 'self' https://connect.facebook.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: https: blob:; media-src 'self' data: blob: https:; connect-src 'self' https://graph.facebook.com https://www.facebook.com https://vercel.com/api/blob/ https://*.blob.vercel-storage.com; frame-src 'self' https://www.facebook.com https://web.facebook.com; font-src 'self' https://fonts.gstatic.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
   };
   if (process.env.NODE_ENV === 'production') headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
   if (contentType) headers['Content-Type'] = contentType;
@@ -335,6 +413,7 @@ async function handleRequest(request, response, deferWebhookResponse) {
       const payload = await routeApi(request, response, url, body, auth);
       if (deferWebhookResponse) { deferWebhookResponse(payload); return; }
       if (unsafeMethods.has(request.method)) await persistDatabaseSnapshot(databasePath, db);
+      if(request.method==='POST'&&url.pathname==='/api/knowledge/conversation-learning'&&payload?.id&&process.env.NODE_ENV!=='test')scheduleConversationLearning(auth.user.companyId,payload.id);
       return sendJson(response, 200, payload);
     }
 
@@ -354,7 +433,8 @@ async function handleRequest(request, response, deferWebhookResponse) {
     }
     console.error(error);
     sendJson(response, error.statusCode || 500, { error: error.message || 'Erro interno',
-      ...(error.code === 'WHATSAPP_REAUTHORIZATION_REQUIRED' ? {code:error.code,requires_reauthorization:true} : {}) });
+      ...(error.code === 'WHATSAPP_REAUTHORIZATION_REQUIRED' ? {code:error.code,requires_reauthorization:true} : {}),
+      ...(['PLATFORM_STAFF_EXISTS','LEARNING_MODEL_UNAVAILABLE'].includes(error.code)?{code:error.code}:{}) });
   }
 }
 
@@ -364,6 +444,7 @@ async function handleRequest(request, response, deferWebhookResponse) {
 async function handleAgentModelRequest(request, response, url) {
   const commandMatch = url.pathname.match(/^\/api\/agent\/command\/sessions\/(\d+)\/messages$/);
   const isCommand = Boolean(commandMatch);
+  const authority=auth=>JSON.stringify([auth.sessionId,auth.csrfToken,auth.user.id,auth.user.companyId,auth.user.role,auth.user.companyRole,auth.user.isMaster,auth.user.isGeneralAdmin,auth.user.isPlatformAdmin,auth.user.isPlatformOwner,auth.user.permissions]);
   try {
     if (!allowRate(`global:${clientIp(request)}`, 240, 60_000)) return sendJson(response, 429, { error:'Muitas solicitações. Aguarde um minuto.' }, { 'Retry-After':'60' });
     const rawBody = await readBody(request);
@@ -371,35 +452,45 @@ async function handleAgentModelRequest(request, response, url) {
     try { body = rawBody.length ? JSON.parse(rawBody.toString('utf8')) : {}; }
     catch { throw Object.assign(new Error('JSON inválido'), { statusCode:400 }); }
 
-    const prepared = await withSynchronizedDatabase({ write:true, reload:reloadDatabaseFromSnapshot }, async () => {
+    let prepared = await withSynchronizedDatabase({ write:true, reload:reloadDatabaseFromSnapshot }, async () => {
       const auth = authenticate(request);
       if (!auth) throw Object.assign(new Error('Inicie sessão para continuar.'), { statusCode:401 });
       if (!sameOrigin(request)) throw Object.assign(new Error('Origem da solicitação recusada.'), { statusCode:403 });
       if (request.headers['x-csrf-token'] !== auth.csrfToken) throw Object.assign(new Error('Proteção de sessão inválida. Atualize a página.'), { statusCode:403 });
+      if(!Number.isSafeInteger(Number(auth.user.companyId))||Number(auth.user.companyId)<1)throw Object.assign(Error('Selecione uma empresa para usar o agente.'),{statusCode:403});
       const state = isCommand
         ? beginAgentCommandMessage({ sessionId:commandMatch[1], content:body.content, context:auth })
         : prepareAgentPreview({ companyId:auth.user.companyId, question:body.question });
       await persistDatabaseSnapshot(databasePath,db);
-      return { state, userId:auth.user.id, companyId:auth.user.companyId };
+      return { state, userId:auth.user.id, companyId:auth.user.companyId,authority:authority(auth) };
     });
 
     // Somente dados já copiados para a requisição: nenhuma leitura SQLite
     // durante a chamada de rede, mesmo que outra requisição recarregue o DB.
+    for(let attempt=0;attempt<2;attempt++){
     const generated = isCommand
       ? await completeAgentCommand(prepared.state.prepared)
       : await completeAgentPreview(prepared.state);
-    if (!isCommand) return sendJson(response, 200, generated);
-
-    const result = await withSynchronizedDatabase({ write:true, reload:reloadDatabaseFromSnapshot }, async () => {
+    try{
+    const result = await withSynchronizedDatabase({ write:isCommand, reload:reloadDatabaseFromSnapshot }, async () => {
       const auth = authenticate(request);
-      if (!auth || auth.user.id !== prepared.userId || auth.user.companyId !== prepared.companyId) {
+      if (!auth || authority(auth)!==prepared.authority) {
         throw Object.assign(new Error('Sessão alterada durante a solicitação.'), { statusCode:403 });
       }
+      if(!isCommand){if(agentBehaviorVersion(prepared.companyId)!==prepared.state.behaviorVersion)throw Object.assign(Error('As instruções do agente mudaram. A resposta anterior foi descartada.'),{statusCode:409,code:'AGENT_CONFIGURATION_CHANGED'});return generated;}
       const value = finishAgentCommandMessage({ task:prepared.state, plan:generated, context:auth });
       await persistDatabaseSnapshot(databasePath,db);
       return value;
     });
     return sendJson(response, 200, result);
+    }catch(error){
+      if(error.code!=='AGENT_CONFIGURATION_CHANGED'||attempt!==0)throw error;
+      prepared=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{
+        const auth=authenticate(request);if(!auth||authority(auth)!==prepared.authority)throw Object.assign(Error('Sessão alterada durante a solicitação.'),{statusCode:403});
+        return {...prepared,state:isCommand?refreshAgentCommandMessage({task:prepared.state,context:auth}):prepareAgentPreview({companyId:auth.user.companyId,question:body.question})};
+      });
+    }
+    }
   } catch (error) {
     console.error('[agent] falha ao processar solicitação:',error);
     if (!response.headersSent) {
@@ -777,6 +868,8 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
   if (request.method === 'POST' && (url.pathname === '/api/agent/preview' || /^\/api\/agent\/command\/sessions\/\d+\/messages$/.test(url.pathname))) {
     return handleAgentModelRequest(request,response,url);
   }
+  if(request.method==='POST'&&/^\/api\/knowledge\/conversation-learning\/\d+\/process$/.test(url.pathname))return handleConversationLearningRequest(request,response,url);
+  if(request.method==='POST'&&url.pathname==='/api/support/tickets'||request.method==='GET'&&/^\/api\/(?:platform\/)?support\/tickets\/\d+\/attachments\/\d+$/.test(url.pathname))return handleSupportRequest(request,response,url);
   if(request.method==='GET'&&url.pathname==='/api/cron/google-ads'){
     const secret=String(process.env.CRON_SECRET||'');
     if(!secret||request.headers.authorization!==`Bearer ${secret}`)return sendJson(response,401,{error:'Executor não autorizado.'});
@@ -860,6 +953,7 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
       }
       if(Date.now()+25_000<deadline){const read=callback=>withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},callback);try{result.revenue=await processRevenueExports({read,write:withDatabase,deadline:Math.min(deadline-5000,Date.now()+35000)});if(Date.now()+15000<deadline)result.revenue.enrichment=await enrichRevenueAds({read,write:withDatabase,deadline:deadline-5000});await withDatabase(()=>{const day=new Date().toISOString().slice(0,10);if(get('SELECT value FROM settings WHERE key=?',['revenue-retention-last-run'])?.value!==day){pruneRevenueData();pruneWorkflowData();run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',['revenue-retention-last-run',day]);}});}catch(error){console.error('[revenue] falha no executor:',error.code||'REVENUE_PROCESSING_FAILED');result.revenue={error:true};}}
       if(Date.now()+25_000<deadline){const inbound=await processPendingInboundMessagesWithDatabase(null,null,deadline,withDatabase);result.processed+=inbound.processed;result.failed+=inbound.failed;result.inbound=inbound;}
+      if(Date.now()+32000<deadline){const read=callback=>withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},callback);try{result.learning=await processConversationLearningJobs({read,write:withDatabase,deadline:Math.min(deadline-2000,Date.now()+35000),maxBatches:1});}catch(error){console.error('[conversation-learning]',error.code||'LEARNING_PROCESSING_FAILED');result.learning={error:true};}}
       const summary=JSON.stringify({processed:result.processed,failed:result.failed});
       const healthNeedsWrite=()=>{
         const previous=get('SELECT last_run_at,result FROM automation_health WHERE id=1');

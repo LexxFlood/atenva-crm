@@ -36,6 +36,13 @@
 #view-platform-administration .platform-admin-table tr:last-child td{border-bottom:0}
 #view-platform-administration .platform-admin-table td>strong{display:block;max-width:320px;overflow-wrap:anywhere}
 #view-platform-administration .platform-admin-table td>small{display:block;color:var(--muted);font-size:11px;margin-top:4px;overflow-wrap:anywhere}
+#view-platform-administration .platform-admin-table td small small{display:block}
+#view-platform-administration .platform-admin-table td small{overflow-wrap:anywhere}
+#view-platform-administration .platform-admin-plan{box-sizing:border-box;min-height:40px;width:100%;min-width:130px;max-width:190px;padding:8px 30px 8px 12px;border:1px solid var(--line-strong,var(--line));border-radius:10px;background:var(--surface-soft);color:var(--text);font:inherit;cursor:pointer}
+#view-platform-administration .platform-admin-plan:focus-visible{outline:2px solid var(--platform-ink);outline-offset:2px}
+#view-platform-administration [data-platform-plan-status]{max-width:210px;white-space:normal}
+#view-platform-administration [data-platform-plan-status][role=alert],#view-platform-administration [data-support-error]{color:var(--red,#b33d3d)}
+#view-platform-administration .platform-admin-access-filters{grid-template-columns:minmax(170px,220px) minmax(240px,460px) minmax(0,1fr)}
 #view-platform-administration .platform-admin-row-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 #view-platform-administration .platform-admin-row-actions .ghost-button{min-height:36px;padding:7px 12px;font-size:12px}
 #view-platform-administration .platform-admin-row-actions .ghost-button svg{width:15px;height:15px}
@@ -75,7 +82,21 @@
 .platform-admin-form .modal-actions{display:flex;gap:12px;margin-top:4px}
 .platform-admin-form .modal-actions>button{flex:1;min-height:44px}
 .platform-admin-form .primary-button{background:#123723;border-color:#123723;color:#fff}
+#view-platform-administration .platform-support-tickets{display:grid;gap:16px}
+#view-platform-administration .platform-support-ticket{padding:20px;border:1px solid var(--line);border-radius:16px;min-width:0}
+#view-platform-administration .platform-support-ticket-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+#view-platform-administration .platform-support-ticket h4{margin:0 0 6px;font-size:16px;overflow-wrap:anywhere}
+#view-platform-administration .platform-support-ticket small,#view-platform-administration .platform-support-completion{color:var(--muted);font-size:12px;line-height:1.6}
+#view-platform-administration .platform-support-description{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;font-size:14px;margin:18px 0}
+#view-platform-administration .platform-support-ticket .primary-button{min-height:40px;font-size:13px;padding:10px 16px}
+#view-platform-administration .platform-support-gallery{margin-top:18px;border-top:1px solid var(--line);padding-top:14px}
+#view-platform-administration .platform-support-gallery[hidden]{display:none}
+#view-platform-administration .platform-support-images{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:12px}
+#view-platform-administration .platform-support-images a{min-width:0;color:var(--text);font-size:12px;text-decoration:none;overflow-wrap:anywhere}
+#view-platform-administration .platform-support-images img{display:block;width:100%;height:180px;object-fit:contain;background:var(--surface-soft);border:1px solid var(--line);border-radius:10px;margin-bottom:8px}
 @media(max-width:1120px){#view-platform-administration .platform-admin-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}#view-platform-administration .platform-admin-section-heading{align-items:flex-start;flex-direction:column}}
 @media(max-width:960px){#view-platform-administration .platform-admin-toolbar{grid-template-columns:minmax(0,1fr) minmax(170px,220px)}#view-platform-administration .platform-admin-toolbar>span{grid-column:1/-1;justify-self:start;padding-bottom:0}}
 @media(max-width:760px){#view-platform-administration .platform-admin-heading{align-items:flex-start;flex-direction:column;gap:16px}#view-platform-administration .platform-admin-heading-actions{width:100%;flex-direction:row;align-items:center;justify-content:space-between}#view-platform-administration .platform-admin-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}#view-platform-administration .platform-admin-metric{padding:16px;border-radius:14px}#view-platform-administration .platform-admin-metric>strong{font-size:28px}#view-platform-administration .platform-admin-content{padding:18px 14px;border-radius:16px}#view-platform-administration .platform-admin-toolbar{gap:10px}#view-platform-administration .platform-admin-toolbar>label{flex:1;min-width:100%}#view-platform-administration .platform-admin-toolbar select{flex:1}#view-platform-administration .platform-admin-toolbar>span{margin-left:0}#view-platform-administration .platform-admin-table{min-width:0}#view-platform-administration .platform-admin-table thead{display:none}#view-platform-administration .platform-admin-table tbody,#view-platform-administration .platform-admin-table tr{display:block}#view-platform-administration .platform-admin-table tr{border-bottom:1px solid var(--line);padding:10px 0}#view-platform-administration .platform-admin-table td{display:grid;grid-template-columns:105px minmax(0,1fr);gap:8px;padding:8px 2px;border:0;overflow-wrap:anywhere}#view-platform-administration .platform-admin-table td:before{content:attr(data-label);font-size:11px;font-weight:600;color:var(--muted)}#view-platform-administration .platform-admin-table td>small{grid-column:2;margin:0}#view-platform-administration .platform-admin-table td.platform-admin-empty{display:block;padding:24px 12px}#view-platform-administration .platform-admin-table td.platform-admin-empty:before{display:none}#view-platform-administration .platform-admin-row-actions{gap:10px}#view-platform-administration .platform-admin-system-grid{grid-template-columns:1fr}#view-platform-administration .platform-admin-result{padding:16px}.platform-admin-field-pair{grid-template-columns:1fr}}
 @media(max-width:760px){#view-platform-administration .platform-admin-toolbar{grid-template-columns:minmax(0,1fr);gap:14px}#view-platform-administration .platform-admin-toolbar>label{min-width:0}#view-platform-administration .platform-admin-tabs button{padding:11px 14px;font-size:14px}}
+@media(max-width:960px){#view-platform-administration .platform-admin-access-filters{grid-template-columns:minmax(170px,220px) minmax(0,1fr)}}
+@media(max-width:760px){#view-platform-administration .platform-admin-access-filters{grid-template-columns:minmax(0,1fr)}#view-platform-administration .platform-support-ticket{padding:16px}#view-platform-administration .platform-support-ticket-heading{flex-direction:column;gap:10px}#view-platform-administration .platform-support-images{grid-template-columns:repeat(2,minmax(0,1fr))}#view-platform-administration .platform-support-images img{height:140px}#view-platform-administration .platform-admin-plan{min-width:0;max-width:none}}

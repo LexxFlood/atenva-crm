@@ -24,18 +24,71 @@ export function platformUsers(context){
  return all(`SELECT u.id,u.name,u.email,u.role,u.avatar,u.status,u.is_active,u.is_master,u.active_company_id AS company_id,
  CASE WHEN u.is_master=1 THEN home.name ELSE current.name END AS company_name,
  CASE WHEN u.is_master=1 THEN CAST(visibility.value AS INTEGER) ELSE u.active_company_id END AS team_company_id,
- m.role AS company_role FROM users u
+ m.role AS company_role,current.slug AS _active_company_slug,home.slug AS _team_company_slug FROM users u
  LEFT JOIN settings visibility ON visibility.key='platform-admin-team:'||u.id
  LEFT JOIN company_profiles home ON home.id=CAST(visibility.value AS INTEGER)
  LEFT JOIN company_profiles current ON current.id=u.active_company_id
  LEFT JOIN user_company_memberships m ON m.user_id=u.id AND m.company_id=CASE WHEN u.is_master=1 THEN home.id ELSE current.id END
- ORDER BY u.is_master DESC,CASE WHEN lower(u.email)=? THEN 0 ELSE 1 END,u.name`,[primaryAdminEmail()]).filter(user=>!isPrivateOwner(user)||isPrivateOwner(context.user)).map(user=>{
+ ORDER BY u.is_master DESC,CASE WHEN lower(u.email)=? THEN 0 ELSE 1 END,u.name`,[primaryAdminEmail()]).filter(user=>!isPrivateOwner(user)||isPrivateOwner(context.user)||user.is_master||generalAdmin).map(({_active_company_slug,_team_company_slug,...user})=>{
   const principal=isGeneralAdminUser(user),own=Number(user.id)===Number(context.user.id);
-  return {...user,memberships:memberships.get(user.id)||[],is_general_admin:principal,platform_role:user.is_master?(principal?'general_admin':'onboarding_manager'):null,
-   can_edit_identity:!user.is_master||generalAdmin&&(!principal||own),
-   can_manage_access:!own&&!principal&&(!user.is_master||generalAdmin),
-   can_edit_team:Boolean(user.is_master&&generalAdmin&&(own||!principal))};
+  const protectedPrivate=isPrivateOwner(user)&&!isPrivateOwner(context.user);
+  const privatePointer=(isPrivateCompany(_active_company_slug)||isPrivateCompany(_team_company_slug))&&!isPrivateOwner(context.user);
+  return {...user,...(privatePointer?{company_id:null,company_name:null,company_role:null,team_company_id:null}:{}),memberships:memberships.get(user.id)||[],is_general_admin:principal,platform_role:user.is_master?(principal?'general_admin':'onboarding_manager'):null,
+   can_promote_to_platform:Boolean(generalAdmin&&!user.is_master&&user.is_active&&!principal),
+   can_edit_identity:!protectedPrivate&&(!user.is_master||generalAdmin&&(!principal||own)),
+   can_manage_access:!protectedPrivate&&!own&&!principal&&(!user.is_master||generalAdmin),
+   can_edit_team:Boolean(!protectedPrivate&&user.is_master&&generalAdmin&&(own||!principal))};
  });
+}
+
+function validateStaffScope(input){
+ for(const key of ['company_id','team_company_id'])if(input[key]!==undefined&&input[key]!==null&&input[key]!=='')throw fail('O acesso à Equipe Atenva não é vinculado a uma empresa.',400);
+ if(Object.hasOwn(input,'role')&&input.role!=='master')throw fail('Este formulário cria somente acessos à Equipe Atenva.',400);
+}
+function validateStaffPassword(password){
+ if(password.length<10||password.length>256||!/[a-z]/.test(password)||!/[A-Z]/.test(password)||!/\d/.test(password))throw fail('A senha precisa ter de 10 a 256 caracteres, letra maiúscula, minúscula e número.',400);
+}
+function assertCanPromote(context,user){
+ assertCanManageAccess(context,user);
+ if(!user.is_active)throw fail('Ative este acesso antes de adicioná-lo à Equipe Atenva.',409);
+ // The private owner remains the sole tenant owner under its explicit policy.
+ // Other organizations still require an ordinary active administrator.
+ const adminMemberships=all("SELECT m.company_id,c.slug FROM user_company_memberships m JOIN company_profiles c ON c.id=m.company_id WHERE m.user_id=? AND m.is_active=1 AND m.role IN('owner','admin') AND c.deleted_at IS NULL",[user.id]);
+ for(const membership of adminMemberships){
+  if(isPrivateCompany(membership.slug)&&isPrivateOwner(user))continue;
+  if(!get("SELECT 1 FROM user_company_memberships m JOIN users u ON u.id=m.user_id WHERE m.company_id=? AND m.user_id<>? AND m.is_active=1 AND u.is_active=1 AND u.is_master=0 AND m.role IN('owner','admin')",[membership.company_id,user.id]))throw fail('Mantenha ao menos um administrador ativo na empresa antes de conceder o acesso global.',409);
+ }
+}
+export function createPlatformStaff(context,input={}){
+ requirePlatformOwner(context);validateStaffScope(input);
+ const name=String(input.name||'').trim(),email=String(input.email||'').trim().toLowerCase();
+ if(name.length<2||name.length>120)throw fail('Informe o nome da pessoa, com até 120 caracteres.',400);
+ if(email.length>254||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw fail('Informe um e-mail válido.',400);
+ if(get('SELECT id FROM users WHERE lower(email)=?',[email]))throw Object.assign(fail('Este e-mail já possui um acesso. Use a promoção explícita para adicioná-lo à Equipe Atenva mantendo a senha e os vínculos existentes.',409),{code:'PLATFORM_STAFF_EXISTS'});
+ const password=String(input.password||'');validateStaffPassword(password);
+ const id=transaction(()=>{
+  const created=run("INSERT INTO users(name,email,password_hash,role,avatar,status,is_active,is_master,active_company_id) VALUES(?,?,?,'admin',?,'online',1,1,NULL)",[name,email,hashPassword(password),name.split(/\s+/).slice(0,2).map(part=>part[0]).join('').toUpperCase()]);
+  const userId=Number(created.lastInsertRowid);
+  run("INSERT INTO security_events(user_id,event_type,details) VALUES(?,'platform_staff_created',?)",[context.user.id,JSON.stringify({target_user_id:userId})]);
+  return userId;
+ });
+ return platformUsers(context).find(user=>user.id===id);
+}
+export function promotePlatformStaff(context,id,input={}){
+ requirePlatformOwner(context);validateStaffScope(input);
+ if(Object.hasOwn(input,'password'))throw fail('A promoção preserva a senha atual. Não informe uma nova senha neste fluxo.',400);
+ const email=String(input.email||'').trim().toLowerCase();
+ const user=get('SELECT * FROM users WHERE id=?',[id]);if(!user)throw fail('Acesso não encontrado.',404);
+ if(!email||email!==user.email.toLowerCase())throw fail('O acesso mudou. Reabra a Equipe Atenva antes de confirmar a promoção.',409);
+ if(user.is_master)return {...platformUsers(context).find(item=>item.id===user.id),already_staff:true};
+ assertCanPromote(context,user);
+ if(!user.password_hash)throw fail('Este acesso ainda não possui senha. Conclua a ativação do acesso existente antes de promovê-lo.',409);
+ transaction(()=>{
+  run("UPDATE users SET is_master=1,role='admin',active_company_id=NULL WHERE id=?",[id]);
+  run('DELETE FROM sessions WHERE user_id=?',[id]);
+  run("INSERT INTO security_events(user_id,event_type,details) VALUES(?,'platform_staff_promoted',?)",[context.user.id,JSON.stringify({target_user_id:id,password_changed:false})]);
+ });
+ return platformUsers(context).find(item=>item.id===user.id);
 }
 function validatedIdentity(user,input){
  const name=String(input.name??user.name).trim().slice(0,120),email=String(input.email??user.email).trim().toLowerCase();
