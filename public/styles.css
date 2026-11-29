@@ -975,8 +975,8 @@ html[data-theme="dark"] .conversation-row.active{background:#202c33}
 .automation-form input,.automation-form select{min-height:42px;padding:0 11px;border:1px solid var(--line-strong);border-radius:10px;background:var(--surface);color:var(--text)}
 .automation-hub-head{display:flex;align-items:flex-end;justify-content:space-between;gap:18px;margin-bottom:18px}
 .automation-hub-head h2{margin:0 0 5px;font-size:1.125rem}.automation-hub-head p{margin:0;color:var(--muted);font-size:0.5625rem}
-.automation-hub-tabs{display:flex;gap:4px;padding:4px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
-.automation-hub-tabs button{min-height:38px;padding:0 16px;border:0;border-radius:9px;background:transparent;color:var(--muted);font:inherit;font-size:0.5625rem;font-weight:750;cursor:pointer}
+.automation-hub-tabs{display:flex;flex-wrap:nowrap;gap:4px;min-width:0;max-width:100%;overflow-x:auto;padding:4px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+.automation-hub-tabs button{flex:1 0 auto;white-space:nowrap;text-align:center;min-height:38px;padding:0 16px;border:0;border-radius:9px;background:transparent;color:var(--muted);font:inherit;font-size:0.5625rem;font-weight:750;cursor:pointer}
 .automation-hub-tabs button.active{background:var(--green-950);color:#fff}
 .google-integration-icon,.meta-login-icon{overflow:hidden;background:var(--surface)!important;border:1px solid var(--line)}
 .google-integration-icon img{width:30px;height:30px;object-fit:contain}.meta-login-icon img{width:36px;height:24px;object-fit:contain}
@@ -985,7 +985,7 @@ html[data-theme="dark"] .conversation-row.active{background:#202c33}
 html[data-theme="dark"] .connection-guide-options button{background:#14231b;border-color:#2b4034;color:#f4faf6}
 html[data-theme="dark"] .connection-guide-options button:hover{background:#1d3326;border-color:var(--green-600)}
 html[data-theme="dark"] .qualification-summary article{background:var(--surface)}
-@media(max-width:700px){.automation-hub-head{align-items:stretch;flex-direction:column}.automation-hub-tabs{width:100%}.automation-hub-tabs button{flex:1}}
+@media(max-width:700px){.automation-hub-head{align-items:stretch;flex-direction:column}.automation-hub-tabs{width:100%}}
 html[data-theme="dark"] .inbox-search input{background:#202c33;color:#e9edef}
 html[data-theme="dark"] .filter-chip{background:#202c33;color:#aebac1}
 html[data-theme="dark"] .filter-chip.active{background:#0b4a34;color:#d9fdd3}
@@ -1307,7 +1307,6 @@ html[data-theme="dark"] .learning-rule.rejected { opacity: 1; }
 /* Qualification settings live with the playbook and funnel automations. */
 .qualification-playbook { margin-bottom: 24px; }
 #view-pipeline-automations > .panel + .panel { margin-top: 20px; }
-.automation-hub-tabs { flex-wrap: wrap; }
 .qualification-form .form-footer { flex-wrap: wrap; gap: 10px; }
 
 /* Brief, compositor-friendly motion; reduced-motion settings apply to all of it. */
