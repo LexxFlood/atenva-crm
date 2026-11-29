@@ -9,6 +9,8 @@ import {trackingDestination} from './src/lead-tracking.js';
 import { authorizeContentUpload, issueContentUpload, signedContentMedia, verifyContentPreview } from './src/content-media.js';
 import { processApprovedContent } from './src/content-publishing.js';
 import {processConversationLearningJobs,requireConversationLearningAccess} from './src/conversation-learning-worker.js';
+import {processChatbotJobs} from './src/chatbot-worker.js';
+import {conversationHasChatbot,cancelConversationChatbot} from './src/chatbots.js';
 import {prepareSupportTicket,uploadSupportTicketMedia,finishSupportTicket,cleanupSupportTicketMedia,prepareSupportAttachment,loadSupportAttachment,validateSupportAttachment} from './src/support.js';
 import { publicContentApproval } from './src/content-approval.js';
 import {isUnknownWebhookPath} from './src/webhook-paths.js';
@@ -41,7 +43,7 @@ import { recalculateQualifications } from './src/qualification.js';
 import { db, databasePath, get, run, now, reloadDatabaseFromSnapshot, withChatDatabaseRead } from './src/db.js';
 import { persistDatabaseSnapshot, withSynchronizedDatabase } from './src/remote-snapshot.js';
 import { completeGoogleAuthorization, prepareGoogleRead, executeGoogleRead, finishGoogleRead } from './src/google-calendar.js';
-import { agentModelStatus, completeAgentCommand, completeAgentPreview, prepareAgentPreview, processPendingInboundMessagesWithDatabase } from './src/agent.js';
+import { agentModelStatus, completeAgentCommand, completeAgentPreview, prepareAgentPreview, processPendingInboundMessagesWithDatabase, queueInboundMessage } from './src/agent.js';
 import {agentBehaviorVersion} from './src/agent-runtime.js';
 import {syncConnectedGoogleAds} from './src/google-ads.js';
 import { runWithRequestContext } from './src/request-context.js';
@@ -81,6 +83,48 @@ function scheduleConversationLearning(companyId,jobId){
   catch(error){console.error('[conversation-learning]',error.code||'LEARNING_PROCESSING_FAILED');}
   finally{conversationLearningRuns.delete(key);}
  };
+ if(!registerBackgroundTask(task)&&!process.env.VERCEL)void task();
+}
+const chatbotRuns=new Map();
+async function runChatbotConversation(companyId,conversationId,control={}){
+ const deadline=Date.now()+75000;
+ const read=callback=>withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},callback);
+ const write=callback=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{const value=callback();await persistDatabaseSnapshot(databasePath,db);return value;});
+ const summary={processed:0,sent:0,failed:0};
+ for(let turn=0;turn<12&&Date.now()+5000<deadline;turn++){
+  control.rerun=false;
+  const result=await processChatbotJobs({read,write,companyId,conversationId,deadline,maxSteps:20});
+  for(const key of ['processed','sent','failed'])summary[key]+=Number(result[key])||0;
+  for(const handoff of result.handoffs||[]){
+   const queued=await write(()=>{
+    queueInboundMessage(handoff.conversation_id,handoff.message_id);
+    return Boolean(get("SELECT 1 FROM inbound_agent_jobs WHERE conversation_id=? AND message_id=? AND status='pending'",[handoff.conversation_id,handoff.message_id]));
+   });
+   if(queued&&Date.now()+45000<deadline)await processPendingInboundMessagesWithDatabase(handoff.company_id,handoff.message_id,deadline,write);
+  }
+  if(control.rerun)continue;
+  const delay=Date.parse(result.next_due_at)-Date.now();
+  if(Number.isFinite(delay)&&delay<=0&&result.processed>0)continue;
+  if(!(delay>0&&delay<=30000&&Date.now()+delay+25000<deadline))break;
+  await new Promise(resolve=>{
+   const timer=setTimeout(finish,delay);
+   function finish(){clearTimeout(timer);control.wake=null;resolve();}
+   control.wake=finish;
+   if(control.rerun)finish();
+  });
+ }
+ return summary;
+}
+function startChatbotConversation(companyId,conversationId){
+ const key=`${companyId}:${conversationId}`,existing=chatbotRuns.get(key);
+ if(existing){existing.rerun=true;existing.wake?.();return existing.promise;}
+ const control={rerun:false,wake:null,promise:null};
+ control.promise=Promise.resolve().then(()=>runChatbotConversation(companyId,conversationId,control)).catch(error=>{console.error('[chatbot]',error.code||'CHATBOT_PROCESSING_FAILED');return {failed:1};}).finally(()=>{control.wake?.();if(chatbotRuns.get(key)===control)chatbotRuns.delete(key);});
+ chatbotRuns.set(key,control);return control.promise;
+}
+function scheduleChatbotConversation(companyId,conversationId){
+ if(process.env.NODE_ENV==='test')return;
+ const task=()=>startChatbotConversation(companyId,conversationId);
  if(!registerBackgroundTask(task)&&!process.env.VERCEL)void task();
 }
 async function handleConversationLearningRequest(request,response,url){
@@ -414,6 +458,8 @@ async function handleRequest(request, response, deferWebhookResponse) {
       if (deferWebhookResponse) { deferWebhookResponse(payload); return; }
       if (unsafeMethods.has(request.method)) await persistDatabaseSnapshot(databasePath, db);
       if(request.method==='POST'&&url.pathname==='/api/knowledge/conversation-learning'&&payload?.id&&process.env.NODE_ENV!=='test')scheduleConversationLearning(auth.user.companyId,payload.id);
+      const chatbotStart=request.method==='POST'&&url.pathname.match(/^\/api\/conversations\/(\d+)\/chatbot$/);
+      if(chatbotStart&&payload?.run)scheduleChatbotConversation(auth.user.companyId,Number(chatbotStart[1]));
       return sendJson(response, 200, payload);
     }
 
@@ -501,7 +547,20 @@ async function handleAgentModelRequest(request, response, url) {
   }
 }
 
-const withConversationSend=createConversationSendQueue({withSynchronizedDatabase,reloadDatabaseFromSnapshot,authenticateConversationSend,read:withChatDatabaseRead});
+const queueConversationSend=createConversationSendQueue({withSynchronizedDatabase,reloadDatabaseFromSnapshot,authenticateConversationSend,read:withChatDatabaseRead});
+const withConversationSend=(request,conversationId,prepare,callback,onTiming)=>queueConversationSend(request,conversationId,auth=>{
+ const input=prepare(auth);return {...input,chatbotActive:conversationHasChatbot(auth.user.companyId,conversationId)};
+},async(input,auth,helpers)=>{
+ if(input.chatbotActive)await withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{
+  const current=authenticateConversationSend(request,auth);
+  input=prepare(current);
+  if(conversationHasChatbot(current.user.companyId,conversationId)){
+   cancelConversationChatbot(current.user.companyId,conversationId,'human_message');
+   await persistDatabaseSnapshot(databasePath,db);
+  }
+ });
+ return callback(input,auth,helpers);
+},onTiming);
 function keepConversationSendAlive(operation){
  registerBackgroundTask(()=>operation);
  return operation;
@@ -900,20 +959,22 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
       // Cada novo webhook renova a janela persistida. O processamento externo
       // ocorre sem segurar a reserva de escrita do Supabase.
       const backgroundTask=async()=>{
-        const remaining=inboundBackgroundDelay(jobs);
-        if(remaining)await new Promise(resolve=>setTimeout(resolve,remaining));
         const withDatabase=callback=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{
           const value=await callback();
           await persistDatabaseSnapshot(databasePath,db);
           return value;
         });
-        for(const job of jobs){
-          try{
-            await processPendingInboundMessagesWithDatabase(job.companyId,job.messageId,Date.now()+55_000,withDatabase);
-          }catch(error){
-            console.error('[agent] falha ao executar trabalho recebido; job permanece recuperável:',error);
+        const bots=jobs.filter(job=>job.chatbot).map(job=>startChatbotConversation(job.companyId,job.conversationId));
+        const agentTask=async()=>{
+          const agentJobs=jobs.filter(job=>!job.chatbot);
+          const remaining=agentJobs.length?inboundBackgroundDelay(agentJobs):0;
+          if(remaining)await new Promise(resolve=>setTimeout(resolve,remaining));
+          for(const job of agentJobs){
+            try{await processPendingInboundMessagesWithDatabase(job.companyId,job.messageId,Date.now()+55_000,withDatabase);}
+            catch(error){console.error('[agent] falha ao executar trabalho recebido; job permanece recuperável:',error);}
           }
-        }
+        };
+        await Promise.allSettled([...bots,agentTask()]);
       };
       // Em produção a Vercel mantém a função ativa via waitUntil; localmente
       // aguardamos a conclusão para que os testes e logs sejam determinísticos.
@@ -938,6 +999,12 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
       const workflow=await withDatabase(()=>({events:flushWorkflowEvents({limit:200}),sla:checkWorkflowSlas()}));
       const result=await processScheduledMessages(null,{inboundResult:{processed:0,failed:0,results:[]},withDatabase,recordHealth:false});
       result.workflow=workflow;
+      if(Date.now()+25000<deadline){
+        const read=callback=>withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},callback);
+        result.chatbots=await processChatbotJobs({read,write:withDatabase,deadline:Math.min(deadline-5000,Date.now()+45000),maxSteps:20});
+        for(const handoff of result.chatbots.handoffs||[])await withDatabase(()=>queueInboundMessage(handoff.conversation_id,handoff.message_id));
+        result.processed+=result.chatbots.processed;result.failed+=result.chatbots.failed;
+      }
       if(Date.now()+22_000<deadline){
         result.context=await processWorkflowContextJobs({withDatabase,deadline:Math.min(deadline-5000,Date.now()+45_000),limit:2});
         result.processed+=result.context.processed;result.failed+=result.context.failed;

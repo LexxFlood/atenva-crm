@@ -40,13 +40,13 @@ test('stale session or company cannot submit or paint a late save confirmation',
 });
 
 function hub({allowed=true,tab='relationships'}={}){
- const nodes=new Map(),buttons=new Map(),requests=[],renders=[],tabs=['relationships','campaigns','distribution','pipelines','outcomes'];let current=true;
+ const nodes=new Map(),buttons=new Map(),requests=[],renders=[],tabs=['relationships','campaigns','distribution','pipelines','outcomes','chatbots'];let current=true;
  const node=()=>({isConnected:true,hidden:false,innerHTML:'',querySelector:selector=>selector==='[data-retry-distribution]'?retry:null});
- const retry={};for(const id of ['view-relationships','view-campaigns','view-lead-distribution','view-pipeline-automations','view-outcome-automations'])nodes.set('#'+id,node());
+ const retry={};for(const id of ['view-relationships','view-campaigns','view-lead-distribution','view-pipeline-automations','view-outcome-automations','view-chatbots'])nodes.set('#'+id,node());
  for(const value of tabs)buttons.set(value,{dataset:{automationTab:value},classList:{toggle(){}},setAttribute(){},addEventListener(_name,fn){this.click=fn;}});
  const host={innerHTML:'',querySelector:selector=>nodes.get(selector),querySelectorAll:()=>[...buttons.values()]};
  const state={view:'automations',automationTab:tab,user:{id:1,companyId:1}};
- const context={state,document:{querySelector:()=>host},canUse:()=>allowed,escapeHtml:escape,toast(){},renderRelationships:async()=>{},renderCampaigns:async()=>{},renderPipelineAutomations:async()=>{},renderOutcomeAutomations:async()=>{},lazyWorkspaceContext:()=>({isCurrent:()=>current,toast(){},api:path=>{const waiting=deferred();requests.push({path,waiting});return waiting.promise;}}),loadModule:async()=>({renderSalesAutomation:(...args)=>renders.push(args)})};
+ const context={chatbotsWorkspaceController:null,state,document:{querySelector:()=>host},canUse:()=>allowed,escapeHtml:escape,toast(){},renderRelationships:async()=>{},renderCampaigns:async()=>{},renderPipelineAutomations:async()=>{},renderOutcomeAutomations:async()=>{},lazyWorkspaceContext:()=>({isCurrent:()=>current,toast(){},api:path=>{const waiting=deferred();requests.push({path,waiting});return waiting.promise;}}),loadModule:async()=>({renderSalesAutomation:(...args)=>renders.push(args)})};
  const start=app.indexOf('async function renderAutomations(){'),end=app.indexOf('\n}',start)+2;
  const render=runInNewContext(app.slice(start,end).replaceAll('import(','loadModule(')+'\nrenderAutomations',context);
  return {render,state,requests,renders,buttons,nodes,host,retry,stale(){current=false;}};

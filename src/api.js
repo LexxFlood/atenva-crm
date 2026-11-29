@@ -1,4 +1,5 @@
 import {salesAutomationApi,processSalesAutomation,distributeInboundLead} from './sales-automation.js';
+import {chatbotApi,onChatbotInbound,conversationChatbotState,cancelConversationChatbot} from './chatbots.js';
 import {listSupportTickets,createSupportTicket,getSupportTicket,getSupportAttachment,updateSupportTicket} from './support.js';
 import {conversationLearningStatus,startConversationLearning} from './conversation-learning.js';
 import {requireConversationLearningAccess} from './conversation-learning-worker.js';
@@ -521,7 +522,7 @@ function getConversation(id, companyId, window = null, { includeSummary = true }
     .map(item=>({...item,payload:asJson(item.payload,{})}));
   // The grounded summary already loads the same complete contact task list.
   // Reuse it instead of executing the relationship union a second time.
-  return { ...conversation,...(includeSummary?contactSummaryFields(companyId,id):{}), agent_available:conversationAgentAvailable(companyId),rich_media_enabled:true, messages, tags, activities, schedules, ...(messagePage?{message_page:messagePage}:{}) };
+  return { ...conversation,...(includeSummary?contactSummaryFields(companyId,id):{}), chatbot_run:conversationChatbotState(companyId,id),agent_available:conversationAgentAvailable(companyId),rich_media_enabled:true, messages, tags, activities, schedules, ...(messagePage?{message_page:messagePage}:{}) };
 }
 
 export function readConversationPage(url, context) {
@@ -724,6 +725,7 @@ function persistInbound({ phone, name, content, whatsappId, externalId, timestam
   if(optedOut)run("UPDATE contacts SET consent_status='revoked',updated_at=? WHERE id=?",[now(),contact.id]);
 
   let conversation = get(`SELECT * FROM conversations WHERE contact_id=? AND status!='closed' ORDER BY id DESC LIMIT 1`, [contact.id]);
+  const isNewConversation=!conversation;
   if (!conversation) {
     const owner = existingLeadOwner(contact.id,companyId);
     const result = run(`INSERT INTO conversations
@@ -773,7 +775,8 @@ function persistInbound({ phone, name, content, whatsappId, externalId, timestam
   const delay=Math.max(0,(Date.now()-Date.parse(timestamp))/1000);if(externalId)run('INSERT OR IGNORE INTO revenue_webhook_receipts(company_id,provider_message_id,phone_number_id,contact_id,delay_seconds) VALUES(?,?,?,?,?)',[companyId,externalId,phoneNumberId,contact.id,delay]);revenueMetric(companyId,'provider_webhook_delay',delay);
   stopCadencesForContact(companyId,contact.id,'reply_received',true);
   run("UPDATE scheduled_messages SET status='cancelled' WHERE conversation_id=? AND status='scheduled' AND claimed_at IS NULL AND json_extract(payload,'$.automatic')=1",[conversation.id]);
-  return { conversation, contact, messageId: Number(result.lastInsertRowid), duplicate: false };
+  const chatbot=onChatbotInbound({companyId,conversationId:conversation.id,messageId:Number(result.lastInsertRowid),phoneNumberId,isNewConversation});
+  return { conversation, contact, messageId: Number(result.lastInsertRowid), duplicate: false,chatbot };
 }
 
 function syncWhatsAppContact(event, companyId) {
@@ -839,6 +842,8 @@ async function processWebhook(payload, {resolveCompany = companyForMetaIdentifie
       profilePictureUrl: event.profilePictureUrl,
       audioData: audioBase64 ? `data:${audioMimeType};base64,${audioBase64}` : null,
       audioMetadata: {
+        ...(event.interactiveReply?{interactive_reply:event.interactiveReply}:{}),
+        ...(event.replyTo?{reply_to_provider_id:event.replyTo}:{}),
         ...(event.type==='audio'?{voice_note:event.raw?.audio?.voice===true}:{}),
         ...(event.raw?.context?.id?{reply:(()=>{const replied=get(`SELECT m.id,m.content FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE m.whatsapp_message_id=? AND ct.company_id=? AND (ct.whatsapp_id=? OR replace(ct.phone,'+','')=?)`,[event.raw.context.id,companyId,event.from,event.from]);return replied?{local_id:replied.id,content:String(replied.content).slice(0,500),sender:'Mensagem anterior'}:null;})()}:{}),
         ...(pendingAudio?{audio_pending:true,audio_media_id:event.mediaId||null,audio_mime_type:event.raw?.audio?.mime_type||'audio/ogg'}:{}),
@@ -852,6 +857,11 @@ async function processWebhook(payload, {resolveCompany = companyForMetaIdentifie
       companyId,phoneNumberId:event.phoneNumberId
     });
     if (!incoming.duplicate) {
+      if(incoming.chatbot?.handled){
+        onAgentQueued?.({companyId,conversationId:incoming.conversation.id,messageId:incoming.messageId,chatbot:true});
+        outcomes.push({kind:'message',conversationId:incoming.conversation.id,agent:{status:'chatbot'}});
+        continue;
+      }
       const queued=queueInboundMessage(incoming.conversation.id,incoming.messageId);
       if(!queued){
         outcomes.push({kind:'message',conversationId:incoming.conversation.id,agent:{status:'skipped'}});
@@ -1200,6 +1210,7 @@ async function routeApiHandler(request, response, url, body, context) {
     if(method==='GET')return conversationLearningStatus(access.companyId);
     if(method==='POST')return startConversationLearning(access.companyId,access.userId);
   }
+  if(/^\/api\/chatbots(?:\/\d+)?$/.test(path)||/^\/api\/conversations\/\d+\/chatbot$/.test(path))return chatbotApi(method,path,body,context,url);
   if(path==='/api/sales-automation')return salesAutomationApi(method,body,context);
   if(isWorkflowPath(path))return pipelineWorkflowApi(method,path,body,context,url,request);
   if(path.startsWith('/api/revenue/'))return revenueApi(method,path,body,context,url,request);
@@ -1390,7 +1401,7 @@ async function routeApiHandler(request, response, url, body, context) {
       WHERE m.conversation_id=? AND m.id>? ORDER BY m.id LIMIT 100`,[selectedId,afterId]).map(messageForClient):[];
     const statuses=selectedId?all("SELECT id,status,whatsapp_message_id,json_extract(metadata,'$.reaction') AS reaction,json_extract(metadata,'$.reaction_received') AS reaction_received FROM messages WHERE conversation_id=? AND id<=? ORDER BY id DESC LIMIT 100",[selectedId,afterId]):[];
     const list=inboxListDelta(conversations,context,{enabled:url.searchParams.get('list_delta')==='1',previousVersion:url.searchParams.get('list_version')||''});
-    return {...list,funnel_stages:inboxFunnelStages(context.user.companyId),conversation:selected?{...selected,...(url.searchParams.get('contact_details')==='1'?contactSummaryFields(context.user.companyId,selectedId):{}),agent_available:conversationAgentAvailable(context.user.companyId),inbox_preferences:inboxPreference(context.user.companyId,context.user.id,selectedId),message_preferences:messagePreferences(context.user.companyId,context.user.id,selectedId)}:null,messages,statuses,cursor:Math.max(afterId,...messages.map(message=>message.id))};
+    return {...list,funnel_stages:inboxFunnelStages(context.user.companyId),conversation:selected?{...selected,...(url.searchParams.get('contact_details')==='1'?contactSummaryFields(context.user.companyId,selectedId):{}),chatbot_run:conversationChatbotState(context.user.companyId,selectedId),agent_available:conversationAgentAvailable(context.user.companyId),inbox_preferences:inboxPreference(context.user.companyId,context.user.id,selectedId),message_preferences:messagePreferences(context.user.companyId,context.user.id,selectedId)}:null,messages,statuses,cursor:Math.max(afterId,...messages.map(message=>message.id))};
   }
   if(method==='GET'&&path==='/api/email/inbox')return gmailInbox(context.user.companyId,{query:url.searchParams.get('q')||'',maxResults:url.searchParams.get('limit')||30,folder:url.searchParams.get('folder')||'inbox',start:url.searchParams.get('start')||'',end:url.searchParams.get('end')||'',pageToken:url.searchParams.get('page_token')||'',force:url.searchParams.get('refresh')==='1'});
   let emailMessageMatch=path.match(/^\/api\/email\/messages\/([A-Za-z0-9_-]+)$/);
@@ -1416,6 +1427,7 @@ async function routeApiHandler(request, response, url, body, context) {
     const entries = Object.entries(body || {}).filter(([key]) => allowed.includes(key));
     if (!entries.length) throw Object.assign(new Error('Nenhum campo permitido foi informado'), { statusCode: 400 });
     const sets = entries.map(([key]) => `${key}=?`).join(', ');
+    if(body.mode!==undefined||body.status==='closed')cancelConversationChatbot(context.user.companyId,id,body.status==='closed'?'conversation_closed':'operator_mode_changed');
     run(`UPDATE conversations SET ${sets}, updated_at=? WHERE id=?`, [...entries.map(([, value]) => value), now(), id]);
     if (body.mode === 'human') {
       run("UPDATE scheduled_messages SET status='cancelled',payload=json_set(payload,'$.cancel_reason','conversation_paused') WHERE conversation_id=? AND status='scheduled' AND claimed_at IS NULL AND json_extract(payload,'$.automatic')=1",[id]);
@@ -1423,7 +1435,7 @@ async function routeApiHandler(request, response, url, body, context) {
       run(`INSERT INTO activities (contact_id, conversation_id, actor_type, action, description)
         VALUES (?, ?, 'human', 'human_takeover', 'Atendimento assumido por uma pessoa.')`, [item.contact_id, id]);
     }
-    return url.searchParams.get('compact')==='1'?{id,mode:get('SELECT mode FROM conversations WHERE id=?',[id]).mode,agent_available:conversationAgentAvailable(context.user.companyId)}:getConversation(id, context.user.companyId);
+    return url.searchParams.get('compact')==='1'?{id,mode:get('SELECT mode FROM conversations WHERE id=?',[id]).mode,chatbot_run:conversationChatbotState(context.user.companyId,id),agent_available:conversationAgentAvailable(context.user.companyId)}:getConversation(id, context.user.companyId);
   }
 
   match = path.match(/^\/api\/conversations\/(\d+)\/schedules$/);
@@ -2535,7 +2547,7 @@ export async function routeApi(...args){
  const result=await routeApiHandler(...args),method=args[0].method,path=String(args[2]?.pathname||'');
  if(['POST','PATCH','PUT','DELETE'].includes(method)){
   const companyId=args[4]?.user?.companyId||null;
-  if(companyId&&!path.startsWith('/api/platform/')&&!path.startsWith('/api/support/')&&!path.startsWith('/api/knowledge/conversation-learning')){flushWorkflowEvents({companyId});processSalesAutomation({companyId});flushRevenueDomainEvents({companyId});}
+  if(companyId&&!path.startsWith('/api/platform/')&&!path.startsWith('/api/support/')&&!path.startsWith('/api/knowledge/conversation-learning')&&!path.startsWith('/api/chatbots')&&!/^\/api\/conversations\/\d+\/chatbot$/.test(path)){flushWorkflowEvents({companyId});processSalesAutomation({companyId});flushRevenueDomainEvents({companyId});}
   const business=path.match(/^\/api\/conversations\/(\d+)\/business-fields$/);
   if(business&&companyId&&method==='PATCH')return conversationBusinessFields(companyId,Number(business[1]));
   if(companyId&&method==='PATCH'&&/^\/api\/deals\/\d+$/.test(path)&&result?.workflow_uuid){

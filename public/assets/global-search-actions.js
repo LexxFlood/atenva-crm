@@ -49,6 +49,7 @@ export function buildSearchActions(user,visibleViews=[]){
  if(canUse(user,'pipelines.edit'))add('automations','automations:distribution','Distribuição de leads','rodízio distribuição leads atendentes ativos responsáveis plantão',{action:'automationTab',tab:'distribution'});
  add('automations','automations:pipelines','Avanço automático por etapas','automação regras funil avanço etapas critérios gatilhos',{action:'automationTab',tab:'pipelines'});
  add('automations','automations:outcomes','Automações de ganho e perda','ganho perda automações pós venda recuperação clientes',{action:'automationTab',tab:'outcomes'});
+ add('automations','automations:chatbots','Chatbots','chatbot robô fluxo automático bot WhatsApp construtor menus opções',{action:'automationTab',tab:'chatbots'});
  for(const [id,label,keywords,expanded] of [
   ['whatsapp','Conectar WhatsApp','whatsapp conectar número telefone conta meta facebook','whatsapp'],
   ['meta','Conectar Meta e Instagram','facebook instagram meta aplicativo contas páginas anúncios','meta'],

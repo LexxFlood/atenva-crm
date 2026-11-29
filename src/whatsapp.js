@@ -146,6 +146,30 @@ export function prepareWhatsAppTextDelivery(to, body, companyId = 1, options = {
 
 export async function sendWhatsAppText(to,body,companyId=1,options={}){return prepareWhatsAppTextDelivery(to,body,companyId,options)();}
 
+// Prepare while the conversation is freshly authorized; the returned function
+// only uses the copied provider payload and performs no database operations.
+export function prepareWhatsAppListDelivery(to,list,companyId,options={}){
+  const invalid=message=>{throw Object.assign(new Error(message),{statusCode:400,code:'WHATSAPP_INVALID_LIST',retryable:false});};
+  if(String(to||'').startsWith('instagram:'))invalid('Listas de opções disponíveis em conversas do WhatsApp.');
+  const field=(value,maximum,label)=>{
+    if(typeof value!=='string'||!value.trim()||value.length>maximum||value.includes('\0'))invalid(`${label} inválido.`);
+    return value.trim();
+  };
+  const text=field(list?.text,1024,'Texto da lista'),button=field(list?.button??'Ver opções',20,'Botão da lista');
+  if(!Array.isArray(list?.options)||list.options.length<1||list.options.length>10)invalid('A lista deve ter de uma a dez opções.');
+  const identifiers=new Set(),rows=list.options.map(item=>{
+    const id=field(item?.id,200,'Identificador da opção'),title=field(item?.label??item?.title,24,'Nome da opção');
+    if(identifiers.has(id))invalid('As opções devem ter identificadores diferentes.');identifiers.add(id);
+    const description=item?.description===undefined||item.description===''?undefined:field(item.description,72,'Descrição da opção');
+    return {id,title,...(description?{description}:{})};
+  });
+  validateRecipient(to,companyId,options);
+  const cfg={...config(companyId,options)};
+  if(!cfg.connected){const result=simulationOrThrow(companyId);return async()=>({...result});}
+  const payload=JSON.stringify({messaging_product:'whatsapp',recipient_type:'individual',to:metaTestRecipient(to,cfg),type:'interactive',interactive:{type:'list',body:{text},action:{button,sections:[{rows}]}}});
+  return ()=>providerRequest(`https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/messages`,{method:'POST',headers:{Authorization:`Bearer ${cfg.token}`,'Content-Type':'application/json'},body:payload});
+}
+
 export async function sendWhatsAppReaction(to,messageId,emoji,companyId,options={}){
  validateRecipient(to,companyId,options);const cfg=config(companyId,options);if(!cfg.connected)return simulationOrThrow(companyId);
  return providerRequest(`https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/messages`,{method:'POST',headers:{Authorization:`Bearer ${cfg.token}`,'Content-Type':'application/json'},body:JSON.stringify({messaging_product:'whatsapp',recipient_type:'individual',to:metaTestRecipient(to,cfg),type:'reaction',reaction:{message_id:messageId,emoji}})});
@@ -338,6 +362,8 @@ export function contactProfilePicture(contact = {}) {
 
 export function extractWebhookEvents(payload) {
   const events = [];
+  const replyId=value=>typeof value==='string'&&value.length>0&&value.length<=1024&&!/[\u0000-\u001f\u007f]/.test(value)?value:null;
+  const replyTitle=value=>typeof value==='string'?value.slice(0,1024):'';
   for (const entry of payload.entry || []) {
     for (const change of entry.changes || []) {
       const value = change.value || {};
@@ -366,11 +392,20 @@ export function extractWebhookEvents(payload) {
       }
       for (const message of value.messages || []) {
         const contact = (value.contacts || []).find(item => item.wa_id === message.from) || (value.contacts?.length === 1 ? value.contacts[0] : {});
-        let content = '';
+        let content = '',interactiveReply=null;
         if (message.type === 'text') content = message.text?.body || '';
-        else if (message.type === 'button') content = message.button?.text || '';
+        else if (message.type === 'button') {
+          content=replyTitle(message.button?.text);
+          interactiveReply={type:'button_reply',id:replyId(message.button?.payload),title:content};
+        }
         else if (message.type === 'interactive') {
-          content = message.interactive?.button_reply?.title || message.interactive?.list_reply?.title || '';
+          const interactive=message.interactive||{},button=interactive.button_reply,list=interactive.list_reply;
+          const type=button&&!list&&(!interactive.type||interactive.type==='button_reply')?'button_reply':list&&!button&&(!interactive.type||interactive.type==='list_reply')?'list_reply':'unsupported';
+          const selected=type==='button_reply'?button:type==='list_reply'?list:null;
+          content=replyTitle(selected?.title);
+          // Retain the reply marker even for malformed IDs. The bot must reject
+          // that callback, rather than interpret its display title as free text.
+          interactiveReply={type,id:replyId(selected?.id),title:content};
         } else content = `[${message.type || 'mensagem'}]`;
 
         events.push({
@@ -383,6 +418,8 @@ export function extractWebhookEvents(payload) {
           content,
           timestamp: message.timestamp ? new Date(Number(message.timestamp) * 1000).toISOString() : new Date().toISOString(),
           raw: message,
+          ...(interactiveReply?{interactiveReply}:{}),
+          ...(replyId(message.context?.id)?{replyTo:replyId(message.context.id)}:{}),
           businessAccountId:entry.id,
           phoneNumberId:value.metadata?.phone_number_id,
           mediaId:message.audio?.id||message.image?.id||message.video?.id||message.document?.id||message.sticker?.id||null

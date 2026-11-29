@@ -14,6 +14,7 @@ import { runStageAutomations } from './pipeline-automation.js';
 import { agentBehaviorVersion, cancelAgentFollowups, generationBlockReason, queueAgentInbound } from './agent-runtime.js';
 import { processInboundAudio } from './audio-transcription.js';
 import {learnedConversationKnowledge} from './conversation-learning.js';
+import {conversationHasChatbot,conversationChatbotVersion,conversationChatbotState} from './chatbots.js';
 
 const HANDOFF_PATTERNS = {
   pedido_humano: /(?:falar|conversar|atendimento).{0,18}(?:pessoa|humano|atendente|vendedor|gerente)|(?:quero|pode|chame|chamar|preciso d[eo]).{0,18}(?:atendente|vendedor|gerente)|falar com algu[eé]m/i,
@@ -520,6 +521,8 @@ function* inboundMessageSteps(conversationId, triggerMessageId) {
     LEFT JOIN users u ON u.id = c.assigned_to WHERE c.id = ?`, [conversationId]);
   if (!conversation) return null;
   let contact = get('SELECT * FROM contacts WHERE id = ?', [conversation.contact_id]);
+  if(conversationHasChatbot(contact.company_id,conversationId))return {status:'chatbot',reason:'chatbot_active',response:null};
+  const chatbotVersion=conversationChatbotVersion(contact.company_id,conversationId);
   const config = companyAgentConfig(contact.company_id || 1);
   const behaviorVersion=agentBehaviorVersion(contact.company_id);
   if(config.enabled===0)return {status:'disabled',response:null};
@@ -534,6 +537,7 @@ function* inboundMessageSteps(conversationId, triggerMessageId) {
     const metadata=JSON.parse(message.metadata||'{}');
     const resolved=yield {kind:'audio',mediaId:metadata.audio_media_id,mediaLink:metadata.audio_link,
       audioData:metadata.audio_data,mimeType:metadata.audio_mime_type,companyId:contact.company_id||1,phoneNumberId:metadata.phone_number_id};
+    if(conversationHasChatbot(contact.company_id,conversationId)||conversationChatbotVersion(contact.company_id,conversationId)!==chatbotVersion)return {status:'superseded',reason:'chatbot_changed',response:null};
     run('UPDATE messages SET content=?,metadata=? WHERE id=? AND conversation_id=?',[
       resolved.content,JSON.stringify({...metadata,...(resolved.audioData?{audio_data:resolved.audioData}:{}),audio_pending:false,transcribed:resolved.transcribed}),message.id,conversationId]);
   }
@@ -546,7 +550,7 @@ function* inboundMessageSteps(conversationId, triggerMessageId) {
     if(config.autonomy_level===0||contact.consent_status==='revoked')return {status:'disabled',response:null};
     const history=all("SELECT direction,content FROM (SELECT id,direction,content FROM messages WHERE conversation_id=? AND id<=? AND direction IN ('inbound','outbound') ORDER BY id DESC LIMIT 20) ORDER BY id",[conversationId,trigger.id]);
     let generation;try{generation=yield {kind:'model',request:prepareConfiguredModel({config,contact,conversation,history,knowledge:[],intent:classifyIntent(trigger.content)[0]})};}catch{return {status:'analysis_failed',response:null};}
-    const blocked=generationBlockReason(conversationId,trigger.id,{allowHandoff:true,expectedMode:conversation.mode,analysisOnly:true,expectedBehaviorVersion:behaviorVersion});
+    const blocked=generationBlockReason(conversationId,trigger.id,{allowHandoff:true,expectedMode:conversation.mode,analysisOnly:true,expectedBehaviorVersion:behaviorVersion,expectedChatbotVersion:chatbotVersion});
     if(blocked)return {status:'superseded',reason:blocked,response:null};
     const event=recordWorkflowAnalysis(contact.company_id,conversationId,trigger,generation?.analysis,workflowAtStart.etag);return {status:'analyzed',response:null,event};
   }
@@ -554,7 +558,7 @@ function* inboundMessageSteps(conversationId, triggerMessageId) {
     run("UPDATE conversations SET mode='human',next_action='Contato recusou mensagens; não enviar novos disparos.',updated_at=? WHERE id=?",[now(),conversationId]);
     return {status:'opted_out'};
   }
-  const initialBlock = generationBlockReason(conversationId, trigger.id,{expectedBehaviorVersion:behaviorVersion});
+  const initialBlock = generationBlockReason(conversationId, trigger.id,{expectedBehaviorVersion:behaviorVersion,expectedChatbotVersion:chatbotVersion});
   if (initialBlock) return {status:'superseded',reason:initialBlock};
   const previous=get("SELECT id,status FROM agent_runs WHERE trigger_message_id=? AND status IN ('running','completed','handoff') ORDER BY id DESC LIMIT 1",[triggerMessageId]);
   if(previous)return {runId:previous.id,status:'already_processed'};
@@ -571,10 +575,10 @@ function* inboundMessageSteps(conversationId, triggerMessageId) {
   [conversationId, triggerMessageId, intent, confidence, `Intenção ${intent} detectada com confiança de ${Math.round(confidence * 100)}%.`]);
   const runId = Number(runResult.lastInsertRowid);
   const discardIfStale = (allowHandoff = false) => {
-    const reason = generationBlockReason(conversationId, trigger.id, {allowHandoff,expectedMode:conversation.mode,expectedBehaviorVersion:behaviorVersion});
+    const reason = generationBlockReason(conversationId, trigger.id, {allowHandoff,expectedMode:conversation.mode,expectedBehaviorVersion:behaviorVersion,expectedChatbotVersion:chatbotVersion});
     if (!reason) return null;
     logTool(runId, 'descartar_resposta_desatualizada', {trigger_message_id:trigger.id}, {reason}, 'blocked');
-    run("UPDATE agent_runs SET status=?,reasoning_summary=?,duration_ms=?,completed_at=? WHERE id=?", [reason==='agent_config_changed'?'failed':'completed',`Resposta descartada: ${reason}`,Date.now()-started,now(),runId]);
+    run("UPDATE agent_runs SET status=?,reasoning_summary=?,duration_ms=?,completed_at=? WHERE id=?", [['agent_config_changed','chatbot_active','chatbot_changed'].includes(reason)?'failed':'completed',`Resposta descartada: ${reason}`,Date.now()-started,now(),runId]);
     return {runId,status:'superseded',reason};
   };
 
@@ -722,6 +726,7 @@ function inboundMessageNeedsWork(conversationId,messageId) {
   const conversation=get(`SELECT c.*,ct.company_id,ct.consent_status FROM conversations c
     JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=?`,[conversationId]);
   if(!conversation)return false;
+  if(conversationHasChatbot(conversation.company_id,conversationId))return false;
   const config=companyAgentConfig(conversation.company_id);
   if(config.enabled===0)return false;
   // Manual text conversations do not need a claim, run and completion write.
@@ -789,8 +794,15 @@ async function processPendingInboundJobs(companyId,onlyMessageId,deadline,withDa
       const result=locked
         ? await processInboundMessageWithDatabase(job.conversation_id,job.message_id,withDatabase)
         : await processInboundMessage(job.conversation_id,job.message_id);
-      await withDatabase(()=>run("UPDATE inbound_agent_jobs SET status='completed',error=NULL,updated_at=? WHERE message_id=?",[now(),job.message_id]));
-      results.push({message_id:job.message_id,status:'completed',agent:result});
+      const resumed=await withDatabase(()=>{
+        const owner=get('SELECT company_id FROM contacts WHERE id=(SELECT contact_id FROM conversations WHERE id=?)',[job.conversation_id]);
+        const handoff=result?.reason==='chatbot_changed'&&owner&&conversationChatbotState(owner.company_id,job.conversation_id)?.status==='handoff_ai';
+        // Only an explicit AI handoff may resume a generation discarded before
+        // any provider send. Completed/ambiguous deliveries are never reset.
+        if(handoff&&inboundMessageNeedsWork(job.conversation_id,job.message_id))return Boolean(run("UPDATE inbound_agent_jobs SET status='pending',claimed_at=NULL,next_attempt_at=?,error=NULL,updated_at=? WHERE message_id=? AND status='processing'",[now(),now(),job.message_id]).changes);
+        run("UPDATE inbound_agent_jobs SET status='completed',error=NULL,updated_at=? WHERE message_id=? AND status='processing'",[now(),job.message_id]);return false;
+      });
+      results.push({message_id:job.message_id,status:resumed?'retry_scheduled':'completed',agent:result});
     }catch(error){
       const retry=error.retryable===true && job.attempts+1<3;
       await withDatabase(()=>{

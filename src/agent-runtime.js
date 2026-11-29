@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import { all, asJson, get, run } from './db.js';
 import {workflowAgentPolicy} from './pipeline-workflow.js';
+import {conversationHasChatbot,conversationChatbotVersion} from './chatbots.js';
 
 // Compare actual prompt inputs, including edits made within the same timestamp.
 // No cached configuration or cross-company generation state is retained.
@@ -48,13 +49,15 @@ export function queueAgentInbound(conversationId, messageId) {
   return true;
 }
 
-export function generationBlockReason(conversationId, triggerMessageId, { allowHandoff = false, expectedMode = null,analysisOnly=false,expectedBehaviorVersion=null } = {}) {
+export function generationBlockReason(conversationId, triggerMessageId, { allowHandoff = false, expectedMode = null,analysisOnly=false,expectedBehaviorVersion=null,expectedChatbotVersion=undefined } = {}) {
   const current = get(`SELECT c.mode,c.status,ct.consent_status,a.autonomy_level,a.enabled FROM conversations c
     JOIN contacts ct ON ct.id=c.contact_id LEFT JOIN company_agent_config a ON a.company_id=ct.company_id WHERE c.id=?`, [conversationId]);
   if (!current || current.status === 'closed') return 'conversation_closed';
   if (current.enabled === 0) return 'agent_disabled';
   if (current.consent_status === 'revoked') return 'opted_out';
   const contact=get('SELECT c.contact_id,ct.company_id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=?',[conversationId]),workflow=workflowAgentPolicy(contact.company_id,contact.contact_id,conversationId);
+  if(conversationHasChatbot(contact.company_id,conversationId))return 'chatbot_active';
+  if(expectedChatbotVersion!==undefined&&conversationChatbotVersion(contact.company_id,conversationId)!==expectedChatbotVersion)return 'chatbot_changed';
   if(workflow.enabled&&(!workflow.policy.ai_enabled||(!analysisOnly&&!allowHandoff&&!workflow.policy.ai_can_reply)))return 'stage_ai_disabled';
   if (current.mode === 'human' && !allowHandoff) return 'human_takeover';
   if (expectedMode && current.autonomy_level === 0) return 'agent_disabled';

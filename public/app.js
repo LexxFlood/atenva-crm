@@ -326,6 +326,7 @@ for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=
 
 function resetCompanyScopedState() {
   supportWorkspace?.destroy();
+  chatbotsWorkspaceController?.destroy();chatbotsWorkspaceController=null;
   document.querySelectorAll('.agent-settings-dialog, .conversation-learning-dialog').forEach(dialog=>dialog.close());
   closeInboxMessageHover();
   integrationsWorkspace?.reset();
@@ -1548,10 +1549,11 @@ function messageTextHtml(message){
 function renderMessage(message, conversation,readOnly=false) {
   if(message.type==='reaction')return '';
   const outbound = message.direction === 'outbound';
-  const ai = message.sender_type === 'ai';
+  const chatbot=message.metadata?.chatbot;
+  const ai = message.sender_type === 'ai'&&!chatbot;
   return `<div data-message-id="${escapeHtml(message.id)}" class="message ${outbound ? 'outbound' : ''} ${ai ? 'ai' : ''}">
-    ${outbound ? `<span class="avatar ${ai ? '' : 'avatar-dark'}">${ai ? 'IA' : message.sender_avatar || 'AM'}</span>` : contactAvatar(conversation, 'avatar')}
-    <div class="message-bubble">${readOnly?'':`<button type="button" class="message-menu-trigger" data-message-menu="${escapeHtml(message.id)}" aria-label="Abrir ações da mensagem" aria-expanded="false">⌄</button>`}${messageExtras(message,conversation)}${ai ? `<span class="ai-label">${icon('spark')} Resposta autónoma</span>` : ''}${attachmentMessageHtml(message)??richMessageBody(message,conversation.rich_media_enabled)??`${message.type === 'audio' ? `${message.metadata?.transcribed?`<span class="audio-message">${icon('mic')} Áudio transcrito pela IA</span>`:''}${message.metadata?.audio_data?`${voicePlayerHtml(message.metadata.audio_data,{duration:message.metadata.duration_seconds,waveform:message.metadata.waveform||[]})}`:''}` : ''}<p>${messageTextHtml(message)}</p>`}${ai&&!readOnly?`<button type="button" class="ai-correction-button" data-correct-ai="${message.id}">${icon('settings')} Ajustar aprendizado</button>`:''}<div class="message-reactions">${[message.metadata?.reaction,message.metadata?.reaction_received].filter(Boolean).map(e=>`<span>${escapeHtml(e)}</span>`).join('')}</div><div class="message-info"><time>${dateFromUtc(message.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</time>${outbound ? messageDeliveryStatus(message) : ''}</div></div>
+    ${outbound ? `<span class="avatar ${ai ? '' : 'avatar-dark'}">${chatbot?'BOT':ai ? 'IA' : message.sender_avatar || 'AM'}</span>` : contactAvatar(conversation, 'avatar')}
+    <div class="message-bubble">${readOnly?'':`<button type="button" class="message-menu-trigger" data-message-menu="${escapeHtml(message.id)}" aria-label="Abrir ações da mensagem" aria-expanded="false">⌄</button>`}${messageExtras(message,conversation)}${chatbot?`<span class="ai-label">${icon('pipeline')} Chatbot${chatbot.name?` · ${escapeHtml(chatbot.name)}`:''}</span>`:ai ? `<span class="ai-label">${icon('spark')} Resposta autónoma</span>` : ''}${attachmentMessageHtml(message)??richMessageBody(message,conversation.rich_media_enabled)??`${message.type === 'audio' ? `${message.metadata?.transcribed?`<span class="audio-message">${icon('mic')} Áudio transcrito pela IA</span>`:''}${message.metadata?.audio_data?`${voicePlayerHtml(message.metadata.audio_data,{duration:message.metadata.duration_seconds,waveform:message.metadata.waveform||[]})}`:''}` : ''}<p>${messageTextHtml(message)}</p>`}${ai&&!readOnly?`<button type="button" class="ai-correction-button" data-correct-ai="${message.id}">${icon('settings')} Ajustar aprendizado</button>`:''}<div class="message-reactions">${[message.metadata?.reaction,message.metadata?.reaction_received].filter(Boolean).map(e=>`<span>${escapeHtml(e)}</span>`).join('')}</div><div class="message-info"><time>${dateFromUtc(message.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</time>${outbound ? messageDeliveryStatus(message) : ''}</div></div>
   </div>`;
 }
 
@@ -1588,6 +1590,7 @@ function bindContactActivityActions(){
  });
 }
 function syncContactSummary(conversation){
+ if(Object.hasOwn(conversation,'chatbot_run'))syncConversationChatbot(conversation);
  const summary=document.querySelector('[data-contact-summary]'),action=document.querySelector('[data-contact-next-action]');
  if(summary&&conversation.grounded_summary)summary.textContent=conversation.grounded_summary;
  if(action&&conversation.summary_next_action)action.textContent=conversation.summary_next_action;
@@ -1635,11 +1638,25 @@ function renderContactDetail(c) {
     <div class="detail-section"><h4>Resumo do ${escapeHtml(agentLabel())}</h4><div class="ai-summary" aria-live="polite"><p data-contact-summary>${escapeHtml(c.grounded_summary || (Object.hasOwn(c,'tasks')?'Ainda não há informações suficientes.':'Carregando resumo…'))}</p><strong>Próxima ação</strong><p data-contact-next-action>${escapeHtml(c.summary_next_action || 'Atualize o resumo para definir o próximo passo.')}</p><button type="button" class="link-button" id="refresh-summary" ${canUse(state.user,'conversations.edit')?'':'disabled'}>${icon('spark')} Atualizar resumo</button></div></div>
     <div class="detail-section contact-activity-section"><h4>Atividades do contato</h4><div class="conversation-reminder-actions"><button type="button" class="soft-button" id="schedule-conversation-side" ${canUse(state.user,'conversations.edit')?'':'disabled'}>${icon('send')} Agendar mensagem</button><button type="button" class="soft-button" id="chat-view-tasks">${icon('calendar')} Ver tarefas do contato</button><button type="button" class="soft-button" id="chat-new-task" ${canUse(state.user,'tasks.create')?'':'disabled'}>${icon('plus')} Criar tarefa</button></div><div class="conversation-reminder-list" id="contact-activity-list">${contactActivityList(c)}</div></div>
 
+    ${c.channel==='instagram'?'':'<div class="detail-section conversation-chatbot" id="conversation-chatbot"><h4>Chatbot</h4><p class="conversation-chatbot-note" role="status">Abra as informações do contato para escolher um chatbot.</p></div>'}
     <div class="detail-section"><button type="button" class="soft-button" id="toggle-mode" style="width:100%" ${canUse(state.user,'conversations.edit')?'':'disabled'}>${c.mode !== 'autopilot' ? `${icon('spark')} Devolver para o ${escapeHtml(agentLabel())}` : `${icon('users')} Assumir conversa`}</button></div>
   </aside>`;
 }
 
-async function mountBusinessContext(){const root=document.querySelector('#conversation-business-context'),conversation=state.selectedConversation,id=conversation?.id;if(!root||!id||!['lead','prospect','customer'].includes(contactType(conversation))||!contactDetailsAreOpen()||root.dataset.loading)return;root.dataset.loading='1';if(conversation.business_count<=1&&conversation.business_deal_id){root.innerHTML='<button type="button" class="ghost-button">Histórico e automação</button>';root.querySelector('button').onclick=()=>void openBusinessWorkflow(conversation.business_deal_id);return;}const context=workflowContext(),{mountConversationBusiness}=await import('./assets/pipeline-workflow.js');await mountConversationBusiness({root,...context,conversationId:id,isCurrent:()=>context.isCurrent()&&state.selectedConversation?.id===id,onOpen:dealId=>void openBusinessWorkflow(dealId),onChange:()=>{state.inboxListVersion='';void refreshInboxLive();}});}
+const conversationChatbotBindings=new WeakMap();
+function syncConversationChatbot(conversation){const root=document.querySelector('#conversation-chatbot');if(root&&conversation.id===state.selectedConversation?.id)conversationChatbotBindings.get(root)?.sync(conversation.chatbot_run);}
+async function mountConversationChatbot(){
+ const root=document.querySelector('#conversation-chatbot'),conversation=state.selectedConversation,id=conversation?.id;
+ if(!root||!id||conversation.channel==='instagram'||!contactDetailsAreOpen()||root.dataset.chatbotLoading||conversationChatbotBindings.has(root))return;
+ root.dataset.chatbotLoading='1';const context=lazyWorkspaceContext('inbox'),current=()=>context.isCurrent()&&state.selectedConversation?.id===id&&root.isConnected;
+ try{const {createConversationChatbot}=await import('./assets/conversation-chatbot.js');if(!current())return;const binding=createConversationChatbot({root,conversationId:id,api:context.api,isCurrent:current,canEdit:()=>canUse(state.user,'conversations.edit'),escapeHtml,icon,onChange:({run})=>{
+  if(!current())return;state.selectedConversation.chatbot_run=run;const row=state.conversations.find(item=>item.id===id);if(row)row.chatbot_run=run;
+  conversationReads.invalidatePrefix(conversationReadPrefix(id));conversationSnapshots.invalidatePrefix(conversationReadPrefix(id));conversationSnapshotRevision++;state.inboxListVersion='';state.conversationsLoadedAt=0;scheduleInboxLive(0);
+ }});conversationChatbotBindings.set(root,binding);await binding.load();}
+ catch(error){if(current()){root.innerHTML=`<h4>Chatbot</h4><p class="conversation-chatbot-note" role="alert">${escapeHtml(error.message||'Não foi possível carregar os chatbots.')}</p><button type="button" class="ghost-button" data-chatbot-retry>Tentar novamente</button>`;root.querySelector('[data-chatbot-retry]').onclick=()=>void mountConversationChatbot();}}
+ finally{delete root.dataset.chatbotLoading;}
+}
+async function mountBusinessContext(){void mountConversationChatbot();const root=document.querySelector('#conversation-business-context'),conversation=state.selectedConversation,id=conversation?.id;if(!root||!id||!['lead','prospect','customer'].includes(contactType(conversation))||!contactDetailsAreOpen()||root.dataset.loading)return;root.dataset.loading='1';if(conversation.business_count<=1&&conversation.business_deal_id){root.innerHTML='<button type="button" class="ghost-button">Histórico e automação</button>';root.querySelector('button').onclick=()=>void openBusinessWorkflow(conversation.business_deal_id);return;}const context=workflowContext(),{mountConversationBusiness}=await import('./assets/pipeline-workflow.js');await mountConversationBusiness({root,...context,conversationId:id,isCurrent:()=>context.isCurrent()&&state.selectedConversation?.id===id,onOpen:dealId=>void openBusinessWorkflow(dealId),onChange:()=>{state.inboxListVersion='';void refreshInboxLive();}});}
 
 function bindInbox({bindList=true}={}) {
   document.querySelector('#contact-business-fields')?.addEventListener('click',event=>{if(event.target.closest('[data-edit-business]'))void editInboxBusiness(state.selectedConversation);});
@@ -1874,10 +1891,10 @@ async function sendMessage(event) {
 }
 
 async function toggleConversationMode() {
- const c=state.selectedConversation;if(!c||!canUse(state.user,'conversations.edit'))return;const id=c.id,headers=companyRequestHeaders(),scope=scopedPreference('conversation-mode'),next=c.mode==='autopilot'?'human':'autopilot';
+ const c=state.selectedConversation;if(!c||!canUse(state.user,'conversations.edit'))return;const id=c.id,headers=companyRequestHeaders(),context=lazyWorkspaceContext('inbox'),current=()=>context.isCurrent()&&state.selectedConversation?.id===id,next=c.mode==='autopilot'?'human':'autopilot';
  const buttons=[document.querySelector('#conversation-ai-switch'),document.querySelector('#toggle-mode')].filter(Boolean);if(buttons.some(b=>b.disabled))return;buttons.forEach(b=>b.disabled=true);
- try{const result=await api(`/api/conversations/${id}?compact=1`,{method:'PATCH',headers,body:{mode:next}});c.mode=result.mode;c.agent_available=result.agent_available;if(scope===scopedPreference('conversation-mode')&&state.selectedConversation?.id===id){syncConversationMode();toast(next==='human'?'IA pausada nesta conversa':'IA habilitada nesta conversa',next==='human'?'O atendimento continua com a equipe.':(result.agent_available?'As próximas mensagens poderão ser respondidas pela IA.':'A permissão foi salva, mas o agente está pausado nas configurações gerais da empresa.'));}}
- catch(error){if(scope===scopedPreference('conversation-mode'))toast('Não foi possível alterar a IA',error.message,'error');}finally{buttons.forEach(b=>b.disabled=!canUse(state.user,'conversations.edit'));}
+ try{const result=await context.api(`/api/conversations/${id}?compact=1`,{method:'PATCH',headers,body:{mode:next}});if(!current())return;Object.assign(state.selectedConversation,{mode:result.mode,agent_available:result.agent_available});if(Object.hasOwn(result,'chatbot_run')){state.selectedConversation.chatbot_run=result.chatbot_run;syncConversationChatbot(state.selectedConversation);}else void conversationChatbotBindings.get(document.querySelector('#conversation-chatbot'))?.refresh();syncConversationMode();toast(next==='human'?'IA pausada nesta conversa':'IA habilitada nesta conversa',next==='human'?'O atendimento continua com a equipe.':(result.agent_available?'As próximas mensagens poderão ser respondidas pela IA.':'A permissão foi salva, mas o agente está pausado nas configurações gerais da empresa.'));}
+ catch(error){if(current())toast('Não foi possível alterar a IA',error.message,'error');}finally{if(current())buttons.forEach(b=>{if(b.isConnected)b.disabled=!canUse(state.user,'conversations.edit');});}
 }
 
 let pipelineSelected=new Set(),pipelineRenderVersion=0,pipelineDataKey=null,pipelinePaginationKey=null,pipelineListVisible=50;
@@ -2939,10 +2956,14 @@ async function renderRelationships(){
   if(state.view==='automations'&&state.automationTab==='relationships')return module.renderRelationships();
 }
 async function renderOutcomeAutomations(){const host=document.querySelector('#view-outcome-automations'),scope=scopedPreference('pipeline-outcome-automations'),context=workflowContext();const {renderPipelineOutcomes}=await import('./assets/pipeline-outcomes.js');if(!host.isConnected||scope!==scopedPreference('pipeline-outcome-automations'))return;return renderPipelineOutcomes(host,{api:context.api,isCurrent:()=>context.isCurrent()&&scope===scopedPreference('pipeline-outcome-automations')&&state.view==='automations',canEdit:canUse(state.user,'pipelines.edit'),onSaved:()=>toast('Automação salva','Os próximos resultados seguirão os destinos configurados.')});}
+let chatbotsWorkspaceController=null;
 async function renderAutomations(){
+  chatbotsWorkspaceController?.destroy();chatbotsWorkspaceController=null;
   const host=document.querySelector('#view-automations');
-  host.innerHTML=`<div class="automation-hub-head"><div><h2>Automações</h2><p>Ativações da base, disparos e continuidade dos negócios em um só lugar.</p></div><div class="automation-hub-tabs" role="tablist"><button type="button" data-automation-tab="relationships" role="tab">Ativações da Base</button><button type="button" data-automation-tab="campaigns" role="tab">Disparos</button><button type="button" data-automation-tab="distribution" role="tab">Distribuição de Leads</button><button type="button" data-automation-tab="pipelines" role="tab">Avanço Automático</button><button type="button" data-automation-tab="outcomes" role="tab">Automação entre Funis</button></div></div><div id="view-relationships"></div><div id="view-campaigns"></div><div id="view-lead-distribution"></div><div id="view-pipeline-automations"></div><div id="view-outcome-automations"></div>`;
+  host.innerHTML=`<div class="automation-hub-head"><div><h2>Automações</h2><p>Ativações da base, disparos e continuidade dos negócios em um só lugar.</p></div><div class="automation-hub-tabs" role="tablist"><button type="button" data-automation-tab="relationships" role="tab">Ativações da Base</button><button type="button" data-automation-tab="campaigns" role="tab">Disparos</button><button type="button" data-automation-tab="distribution" role="tab">Distribuição de Leads</button><button type="button" data-automation-tab="pipelines" role="tab">Avanço Automático</button><button type="button" data-automation-tab="outcomes" role="tab">Automação entre Funis</button><button type="button" data-automation-tab="chatbots" role="tab">Chatbots</button></div></div><div id="view-relationships"></div><div id="view-campaigns"></div><div id="view-lead-distribution"></div><div id="view-pipeline-automations"></div><div id="view-outcome-automations"></div><div id="view-chatbots"></div>`;
   const loadedTabs = new Map();
+  let chatbotsTicket=0;
+  const renderChatbots=async()=>{const target=host.querySelector('#view-chatbots'),context=lazyWorkspaceContext('automations'),request=++chatbotsTicket,current=()=>context.isCurrent()&&target.isConnected&&state.automationTab==='chatbots'&&request===chatbotsTicket;target.innerHTML='<section class="panel" role="status">Carregando chatbots…</section>';try{const {renderChatbotsWorkspace}=await import('./assets/chatbots-workspace.js');if(!current())return;const controller=await renderChatbotsWorkspace(target,{api:context.api,isCurrent:current,canEdit:canUse(state.user,'pipelines.edit'),onSaved:()=>{}});if(current())chatbotsWorkspaceController=controller;else controller.destroy();}catch(error){if(current()){target.innerHTML=`<section class="panel"><p role="alert">${escapeHtml(error.message)}</p><button type="button" class="secondary-button" data-retry-chatbots-module>Tentar novamente</button></section>`;target.querySelector('[data-retry-chatbots-module]').onclick=()=>{if(current())void renderChatbots();};}}};
   const renderDistribution=async()=>{
     const target=host.querySelector('#view-lead-distribution'),context=lazyWorkspaceContext('automations'),alive=()=>context.isCurrent()&&target.isConnected,current=()=>alive()&&state.automationTab==='distribution';
     if(!canUse(state.user,'pipelines.edit')){target.innerHTML='<section class="panel"><p>Solicite ao administrador acesso para configurar a distribuição de leads.</p></section>';return;}
@@ -2950,8 +2971,8 @@ async function renderAutomations(){
     try{const [data,{renderSalesAutomation}]=await Promise.all([context.api('/api/sales-automation'),import('./assets/sales-automation.js')]);if(alive())renderSalesAutomation(target,data,{api:async(...args)=>{if(!current())throw Object.assign(new Error('A visualização foi alterada.'),{staleRequest:true});return context.api(...args);},toast:context.toast,isCurrent:current});}
     catch(error){if(alive()){target.innerHTML=`<section class="panel"><p role="alert">${escapeHtml(error.message)}</p><button type="button" class="secondary-button" data-retry-distribution>Tentar novamente</button></section>`;target.querySelector('[data-retry-distribution]').onclick=()=>{if(current())void renderDistribution();};}}
   };
-  const tabRenderers={relationships:renderRelationships,campaigns:renderCampaigns,distribution:renderDistribution,pipelines:renderPipelineAutomations,outcomes:renderOutcomeAutomations};
-  const selectTab=async tab=>{state.automationTab=Object.hasOwn(tabRenderers,tab)?tab:'relationships';host.querySelector('#view-lead-distribution').hidden=state.automationTab!=='distribution';host.querySelector('#view-outcome-automations').hidden=state.automationTab!=='outcomes';host.querySelector('#view-pipeline-automations').hidden=state.automationTab!=='pipelines';host.querySelector('#view-relationships').hidden=state.automationTab!=='relationships';host.querySelector('#view-campaigns').hidden=state.automationTab!=='campaigns';host.querySelectorAll('[data-automation-tab]').forEach(button=>{const active=button.dataset.automationTab===state.automationTab;button.classList.toggle('active',active);button.setAttribute('aria-selected',String(active));});
+  const tabRenderers={relationships:renderRelationships,campaigns:renderCampaigns,distribution:renderDistribution,pipelines:renderPipelineAutomations,outcomes:renderOutcomeAutomations,chatbots:renderChatbots};
+  const selectTab=async tab=>{if(state.automationTab==='chatbots'&&tab!=='chatbots'){if(chatbotsWorkspaceController&&!chatbotsWorkspaceController.canLeave())return;chatbotsWorkspaceController?.destroy();chatbotsWorkspaceController=null;chatbotsTicket++;loadedTabs.delete('chatbots');}state.automationTab=Object.hasOwn(tabRenderers,tab)?tab:'relationships';host.querySelector('#view-chatbots').hidden=state.automationTab!=='chatbots';host.querySelector('#view-lead-distribution').hidden=state.automationTab!=='distribution';host.querySelector('#view-outcome-automations').hidden=state.automationTab!=='outcomes';host.querySelector('#view-pipeline-automations').hidden=state.automationTab!=='pipelines';host.querySelector('#view-relationships').hidden=state.automationTab!=='relationships';host.querySelector('#view-campaigns').hidden=state.automationTab!=='campaigns';host.querySelectorAll('[data-automation-tab]').forEach(button=>{const active=button.dataset.automationTab===state.automationTab;button.classList.toggle('active',active);button.setAttribute('aria-selected',String(active));});
     const selected = state.automationTab;
     if (!loadedTabs.has(selected)) {
       const loading = tabRenderers[selected]().catch(error => { loadedTabs.delete(selected); throw error; });
@@ -3000,6 +3021,11 @@ async function navigate(view, payload, {force=false,fromHistory=false}={}) {
   if(!hasActiveCompany(state.user)&&isPlatformOperator(state.user))view='platform-administration';
   if(view==='administration'&&!canOpenAccountSettings(state.user))view='overview';
   if (!renderers[view]) return;
+  if(state.view==='automations'&&chatbotsWorkspaceController){
+    if(view==='automations'&&state.automationTab==='chatbots'&&!force&&!payload)return;
+    if(!chatbotsWorkspaceController.canLeave()){state.automationTab='chatbots';if(fromHistory)history.pushState({},'',location.pathname+location.search+'#'+workspaceRoutes.automations);return;}
+    chatbotsWorkspaceController.destroy();chatbotsWorkspaceController=null;
+  }
   const intent=++navigationIntent;
   if(state.view==='overview'&&view!=='overview'&&overviewLayoutController?.isDirty?.()){
     const controller=overviewLayoutController,scope=scopedPreference('overview-layout');
