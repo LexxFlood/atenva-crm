@@ -15,7 +15,7 @@ test('modal focus wraps in both directions and returns to its origin on close',(
  document.querySelector=s=>s==='dialog[open]'?(nativeDialogOpen?{}:null):s==='#detail-modal'?overlay:s==='#global-search'?fallback:overlay.hidden?null:overlay;
  document.querySelectorAll=s=>s==='.modal-backdrop'?[overlay]:overlay.hidden?[]:[overlay];
  document.addEventListener=()=>{};
- const ctx=createContext({document,stopTutorial(){}});runInContext(code,ctx);
+ const ctx=createContext({document,organizationRefreshPending:false,stopTutorial(){}});runInContext(code,ctx);
  runInContext("openModal('detail-modal')",ctx);
  assert.equal(document.activeElement,first);assert.equal(attrs.role,'dialog');assert.equal(attrs['aria-modal'],'true');
  last.focus();let prevented=false;

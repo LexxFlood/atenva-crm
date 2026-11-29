@@ -24,7 +24,8 @@ test('attendant access management stays disabled and false across forged changes
   dom.content.onchange({target:{dataset:{role:'agent',permissionKey:'tasks.delete'},checked:true}});
   await dom.save.onclick();const saved=calls.find(call=>call.options.method==='PUT').options.body.roles;
   assert.equal(saved.agent['account.view'],true);assert.equal(saved.agent['tasks.delete'],true);
-  for(const key of accountWritePermissions){assert.equal(saved.agent[key],false);assert.equal(saved.manager[key],true);}
+  for(const key of accountWritePermissions){assert.equal(saved.agent[key],false);assert.equal(saved.manager[key],defaultRolePermissions('manager')[key]);}
+  assert.equal(saved.manager['account.intelligence.manage'],false,'Only administrators can enable intelligence management for a manager');
   assert.equal(dom.locked.disabled,true);assert.equal(dom.locked.checked,false);
   dom.reset.onclick();await dom.save.onclick();
   const reset=calls.filter(call=>call.options.method==='PUT').at(-1).options.body.roles;

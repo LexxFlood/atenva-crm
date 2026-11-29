@@ -30,6 +30,8 @@ import {taskTypes,validTaskType,editTaskType} from './task-types.js';
 import {canProspectContact,canCreateInboundDeal,classifyContact,reconcileContactLifecycle,assertContactPipeline,contactType} from './contact-classification.js';
 import {defaultDealTitle} from './deal-title.js';
 import {updateContactDetails,contactNameSql,dealRecordVersionSql,withDealRecordVersion} from './contact-details.js';
+import {intelligenceSettings,saveIntelligenceSettings} from './platform-intelligence.js';
+import {queueChannelIntelligence,seedCompanyChannelIntelligence} from './channel-intelligence.js';
 import {handleDealNotes} from './deal-notes.js';
 import {contactTypeSql,commercialContactSql,inboundLeadSql} from './contact-lifecycle-policy.js';
 import {commercialDealSql,historicalSalesSql} from './contact-reporting-policy.js';
@@ -383,9 +385,10 @@ function dateRange(url) {
   return { start, end };
 }
 
-function conversationList(companyId, { id = null, limit = null, report = false } = {}) {
+function conversationList(companyId, { id = null, limit = null, report = false, range = null } = {}) {
   const params = [companyId];
   if (id !== null) params.push(id);
+  if(range)params.push(range.start,range.end,range.start,range.end);
   if (limit !== null) params.push(limit);
   return attachConversationBusinesses(companyId,withInboxFunnelPositions(companyId,all(`SELECT
       c.id, c.assigned_to, c.status, c.mode, c.priority, c.intent, c.sentiment, c.summary, c.next_action,c.created_at,
@@ -403,7 +406,7 @@ function conversationList(companyId, { id = null, limit = null, report = false }
     LEFT JOIN users u ON u.id = c.assigned_to
     LEFT JOIN messages last_received ON last_received.id=(SELECT m.id FROM messages m WHERE m.conversation_id=c.id AND ${receivedMessageSql()} ORDER BY julianday(m.created_at) DESC,m.id DESC LIMIT 1)
     LEFT JOIN messages last_visible ON last_visible.id=(SELECT m.id FROM messages m WHERE m.conversation_id=c.id AND COALESCE(m.type,'text')<>'reaction' ORDER BY julianday(m.created_at) DESC,m.id DESC LIMIT 1)
-    WHERE ct.company_id = ? ${report?`AND ${commercialContactSql('ct')}`:''} ${id !== null ? 'AND c.id = ?' : ''}
+    WHERE ct.company_id = ? ${report?`AND ${commercialContactSql('ct')}`:''} ${id !== null ? 'AND c.id = ?' : ''} ${range?`AND c.status IN ('open','waiting') AND (${reportDateSql('c.created_at')} BETWEEN ? AND ? OR EXISTS(SELECT 1 FROM messages period_message WHERE period_message.conversation_id=c.id AND period_message.direction IN ('inbound','outbound') AND ${reportDateSql('period_message.created_at')} BETWEEN ? AND ?))`:''}
     ORDER BY inbound_sort_ms DESC,COALESCE(last_received.id,0) DESC,c.id DESC ${limit !== null ? 'LIMIT ?' : ''}`, params)));
 }
 
@@ -412,11 +415,13 @@ function companyPipelines(companyId){return all(`SELECT p.*,
     FROM pipelines p WHERE p.company_id=? ORDER BY p.is_default DESC, p.id`, [companyId,companyId]);}
 
 function dashboardPreferences(user){
- return {...asJson(get('SELECT value FROM settings WHERE key=?',[`dashboard:${user.id}`])?.value,{cards:['new_contacts','open_conversations','unanswered_conversations','response_minutes','pipeline_value']}),layout:overviewLayout(user.companyId,user.id)};
+ return {...asJson(get('SELECT value FROM settings WHERE key=?',[`dashboard:${user.id}`])?.value,{cards:['new_contacts','open_conversations','unanswered_conversations','response_minutes','pending_tasks']}),layout:overviewLayout(user.companyId,user.id)};
 }
 
 function dashboard(url, companyId) {
   const range = reportDateRange(url);
+  const conversationPeriod=`(${reportDateSql('c.created_at')} BETWEEN :start AND :end OR EXISTS(SELECT 1 FROM messages period_message WHERE period_message.conversation_id=c.id AND period_message.direction IN ('inbound','outbound') AND ${reportDateSql('period_message.created_at')} BETWEEN :start AND :end))`;
+  const pendingTaskPeriod=`${reportDateSql('COALESCE(t.due_at,t.created_at)')} BETWEEN :start AND :end`;
   const metrics = get(`WITH contact_metrics AS (
     SELECT
       COUNT(*) FILTER (WHERE commercial_class='lead' AND ${reportDateSql('created_at')} BETWEEN :start AND :end) AS new_contacts,
@@ -431,11 +436,11 @@ function dashboard(url, companyId) {
     )
   ), conversation_metrics AS (
     SELECT
-      COUNT(*) FILTER (WHERE c.status IN ('open','waiting')) AS open_conversations,
-      COUNT(*) FILTER (WHERE c.status IN ('open','waiting') AND
+      COUNT(*) FILTER (WHERE c.status IN ('open','waiting') AND ${conversationPeriod}) AS open_conversations,
+      COUNT(*) FILTER (WHERE c.status IN ('open','waiting') AND ${conversationPeriod} AND
         (SELECT direction FROM messages WHERE conversation_id=c.id ORDER BY id DESC LIMIT 1)='inbound') AS unanswered_conversations,
       COUNT(*) FILTER (WHERE c.unread_count>0) AS unread_conversations,
-      COUNT(*) FILTER (WHERE c.mode='human' AND c.status!='closed') AS handoffs
+      COUNT(*) FILTER (WHERE c.mode='human' AND c.status!='closed' AND ${conversationPeriod}) AS handoffs
     FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=:companyId AND ${commercialContactSql('ct')}
   ), deal_metrics AS (
     SELECT
@@ -447,8 +452,14 @@ function dashboard(url, companyId) {
     SELECT COUNT(*) FILTER (WHERE r.status='completed') AS ai_resolutions, COUNT(*) AS total_runs
     FROM agent_runs r JOIN conversations c ON c.id=r.conversation_id JOIN contacts ct ON ct.id=c.contact_id
     WHERE ct.company_id=:companyId AND ${commercialContactSql('ct')}
+  ), task_metrics AS (
+    SELECT COUNT(*) FILTER(WHERE t.status='pending' AND ${pendingTaskPeriod}) AS pending_tasks,
+      COUNT(*) FILTER(WHERE t.status='completed' AND ${reportDateSql('t.completed_at')} BETWEEN :start AND :end) AS completed_tasks,
+      COUNT(*) FILTER(WHERE t.status='pending' AND julianday(t.due_at)<julianday('now') AND ${pendingTaskPeriod}) AS overdue_tasks
+    FROM tasks t LEFT JOIN contacts ct ON ct.id=t.contact_id AND ct.company_id=t.company_id
+    WHERE t.company_id=:companyId AND ${internalTaskSql('t')} AND (t.contact_id IS NULL OR (ct.id IS NOT NULL AND ${commercialContactSql('ct')}))
   )
-  SELECT * FROM contact_metrics CROSS JOIN conversation_metrics CROSS JOIN deal_metrics CROSS JOIN run_metrics`,
+  SELECT * FROM contact_metrics CROSS JOIN conversation_metrics CROSS JOIN deal_metrics CROSS JOIN run_metrics CROSS JOIN task_metrics`,
   {companyId,start:range.start,end:range.end});
 
   const response=responseTrend(companyId,range);
@@ -462,10 +473,10 @@ function dashboard(url, companyId) {
     GROUP BY s.id ORDER BY s.local_position`, [companyId,companyId]);
   const recentActivities = all(`SELECT a.*, ct.name AS contact_name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS contact_display_name, ct.company, ct.phone, ct.profile_picture_url
     FROM activities a LEFT JOIN contacts ct ON ct.id=a.contact_id
-    WHERE ct.company_id=? AND ${commercialContactSql('ct')} ORDER BY a.created_at DESC LIMIT 8`, [companyId]);
+    WHERE ct.company_id=? AND ${commercialContactSql('ct')} AND ${reportDateSql('a.created_at')} BETWEEN ? AND ? ORDER BY a.created_at DESC LIMIT 8`, [companyId,range.start,range.end]);
   const tasks = all(`SELECT t.*, ct.name AS contact_name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS contact_display_name, ct.company, u.name AS assigned_name
-    FROM tasks t LEFT JOIN contacts ct ON ct.id=t.contact_id LEFT JOIN users u ON u.id=t.assigned_to
-    WHERE t.company_id=? AND t.status='pending' AND ${internalTaskSql('t')} AND (t.contact_id IS NULL OR ${commercialContactSql('ct')}) ORDER BY t.due_at LIMIT 8`, [companyId]);
+    FROM tasks t LEFT JOIN contacts ct ON ct.id=t.contact_id AND ct.company_id=t.company_id LEFT JOIN users u ON u.id=t.assigned_to
+    WHERE t.company_id=? AND t.status='pending' AND ${internalTaskSql('t')} AND (t.contact_id IS NULL OR (ct.id IS NOT NULL AND ${commercialContactSql('ct')})) AND ${reportDateSql('COALESCE(t.due_at,t.created_at)')} BETWEEN ? AND ? ORDER BY t.due_at IS NULL,t.due_at,t.id LIMIT 8`, [companyId,range.start,range.end]);
   const trend = all(`WITH RECURSIVE dates(day) AS (
       SELECT date(:start) UNION ALL SELECT date(day,'+1 day') FROM dates WHERE day < date(:end)
     ), contact_totals AS (
@@ -489,19 +500,20 @@ function dashboard(url, companyId) {
     open_conversations: all(`SELECT c.id, ct.name, ct.company, c.last_message_at,
         (SELECT substr(content,1,300) FROM messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1) AS last_message
       FROM conversations c JOIN contacts ct ON ct.id=c.contact_id
-      WHERE ct.company_id=? AND ${commercialContactSql('ct')} AND c.status IN ('open','waiting') ORDER BY c.last_message_at DESC LIMIT 6`, [companyId]),
+      WHERE ct.company_id=? AND ${commercialContactSql('ct')} AND c.status IN ('open','waiting') AND (${reportDateSql('c.created_at')} BETWEEN ? AND ? OR EXISTS(SELECT 1 FROM messages period_message WHERE period_message.conversation_id=c.id AND period_message.direction IN ('inbound','outbound') AND ${reportDateSql('period_message.created_at')} BETWEEN ? AND ?)) ORDER BY c.last_message_at DESC LIMIT 6`, [companyId,range.start,range.end,range.start,range.end]),
     unanswered_conversations: all(`SELECT c.id, ct.name, ct.company, c.last_message_at,
         (SELECT substr(content,1,300) FROM messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1) AS last_message
       FROM conversations c JOIN contacts ct ON ct.id=c.contact_id
       WHERE ct.company_id=? AND ${commercialContactSql('ct')} AND c.status IN ('open','waiting') AND
-        (SELECT direction FROM messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1)='inbound'
-      ORDER BY c.last_message_at DESC LIMIT 6`, [companyId]),
+        (SELECT direction FROM messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1)='inbound' AND (${reportDateSql('c.created_at')} BETWEEN ? AND ? OR EXISTS(SELECT 1 FROM messages period_message WHERE period_message.conversation_id=c.id AND period_message.direction IN ('inbound','outbound') AND ${reportDateSql('period_message.created_at')} BETWEEN ? AND ?))
+      ORDER BY c.last_message_at DESC LIMIT 6`, [companyId,range.start,range.end,range.start,range.end]),
+    pending_tasks: tasks.slice(0,6),
     pipeline_value: all(`SELECT d.id, d.title, d.value_cents, d.created_at, ct.name AS contact_name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS contact_display_name,
         COALESCE(s.display_name,s.name) AS stage_name
       FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id
       WHERE ct.company_id=? AND ${commercialDealSql('d','ct')} AND d.status='open' ORDER BY d.created_at DESC LIMIT 6`, [companyId])
   };
-  return { metrics, stages, recentActivities, tasks, conversations: conversationList(companyId, { limit: 5, report:true }), trend, range, metricDetails,loss_reasons:lossReasonMetrics(companyId,range) };
+  return { metrics, stages, recentActivities, tasks, conversations: conversationList(companyId, { limit: 5, report:true,range }), trend, range, metricDetails,loss_reasons:lossReasonMetrics(companyId,range) };
 }
 
 function conversationAgentAvailable(companyId){const config=get('SELECT enabled,autonomy_level FROM company_agent_config WHERE company_id=?',[companyId]);return Boolean(config&&config.enabled!==0&&config.autonomy_level>0);}
@@ -778,6 +790,7 @@ function persistInbound({ phone, name, content, whatsappId, externalId, timestam
   stopCadencesForContact(companyId,contact.id,'reply_received',true);
   run("UPDATE scheduled_messages SET status='cancelled' WHERE conversation_id=? AND status='scheduled' AND claimed_at IS NULL AND json_extract(payload,'$.automatic')=1",[conversation.id]);
   const chatbot=onChatbotInbound({companyId,conversationId:conversation.id,messageId:Number(result.lastInsertRowid),phoneNumberId,isNewConversation});
+  queueChannelIntelligence(companyId,conversation.id);
   return { conversation, contact, messageId: Number(result.lastInsertRowid), duplicate: false,chatbot };
 }
 
@@ -1301,6 +1314,13 @@ async function routeApiHandler(request, response, url, body, context) {
   }
 
   if(path==='/api/company/role-permissions'){requireScopedCompany(context);if(method==='GET'){requireAccountCapability(context,'view_permissions');return companyRolePermissions(context.user.companyId);}if(method==='PUT'){requireCompanyAdmin(context);return saveCompanyRolePermissions(context.user.companyId,context.user.id,body);}}
+  if(path==='/api/company/intelligence'){
+    requireScopedCompany(context);requireAccountCapability(context,'view_settings');
+    if(!['GET','PUT'].includes(method))throw Object.assign(new Error('Método não permitido.'),{statusCode:405});
+    if(method==='PUT')requireAccountCapability(context,'manage_intelligence');
+    const settings=method==='PUT'?transaction(()=>{const saved=saveIntelligenceSettings(context.user.companyId,context.user.id,body);if(saved.channel_attribution.enabled)seedCompanyChannelIntelligence(context.user.companyId,{limit:100});return saved;}):intelligenceSettings(context.user.companyId);
+    return {company_id:context.user.companyId,...settings,capabilities:{edit:accountCapabilities(context).manage_intelligence}};
+  }
   if(path==='/api/user/permissions'&&method==='GET')return {permissions:effectivePermissions(context.user)};
   if (method === 'GET' && path === '/api/health') return { status: 'ok', database: 'connected', whatsapp: whatsappDeliveryStatus(context?.user?.companyId||1), ai: agentModelStatus().configured, aiModel: agentModelStatus().model, time: now() };
   if (method === 'GET' && path === '/api/automations/status') return automationStatus(context.user.companyId);
@@ -1346,7 +1366,7 @@ async function routeApiHandler(request, response, url, body, context) {
   if (method === 'GET' && path === '/api/dashboard/preferences') return dashboardPreferences(context.user);
   if (method === 'PUT' && path === '/api/dashboard/preferences') {
     if(body.layout!==undefined){const layout=saveOverviewLayout(context.user.companyId,context.user.id,body.layout);return {layout};}
-    const allowed = ['new_contacts', 'open_conversations', 'unanswered_conversations', 'response_minutes', 'pipeline_value', 'won_deals', 'active_leads', 'mqls', 'sqls', 'handoffs'];
+    const allowed = ['pending_tasks','new_contacts', 'open_conversations', 'unanswered_conversations', 'response_minutes', 'pipeline_value', 'won_deals', 'active_leads', 'mqls', 'sqls', 'handoffs'];
     const cards = [...new Set((body.cards || []).filter(card => allowed.includes(card)))].slice(0, 8);
     run(`INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)
       ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`, [`dashboard:${context.user.id}`, JSON.stringify({ cards }), now()]);
@@ -2540,7 +2560,7 @@ export async function routeApi(...args){
  const result=await routeApiHandler(...args),method=args[0].method,path=String(args[2]?.pathname||'');
  if(['POST','PATCH','PUT','DELETE'].includes(method)){
   const companyId=args[4]?.user?.companyId||null;
-  if(companyId&&!path.startsWith('/api/platform/')&&!path.startsWith('/api/support/')&&!path.startsWith('/api/knowledge/conversation-learning')&&!path.startsWith('/api/chatbots')&&!/^\/api\/conversations\/\d+\/(?:chatbot|summary)$/.test(path)){flushWorkflowEvents({companyId});processSalesAutomation({companyId});flushRevenueDomainEvents({companyId});}
+  if(companyId&&path!=='/api/company/intelligence'&&!path.startsWith('/api/platform/')&&!path.startsWith('/api/support/')&&!path.startsWith('/api/knowledge/conversation-learning')&&!path.startsWith('/api/chatbots')&&!/^\/api\/conversations\/\d+\/(?:chatbot|summary)$/.test(path)){flushWorkflowEvents({companyId});processSalesAutomation({companyId});flushRevenueDomainEvents({companyId});}
   const business=path.match(/^\/api\/conversations\/(\d+)\/business-fields$/);
   if(business&&companyId&&method==='PATCH')return conversationBusinessFields(companyId,Number(business[1]));
   if(companyId&&method==='PATCH'&&/^\/api\/deals\/\d+$/.test(path)&&result?.workflow_uuid){

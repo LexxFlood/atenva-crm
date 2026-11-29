@@ -3,8 +3,13 @@ import {ingestLegacyAttribution} from './revenue-ledger.js';
 import { all, asJson, db, databasePath, get, now, run, transaction } from './db.js';
 import { persistDatabaseSnapshot } from './remote-snapshot.js';
 import { sendWhatsAppTemplate, sendWhatsAppText } from './whatsapp.js';
-import {commercialContactSql} from './contact-lifecycle-policy.js';
 import {salesPipelineSql} from './contact-reporting-policy.js';
+import {contactNameSql} from './contact-details.js';
+
+// Base activations are an explicit customer operation. Historical wins, tags
+// and legacy lifecycle labels must not enroll a lead or a reclassified person.
+const activationCustomerSql=(alias='ct')=>`${alias}.commercial_type='customer'`;
+const customerDealSql=(deal='d',contact='ct')=>`EXISTS(SELECT 1 FROM pipeline_stages activation_stage JOIN pipelines activation_pipeline ON activation_pipeline.id=activation_stage.pipeline_id AND activation_pipeline.company_id=${contact}.company_id WHERE activation_stage.id=${deal}.stage_id AND activation_stage.company_id=${contact}.company_id AND activation_pipeline.kind='customers')`;
 
 const sourceLabels={manual:'Cadastro manual',whatsapp:'WhatsApp',instagram:'Instagram',facebook:'Facebook',meta_ads:'Meta Ads',google_ads:'Google Ads',indicacao:'Indicação',organico:'Orgânico',outro:'Outro'};
 
@@ -26,27 +31,26 @@ export function ensureAttributionHistory(companyId,contactId=null){
 }
 
 function relationshipSegment(item, now){
-  if(item.deal_status==='open')return 'em_negociacao';
   const days=item.last_interaction_at?Math.floor((now-Date.parse(item.last_interaction_at))/86400000):999;
-  if(Number(item.won_count)>0&&days<=60)return 'cliente_ativo';
-  if(Number(item.won_count)>0&&days<=120)return 'em_risco';
+  if(days<=60)return 'cliente_ativo';
+  if(days<=120)return 'em_risco';
   if(item.lifecycle==='inactive'||days>120)return 'inativo';
   return 'novo';
 }
 
-const relationshipContactDetails='ct.name,ct.phone,ct.email,ct.company,ct.source,ct.consent_status,ct.created_at,ct.updated_at';
+const relationshipContactDetails=`ct.name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS display_name,ct.phone,ct.email,ct.company,ct.source,activation_source.name AS source_name,ct.consent_status,ct.created_at,ct.updated_at`;
 const relationshipDealDetails=`d.value_cents,COALESCE(s.display_name,s.name) AS stage_name,p.name AS pipeline_name,
   (SELECT e.campaign FROM contact_attribution_events e WHERE e.company_id=ct.company_id AND e.contact_id=ct.id AND e.campaign IS NOT NULL ORDER BY e.occurred_at LIMIT 1) AS first_campaign`;
-const relationshipDealJoins='LEFT JOIN pipeline_stages s ON s.id=d.stage_id LEFT JOIN pipelines p ON p.id=s.pipeline_id';
+const relationshipDealJoins='LEFT JOIN pipeline_stages s ON s.id=d.stage_id LEFT JOIN pipelines p ON p.id=s.pipeline_id LEFT JOIN company_lead_sources activation_source ON activation_source.company_id=ct.company_id AND activation_source.code=ct.source';
 
 export function relationshipOverview(companyId,options={}){
   const paginated = options.limit !== undefined;
-  const rows=all(`WITH scoped AS (SELECT id,company_id,lifecycle,updated_at,last_seen_at${paginated?'':',name,phone,email,company,source,consent_status,created_at'} FROM contacts ct WHERE company_id=? AND ${commercialContactSql('ct')}),
+  const rows=all(`WITH scoped AS (SELECT id,company_id,commercial_type,lifecycle,updated_at,last_seen_at${paginated?'':',name,whatsapp_profile_name,custom_fields,phone,email,company,source,consent_status,created_at'} FROM contacts ct WHERE company_id=? AND ${activationCustomerSql('ct')}),
     won AS (SELECT d.contact_id,COUNT(*) AS won_count,COALESCE(SUM(d.value_cents),0) AS ltv_cents FROM deals d JOIN scoped ct ON ct.id=d.contact_id WHERE d.status='won' AND ${salesPipelineSql('d','ct')} GROUP BY d.contact_id),
-    latest AS (SELECT d.contact_id,MAX(d.id) AS id FROM approved_deals d JOIN scoped ct ON ct.id=d.contact_id WHERE ${salesPipelineSql('d','ct')} GROUP BY d.contact_id),
+    latest AS (SELECT d.contact_id,MAX(d.id) AS id FROM approved_deals d JOIN scoped ct ON ct.id=d.contact_id WHERE ${customerDealSql('d','ct')} GROUP BY d.contact_id),
     interactions AS (SELECT c.contact_id,MAX((SELECT MAX(m.created_at) FROM messages m WHERE m.conversation_id=c.id)) AS last_interaction_at FROM conversations c JOIN scoped ct ON ct.id=c.contact_id GROUP BY c.contact_id),
     enrolled AS (SELECT contact_id,COUNT(*) AS count FROM relationship_cadence_enrollments WHERE company_id=? AND status='active' GROUP BY contact_id)
-    SELECT ct.id,ct.lifecycle,
+    SELECT ct.id,ct.commercial_type,ct.lifecycle,
     COALESCE(i.last_interaction_at,ct.last_seen_at,ct.updated_at) AS last_interaction_at,COALESCE(w.won_count,0) AS won_count,COALESCE(w.ltv_cents,0) AS ltv_cents,
     d.id AS deal_id,d.status AS deal_status,COALESCE(en.count,0) AS active_cadences
     ${paginated?'':`,${relationshipContactDetails},${relationshipDealDetails}`}
@@ -65,7 +69,7 @@ export function relationshipOverview(companyId,options={}){
   for (const item of rows) {
     const relationship_segment = relationshipSegment(item, now);
     summary[relationship_segment]++;
-    if (Number(item.won_count)>0) summary.customers++;
+    summary.customers++;
     summary.ltv_cents += Number(item.ltv_cents||0);
     summary.active_cadences += Number(item.active_cadences||0);
     if (segment && segment!==relationship_segment) continue;
@@ -84,8 +88,8 @@ export function relationshipOverview(companyId,options={}){
     const item = details ? {...row,...details.get(row.id)} : row;
     const destination = item.pipeline_name
       ? (item.stage_name ? `${item.pipeline_name} · ${item.stage_name}` : item.pipeline_name)
-      : (item.lifecycle==='customer' ? 'Base de clientes' : 'Base de contatos');
-    return {...item,source_label:sourceLabels[item.source]||item.source||'Não informado',destination};
+      : 'Base de clientes';
+    return {...item,source_label:item.source_name||sourceLabels[item.source]||item.source||'Não informado',destination};
   });
   return paginated ? {contacts,summary,total,offset,limit} : {contacts,summary};
 }
@@ -109,7 +113,7 @@ function hydrateCadence(item){
 
 export function listCadences(companyId){
  const cadences=all(`SELECT c.*,COALESCE(e.active_count,0) AS active_count,COALESCE(e.completed_count,0) AS completed_count
- FROM relationship_cadences c LEFT JOIN (SELECT enrollment.cadence_id,SUM(enrollment.status='active') AS active_count,SUM(enrollment.status='completed') AS completed_count FROM relationship_cadence_enrollments enrollment JOIN contacts ct ON ct.id=enrollment.contact_id AND ct.company_id=enrollment.company_id WHERE enrollment.company_id=? AND ${commercialContactSql('ct')} GROUP BY enrollment.cadence_id) e ON e.cadence_id=c.id
+ FROM relationship_cadences c LEFT JOIN (SELECT enrollment.cadence_id,SUM(enrollment.status='active') AS active_count,SUM(enrollment.status='completed') AS completed_count FROM relationship_cadence_enrollments enrollment JOIN contacts ct ON ct.id=enrollment.contact_id AND ct.company_id=enrollment.company_id WHERE enrollment.company_id=? AND ${activationCustomerSql('ct')} GROUP BY enrollment.cadence_id) e ON e.cadence_id=c.id
  WHERE c.company_id=? AND c.status<>'archived' ORDER BY c.updated_at DESC,c.id DESC`,[companyId,companyId]);
  const steps=all(`SELECT s.* FROM relationship_cadence_steps s JOIN relationship_cadences c ON c.id=s.cadence_id WHERE c.company_id=? AND c.status<>'archived' ORDER BY s.cadence_id,s.position`,[companyId]),byCadence=new Map();
  for(const step of steps){if(!byCadence.has(step.cadence_id))byCadence.set(step.cadence_id,[]);byCadence.get(step.cadence_id).push(step);}
@@ -146,8 +150,8 @@ export function enrollContacts(companyId,userId,cadenceId,contactIds){
   const cadence=get("SELECT * FROM relationship_cadences WHERE id=? AND company_id=? AND status IN ('active','draft')",[cadenceId,companyId]);if(!cadence)throw Object.assign(new Error('Cadência não encontrada ou indisponível.'),{statusCode:404});
   const first=get('SELECT * FROM relationship_cadence_steps WHERE cadence_id=? ORDER BY position LIMIT 1',[cadenceId]);if(!first)throw Object.assign(new Error('Cadência sem etapas.'),{statusCode:400});
   const ids=[...new Set((contactIds||[]).map(Number).filter(Number.isInteger))].slice(0,500);if(!ids.length)throw Object.assign(new Error('Selecione ao menos um contato.'),{statusCode:400});
-  let enrolled=0,skipped=0;for(const contactId of ids){const contact=get('SELECT * FROM contacts WHERE id=? AND company_id=?',[contactId,companyId]);if(!contact){skipped++;continue;}const conversation=get('SELECT id FROM conversations WHERE contact_id=? ORDER BY id DESC LIMIT 1',[contactId]);const deal=get('SELECT id FROM deals WHERE contact_id=? ORDER BY id DESC LIMIT 1',[contactId]);const nextRun=new Date(Date.now()+Number(first.delay_hours||0)*3600000).toISOString();try{run(`INSERT INTO relationship_cadence_enrollments(company_id,cadence_id,contact_id,deal_id,conversation_id,status,current_step,next_run_at,enrolled_by,updated_at) VALUES (?,?,?,?,?,'active',1,?,?,?)`,[companyId,cadenceId,contactId,deal?.id||null,conversation?.id||null,nextRun,userId,now()]);enrolled++;}catch{skipped++;}}
-  if(cadence.status==='draft')run("UPDATE relationship_cadences SET status='active',updated_at=? WHERE id=?",[now(),cadenceId]);
+  let enrolled=0,skipped=0;for(const contactId of ids){const contact=get(`SELECT * FROM contacts ct WHERE id=? AND company_id=? AND ${activationCustomerSql('ct')}`,[contactId,companyId]);if(!contact){skipped++;continue;}const conversation=get('SELECT id FROM conversations WHERE contact_id=? ORDER BY id DESC LIMIT 1',[contactId]);const deal=get(`SELECT d.id FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id AND ct.company_id=? WHERE d.contact_id=? AND ${customerDealSql('d','ct')} ORDER BY d.id DESC LIMIT 1`,[companyId,contactId]);const nextRun=new Date(Date.now()+Number(first.delay_hours||0)*3600000).toISOString();try{run(`INSERT INTO relationship_cadence_enrollments(company_id,cadence_id,contact_id,deal_id,conversation_id,status,current_step,next_run_at,enrolled_by,updated_at) VALUES (?,?,?,?,?,'active',1,?,?,?)`,[companyId,cadenceId,contactId,deal?.id||null,conversation?.id||null,nextRun,userId,now()]);enrolled++;}catch{skipped++;}}
+  if(enrolled&&cadence.status==='draft')run("UPDATE relationship_cadences SET status='active',updated_at=? WHERE id=?",[now(),cadenceId]);
   return {enrolled,skipped};
 }
 
@@ -167,22 +171,26 @@ export async function processCadences(companyId=null,deadline=Date.now()+90_000,
   });
   const due=await phase(()=>{
   run("UPDATE relationship_cadence_enrollments SET status='failed',stop_reason='Execução interrompida; conferir o envio.',updated_at=? WHERE status='active' AND claimed_at IS NOT NULL AND datetime(claimed_at)<datetime('now','-10 minutes') AND (? IS NULL OR company_id=?)",[now(),companyId,companyId]);
+  run(`UPDATE relationship_cadence_enrollments SET status='stopped',stop_reason='contact_not_customer',updated_at=? WHERE status='active' AND claimed_at IS NULL AND(? IS NULL OR company_id=?) AND NOT EXISTS(SELECT 1 FROM contacts ct WHERE ct.id=relationship_cadence_enrollments.contact_id AND ct.company_id=relationship_cadence_enrollments.company_id AND ${activationCustomerSql('ct')})`,[now(),companyId,companyId]);
   const params=[];let filter='';if(companyId){filter='AND e.company_id=?';params.push(companyId);}
   return all(`SELECT e.*,c.stop_on_reply,c.stop_on_outcome,s.id AS step_id,s.position,s.delay_hours,s.action_type,s.template_id,s.message,s.task_title,s.task_description,
-    ct.name,ct.phone,ct.company,ct.consent_status,d.owner_id FROM relationship_cadence_enrollments e JOIN relationship_cadences c ON c.id=e.cadence_id
-    JOIN relationship_cadence_steps s ON s.cadence_id=e.cadence_id AND s.position=e.current_step JOIN contacts ct ON ct.id=e.contact_id LEFT JOIN deals d ON d.id=e.deal_id
+    ct.name,ct.phone,ct.company,ct.consent_status,d.owner_id FROM relationship_cadence_enrollments e JOIN relationship_cadences c ON c.id=e.cadence_id AND c.company_id=e.company_id
+    JOIN relationship_cadence_steps s ON s.cadence_id=e.cadence_id AND s.position=e.current_step JOIN contacts ct ON ct.id=e.contact_id AND ct.company_id=e.company_id AND ${activationCustomerSql('ct')} LEFT JOIN deals d ON d.id=e.deal_id AND d.contact_id=ct.id AND ${customerDealSql('d','ct')}
     WHERE e.status='active' AND e.claimed_at IS NULL AND c.status='active' AND datetime(e.next_run_at)<=datetime('now') ${filter} ORDER BY e.next_run_at,e.id LIMIT 50`,params);
   });
   const results=[];
   for(const item of due){let status='created',externalId=null,error=null;
     if(Date.now()+25_000>deadline)break;
     const prepared=await phase(()=>{
+      const contact=get(`SELECT ct.* FROM contacts ct JOIN relationship_cadence_enrollments e ON e.contact_id=ct.id AND e.company_id=ct.company_id WHERE e.id=? AND e.company_id=? AND ${activationCustomerSql('ct')}`,[item.id,item.company_id]);
+      if(!contact){run("UPDATE relationship_cadence_enrollments SET status='stopped',stop_reason='contact_not_customer',updated_at=? WHERE id=? AND status='active' AND claimed_at IS NULL",[now(),item.id]);return null;}
       const claim=run("UPDATE relationship_cadence_enrollments SET claimed_at=? WHERE id=? AND status='active' AND current_step=? AND claimed_at IS NULL",[now(),item.id,item.current_step]);
       if(!claim.changes)return null;
       const template=item.template_id?get("SELECT * FROM message_templates WHERE id=? AND company_id=? AND source='meta' AND status='approved'",[item.template_id,item.company_id]):null;
-      return {template};
+      return {template,contact};
     });
     if(!prepared)continue;
+    for(const field of ['name','phone','company','consent_status'])item[field]=prepared.contact[field];
     try{
       let sent=null;
       if(item.action_type!=='task'){
@@ -195,6 +203,7 @@ export async function processCadences(companyId=null,deadline=Date.now()+90_000,
       }
       await phase(()=>{
       if(sent)run(`INSERT INTO messages(conversation_id,whatsapp_message_id,direction,sender_type,content,status,metadata) VALUES (?,?,'outbound','system',?,?,?)`,[item.conversation_id,sent.id,fillMessage(item.message,item)||'[modelo aprovado]',sent.status,JSON.stringify({cadence_id:item.cadence_id,enrollment_id:item.id,step:item.position,simulated:sent.simulated})]);
+      if(!get(`SELECT 1 FROM contacts ct WHERE ct.id=? AND ct.company_id=? AND ${activationCustomerSql('ct')}`,[item.contact_id,item.company_id])){run("UPDATE relationship_cadence_enrollments SET status='stopped',stop_reason='contact_not_customer',updated_at=? WHERE id=? AND status='active'",[now(),item.id]);if(!sent)status='skipped';return;}
       if(item.action_type==='task')run(`INSERT INTO tasks(company_id,contact_id,deal_id,conversation_id,assigned_to,title,description,due_at,type,priority,status,created_by) VALUES (?,?,?,?,?,?,?,?,'followup','normal','pending','system')`,[item.company_id,item.contact_id,item.deal_id,item.conversation_id,item.owner_id,fillMessage(item.task_title,item),fillMessage(item.task_description,item)||null,now()]);
       const next=get('SELECT * FROM relationship_cadence_steps WHERE cadence_id=? AND position>? ORDER BY position LIMIT 1',[item.cadence_id,item.position]);
       if(next)run('UPDATE relationship_cadence_enrollments SET current_step=?,next_run_at=?,updated_at=? WHERE id=? AND status=\'active\'',[next.position,new Date(Date.now()+Number(next.delay_hours||0)*3600000).toISOString(),now(),item.id]);

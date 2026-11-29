@@ -29,8 +29,9 @@ test('list previews stay bounded while conversation detail preserves the complet
   const hidden=Number(run('INSERT INTO conversations(contact_id) VALUES(?)',[other]).lastInsertRowid);
   await assert.rejects(request('/api/conversations/'+hidden),error=>error.statusCode===404);
   const dashboard=await request('/api/dashboard?start=2026-11-01&end=2026-11-08');
-  assert.equal(dashboard.conversations.length,Math.min(5,list.length));
-  assert.deepEqual(dashboard.conversations.map(c=>c.id),list.slice(0,5).map(c=>c.id));
+  const day=value=>/^\d{4}-\d{2}-\d{2}$/.test(value)?value:new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(/[Zz]|[+-]\d{2}:?\d{2}$/.test(value)?value:value.replace(' ','T')+'Z'));
+  const inPeriod=value=>day(value)>='2026-11-01'&&day(value)<='2026-11-08',messages=all("SELECT conversation_id,created_at FROM messages WHERE direction IN ('inbound','outbound')"),expected=list.filter(item=>['open','waiting'].includes(item.status)&&(inPeriod(item.created_at)||messages.some(message=>message.conversation_id===item.id&&inPeriod(message.created_at)))).slice(0,5);
+  assert.deepEqual(dashboard.conversations.map(c=>c.id),expected.map(c=>c.id));
 });
 
 test('aggregated daily chart matches reference counts across empty days, boundaries and other tenants',async()=>{
@@ -89,8 +90,8 @@ test('dashboard counters keep each status, date window and company independent',
   const {metrics}=await read('2026-11-11');
   assert.deepEqual({...metrics},{
     new_contacts:3,active_leads:3,leads:1,mqls:1,sqls:1,
-    open_conversations:2,unanswered_conversations:1,unread_conversations:2,handoffs:1,
-    pipeline_value:0,won_deals:0,ai_resolutions:1,total_runs:3,response_minutes:null,response_samples:0
+    open_conversations:1,unanswered_conversations:1,unread_conversations:2,handoffs:1,
+    pipeline_value:0,won_deals:0,ai_resolutions:1,total_runs:3,pending_tasks:0,completed_tasks:0,overdue_tasks:0,response_minutes:null,response_samples:0
   });
-  assert.deepEqual({...((await read('2026-11-10')).metrics)},{...metrics,new_contacts:0});
+  assert.deepEqual({...((await read('2026-11-10')).metrics)},{...metrics,new_contacts:0,open_conversations:0,unanswered_conversations:0,handoffs:0});
 });

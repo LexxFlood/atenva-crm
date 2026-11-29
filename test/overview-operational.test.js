@@ -4,7 +4,7 @@ import {overviewMetrics,overviewOperationalBlocks,overviewMetricSelection,normal
 import {createOverviewSaveQueue} from '../public/assets/overview-layout.js';
 
 test('overview catalog is operational and legacy analytical preferences do not discard operational customization',()=>{
- assert.deepEqual(overviewMetrics,['new_contacts','open_conversations','unanswered_conversations','response_minutes','pipeline_value']);for(const key of ['loss_reasons','won_deals','active_leads','mqls','sqls','handoffs'])assert.equal(overviewOperationalBlocks.includes(key),false);for(const key of ['traffic','funnel','conversations','activity','tasks','automation'])assert.equal(overviewOperationalBlocks.includes(key),true);
+ assert.deepEqual(overviewMetrics,['new_contacts','open_conversations','unanswered_conversations','response_minutes','pending_tasks']);for(const key of ['pipeline_value','funnel','loss_reasons','won_deals','active_leads','mqls','sqls','handoffs'])assert.equal(overviewOperationalBlocks.includes(key),false);for(const key of ['traffic','operations','conversations','activity','tasks','automation'])assert.equal(overviewOperationalBlocks.includes(key),true);
  assert.deepEqual(overviewMetricSelection(['mqls','response_minutes','response_minutes']),['response_minutes']);assert.deepEqual(overviewMetricSelection(['mqls','sqls']),overviewMetrics);assert.deepEqual(overviewMetricSelection(null),overviewMetrics);
  const previous={traffic:{span:37,height:380,title:'Conversas da equipe',presentation:'line'},mqls:{hidden:false,title:'Indicador antigo'},loss_reasons:{hidden:false,order:2}};assert.deepEqual(normalizeOverviewLayout(previous),previous);
 });

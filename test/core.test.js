@@ -1433,8 +1433,10 @@ test('interface oferece agendamento em sequência e lista lembretes da conversa'
 
 test('relacionamento rastreia origem, destino e jornada comercial por empresa',async()=>{
   const context={user:{id:1,role:'manager',companyId:1}};
+  const customer=Number(run("INSERT INTO contacts(company_id,name,phone,commercial_type) VALUES(1,'Cliente de relacionamento','manual:core-customer-relationship','customer')").lastInsertRowid);
   const overview=await routeApi({method:'GET'},null,new URL('http://local/api/relationships'),{},context);
-  assert.ok(overview.summary.total>=6);
+  assert.equal(overview.summary.total,get("SELECT COUNT(*) n FROM contacts WHERE company_id=1 AND commercial_type='customer'").n);
+  assert.ok(overview.contacts.some(item=>item.id===customer));
   assert.ok(overview.contacts.every(item=>item.source_label&&item.destination&&item.relationship_segment));
   const contact=overview.contacts[0];
   const journey=await routeApi({method:'GET'},null,new URL(`http://local/api/contacts/${contact.id}/journey`),{},context);
@@ -1444,15 +1446,16 @@ test('relacionamento rastreia origem, destino e jornada comercial por empresa',a
 
 test('cadência cria tarefa, avança etapas e para quando o contato responde',async()=>{
   const context={user:{id:1,role:'manager',companyId:1}};
+  const customer=Number(run("INSERT INTO contacts(company_id,name,phone,commercial_type) VALUES(1,'Cliente da cadência','manual:core-customer-cadence','customer')").lastInsertRowid);
   const cadence=await routeApi({method:'POST'},null,new URL('http://local/api/cadences'),{name:'Cadência de teste',status:'active',stop_on_reply:true,steps:[{delay_hours:0,action_type:'task',task_title:'Retomar {{nome}}'},{delay_hours:24,action_type:'task',task_title:'Segundo contato {{nome}}'}]},context);
-  const enrolled=await routeApi({method:'POST'},null,new URL(`http://local/api/cadences/${cadence.id}/enroll`),{contact_ids:[1]},context);
+  const enrolled=await routeApi({method:'POST'},null,new URL(`http://local/api/cadences/${cadence.id}/enroll`),{contact_ids:[customer]},context);
   assert.equal(enrolled.enrolled,1);
   const result=await processCadences(1);
   assert.ok(result.created>=1);
-  const enrollment=get('SELECT * FROM relationship_cadence_enrollments WHERE cadence_id=? AND contact_id=1',[cadence.id]);
+  const enrollment=get('SELECT * FROM relationship_cadence_enrollments WHERE cadence_id=? AND contact_id=?',[cadence.id,customer]);
   assert.equal(enrollment.current_step,2);
-  assert.match(get("SELECT title FROM tasks WHERE contact_id=1 AND created_by='system' ORDER BY id DESC LIMIT 1").title,/Retomar/);
-  assert.equal(stopCadencesForContact(1,1,'reply_received',true),1);
+  assert.match(get("SELECT title FROM tasks WHERE contact_id=? AND created_by='system' ORDER BY id DESC LIMIT 1",[customer]).title,/Retomar/);
+  assert.equal(stopCadencesForContact(1,customer,'reply_received',true),1);
   assert.equal(get('SELECT status FROM relationship_cadence_enrollments WHERE id=?',[enrollment.id]).status,'stopped');
 });
 

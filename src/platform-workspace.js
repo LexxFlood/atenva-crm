@@ -15,6 +15,7 @@ export function accountCapabilities(context){
   manage_team:admin||Boolean(manager&&permissions['account.users.manage']),
   invite:admin||Boolean(manager&&permissions['account.invite']),
   view_permissions:view,manage_permissions:admin,manage_whatsapp:admin,
+  manage_intelligence:admin||Boolean(manager&&permissions['account.intelligence.manage']),
   platform_admin:isPlatformAdmin(context),invite_roles:admin?['admin','manager','agent']:manager?['manager','agent']:[]};
 }
 export function requireAccountCapability(context,name){

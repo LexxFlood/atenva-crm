@@ -13,6 +13,8 @@ import {processConversationSummary} from './src/conversation-summary-worker.js';
 import {requirePermission} from './src/role-permissions.js';
 import {privateCompanyAllowed} from './src/private-company.js';
 import {processChatbotJobs} from './src/chatbot-worker.js';
+import {setChannelIntelligenceJobListener,seedPendingChannelIntelligence} from './src/channel-intelligence.js';
+import {processChannelIntelligence} from './src/channel-intelligence-worker.js';
 import {conversationHasChatbot,cancelConversationChatbot} from './src/chatbots.js';
 import {prepareSupportTicket,uploadSupportTicketMedia,finishSupportTicket,cleanupSupportTicketMedia,prepareSupportAttachment,loadSupportAttachment,validateSupportAttachment} from './src/support.js';
 import { publicContentApproval } from './src/content-approval.js';
@@ -74,6 +76,25 @@ if(process.env.NODE_ENV==='production')logRecentAudioDeliveryFailures();
 const rateBuckets = new Map();
 const unsafeMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 let nextRateBucketCleanup = 0;
+
+const channelIntelligenceRuns=new Map();
+function scheduleChannelIntelligence(companyId){
+ if(process.env.NODE_ENV==='test')return;
+ const existing=channelIntelligenceRuns.get(companyId);if(existing){existing.rerun=true;return;}
+ const control={rerun:false};channelIntelligenceRuns.set(companyId,control);
+ const task=async()=>{
+  // Finish persisting the incoming batch before reading its evidence.
+  await new Promise(resolve=>setTimeout(resolve,250));
+  const read=callback=>withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},callback);
+  const write=callback=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{const result=callback();await persistDatabaseSnapshot(databasePath,db);return result;});
+  const deadline=Date.now()+70000;
+  try{do{control.rerun=false;await processChannelIntelligence({read,write,companyId,deadline,maxBatches:2});}while(control.rerun&&Date.now()+27000<deadline);}
+  catch(error){console.error('[channel-intelligence]',error.code||'CHANNEL_INTELLIGENCE_PROCESSING_FAILED');}
+  finally{if(channelIntelligenceRuns.get(companyId)===control)channelIntelligenceRuns.delete(companyId);}
+ };
+ if(!registerBackgroundTask(task))void task();
+}
+setChannelIntelligenceJobListener(job=>scheduleChannelIntelligence(job.companyId));
 
 const conversationLearningRuns=new Map();
 function scheduleConversationLearning(companyId,jobId){
@@ -493,6 +514,7 @@ async function handleRequest(request, response, deferWebhookResponse) {
       if(request.method==='POST'&&url.pathname==='/api/knowledge/conversation-learning'&&payload?.id&&process.env.NODE_ENV!=='test')scheduleConversationLearning(auth.user.companyId,payload.id);
       const chatbotStart=request.method==='POST'&&url.pathname.match(/^\/api\/conversations\/(\d+)\/chatbot$/);
       if(chatbotStart&&payload?.run)scheduleChatbotConversation(auth.user.companyId,Number(chatbotStart[1]));
+      if(request.method==='PUT'&&url.pathname==='/api/company/intelligence'&&payload?.channel_attribution?.enabled)scheduleChannelIntelligence(auth.user.companyId);
       return sendJson(response, 200, payload);
     }
 
@@ -1030,7 +1052,7 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
     try{
       // Scheduled follow-ups run first; share one budget with pending AI work.
       const deadline=Date.now()+100_000;
-      const workflow=await withDatabase(()=>({events:flushWorkflowEvents({limit:200}),sla:checkWorkflowSlas()}));
+      const workflow=await withDatabase(()=>({events:flushWorkflowEvents({limit:200}),sla:checkWorkflowSlas(),intelligence_seed:seedPendingChannelIntelligence({limit:100})}));
       const result=await processScheduledMessages(null,{inboundResult:{processed:0,failed:0,results:[]},withDatabase,recordHealth:false});
       result.workflow=workflow;
       if(Date.now()+25000<deadline){
@@ -1054,6 +1076,7 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
       }
       if(Date.now()+25_000<deadline){const read=callback=>withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},callback);try{result.revenue=await processRevenueExports({read,write:withDatabase,deadline:Math.min(deadline-5000,Date.now()+35000)});if(Date.now()+15000<deadline)result.revenue.enrichment=await enrichRevenueAds({read,write:withDatabase,deadline:deadline-5000});await withDatabase(()=>{const day=new Date().toISOString().slice(0,10);if(get('SELECT value FROM settings WHERE key=?',['revenue-retention-last-run'])?.value!==day){pruneRevenueData();pruneWorkflowData();run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',['revenue-retention-last-run',day]);}});}catch(error){console.error('[revenue] falha no executor:',error.code||'REVENUE_PROCESSING_FAILED');result.revenue={error:true};}}
       if(Date.now()+25_000<deadline){const inbound=await processPendingInboundMessagesWithDatabase(null,null,deadline,withDatabase);result.processed+=inbound.processed;result.failed+=inbound.failed;result.inbound=inbound;}
+      if(Date.now()+28000<deadline){const read=callback=>withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},callback);try{result.channel_intelligence=await processChannelIntelligence({read,write:withDatabase,deadline:Math.min(deadline-2000,Date.now()+35000),maxBatches:1});}catch(error){console.error('[channel-intelligence]',error.code||'CHANNEL_INTELLIGENCE_PROCESSING_FAILED');result.channel_intelligence={error:true};}}
       if(Date.now()+32000<deadline){const read=callback=>withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},callback);try{result.learning=await processConversationLearningJobs({read,write:withDatabase,deadline:Math.min(deadline-2000,Date.now()+35000),maxBatches:1});}catch(error){console.error('[conversation-learning]',error.code||'LEARNING_PROCESSING_FAILED');result.learning={error:true};}}
       const summary=JSON.stringify({processed:result.processed,failed:result.failed});
       const healthNeedsWrite=()=>{

@@ -13,7 +13,7 @@ test('confirmed changes in another tab refresh only that organization through au
  let company=7,receive;const calls=[];
  const context={state:{user:{companyId:7},view:'inbox'},document:{hidden:false},navigator:{onLine:true},pipelineOrderVersion:'old',pipelineLiveRevision:2,
   invalidateViewData:()=>calls.push('invalidate'),scheduleInboxLive:delay=>calls.push(['inbox',delay]),schedulePipelineLive:delay=>calls.push(['pipeline',delay]),
-  refreshVisibleContactPage:()=>calls.push('contacts'),dealWorkspaceController:{refreshExternal:()=>calls.push('deal')},overviewLayoutController:{isEditing:()=>false,isDirty:()=>false},renderOverview:async()=>calls.push('overview')};
+  refreshVisibleContactPage:()=>calls.push('contacts'),dealWorkspaceController:{refreshExternal:()=>calls.push('deal')},overviewLayoutController:{isEditing:()=>false,isDirty:()=>false},renderOverview:async()=>calls.push('overview'),renderRelationships:async()=>calls.push('customers')};
  const refresh=runInNewContext(`(${functionSource('refreshOrganizationData','calendarCompanyKey')})`,context);
  class Channel {constructor(){receive=value=>this.onmessage({data:value});}close(){} postMessage(){assert.fail('A received change cannot publish a new one');}}
  const channel=createReportChangeChannel({getCompanyId:()=>company,onChange:refresh,target:{BroadcastChannel:Channel,addEventListener(){},removeEventListener(){}}});
@@ -22,7 +22,9 @@ test('confirmed changes in another tab refresh only that organization through au
  context.state.view='pipeline';receive({type:'crm-changed',companyId:7});assert.deepEqual(calls.slice(-2),['invalidate',['pipeline',0]]);
  context.state.view='contacts';receive({type:'crm-changed',companyId:7});assert.deepEqual(calls.slice(-2),['invalidate','contacts']);
  context.state.view='deal';receive({type:'crm-changed',companyId:7});assert.deepEqual(calls.slice(-2),['invalidate','deal']);
- company=8;receive({type:'crm-changed',companyId:7});assert.equal(calls.at(-1),'deal');channel.close();
+ context.state.view='automations';context.state.automationTab='relationships';receive({type:'crm-changed',companyId:7});assert.deepEqual(calls.slice(-2),['invalidate','customers']);
+ context.document.querySelector=()=>({});receive({type:'crm-changed',companyId:7});assert.equal(context.organizationRefreshPending,true);assert.equal(calls.at(-1),'invalidate');
+ company=8;receive({type:'crm-changed',companyId:7});assert.equal(calls.at(-1),'invalidate');channel.close();
 });
 
 test('hidden or offline pages invalidate stale data without loading or interrupting a layout edit',()=>{

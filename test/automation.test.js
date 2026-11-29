@@ -200,7 +200,7 @@ test('agendamentos simultâneos não enviam a mesma mensagem duas vezes',async()
 });
 
 test('cron libera a reserva do banco durante envios de follow-up e cadência',async()=>{
-  const f=fixture();
+  const f=fixture();run("UPDATE contacts SET commercial_type='customer' WHERE id=?",[f.contactId]);
   await connectOfficial();
   const scheduledId=Number(run("INSERT INTO scheduled_messages(conversation_id,send_at,payload) VALUES (?,datetime('now','-1 minute'),?)",[f.conversationId,JSON.stringify({content:'Retomada de teste'})]).lastInsertRowid);
   const cadence=await routeApi({method:'POST'},null,new URL('http://local/api/cadences'),{name:'Teste de reserva',status:'active',steps:[{delay_hours:0,action_type:'message',message:'Mensagem de cadência'}]},context);

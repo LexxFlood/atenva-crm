@@ -1,5 +1,5 @@
 export const permissionGroups=[
- {id:'account',name:'Configurações da conta',actions:[['view','Ver configurações da conta'],['users.manage','Gerenciar a equipe da empresa'],['invite','Convidar usuários para a empresa']]},
+ {id:'account',name:'Configurações da conta',actions:[['view','Ver configurações da conta'],['users.manage','Gerenciar a equipe da empresa'],['invite','Convidar usuários para a empresa'],['intelligence.manage','Configurar a inteligência da plataforma']]},
  {id:'deals',name:'Negócios',actions:[['create','Criar negócio'],['edit','Editar, mover e encerrar negócio'],['delete','Excluir negócio']]},
  {id:'pipelines',name:'Funis',actions:[['create','Criar funil'],['edit','Editar funil, etapas e regras de avanço'],['override','Movimentar fora das regras com justificativa']]},
  {id:'tasks',name:'Tarefas',actions:[['create','Criar tarefa'],['edit','Editar e concluir tarefa'],['delete','Excluir tarefa']]},
@@ -13,6 +13,6 @@ export const permissionGroups=[
 ];
 export const permissionKeys=permissionGroups.flatMap(group=>group.actions.map(([action])=>`${group.id}.${action}`));
 export const configurableRoles=['manager','agent'];
-export const accountWritePermissions=['account.users.manage','account.invite'];
-export function defaultRolePermissions(role){return Object.fromEntries(permissionKeys.map(key=>[key,role==='manager'||(role==='agent'&&!key.startsWith('account.')&&!['deals.delete','pipelines.create','pipelines.edit','pipelines.override'].includes(key)&&!key.startsWith('loss_reasons.')&&!key.startsWith('task_types.')&&!key.startsWith('lead_sources.')&&!key.startsWith('tracking.')&&!key.startsWith('revenue.'))]));}
+export const accountWritePermissions=['account.users.manage','account.invite','account.intelligence.manage'];
+export function defaultRolePermissions(role){return Object.fromEntries(permissionKeys.map(key=>[key,key!=='account.intelligence.manage'&&(role==='manager'||(role==='agent'&&!key.startsWith('account.')&&!['deals.delete','pipelines.create','pipelines.edit','pipelines.override'].includes(key)&&!key.startsWith('loss_reasons.')&&!key.startsWith('task_types.')&&!key.startsWith('lead_sources.')&&!key.startsWith('tracking.')&&!key.startsWith('revenue.')))]));}
 export function canUse(user,key){if(!user||!permissionKeys.includes(key))return false;if(user.isMaster||user.role==='admin'||['owner','admin'].includes(user.companyRole))return true;if(user.role==='agent'&&accountWritePermissions.includes(key))return false;return Object.hasOwn(user.permissions||{},key)?user.permissions[key]===true:defaultRolePermissions(user.role)[key]===true;}

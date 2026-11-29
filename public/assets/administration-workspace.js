@@ -1,7 +1,7 @@
 // Loaded only when this workspace is requested. Application dependencies stay explicit.
 export function createAdministrationWorkspace(runtime){
  const {state,applyCompanyBrand,canUse,closeModals,companyRequestHeaders,document,escapeHtml,icon,initials,manageCompanyTaskTypes,manageLeadSources,manageLossReasons,openModal,openTextSizeSettings,relativeTime,scopedPreference}=runtime;
-let administrationRenderVersion=0,whatsAppNumbersController=null;
+let administrationRenderVersion=0,whatsAppNumbersController=null,intelligenceSettingsController=null;
 async function renderAdministration({initialRead}={}) {
   const context=runtime.captureContext('administration'),{api,toast}=context;if(!context.isCurrent())return;
   const version=++administrationRenderVersion,scope=scopedPreference('administration-load'),session=runtime.csrfToken,navigation=runtime.navigationToken,headers={...companyRequestHeaders(),'X-CSRF-Token':session},sameContext=()=>scope===scopedPreference('administration-load')&&session===runtime.csrfToken&&navigation===runtime.navigationToken&&state.view==='administration'&&context.isCurrent(),current=()=>version===administrationRenderVersion&&sameContext();
@@ -10,7 +10,7 @@ async function renderAdministration({initialRead}={}) {
   const initial=initialRead?await initialRead:{value:await api('/api/administration/workspace')};
   if(!current())return;
   if(initial.error)throw initial.error;
-  whatsAppNumbersController?.destroy();whatsAppNumbersController=null;
+  whatsAppNumbersController?.destroy();whatsAppNumbersController=null;intelligenceSettingsController?.destroy();intelligenceSettingsController=null;
   const {profile,email:emailStatus={configured:false},capabilities:rawCapabilities={},company}=initial.value;
   const cap={...rawCapabilities};for(const key of ['view_settings','edit_profile','view_team','manage_team','invite','view_history','view_permissions','manage_permissions','manage_whatsapp'])cap[key]=rawCapabilities[key]===true;
   const readOnlyAccount=(state.user?.companyRole||state.user?.role)==='agent';
@@ -47,6 +47,16 @@ async function renderAdministration({initialRead}={}) {
     <details name="administration-section" class="admin-section admin-invitations-panel" id="admin-invitation-history" ${cap.view_history||cap.view_team||cap.invite?'':'hidden'}><summary><span class="admin-section-icon">${icon('clock')}</span><span><strong>Histórico de convites</strong><small>Acompanhe ou revogue convites ainda não utilizados</small></span><span class="stage-badge"><span data-invitation-count>Carregar histórico</span></span>${icon('chevron')}</summary><div class="admin-section-body" data-invitation-history-body><p>Abra esta lista para carregar o histórico de convites.</p></div></details></div></div>`;
   const preferencesSection=document.querySelector('#admin-company-preferences');
   preferencesSection.insertAdjacentHTML('afterend',`<details name="administration-section" class="admin-section" id="admin-whatsapp-numbers"><summary><span class="admin-section-icon">${icon('whatsapp')}</span><span><strong>Configuração de Fluxo por Número</strong><small>Conecte números e defina o funil e a etapa de entrada de cada um</small></span>${icon('chevron')}</summary><div class="admin-section-body" data-whatsapp-numbers-body><p>Abra esta seção para carregar os números da empresa.</p></div></details>`);
+  preferencesSection.insertAdjacentHTML('afterend',`<details name="administration-section" class="admin-section" id="admin-intelligence-settings"><summary><span class="admin-section-icon">${icon('spark')}</span><span><strong>Configurações de Inteligência</strong><small>Ative e configure as funções de inteligência da plataforma</small></span>${icon('chevron')}</summary><div class="admin-section-body" data-intelligence-settings-body><p>Abra esta seção para consultar e configurar a inteligência desta organização.</p></div></details>`);
+  const intelligenceSection=document.querySelector('#admin-intelligence-settings');let intelligenceLoading=false;
+  async function loadIntelligenceSettings(){
+   if(!current()||intelligenceLoading)return;if(intelligenceSettingsController){if(!intelligenceSettingsController.isDirty())void intelligenceSettingsController.refresh();return;}
+   intelligenceLoading=true;const body=intelligenceSection.querySelector('[data-intelligence-settings-body]');body.innerHTML='<p role="status">Carregando configurações de inteligência…</p>';
+   try{const {mountPlatformIntelligenceSettings}=await import('./platform-intelligence-settings.js');if(!current()||!body.isConnected)return;intelligenceSettingsController=mountPlatformIntelligenceSettings(body,{api:(path,options={})=>{if(!current())throw Error('A empresa ou sessão mudou. Reabra as Configurações da Conta.');return api(path,{...options,headers:{...options.headers,...headers}});},companyId,isCurrent:current,canEdit:()=>!readOnlyAccount&&canUse(state.user,'account.intelligence.manage'),escapeHtml,icon,toast,document});}
+   catch(error){if(current()&&body.isConnected){body.innerHTML=`<p role="alert">${escapeHtml(error.message)}</p><button type="button" class="ghost-button" data-intelligence-code-retry>Tentar novamente</button>`;body.querySelector('[data-intelligence-code-retry]').onclick=()=>void loadIntelligenceSettings();}}
+   finally{intelligenceLoading=false;}
+  }
+  intelligenceSection.addEventListener('toggle',()=>{if(intelligenceSection.open)void loadIntelligenceSettings();});
   const whatsAppSection=document.querySelector('#admin-whatsapp-numbers');let whatsAppLoading=false;
   async function loadWhatsAppNumbers(){
    if(!current()||whatsAppLoading||whatsAppNumbersController)return;whatsAppLoading=true;const body=whatsAppSection.querySelector('[data-whatsapp-numbers-body]');body.innerHTML='<p role="status">Carregando números de WhatsApp…</p>';
@@ -137,6 +147,7 @@ async function renderAdministration({initialRead}={}) {
   if(expandedSection){const section=document.getElementById(expandedSection);if(section)section.open=true;}
   if(usersSection.open)void loadAccessUsers();
   if(whatsAppSection.open)void loadWhatsAppNumbers();
+  if(intelligenceSection.open)void loadIntelligenceSettings();
 }
 
  return {render:renderAdministration};

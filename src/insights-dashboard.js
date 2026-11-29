@@ -58,10 +58,24 @@ export function insightsDashboard(companyId,url){
  SUM((SELECT direction FROM messages WHERE conversation_id=c.id AND direction!='internal' ORDER BY id DESC LIMIT 1)='inbound') AS awaiting,
  SUM(c.mode='human') AS human FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=? AND ${pipelineId===null?commercialContactSql('ct'):'1=1'} AND ${pipelineConversationFilter(companyId,pipelineId,'c')} AND (? IS NULL OR c.assigned_to=?) AND c.status IN ('open','waiting') AND ${createdDate('c.created_at')} BETWEEN ? AND ?`,range);
  const months=[];let cursor=new Date(`${start.slice(0,7)}-01T12:00:00Z`);while(cursor.toISOString().slice(0,7)<=end.slice(0,7)){months.push(cursor.toISOString().slice(0,7));cursor.setUTCMonth(cursor.getUTCMonth()+1);}
+ const financialResult=`${historicalSalesSql('d','ct')} AND ${createdDate('d.closed_at')} BETWEEN :start AND :end`;
+ const openResult=`d.status='open' AND EXISTS(SELECT 1 FROM approved_deals eligible WHERE eligible.id=d.id) AND ${pipelineId===null?commercialDealSql('d','ct'):'1=1'} AND ${createdDate('d.created_at')} BETWEEN :start AND :end`;
+ const pipeline_results=all(`WITH facts AS (
+ SELECT s.pipeline_id,
+ CASE WHEN d.status='won' AND ${financialResult} THEN 1 ELSE 0 END AS won,
+ CASE WHEN d.status='lost' AND ${financialResult} THEN 1 ELSE 0 END AS lost,
+ CASE WHEN d.status='won' AND d.currency='BRL' AND ${financialResult} THEN d.value_cents ELSE 0 END AS revenue,
+ CASE WHEN ${openResult} THEN 1 ELSE 0 END AS open_count
+ FROM deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id AND s.company_id=ct.company_id
+ WHERE ct.company_id=:company AND (:owner IS NULL OR d.owner_id=:owner) AND ${pipelineDealFilter(companyId,pipelineId,'d')}
+ ) SELECT p.id,p.name,COALESCE(SUM(f.won),0) AS won,COALESCE(SUM(f.lost),0) AS lost,
+ COALESCE(SUM(f.revenue),0) AS revenue,COALESCE(SUM(f.open_count),0) AS open_count
+ FROM pipelines p LEFT JOIN facts f ON f.pipeline_id=p.id
+ WHERE p.company_id=:company AND (:pipeline IS NULL OR p.id=:pipeline) GROUP BY p.id ORDER BY p.name,p.id`,{company:companyId,owner,pipeline:pipelineId,start,end});
  const overview=filteredOverview(companyId,{start,end,owner,pipelineId,selectedPipeline:selection.selected});
  const reportStages=stages??overview.stages.map(stage=>({id:stage.id,name:stage.label,count:stage.current_value,stale:stage.stale,value:stage.amount}));
  const workflowUrl=new URL(url);workflowUrl.searchParams.set('start',start);workflowUrl.searchParams.set('end',end);
- return {workflow:workflowAnalytics(companyId,workflowUrl),overview,range:{start,end,owner,pipeline:pipelineId},pipelines:selection.pipelines,members,currency:'BRL',closed:{...closed,win_rate:closed.total?Number(closed.won||0)/closed.total*100:0},portfolio,tasks,service,team,sources,stages:reportStages,tracking,
+ return {workflow:workflowAnalytics(companyId,workflowUrl),overview,range:{start,end,owner,pipeline:pipelineId},pipelines:selection.pipelines,members,currency:'BRL',closed:{...closed,win_rate:closed.total?Number(closed.won||0)/closed.total*100:0},portfolio,tasks,service,team,sources,stages:reportStages,tracking,pipeline_results,
  monthly_started:months.map(month=>({month,total:0,open:0,won:0,lost:0,...monthlyStarted.find(row=>row.month===month)})),
  monthly_revenue:months.map(month=>({month,value:0,count:0,...monthlyRevenue.find(row=>row.month===month)})),forecast};
 }

@@ -24,11 +24,11 @@ function fixture({progress=null,disabled=false}={}){
  const message={id:9,content:'Mensagem atual'},messages=[message],tasks=[{id:2,title:'Tarefa preservada'}],schedules=[{id:3,status:'scheduled'}];
  const captured={id:44,commercial_type:'lead',grounded_summary:'Resumo anterior',summary:'Resumo anterior',summary_next_action:'Próxima ação anterior',summary_progress:progress,messages,tasks,schedules};
  const state={view:'inbox',user:{id:8,companyId:2,role:'manager',companyRole:'manager',permissions:{'conversations.edit':true}},selectedConversation:captured};
- const summary=node(captured.grounded_summary),action=node(captured.summary_next_action),progressNode=node(),business=node(),activity=node();
+ const summary=node(captured.grounded_summary),action=node(captured.summary_next_action),heading=node('Próxima ação'),progressNode=node(),business=node(),activity=node();
  activity.dataset.activityKey=JSON.stringify([schedules,tasks]);
- const attributes=new Map(),button={innerHTML:'<svg>spark</svg> Atualizar resumo',disabled,isConnected:true,setAttribute:(key,value)=>attributes.set(key,value),removeAttribute:key=>attributes.delete(key)};
+ const attributes=new Map(),button={innerHTML:'<svg>spark</svg> Atualizar resumo',disabled,isConnected:true,hasAttribute:key=>attributes.has(key),setAttribute:(key,value)=>attributes.set(key,value),removeAttribute:key=>attributes.delete(key)};
  const composer={value:'Rascunho preservado',selectionStart:4,selectionEnd:7,scrollTop:31},scroll={scrollTop:188},calls=[],toasts=[],pending=[];
- const nodes=new Map([['[data-contact-summary]',summary],['[data-contact-next-action]',action],['[data-contact-summary-progress]',progressNode],['#contact-activity-list',activity],['[data-contact-business-section]',business]]);
+ const nodes=new Map([['[data-contact-summary]',summary],['[data-contact-next-action]',action],['[data-contact-next-action-heading]',heading],['#refresh-summary',button],['[data-contact-summary-progress]',progressNode],['#contact-activity-list',activity],['[data-contact-business-section]',business]]);
  const context={state,csrfToken:'csrf-current',navigationToken:5,canUse,icon:()=>'<svg>spark</svg>',
   document:{activeElement:composer,querySelector(selector){assert.ok(nodes.has(selector),`unexpected DOM query ${selector}`);return nodes.get(selector);}},
   companyRequestHeaders:()=>({'X-Atenva-Company':`company-${state.user?.companyId}`,'X-CSRF-Token':context.csrfToken}),
@@ -40,10 +40,20 @@ function fixture({progress=null,disabled=false}={}){
  };
  const exported=runInNewContext(`${scopedPreference}\n${lazyContext}\n${summaryFunctions}\n({contactSummaryProgressText,syncContactSummary,refreshContactSummary,lazyWorkspaceContext})`,context);
  exported.syncContactSummary(captured);
- return {state,context,captured,messages,tasks,schedules,summary,action,progressNode,business,activity,button,attributes,composer,scroll,calls,toasts,pending,...exported,
+ return {state,context,captured,messages,tasks,schedules,summary,action,heading,progressNode,business,activity,button,attributes,composer,scroll,calls,toasts,pending,...exported,
   refresh:()=>exported.refreshContactSummary({currentTarget:button})};
 }
 const response=(text,progress)=>({summary:text,grounded_summary:text,summary_next_action:'Confirmar a próxima etapa',summary_updated_at:'2026-11-29T18:00:00Z',summary_method:'model',summary_progress:progress});
+
+test('disabled intelligence hides the summary action and an older response cannot re-enable it',async()=>{
+ const f=fixture(),draft={...f.composer},pending=f.refresh();
+ f.captured.summary_enabled=false;f.syncContactSummary(f.captured);
+ assert.match(f.summary.textContent,/desativado/);assert.equal(f.action.hidden,true);assert.equal(f.heading.hidden,true);assert.equal(f.button.hidden,true);assert.equal(f.button.disabled,true);
+ f.pending[0].resolve({...response('Resposta anterior à desativação',{complete:true}),summary_enabled:true});await pending;
+ assert.equal(f.captured.summary_enabled,false);assert.match(f.summary.textContent,/desativado/);assert.equal(f.button.disabled,true);assert.deepEqual(f.composer,draft);
+ await f.refresh();assert.equal(f.calls.length,1,'disabled summaries cannot call the model endpoint');
+ f.captured.summary_enabled=true;f.captured.grounded_summary='Resumo reativado';f.syncContactSummary(f.captured);assert.equal(f.heading.hidden,false);assert.equal(f.button.hidden,false);assert.equal(f.button.disabled,false);assert.equal(f.summary.textContent,'Resumo reativado');
+});
 
 test('the real summary action uses a 90-second POST, resumes saved progress, stays single-flight and updates captured/current objects without repainting the composer',async()=>{
  const f=fixture(),originalMessages=f.messages,composerBefore={...f.composer};
