@@ -6,6 +6,7 @@ import { all, get } from './db.js';
 import {withContactReceivedOrder} from './received-order.js';
 import {attachDealTaskActivity} from './task-relations.js';
 import {contactNameSql,dealRecordVersionSql,withDealRecordVersion} from './contact-details.js';
+import {contactSortOptions,sortContactRecords} from '../public/assets/contact-sort.js';
 export {searchRecords} from './global-search.js';
 
 const acquisitionChannel="CASE ct.source WHEN 'whatsapp' THEN 'WhatsApp' WHEN 'instagram' THEN 'Instagram' WHEN 'facebook' THEN 'Facebook' WHEN 'meta_ads' THEN 'Meta Ads' WHEN 'google_ads' THEN 'Google Ads' WHEN 'indicacao' THEN 'Indicação' WHEN 'organico' THEN 'Orgânico' WHEN 'outro' THEN 'Outro' ELSE 'Cadastro manual' END";
@@ -20,6 +21,8 @@ const projection = `SELECT ct.id,ct.company_id,ct.whatsapp_id,ct.phone,ct.name,c
 const sources = ['WhatsApp','Instagram','Facebook','Meta Ads','Google Ads','Indicação','Orgânico','Outro','Cadastro manual'];
 export function contactBrowser(companyId, url) {
   const query = url.searchParams;
+  const sort=query.get('sort');
+  if(sort!==null&&!contactSortOptions.some(([key])=>key===sort))throw Object.assign(Error('Ordenação de contatos inválida.'),{statusCode:400});
   const filters = [], params = [companyId];
   const text = String(query.get('q') || '').trim().slice(0,160).toLowerCase();
   if(text) {
@@ -34,7 +37,7 @@ export function contactBrowser(companyId, url) {
   const where=filters.length?' WHERE '+filters.join(' AND '):'';
   // Filter and select ids before loading tags, notes and the complete contact projection.
   const dealFilter=Boolean(query.get('pipeline')||query.get('stage'));
-  const filterRows=`SELECT ct.id,ct.updated_at,ct.name,COALESCE(o.name,ct.company) AS company,o.id AS organization_id,ct.lifecycle,ct.qualification,${acquisitionChannel} AS acquisition_channel${dealFilter?',p.id AS pipeline_id,COALESCE(ps.display_name,s.display_name,s.name) AS stage_name':''}
+  const filterRows=`SELECT ct.id,ct.created_at,ct.updated_at,ct.name,COALESCE(o.name,ct.company) AS company,o.id AS organization_id,ct.lifecycle,ct.qualification,${acquisitionChannel} AS acquisition_channel${dealFilter?',p.id AS pipeline_id,COALESCE(ps.display_name,s.display_name,s.name) AS stage_name':''}
    FROM contacts ct LEFT JOIN organizations o ON o.id=ct.organization_id AND o.company_id=ct.company_id
    ${dealFilter?`LEFT JOIN deals d ON d.id=${contactBusinessIdSql('ct')} LEFT JOIN pipeline_stages s ON s.id=d.stage_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=ct.company_id LEFT JOIN pipelines p ON p.id=s.pipeline_id`:''}
    WHERE ct.company_id=?`;
@@ -45,7 +48,10 @@ export function contactBrowser(companyId, url) {
   const requested=Number(query.get('page')||1);
   if(!Number.isSafeInteger(requested)||requested<1)throw Object.assign(Error('Página inválida.'),{statusCode:400});
   const page=Math.min(requested,pages);
-  const ids=all((filters.length?cte+'SELECT id FROM records'+where:'SELECT id FROM contacts WHERE company_id=?')+' ORDER BY updated_at DESC,id DESC LIMIT ? OFFSET ?',[...(filters.length?params:[companyId]),pageSize,(page-1)*pageSize]).map(row=>row.id);
+  const source=filters.length?cte+'SELECT id,name FROM records'+where:'SELECT id,name FROM contacts WHERE company_id=?',sourceParams=filters.length?params:[companyId];
+  const ids=sort?.startsWith('name_')
+   ?sortContactRecords(all(source,sourceParams),sort).slice((page-1)*pageSize,page*pageSize).map(row=>row.id)
+   :all((filters.length?cte+'SELECT id FROM records'+where:'SELECT id FROM contacts WHERE company_id=?')+` ORDER BY ${sort===null?'updated_at DESC,id DESC':`julianday(created_at) ${sort==='created_asc'?'ASC':'DESC'},id ${sort==='created_asc'?'ASC':'DESC'}`} LIMIT ? OFFSET ?`,[...sourceParams,pageSize,(page-1)*pageSize]).map(row=>row.id);
   const records=ids.length?all(projection.replace('GROUP BY ct.id',`AND ct.id IN (${ids.map(()=>'?').join(',')}) GROUP BY ct.id`),[companyId,...ids]):[];
   const byId=new Map(records.map(row=>[row.id,row])),items=attachContactBusinessLinks(companyId,attachContactCompanies(companyId,ids.map(id=>byId.get(id))));
   const options={

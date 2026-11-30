@@ -1,6 +1,6 @@
 import {bindBlockResize} from './block-resize.js';
 import {bindBlockCanvas} from './block-canvas.js';
-import {insightBlockId,normalizeInsightsLayout} from './insights-layout-model.js';
+import {insightBlockId,normalizeInsightsLayout,insightCatalogDescriptions} from './insights-layout-model.js';
 import {mountPresentation,presentationLabels,presentationChoices} from './chart-presentation.js';
 
 const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -35,7 +35,7 @@ export function bindInsightsLayout({root,key,models={},onVisibilityChange=()=>{}
  let saved=normalizeFunnelLayout(raw,definitions),editing=false;
  const layout=document.createElement('div');layout.className='insights-block-grid';graphPanel.before(layout);blocks.forEach(block=>layout.append(block));summary.remove();details.remove();
  if(extra){const note=extra.querySelector('.insights-report-footnote');if(note)layout.after(note);extra.remove();}root.querySelector('[data-revenue-analysis]')?.remove();
- const toolbar=document.createElement('div');toolbar.className='overview-layout-toolbar insights-layout-toolbar';toolbar.hidden=true;toolbar.innerHTML='<div><strong>Personalizar Relatórios</strong><span>Arraste os blocos e ajuste suas bordas. Use o lápis para renomear.</span></div><span role="status" data-layout-status></span><button type="button" class="ghost-button" data-add-block>Adicionar ou remover blocos</button><button type="button" class="ghost-button" data-reset-layout>Restaurar padrão</button><button type="button" class="primary-button" data-finish-layout>Concluir</button>';layout.before(toolbar);
+ const toolbar=document.createElement('div');toolbar.className='overview-layout-toolbar insights-layout-toolbar';toolbar.hidden=true;toolbar.innerHTML='<div><strong>Personalizar Relatórios</strong><span>Arraste os blocos e ajuste suas bordas. Use o lápis para renomear.</span></div><span role="status" data-layout-status></span><button type="button" class="ghost-button" data-add-block>Adicionar blocos</button><button type="button" class="ghost-button" data-reset-layout>Restaurar padrão</button><button type="button" class="primary-button" data-finish-layout>Concluir</button>';layout.before(toolbar);
  const status=toolbar.querySelector('[data-layout-status]'),toggle=document.createElement('button');toggle.type='button';toggle.className='ghost-button';toggle.textContent='Personalizar Relatórios';toggle.setAttribute('aria-pressed','false');root.querySelector('.funnel-head-actions').append(toggle);
  const persist=()=>{try{localStorage.setItem(key,JSON.stringify(saved));status.textContent='Personalização salva.';return true;}catch{status.textContent='Não foi possível salvar neste dispositivo.';return false;}};
  let lastVisibility='';
@@ -60,9 +60,20 @@ export function bindInsightsLayout({root,key,models={},onVisibilityChange=()=>{}
   const guard=setInterval(()=>{if(!dialog.isConnected||!isCurrent()){clearInterval(guard);if(dialog.isConnected)dialog.close();}},300);dialog.addEventListener('close',()=>clearInterval(guard),{once:true});updates.signal.addEventListener('abort',()=>dialog.close(),{once:true});return dialog;
  }
  function chooseBlocks(){
-  const dialog=modal('Adicionar ou remover blocos','<p>Escolha indicadores de receita, conversão, funis e resultados. Atendimento, tarefas e pendências ficam em Visão Geral.</p><label>Buscar bloco<input type="search" data-search-block placeholder="Nome do indicador"></label><div class="insights-block-catalog">'+definitions.map(definition=>'<label data-catalog-item><input type="checkbox" data-show-insight="'+definition.id+'" '+(saved.blocks[definition.id].hidden?'':'checked')+'><span><strong>'+escape(saved.blocks[definition.id].title||definition.name)+'</strong>'+(definition.optional?'<small>Inteligência de receita · período e funil selecionados</small>':'')+'</span></label>').join('')+'</div><footer><button type="button" class="primary-button" data-conclude>Concluir</button></footer>');
-  dialog.querySelector('[data-search-block]').oninput=event=>{const term=event.target.value.toLocaleLowerCase();dialog.querySelectorAll('[data-catalog-item]').forEach(item=>item.hidden=!item.textContent.toLocaleLowerCase().includes(term));};
-  dialog.querySelectorAll('[data-show-insight]').forEach(input=>input.onchange=()=>{if(!isCurrent())return dialog.close();saved.blocks[input.dataset.showInsight].hidden=!input.checked;apply();persist();});dialog.querySelector('[data-conclude]').onclick=()=>dialog.close();
+  if(!isCurrent()||updates.signal.aborted)return;
+  const description=definition=>insightCatalogDescriptions[definition.id]||models[definition.id]?.caption||'Indicador de resultados no escopo e período informados pelo bloco.';
+  const dialog=modal('Adicionar blocos','<p>Escolha métricas e gráficos de resultados e sua forma de exibição. Atendimento, tarefas e pendências ficam em Visão Geral.</p><label class="insights-catalog-search">Buscar métrica ou bloco<input type="search" data-search-block placeholder="Ex.: receita, conversão, funis"></label><div class="insights-block-catalog">'+definitions.map(definition=>{
+   const config=saved.blocks[definition.id],title=config.title||definition.name,details=description(definition);
+   return '<div class="insights-catalog-row" data-catalog-item data-catalog-search="'+escape([title,definition.name,details].join(' '))+'"><label class="insights-catalog-choice"><input type="checkbox" data-show-insight="'+escape(definition.id)+'" '+(config.hidden?'':'checked')+'><span><strong>'+escape(title)+'</strong><small>'+escape(details)+'</small></span></label><label class="insights-catalog-format">Visualização<select data-insight-format="'+escape(definition.id)+'" aria-label="Visualização de '+escape(title)+'">'+presentationChoices(definition.kind).map(mode=>'<option value="'+mode+'" '+(config.presentation===mode?'selected':'')+'>'+escape(presentationLabels[mode])+'</option>').join('')+'</select></label></div>';
+  }).join('')+'</div><p class="insights-catalog-empty" data-catalog-empty role="status" hidden>Nenhum bloco encontrado.</p><footer><button type="button" class="primary-button" data-conclude>Concluir</button></footer>');
+  dialog.classList.add('insights-catalog-dialog');dialog.setAttribute('aria-label','Adicionar blocos aos Relatórios');
+  const current=()=>isCurrent()&&!updates.signal.aborted;
+  const update=(id,patch)=>{if(!current())return dialog.close();Object.assign(saved.blocks[id],patch);apply();if(current())persist();else dialog.close();};
+  const search=dialog.querySelector('[data-search-block]'),searchKey=value=>String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLocaleLowerCase('pt-BR').trim();
+  search.oninput=event=>{const term=searchKey(event.target.value);let shown=0;dialog.querySelectorAll('[data-catalog-item]').forEach(item=>{item.hidden=!searchKey(item.dataset.catalogSearch).includes(term);if(!item.hidden)shown++;});dialog.querySelector('[data-catalog-empty]').hidden=shown>0;};
+  dialog.querySelectorAll('[data-show-insight]').forEach(input=>input.onchange=()=>update(input.dataset.showInsight,{hidden:!input.checked}));
+  dialog.querySelectorAll('[data-insight-format]').forEach(select=>select.onchange=()=>{const definition=definitions.find(item=>item.id===select.dataset.insightFormat);if(definition&&presentationChoices(definition.kind).includes(select.value))update(definition.id,{presentation:select.value});});
+  dialog.querySelector('[data-conclude]').onclick=()=>dialog.close();search.focus({preventScroll:true});
  }
  function editBlock(index){
   const definition=definitions[index],config=saved.blocks[definition.id],dialog=modal('Renomear bloco','<form><label>Nome do bloco<input name="title" maxlength="100" value="'+escape(config.title||definition.name)+'" required></label><footer><button type="button" class="ghost-button" data-cancel>Cancelar</button><button type="submit" class="primary-button">Salvar</button></footer></form>');

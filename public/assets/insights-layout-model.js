@@ -1,5 +1,31 @@
 import {presentationChoices} from './chart-presentation.js';
 export const insightBlockId=name=>'report-'+String(name||'bloco').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+export const insightCatalogDescriptions={
+ 'qualification-lead':'Leads capturados no período selecionado, ainda em descoberta.',
+ 'qualification-mql':'Contatos do período que atendem aos critérios de marketing.',
+ 'qualification-sql':'Contatos do período qualificados para abordagem comercial.',
+ 'qualification-customer':'Contatos do período classificados como clientes.',
+ 'funnel-chart':'Distribuição das oportunidades e taxa de ganho no funil e período selecionados.',
+ 'loss-reasons':'Quantidade, participação e valor das perdas por motivo registrado.',
+ recovery:'Tratamento comercial dado às oportunidades perdidas no período.',
+ 'report-receita-ganha':'Valor das vendas ganhas, pela data de fechamento no período.',
+ 'report-ticket-medio':'Valor médio das vendas ganhas dentro do período selecionado.',
+ 'report-carteira-em-aberto':'Valor das oportunidades abertas criadas no período.',
+ 'report-conversao-de-encerrados':'Negócios ganhos divididos pelos negócios encerrados no período.',
+ 'report-negocios-iniciados':'Negócios criados no período, agrupados por mês e status atual.',
+ 'report-receita-ganha-por-mes':'Evolução mensal da receita das vendas ganhas, por fechamento.',
+ 'report-previsao-de-fechamento':'Valor aberto e ponderado dos fechamentos previstos no período.',
+ 'report-desempenho-por-responsavel':'Ganhos, conversão e receita dos negócios encerrados por responsável.',
+ 'report-gargalos-por-etapa':'Volume e valor das oportunidades abertas por etapa, com sinais de estagnação.',
+ 'report-rastreamento-de-origem':'Canais, campanhas e evidências de origem dos negócios iniciados no período.',
+ 'report-evolucao-automatica-do-funil':'Transições automáticas e humanas, permanência e prazos das etapas.',
+ 'report-ciclo-medio-de-venda':'Tempo médio entre criação e fechamento das vendas ganhas no período.',
+ 'report-resultados-por-funil':'Ganhos e perdas por fechamento; oportunidades abertas por criação no período.',
+ 'revenue-summary':'Receita atribuída, vendas, ticket e conversão no escopo informado pelo bloco.',
+ 'revenue-sources':'Resultados por origem, com investimento e retorno quando disponíveis.',
+ 'revenue-journey':'Qualificação, agendamentos, propostas e vendas ao longo da jornada comercial.',
+ 'revenue-quality':'Qualidade do rastreamento e estado do envio das conversões.'
+};
 const legacyIds=['win-rate','funnel-chart','qualification-lead','qualification-mql','qualification-sql','qualification-customer','loss-reasons','recovery'];
 const operationalReplacements={'report-atividades-e-ciclo-de-venda':'report-ciclo-medio-de-venda','report-atencao-ao-atendimento':'report-resultados-por-funil'};
 export function normalizeInsightsLayout(raw,definitions){
