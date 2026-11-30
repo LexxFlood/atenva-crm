@@ -1,6 +1,7 @@
 import {all,get,run,now,asJson,transaction} from './db.js';
 import {isDeepStrictEqual} from 'node:util';
 import {validTaskType} from './task-types.js';
+import {companyOwnerCandidate,assertCompanyOwner} from './company-owners.js';
 import {workflowStageTypes,workflowEventLabels,workflowActionLabels,workflowWaitLabels,defaultWorkflowStage} from '../public/assets/pipeline-workflow-policy.js';
 export {workflowStageTypes,workflowEventLabels,workflowActionLabels,workflowWaitLabels};
 export const workflowFail=(message,statusCode=400,code='WORKFLOW_INVALID')=>Object.assign(new Error(message),{statusCode,code});
@@ -26,7 +27,16 @@ export function workflowReplyAllowed(companyId,conversationId){
 const validPath=path=>typeof path==='string'&&/^(?:deal|contact|profile|evidence)\.[a-zA-Z0-9_.]{1,100}$/.test(path)&&!/(?:^|\.)(?:__proto__|constructor|prototype)(?:\.|$)/.test(path);
 function conditions(value=[]){if(!Array.isArray(value)||value.length>30)throw workflowFail('Use até 30 condições por etapa ou transição.');return value.map(item=>{if(!item||!validPath(item.field)||!['exists','eq','neq','gte','lte','contains'].includes(item.operator)||item.compare_to!==undefined&&!validPath(item.compare_to)||item.value!==undefined&&item.value!==null&&typeof item.value==='object')throw workflowFail('Condição inválida. Use um campo, operador e valor simples.');return {field:item.field,operator:item.operator,...(item.compare_to?{compare_to:item.compare_to}:{value:item.value??null})};});}
 function evidenceKeys(value=[]){if(!Array.isArray(value)||value.length>30||value.some(item=>typeof item!=='string'||!/^[a-z][a-z0-9_]{0,79}$/i.test(item)||['constructor','prototype','__proto__'].includes(item)))throw workflowFail('Campos de evidência inválidos.');return [...new Set(value)];}
-function activeOwner(companyId,id,previous=undefined){if(id===previous)return id;if(id!==null&&!get('SELECT u.id FROM users u JOIN user_company_memberships m ON m.user_id=u.id WHERE m.company_id=? AND u.id=? AND m.is_active=1 AND u.is_active=1',[companyId,id]))throw workflowFail('O responsável deve estar ativo nesta empresa.');return id;}
+function activeOwner(companyId,id,previous=undefined){if(id===previous)return id;if(id!==null&&!companyOwnerCandidate(companyId,id))throw workflowFail('O responsável deve estar ativo nesta empresa.');return id;}
+// A cached configuration cannot re-authorize targets which have since lost
+// access. Only validate supplied ownership fields; old untouched rules remain.
+export function validateWorkflowOwnerTargets(companyId,input){
+ for(const stage of Object.values(input?.stages||{})){
+  for(const field of ['default_owner_id','escalation_owner_id'])if(stage?.[field]!==undefined)assertCompanyOwner(companyId,stage[field]);
+  for(const id of stage?.eligible_owner_ids||[])assertCompanyOwner(companyId,id);
+  for(const action of stage?.on_enter||[])if(action?.action==='ASSIGN_OWNER'&&action.owner_id!==undefined)assertCompanyOwner(companyId,action.owner_id);
+ }
+}
 function actions(companyId,value=[],previous=[]){if(!Array.isArray(value)||value.length>15)throw workflowFail('Use até 15 ações por etapa.');const remaining=Array.isArray(previous)?[...previous]:[];return value.map(item=>{
  if(!item||!Object.hasOwn(workflowActionLabels,item.action))throw workflowFail('Ação de entrada inválida.');if(item.context_managed!==undefined&&typeof item.context_managed!=='boolean')throw workflowFail('A identificação da ação de contexto deve estar ligada ou desligada.');const previousIndex=remaining.findIndex(action=>isDeepStrictEqual(action,item));if(previousIndex!==-1){remaining.splice(previousIndex,1);return {...item};}const action={action:item.action,...(item.context_managed!==undefined?{context_managed:item.context_managed}:{})};
  if(item.action==='ASSIGN_OWNER'){action.strategy=['round_robin','fixed'].includes(item.strategy)?item.strategy:'round_robin';action.owner_id=activeOwner(companyId,item.owner_id?Number(item.owner_id):null);if(action.strategy==='fixed'&&!action.owner_id)throw workflowFail('Selecione o responsável da ação.');}

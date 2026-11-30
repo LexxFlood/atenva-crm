@@ -1,4 +1,4 @@
-import {companyTeam} from './platform-administration.js';
+import {companyOwnerCandidates} from './company-owners.js';
 import { all, asJson, get, now, run, transaction } from './db.js';
 
 function eligibleOwners(companyId) {
@@ -33,7 +33,7 @@ export function existingLeadOwner(contactId, companyId) {
     ORDER BY d.created_at,d.id LIMIT 1`, [contactId, companyId]);
 }
 
-export const availableAttendants=companyId=>companyTeam(companyId).filter(user=>user.is_active===1).map(({id,name,role})=>({id,name,role}));
+export const availableAttendants=companyId=>companyOwnerCandidates(companyId).map(({id,name,role})=>({id,name,role}));
 function signatureKey(companyId,userId,conversationId){return `message-signature:${companyId}:${userId}${conversationId?':conversation:'+conversationId:''}`;}
 export function messageSignature(companyId,userId,conversationId=null){
  const saved=asJson(get('SELECT value FROM settings WHERE key=?',[signatureKey(companyId,userId,conversationId)])?.value,{}),people=availableAttendants(companyId);

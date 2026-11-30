@@ -1,4 +1,5 @@
 import {all,get,run,asJson,now,transaction} from './db.js';
+import {assertCompanyOwner} from './company-owners.js';
 import {compareReceivedOrder} from './received-message-policy.js';
 const fail=(message,statusCode=400)=>Object.assign(new Error(message),{statusCode});
 const key=(company,user,id)=>`inbox:${company}:${user}:${id}`;
@@ -27,7 +28,7 @@ export function conversationListAction(company,user,id,body){
    run('UPDATE conversations SET unread_count=? WHERE id=?',[remaining,id]);
   }
  }
- else if(action==='assign'){const assigned=body.user_id===null?null:Number(body.user_id);if(assigned!==null&&!get("SELECT u.id FROM users u JOIN user_company_memberships cm ON cm.user_id=u.id WHERE u.id=? AND cm.company_id=? AND cm.is_active=1 AND u.is_active=1",[assigned,company]))throw fail('Selecione uma pessoa ativa desta empresa.');run('UPDATE conversations SET assigned_to=?,updated_at=? WHERE id=?',[assigned,now(),id]);}
+ else if(action==='assign'){const assigned=assertCompanyOwner(company,body.user_id)?.id??null;run('UPDATE conversations SET assigned_to=?,updated_at=? WHERE id=?',[assigned,now(),id]);}
  else if(action==='block'){if(typeof body.enabled!=='boolean')throw fail('Informe o estado do bloqueio.');run('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[`inbox-block:${company}:${c.contact_id}`,String(body.enabled),now()]);if(body.enabled){run("UPDATE conversations SET mode='human',updated_at=? WHERE contact_id=?",[now(),c.contact_id]);run("UPDATE scheduled_messages SET status='cancelled' WHERE conversation_id IN (SELECT id FROM conversations WHERE contact_id=?) AND status='scheduled' AND claimed_at IS NULL",[c.contact_id]);}}
  else if(action==='clear'||action==='delete'){if(body.confirm!==true)throw fail('Confirme a ação.');const last=get('SELECT MAX(id) AS id FROM messages WHERE conversation_id=?',[id])?.id||0;p.clear_before=last;if(action==='delete')p.deleted_before=last||-1;}
  else if(action==='restore'){delete p.deleted_before;p.clear_before=0;}

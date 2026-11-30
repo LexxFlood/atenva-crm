@@ -86,3 +86,8 @@ test('the actual lazy binding rejects late company, user, session, navigation, c
 test('the transfer field remains immediately below the deal section in every conversation channel',()=>{
  const markup=source.slice(source.indexOf('function renderContactDetail('),source.indexOf('\nconst contactOwnerTransferBindings='));assert.ok(markup.indexOf('data-contact-business-section')<markup.indexOf('id="contact-owner-transfer"'));assert.ok(markup.indexOf('id="contact-owner-transfer"')<markup.indexOf('data-contact-summary'));assert.doesNotMatch(markup.slice(markup.indexOf('data-contact-business-section'),markup.indexOf('id="contact-owner-transfer"')),/channel==='instagram'/);
 });
+
+
+test('a platform administrator with an explicit active company role is selectable in the conversation owner field',async()=>{
+ const f=fixture((_path,options)=>options.method?ack(6):{...choices(),owners:[...choices().owners,{id:6,name:'Membro Atenva local',role:'admin',company_role:'owner',is_master:1,is_active:1}]});await f.controller.load();assert.match(f.root.innerHTML,/Membro Atenva local · Administrador/);await f.select('6');assert.equal(f.requests[1].options.body.owner_id,6);assert.equal(f.changes.length,1);assert.equal(f.root.querySelector('[data-contact-owner]').value,'6');
+});

@@ -14,6 +14,7 @@ import {runStageAutomations} from './pipeline-automation.js';
 import {classifyContact,assertContactPipeline} from './contact-classification.js';
 import {commercialContactSql} from './contact-lifecycle-policy.js';
 import {commercialDealSql} from './contact-reporting-policy.js';
+import {companyOwnerCandidate} from './company-owners.js';
 import {pipelineReportSelection,pipelineDealFilter} from './report-pipeline-scope.js';
 import {enqueueWorkflowContextEvent,validateWorkflowContextSnapshot,readWorkflowContextMessage,latestWorkflowContextMessageId} from './workflow-context-queue.js';
 import {validateWorkflowContextDecision} from './workflow-context-model.js';
@@ -133,7 +134,7 @@ function addAlert(companyId,deal,historyId,kind,title,description='',severity='w
 function assignStageOwner(companyId,deal,stage,action){const strategy=action?.strategy||stage.policy.assignment_strategy;let ownerId=action?.owner_id||stage.policy.default_owner_id;if(strategy==='round_robin'){
  const candidates=all('SELECT u.id FROM users u JOIN user_company_memberships m ON m.user_id=u.id WHERE m.company_id=? AND m.is_active=1 AND u.is_active=1 AND u.is_master=0 ORDER BY u.id',[companyId]).filter(user=>!stage.policy.eligible_owner_ids.length||stage.policy.eligible_owner_ids.includes(user.id));
  if(!candidates.length)return null;const key=`workflow-round-robin:${companyId}:${stage.id}`,last=Number(get('SELECT value FROM settings WHERE key=?',[key])?.value)||0;ownerId=candidates.find(user=>user.id>last)?.id||candidates[0].id;run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',[key,String(ownerId)]);
- }if(ownerId&&get('SELECT 1 FROM users u JOIN user_company_memberships m ON m.user_id=u.id WHERE u.id=? AND m.company_id=? AND u.is_active=1 AND m.is_active=1',[ownerId,companyId])){run('UPDATE deals SET owner_id=?,updated_at=? WHERE id=?',[ownerId,now(),deal.id]);return ownerId;}return null;
+ }if(ownerId&&companyOwnerCandidate(companyId,ownerId)){run('UPDATE deals SET owner_id=?,updated_at=? WHERE id=?',[ownerId,now(),deal.id]);return ownerId;}return null;
 }
 const excludedAutomationReason='O negócio foi retirado do funil pela classificação do contato.';
 function automationEligible(companyId,deal){return Boolean(get('SELECT 1 FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id WHERE d.id=? AND d.workflow_uuid=? AND ct.company_id=?',[deal.id,deal.workflow_uuid,companyId]));}

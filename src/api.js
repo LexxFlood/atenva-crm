@@ -70,6 +70,7 @@ import { agendaNotices } from './agenda-notices.js';
 import { contactBrowser, contactRecord, searchRecords, dealRecord, dealRecords, taskRecord } from './record-browser.js';
 import {contactTransferApi} from './contact-transfer.js';
 import {conversationTransferOptions,transferContactOwner} from './contact-ownership.js';
+import {companyOwnerCandidates,companyOwnerMembership,assertCompanyOwner} from './company-owners.js';
 import {businessImportApi} from './business-import.js';
 import {instagramStatus,instagramAccounts,connectInstagram,disconnectInstagram,instagramBinding,prepareInstagramTextDelivery,configureInstagramWebhook,processInstagramWebhook} from './instagram.js';
 import { createHash, randomBytes } from 'node:crypto';
@@ -1065,7 +1066,18 @@ export function saveConversationTranscription(companyId,conversationId,messageId
  return {transcript};
 }
 
-function mutateDeal(method,id,body,context){const execute=()=>transaction(()=>mutateDealTransaction(method,id,body,context));return context.workflowIdempotencyKey?workflowIdempotent(context.user.companyId,`${method}:/api/deals/${id}`,context.workflowIdempotencyKey,body,get('SELECT contact_id FROM deals WHERE id=?',[id])?.contact_id||null,execute):execute();}
+function validateDealOwnerRequest(companyId,id,body,{replay=false}={}){
+ if(body?.owner_id===undefined)return;
+ const deal=get('SELECT d.owner_id FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE d.id=? AND ct.company_id=?',[id,companyId]);if(!deal)throw Object.assign(new Error('Oportunidade não encontrada.'),{statusCode:404});
+ try{assertCompanyOwner(companyId,body.owner_id);}catch(error){
+  // Older forms resend an unchanged historical owner while editing other
+  // fields. Preserve that history, but never authorize a fresh assignment or
+  // return a cached assignment after its target has lost access.
+  const hasOtherEdit=['title','value_cents','score','expected_close_at','contact','lead_source_id','lead_temperature','stage_id','status'].some(field=>body[field]!==undefined);
+  if(replay||!hasOtherEdit||!['string','number'].includes(typeof body.owner_id)||Number(body.owner_id)!==deal.owner_id||!companyOwnerMembership(companyId,deal.owner_id))throw error;
+ }
+}
+function mutateDeal(method,id,body,context){if(method==='PATCH'){requirePermission(context,'deals.edit');const replay=Boolean(context.workflowIdempotencyKey&&get('SELECT 1 FROM workflow_idempotency WHERE company_id=? AND route=? AND key=?',[context.user.companyId,`${method}:/api/deals/${id}`,context.workflowIdempotencyKey]));validateDealOwnerRequest(context.user.companyId,id,body,{replay});}const execute=()=>transaction(()=>mutateDealTransaction(method,id,body,context));return context.workflowIdempotencyKey?workflowIdempotent(context.user.companyId,`${method}:/api/deals/${id}`,context.workflowIdempotencyKey,body,get('SELECT contact_id FROM deals WHERE id=?',[id])?.contact_id||null,execute):execute();}
 function mutateDealTransaction(method,id,body,context){
   requirePermission(context,method==='DELETE'?'deals.delete':'deals.edit');
   if (method === 'DELETE') {
@@ -1575,7 +1587,7 @@ async function routeApiHandler(request, response, url, body, context) {
     const closed = get(`SELECT SUM(CASE WHEN d.status='won' THEN 1 ELSE 0 END) AS won, SUM(CASE WHEN d.status='lost' THEN 1 ELSE 0 END) AS lost
       FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE s.pipeline_id=? AND ct.company_id=?`, [pipeline.id, context.user.companyId]);
     const result={ pipeline, stages, workflow_enabled:workflowEnabled(companyId,stages[0]?.id||0), deals:attachDealTaskActivity(context.user.companyId,deals), closed: { won: Number(closed?.won || 0), lost: Number(closed?.lost || 0) } };
-    if(includeWorkspace){result.pipelines=companyPipelines(companyId);result.users=companyTeam(companyId,canAdminCompany(context));result.lead_sources=sources;}
+    if(includeWorkspace){result.pipelines=companyPipelines(companyId);result.users=companyOwnerCandidates(companyId);result.lead_sources=sources;}
     return result;
   }
 
@@ -1703,13 +1715,18 @@ async function routeApiHandler(request, response, url, body, context) {
   }
 
   if(method==='POST'&&path==='/api/deals/bulk'){
-    const executeBulk=()=>{
+    const inspectBulkTargets=()=>{
     const input=body?.ids;if(!Array.isArray(input)||!input.length||input.length>500||input.some(id=>!Number.isSafeInteger(id)||id<1))throw Object.assign(new Error('Selecione de 1 a 500 negócios.'),{statusCode:400});
     const ids=[...new Set(input)],action=body.action;if(!['stage','owner','won','lost','delete','classify'].includes(action))throw Object.assign(new Error('Ação inválida.'),{statusCode:400});
     const pipelineId=parseId(body.pipeline_id);if(!get('SELECT id FROM pipelines WHERE id=? AND company_id=?',[pipelineId,context.user.companyId]))throw Object.assign(new Error('Funil não encontrado.'),{statusCode:404});
     const rows=all(`SELECT d.id,d.contact_id,d.status,d.admission_status,d.workflow_uuid FROM deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.id IN (${ids.map(()=>'?').join(',')}) AND ct.company_id=? AND s.pipeline_id=?`,[...ids,context.user.companyId,pipelineId]);
     if(rows.length!==ids.length)throw Object.assign(new Error('Há negócios indisponíveis neste funil. Atualize a lista.'),{statusCode:409});
     if(rows.some(row=>row.admission_status!=='approved'))throw Object.assign(new Error('Esta ação exige negócios aprovados.'),{statusCode:409});
+    return {ids,action,pipelineId,rows};};
+    let ownerBatch=null;
+    if(body?.action==='owner'){requirePermission(context,'deals.edit');ownerBatch=inspectBulkTargets();assertCompanyOwner(context.user.companyId,body.owner_id);}
+    const executeBulk=()=>{
+    const {ids,action,rows}=ownerBatch||inspectBulkTargets();
     const change=action==='stage'?{stage_id:parseId(body.stage_id),lost_reason:body.lost_reason,lost_reason_id:body.lost_reason_id,lost_reason_details:body.lost_reason_details,recovery_strategy:body.recovery_strategy}:action==='owner'?{owner_id:body.owner_id===null?null:parseId(body.owner_id)}:action==='lost'?{status:'lost',lost_reason:body.lost_reason,lost_reason_id:body.lost_reason_id,lost_reason_details:body.lost_reason_details,recovery_strategy:body.recovery_strategy}:action==='won'?{status:'won'}:{};
     const execute=()=>transaction(()=>{if(action==='classify'){for(const id of new Set(rows.map(row=>row.contact_id)))classifyContact(context.user.companyId,context.user.id,id,body.commercial_type);}else for(const id of ids)mutateDealTransaction(action==='delete'?'DELETE':'PATCH',id,{...change,workflow_expected_version:body.workflow_versions?.[id],workflow_reason:body.workflow_reason,workflow_override:body.workflow_override},{...context,workflowIdempotencyKey:request.headers?.['idempotency-key']});return {updated:ids.length,ids,...(body.return_deals===true&&['stage','won','lost'].includes(action)?{deals:ids.map(id=>({id,workflow_uuid:rows.find(row=>row.id===id).workflow_uuid}))}:{})};});return execute();};return request.headers?.['idempotency-key']?workflowIdempotent(context.user.companyId,path,request.headers['idempotency-key'],body,null,executeBulk):executeBulk();
   }
@@ -2481,6 +2498,7 @@ async function routeApiHandler(request, response, url, body, context) {
   if(method==='GET'&&path==='/api/platform/users')return platformUsers(context);
   if (method === 'GET' && path === '/api/users') {
     requireScopedCompany(context);
+    if(url.searchParams.get('scope')==='owners')return companyOwnerCandidates(context.user.companyId);
     return companyTeam(context.user.companyId,accountCapabilities(context).manage_team).map(user=>companyTeamFlags(context,user));
   }
   if (method === 'POST' && path === '/api/users') {

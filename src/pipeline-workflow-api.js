@@ -2,7 +2,7 @@ import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {all,get,run,asJson,now} from './db.js';
 import {requirePermission} from './role-permissions.js';
 import {conversationBusinessContext} from './inbox-business.js';
-import {workflowPipeline,workflowStage,saveWorkflowPolicy,workflowFail} from './pipeline-workflow-policy.js';
+import {workflowPipeline,workflowStage,saveWorkflowPolicy,workflowFail,validateWorkflowOwnerTargets} from './pipeline-workflow-policy.js';
 import {workflowContextModelStatus} from './workflow-context-model.js';
 import {workflowEventLabels} from '../public/assets/pipeline-workflow-policy.js';
 import {workflowDeal,workflowEtag,checkWorkflowVersion,workflowIdempotent,recordWorkflowEvent,flushWorkflowEvents,moveWorkflowDeal,workflowDetail,reviewWorkflowSuggestion,setWorkflowControl,bindWorkflowDeal,workflowAnalytics,retryWorkflowAction} from './pipeline-workflow.js';
@@ -12,7 +12,7 @@ export function pipelineWorkflowApi(method,path,body,context,url,request){
  const companyId=context.user.companyId,actorId=context.user.id,key=request.headers?.['idempotency-key'];
  const expected=String(request.headers?.['if-match']||body.expected_version||'').replace(/^"|"$/g,'');
  const pipelinePath=path.match(/^\/api\/pipelines\/(\d+)\/workflow$/);
- if(pipelinePath){requirePermission(context,'pipelines.edit');const id=Number(pipelinePath[1]);if(method==='GET')return {...workflowPipeline(companyId,id),context_model:workflowContextModelStatus()};if(method==='PUT')return workflowIdempotent(companyId,path,key,body,null,()=>saveWorkflowPolicy(companyId,id,actorId,body));}
+ if(pipelinePath){requirePermission(context,'pipelines.edit');const id=Number(pipelinePath[1]);if(method==='GET')return {...workflowPipeline(companyId,id),context_model:workflowContextModelStatus()};if(method==='PUT'){if(get('SELECT 1 FROM workflow_idempotency WHERE company_id=? AND route=? AND key=?',[companyId,path,key]))validateWorkflowOwnerTargets(companyId,body);return workflowIdempotent(companyId,path,key,body,null,()=>saveWorkflowPolicy(companyId,id,actorId,body));}}
  const dealPath=path.match(/^\/api\/deals\/(\d+)\/(workflow|events|move|reopen|history)$/);
  if(dealPath){const id=Number(dealPath[1]),action=dealPath[2],deal=workflowDeal(companyId,id);if(method==='GET'){const detail=workflowDetail(companyId,id);if(action==='history')return detail.history;if(action==='events')return detail.events;return detail;}
   requirePermission(context,'deals.edit');

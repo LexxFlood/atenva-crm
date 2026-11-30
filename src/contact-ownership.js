@@ -1,7 +1,7 @@
 import {all,get,run,now,transaction} from './db.js';
 import {requirePermission} from './role-permissions.js';
 import {privateCompanyAllowed} from './private-company.js';
-import {companyTeam} from './platform-administration.js';
+import {companyOwnerCandidates,assertCompanyOwner} from './company-owners.js';
 
 const fail=(message,statusCode=400)=>Object.assign(new Error(message),{statusCode});
 function positive(value,label){if(!['number','string'].includes(typeof value)||!/^[1-9]\d*$/.test(String(value))||!Number.isSafeInteger(Number(value)))throw fail(`${label} inválido.`);return Number(value);}
@@ -14,7 +14,7 @@ function actor(context,permission){
  if(permission)requirePermission({user:{id:user.id,companyId,role:membership?.role==='owner'?'admin':membership?.role||user.role,companyRole:membership?.role,isMaster:Boolean(user.is_master)}},permission);
  return {companyId,userId:user.id};
 }
-export function contactOwnerCandidates(companyId){return companyTeam(companyId).filter(person=>person.is_active===1&&['owner','admin','manager','agent'].includes(person.role)).map(person=>({id:person.id,name:person.name,role:person.role==='owner'?'admin':person.role}));}
+export function contactOwnerCandidates(companyId){return companyOwnerCandidates(companyId).map(person=>({id:person.id,name:person.name,role:person.role==='owner'?'admin':person.role}));}
 export function conversationTransferOptions(context,conversationId){
  const {companyId}=actor(context),conversation=get('SELECT c.id,c.contact_id,c.assigned_to FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.company_id=?',[positive(conversationId,'Conversa'),companyId]);if(!conversation)throw fail('Conversa não encontrada.',404);
  return {conversation_id:conversation.id,contact_id:conversation.contact_id,owner_id:conversation.assigned_to,owners:contactOwnerCandidates(companyId)};
@@ -28,7 +28,7 @@ export function transferContactOwner(context,{contactId,ownerId,conversationId=n
  if(!get('SELECT 1 FROM contacts WHERE id=? AND company_id=?',[contactId,companyId]))throw fail('Contato não encontrado.',404);
  if(conversationId!==null&&!get('SELECT 1 FROM conversations WHERE id=? AND contact_id=?',[positive(conversationId,'Conversa'),contactId]))throw fail('Conversa não encontrada.',404);
  if(dealId!==null&&!get('SELECT 1 FROM deals WHERE id=? AND contact_id=?',[positive(dealId,'Negócio'),contactId]))throw fail('Negócio não encontrado.',404);
- const owner=ownerId===null||ownerId===''?null:contactOwnerCandidates(companyId).find(person=>person.id===positive(ownerId,'Responsável'));if(owner===undefined)throw fail('Selecione um responsável ativo desta empresa.');
+ const owner=assertCompanyOwner(companyId,ownerId);
  ownerId=owner?.id??null;
  const conversations=all('SELECT id,assigned_to FROM conversations WHERE contact_id=? ORDER BY id',[contactId]);
  const deals=all(`SELECT d.id,d.owner_id FROM deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id AND s.company_id=ct.company_id JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=ct.company_id WHERE ct.id=? AND ct.company_id=? AND (d.id=? OR(d.status='open' AND EXISTS(SELECT 1 FROM approved_deals eligible WHERE eligible.id=d.id))) ORDER BY d.id`,[contactId,companyId,dealId]);

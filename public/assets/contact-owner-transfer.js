@@ -1,5 +1,6 @@
+import {activeOrganizationOwners,organizationOwnerRoles} from './organization-owner-options.js';
 const positive=value=>Number.isSafeInteger(Number(value))&&Number(value)>0;
-const roles={admin:'Administrador',manager:'Gestor',agent:'Atendente'};
+const roles=organizationOwnerRoles;
 const ownerValue=value=>value===null?null:positive(value)?Number(value):undefined;
 
 // Discovery is read-only. An explicit selection saves the new responsible user once.
@@ -10,7 +11,7 @@ export function createContactOwnerTransfer({root,conversationId,api,isCurrent,ca
  const permitted=()=>current()&&canEdit();
  function parse(data){
   if(!data||Number(data.conversation_id)!==Number(conversationId)||!positive(data.contact_id)||!Array.isArray(data.owners)||ownerValue(data.owner_id)===undefined)throw Error('Não foi possível carregar os responsáveis deste contato.');
-  return {contactId:Number(data.contact_id),owner:ownerValue(data.owner_id),owners:data.owners.filter(item=>positive(item?.id)&&typeof item.name==='string'&&Object.hasOwn(roles,item.role)&&item.is_active!==false&&item.is_active!==0).map(item=>({id:Number(item.id),name:item.name,role:item.role}))};
+  return {contactId:Number(data.contact_id),owner:ownerValue(data.owner_id),owners:activeOrganizationOwners(data.owners).map(item=>({id:item.id,name:item.name,role:item.role}))};
  }
  function paint(){
   if(!current())return;
