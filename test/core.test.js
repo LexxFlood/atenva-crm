@@ -1035,7 +1035,7 @@ test('laboratório do agente usa sessões e aplica comandos auditáveis ao Whats
   assert.equal(detail.actions[0].status,'applied');
   const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
   const agentWorkspace=readFileSync(new URL('../public/assets/agent-workspace.js',import.meta.url),'utf8');
-  assert.match(agentWorkspace,/id="new-agent-session"/);
+  assert.doesNotMatch(agentWorkspace,/id="new-agent-session"/);
   assert.match(agentWorkspace,/class="[^"\n]*\bagent-command-shell\b[^"\n]*"/);
   assert.match(agentWorkspace,/data-agent-action-apply/);
 });
