@@ -1,3 +1,4 @@
+import {decorateDealScores} from './lead-scoring.js';
 import {all} from './db.js';
 import {defaultWorkflowStage} from '../public/assets/pipeline-workflow-policy.js';
 export function withStageType(stage){const {workflow_policy,...record}=stage;let configured={};try{configured=JSON.parse(workflow_policy||'{}');}catch{}return {...record,stage_type:configured.stage_type||defaultWorkflowStage(record).stage_type,is_visible:stage.is_visible??1};}
@@ -20,7 +21,7 @@ export function withInboxFunnelPositions(companyId,conversations){
  LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=ct.company_id
  WHERE ct.company_id=? ${contactFilter} AND s.company_id=ct.company_id AND p.company_id=ct.company_id AND COALESCE(ps.is_visible,1)=1
  AND (d.status='open' OR (p.kind='customers' AND d.status='won')) ORDER BY julianday(d.updated_at) DESC,d.id DESC`,[companyId,JSON.stringify([...contacts])]);
- for(const {contact_id,...position} of positions){if(!contacts.has(contact_id))continue;if(!byContact.has(contact_id))byContact.set(contact_id,[]);byContact.get(contact_id).push(position);}
+ for(const {contact_id,...position} of decorateDealScores(companyId,positions)){if(!contacts.has(contact_id))continue;if(!byContact.has(contact_id))byContact.set(contact_id,[]);byContact.get(contact_id).push(position);}
  const empty={deal_id:null,deal_title:null,value_cents:null,score:null,deal_status:null,lost_reason:null,stage_id:null,stage_name:null,stage_color:null,pipeline_id:null,pipeline_name:null};
  return conversations.map(conversation=>{const current=byContact.get(conversation.contact_id)||[];return {...conversation,...(current[0]||empty),funnel_positions:current};});
 }

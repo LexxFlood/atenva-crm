@@ -32,9 +32,12 @@ test('contact page/detail keep approved latest-deal semantics without materializ
   const detail=contactRecord(company,a.contact_id),page=contactBrowser(company,new URL('http://fixture?page=1'));
   assert.equal(detail.deal_id,a.deal);assert.notEqual(detail.deal_id,excluded);assert.equal(detail.tags,'Client tag');assert.equal(page.items[0].deal_id,a.deal);assert.equal(page.total,1);
   assert.throws(()=>contactRecord(company,hidden.contact_id),error=>error.statusCode===404);
-  const queries=captured.filter(sql=>sql.startsWith('SELECT ct.id,ct.company_id'));
+  const queries=captured.filter(sql=>sql.startsWith('SELECT ct.id,ct.company_id')&&sql.includes('d.id AS deal_id'));
   assert.ok(queries.length>=2);
   for(const sql of queries){const plan=prepare('EXPLAIN QUERY PLAN '+sql).all(company,a.contact_id).map(row=>row.detail).join('\n');assert.doesNotMatch(plan,/MATERIALIZE approved_deals/);assert.match(plan,/SEARCH d USING INTEGER PRIMARY KEY/);}
+  const scoreProfiles=captured.filter(sql=>sql.startsWith('SELECT ct.id,ct.company_id')&&!sql.includes('d.id AS deal_id'));
+  assert.ok(scoreProfiles.length>=1&&scoreProfiles.length<=2,'Live scoring must share a bounded profile query rather than fetch each business separately.');
+  for(const sql of scoreProfiles){assert.match(sql,/ct\.company_id=\? AND ct\.id IN\(/);const plan=prepare('EXPLAIN QUERY PLAN '+sql).all(company,a.contact_id).map(row=>row.detail).join('\n');assert.match(plan,/SEARCH ct USING INTEGER PRIMARY KEY/);assert.doesNotMatch(plan,/MATERIALIZE approved_deals|SCAN ct/);}
  }finally{db.prepare=prepare;}
  run('UPDATE deals SET commercial_excluded=1 WHERE id=?',[a.deal]);assert.equal(contactRecord(company,a.contact_id).deal_id,null);
 });

@@ -9,6 +9,7 @@ export function inboxShortcutCommand(event){
  if(!event.shiftKey&&key==='arrowdown')return'next';
  if(event.shiftKey&&(key==='k'||event.code==='KeyK'))return'search';
  if(event.shiftKey&&(key==='m'||event.code==='KeyM'))return'composer';
+ if(event.shiftKey&&(key==='h'||event.code==='KeyH'))return'help';
  return null;
 }
 export function nextInboxConversation(ids,selectedId,direction){
@@ -104,7 +105,7 @@ export function bindInboxProductivity({root,isCurrent=()=>true,getConversationId
   }
   if(editing(event.target))return;
   const command=inboxShortcutCommand(event);if(!command)return;
-  const handled=command==='search'?focusSearch():command==='composer'?focusComposer():navigate(command==='previous'?-1:1);
+  const handled=command==='help'?(openHelp(),true):command==='search'?focusSearch():command==='composer'?focusComposer():navigate(command==='previous'?-1:1);
   if(handled)event.preventDefault();
  }
  function closeHelp(restore=true){
@@ -114,8 +115,8 @@ export function bindInboxProductivity({root,isCurrent=()=>true,getConversationId
  function openHelp(){
   if(!valid()||help||layerOpen())return;
   const origin=doc.activeElement,dialog=doc.createElement('dialog');dialog.className='inbox-shortcuts-dialog';dialog.id=helpId;dialog.setAttribute('aria-labelledby',helpId+'-title');
-  dialog.innerHTML=`<header><div><small>Conversas</small><h2 id="${helpId}-title">Atalhos do atendimento</h2></div><button type="button" class="inbox-shortcuts-close" data-shortcuts-close aria-label="Fechar atalhos">×</button></header><p>Os comandos com Alt funcionam fora dos campos de edição e respeitam os filtros da lista.</p><dl><div><dt>Pesquisar conversas</dt><dd><kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>K</kbd></dd></div><div><dt>Conversa anterior / próxima</dt><dd><kbd>Alt</kbd> + <kbd>↑</kbd> / <kbd>↓</kbd></dd></div><div><dt>Escrever resposta</dt><dd><kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd></dd></div><div><dt>Abrir primeiro resultado da pesquisa</dt><dd><kbd>Enter</kbd></dd></div><div><dt>Focar primeiro resultado sem abrir</dt><dd><kbd>↓</kbd> na pesquisa</dd></div><div><dt>Fechar a opção aberta ou sair da conversa</dt><dd><kbd>Esc</kbd></dd></div><div><dt>Enviar / quebrar linha na resposta</dt><dd><kbd>Enter</kbd> / <kbd>Shift</kbd> + <kbd>Enter</kbd></dd></div></dl><p class="inbox-shortcuts-note">Ctrl/Cmd + K continua abrindo a busca geral do Atenva. Estes atalhos não enviam mensagens.</p><div class="inbox-shortcuts-actions"><button type="button" data-shortcut-action="search">Pesquisar conversas</button><button type="button" data-shortcut-action="composer">Escrever resposta</button></div>`;
-  const entry={dialog,origin,restore:true,cleanup(){dialog.remove();if(help===entry)help=null;if(entry.restore&&valid()){if(!focus(origin))focus(root.querySelector('[data-inbox-shortcuts]'));}}};help=entry;
+  dialog.innerHTML=`<header><div><small>Conversas</small><h2 id="${helpId}-title">Atalhos do atendimento</h2></div><button type="button" class="inbox-shortcuts-close" data-shortcuts-close aria-label="Fechar atalhos">×</button></header><p>Os comandos com Alt funcionam fora dos campos de edição e respeitam os filtros da lista.</p><dl><div><dt>Abrir esta ajuda</dt><dd><kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>H</kbd></dd></div><div><dt>Pesquisar conversas</dt><dd><kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>K</kbd></dd></div><div><dt>Conversa anterior / próxima</dt><dd><kbd>Alt</kbd> + <kbd>↑</kbd> / <kbd>↓</kbd></dd></div><div><dt>Escrever resposta</dt><dd><kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd></dd></div><div><dt>Abrir primeiro resultado da pesquisa</dt><dd><kbd>Enter</kbd></dd></div><div><dt>Focar primeiro resultado sem abrir</dt><dd><kbd>↓</kbd> na pesquisa</dd></div><div><dt>Fechar a opção aberta ou sair da conversa</dt><dd><kbd>Esc</kbd></dd></div><div><dt>Enviar / quebrar linha na resposta</dt><dd><kbd>Enter</kbd> / <kbd>Shift</kbd> + <kbd>Enter</kbd></dd></div></dl><p class="inbox-shortcuts-note">Ctrl/Cmd + K continua abrindo a busca geral do Atenva. Estes atalhos não enviam mensagens.</p><div class="inbox-shortcuts-actions"><button type="button" data-shortcut-action="search">Pesquisar conversas</button><button type="button" data-shortcut-action="composer">Escrever resposta</button></div>`;
+  const entry={dialog,origin,restore:true,cleanup(){dialog.remove();if(help===entry)help=null;if(entry.restore&&valid()){if(!focus(origin))focus(root.querySelector('#conversation-search'));}}};help=entry;
   dialog.addEventListener('close',entry.cleanup,{once:true});
   dialog.addEventListener('keydown',event=>{if(event.key==='Escape')event.stopPropagation();else if((event.ctrlKey||event.metaKey)&&String(event.key).toLowerCase()==='k')closeHelp(false);});
   dialog.addEventListener('click',event=>{
@@ -128,15 +129,14 @@ export function bindInboxProductivity({root,isCurrent=()=>true,getConversationId
  function refresh(){
   if(!valid()){if(help)closeHelp(false);return;}
   const heading=root.querySelector('.conversation-tools-heading');
-  if(heading&&!heading.querySelector('[data-inbox-shortcuts]')){
-   const button=doc.createElement('button');button.type='button';button.className='inbox-shortcuts-button';button.dataset.inboxShortcuts='';button.setAttribute('aria-haspopup','dialog');button.setAttribute('aria-controls',helpId);button.setAttribute('aria-label','Atalhos de Conversas');button.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h1m3 0h1m3 0h1m3 0h1M6 12h1m3 0h1m3 0h1m3 0h1M7 15h10"/></svg><span>Atalhos</span>';heading.append(button);
+  heading?.querySelector('[data-inbox-shortcuts]')?.remove();
+  if(heading&&!heading.querySelector('[data-inbox-shortcut-status]')){
    const status=doc.createElement('span');status.dataset.inboxShortcutStatus='';status.className='inbox-shortcut-status';status.setAttribute('role','status');status.setAttribute('aria-live','polite');heading.append(status);
   }
   const search=root.querySelector('#conversation-search');if(search){search.setAttribute('aria-keyshortcuts','Alt+Shift+K');if(!search.hasAttribute('aria-label'))search.setAttribute('aria-label','Pesquisar conversas');}
   const composer=root.querySelector('#message-form textarea');if(composer)composer.setAttribute('aria-keyshortcuts','Alt+Shift+M');
   finishFocus();
  }
- listen(root,'click',event=>{if(event.target.closest('[data-inbox-shortcuts]'))openHelp();});
  listen(doc,'keydown',restoreToolsFocus,true);listen(doc,'click',restoreToolsFocus,true);
  listen(doc,'keydown',keydown);listen(doc,'focusin',()=>{focusRevision++;});listen(doc,'input',()=>{focusRevision++;});
  refresh();

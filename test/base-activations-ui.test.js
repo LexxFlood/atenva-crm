@@ -47,8 +47,8 @@ function fixture({allowed=true}={}){
 }
 
 test('the actual renderer preserves manual customer selection across pages, pipeline filters and search without acquisition-wide selection',async()=>{
- const f=fixture();await f.module.renderRelationships();await f.select(1);assert.deepEqual([...f.ctx.state.relationshipSelected],[1]);await f.click({dataset:{relationshipPage:'next'}});await f.select(2);assert.deepEqual([...f.ctx.state.relationshipSelected],[1,2]);assert.match(f.view.fixedNode('[data-base-selected-summary]').innerHTML,/1 fora desta página/);
- const filter=f.view.fixedNode('[data-base-pipeline]');filter.value='10';f.view.root.onchange({target:filter});await tick();assert.deepEqual([...f.ctx.state.relationshipSelected],[1,2]);assert.ok(f.reads.some(read=>read.path.includes('pipeline_id=10')));
+ const f=fixture();await f.module.renderRelationships();await f.select(1);assert.deepEqual([...f.ctx.state.relationshipSelected],[1]);await f.click({dataset:{relationshipPage:'next'}});await f.select(2);assert.deepEqual([...f.ctx.state.relationshipSelected],[1,2]);assert.deepEqual([...f.ctx.state.relationshipSelected],[1,2]);assert.doesNotMatch(f.view.root.innerHTML,/data-base-selected-summary|data-base-selected-list|data-activation-purpose|data-base-segment/);assert.doesNotMatch(f.view.fixedNode('[data-base-customer-list]').innerHTML,/<th>Relacionamento<\/th>/);
+ f.ctx.state.relationshipFilter='inativo';const filter=f.view.fixedNode('[data-base-pipeline]');filter.value='10';f.view.root.onchange({target:filter});await tick();assert.deepEqual([...f.ctx.state.relationshipSelected],[1,2]);assert.ok(f.reads.some(read=>read.path.includes('pipeline_id=10')));assert.equal(new URL('http://fixture'+f.reads.at(-1).path).searchParams.get('segment'),'all');
  const search=f.view.fixedNode('[data-base-search]');search.value='Cliente B';f.view.root.oninput({target:search});await f.timers();assert.deepEqual([...f.ctx.state.relationshipSelected],[1,2]);assert.match(f.reads.at(-1).path,/q=Cliente\+B/);assert.equal(f.writes.length,0);
 });
 

@@ -210,10 +210,14 @@ test('cria negócio somente com título e mantém os dados complementares opcion
 test('edita o lead e a oportunidade diretamente pelo card do pipeline', async () => {
   const context={user:{id:1,role:'manager',companyId:1}};
   const deal=get(`SELECT d.id FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ct.company_id=1 AND d.status='open' ORDER BY d.id DESC LIMIT 1`);
+  const {qualificationConfig,saveQualificationConfig}=await import('../src/qualification.js'),previous=qualificationConfig(1);
+  saveQualificationConfig({...previous,score_weights:{phone:25,name:25,email:25,company:25}},1);
+  try{
   const updated=await routeApi({method:'PATCH'},null,new URL(`http://local/api/deals/${deal.id}`),{title:'Oportunidade atualizada',value_cents:98700,score:81,expected_close_at:'2026-11-15',contact:{name:'Lead Atualizado',email:'lead.atualizado@example.com',phone:'+5511988887777',company:'Empresa Atualizada',source:'indicacao',segment:'Serviços',notes:'SDR alinhou retorno para sexta-feira.'}},context);
-  assert.equal(updated.title,'Oportunidade atualizada');assert.equal(updated.contact_name,'Lead Atualizado');assert.equal(updated.company,'Empresa Atualizada');assert.equal(updated.value_cents,98700);assert.equal(updated.score,81);assert.equal(updated.source,'indicacao');assert.equal(updated.sdr_notes,'SDR alinhou retorno para sexta-feira.');
+  assert.equal(updated.title,'Oportunidade atualizada');assert.equal(updated.contact_name,'Lead Atualizado');assert.equal(updated.company,'Empresa Atualizada');assert.equal(updated.value_cents,98700);assert.equal(updated.score,100);assert.equal(get('SELECT score FROM deals WHERE id=?',[deal.id]).score,100);assert.equal(updated.source,'indicacao');assert.equal(updated.sdr_notes,'SDR alinhou retorno para sexta-feira.');
   const reassigned=await routeApi({method:'PATCH'},null,new URL(`http://local/api/deals/${deal.id}`),{owner_id:1},context);
   assert.equal(reassigned.owner_id,1);assert.ok(reassigned.owner_name);
+  }finally{saveQualificationConfig(previous,1);}
 });
 
 test('cria tarefa pelo negócio e vincula automaticamente o contato correto', async () => {

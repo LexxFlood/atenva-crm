@@ -28,7 +28,7 @@ test('schema is idempotent and unconfigured AI fails honestly without creating j
 test('all 73 company conversations are scanned beyond first 50, with immutable watermark and foreign exclusion',async()=>{
  const c=company('all-history'),foreign=company('foreign');const ids=[];for(let i=0;i<73;i++)ids.push(message(thread(c),`Atendimento humano número ${i}: esclareça a necessidade antes da proposta.`));const foreignId=message(thread(foreign),'FOREIGN_PRIVATE_CONTENT');
  const job=learning.startConversationLearning(c,actor);assert.equal(job.conversations_total,73);assert.equal(job.messages_total,73);assert.equal(learning.startConversationLearning(c,actor).id,job.id);
- const newId=message(thread(c),'AFTER_WATERMARK');requests=[];const final=await drain(c,job.id);const seen=requests.flatMap(r=>JSON.parse(r.messages[1].content).messages.map(m=>m.message));assert.deepEqual(seen,ids);assert.ok(!seen.includes(newId)&&!seen.includes(foreignId));assert.equal(final.processed_messages,73);assert.equal(final.status,'completed');assert.ok(final.chunks_processed>=4);assert.ok(final.document_id);
+ const newId=message(thread(c),'AFTER_WATERMARK');requests=[];const final=await drain(c,job.id);const seen=requests.flatMap(r=>JSON.parse(r.messages[1].content).messages.map(m=>m.message));assert.deepEqual(seen,ids);assert.ok(!seen.includes(newId)&&!seen.includes(foreignId));assert.equal(final.processed_messages,73);assert.equal(final.status,'completed');assert.equal(final.chunks_processed,1,'Short histories are consolidated in one bounded model request');assert.equal(requests.length,1);assert.ok(final.document_id);
  const doc=get('SELECT * FROM knowledge_documents WHERE id=?',[final.document_id]);assert.equal(doc.company_id,c);assert.equal(doc.status,'active');assert.equal(doc.is_authoritative,0);assert.equal(doc.priority,10);assert.equal(learning.learnedConversationKnowledge(foreign).length,0);assert.equal(learning.learnedConversationKnowledge(c).length,1);
 });
 test('very long Unicode message is read in successive code-point chunks without losing its final content',async()=>{
@@ -56,4 +56,41 @@ test('a later complete reading updates its own generated source instead of dupli
 
 test('short attendant/contact names are removed both before model request and from aggregate output',async()=>{
  const c=company('short-names');const attendant=Number(run("INSERT INTO users(name,email,password_hash,role,is_active) VALUES('Ana','short-ana@fixture.test','unused','agent',1)").lastInsertRowid);run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES(?,?,'agent',1)",[c,attendant]);const conversation=thread(c,'Lu');message(conversation,'*Ana:* Olá Lu, vou esclarecer a necessidade antes da proposta.');const prepared=learning.claimConversationLearningBatch(c,learning.startConversationLearning(c,actor).id),request=JSON.parse(learning.prepareConversationLearningRequest(prepared).body);assert.ok(!request.messages[1].content.includes('Ana'));assert.ok(!request.messages[1].content.includes('Lu'));globalThis.fetch=async()=>Response.json({choices:[{message:{content:JSON.stringify({patterns:[{topic:'Atendimento',pattern:'Ana esclarece a necessidade de Lu antes da proposta.'}]})}}]});const result=await learning.completeConversationLearningBatch(prepared);assert.ok(!JSON.stringify(result).includes('Ana'));assert.ok(!JSON.stringify(result).includes('Lu'));
+});
+
+
+test('a useful first batch publishes an honest partial document immediately and completes that same document once',async()=>{
+ globalThis.fetch=async()=>Response.json({choices:[{message:{content:JSON.stringify(answer)}}]});const c=company('progressive-document'),conversation=thread(c);
+ for(let i=0;i<150;i++)message(conversation,`Esclarecemos a necessidade antes de apresentar a proposta. Etapa ${i}.`);
+ const job=learning.startConversationLearning(c,actor),first=learning.claimConversationLearningBatch(c,job.id),progress=learning.applyConversationLearningBatch(c,job.id,first,await learning.completeConversationLearningBatch(first));
+ assert.equal(progress.status,'queued');assert.equal(progress.processed_messages,96);assert.equal(progress.document_available,true);assert.equal(progress.document_version,1);assert.ok(progress.document_id);assert.equal(learning.learnedConversationKnowledge(c).length,0,'An incomplete reading is visible to people but is not injected as completed learning');
+ const document=get('SELECT * FROM knowledge_documents WHERE company_id=? AND id=?',[c,progress.document_id]);assert.match(document.title,/Aprendizado das conversas/);assert.match(document.content,/análise em andamento/);assert.match(document.content,/96 mensagens/);assert.match(document.content,/150 mensagens/);assert.match(document.content,/Qualificação/);
+ const final=await drain(c,job.id);assert.equal(final.status,'completed');assert.equal(final.document_id,progress.document_id);assert.equal(final.document_version,2);assert.equal(final.processed_messages,150);assert.equal(final.chunks_processed,2);assert.match(get('SELECT content FROM knowledge_documents WHERE id=?',[final.document_id]).content,/análise concluída/);assert.equal(learning.learnedConversationKnowledge(c).length,1);
+ assert.equal(learning.applyConversationLearningBatch(c,job.id,first,{patterns:first.patterns}).document_version,2,'A stale completion cannot rewrite the document');
+});
+
+test('manual edits, official promotion and archived generated documents are preserved on a later reading',async()=>{
+ for(const change of [id=>run("UPDATE knowledge_documents SET content='Texto revisado pela equipe',version=version+1 WHERE id=?",[id]),id=>run('UPDATE knowledge_documents SET is_authoritative=1,version=version+1 WHERE id=?',[id]),id=>run("UPDATE knowledge_documents SET status='archived',version=version+1 WHERE id=?",[id])]){
+  const c=company(`protected-document-${++phone}`),conversation=thread(c);message(conversation,'Esclarecemos as necessidades antes da proposta.');const first=await drain(c,learning.startConversationLearning(c,actor).id);change(first.document_id);const before=get('SELECT * FROM knowledge_documents WHERE id=?',[first.document_id]);
+  message(conversation,'Apresentamos as alternativas de acordo com a necessidade.');const second=await drain(c,learning.startConversationLearning(c,actor).id);assert.notEqual(second.document_id,first.document_id);assert.deepEqual({...get('SELECT * FROM knowledge_documents WHERE id=?',[first.document_id])},{...before});assert.equal(second.document_available,true);assert.match(get('SELECT title FROM knowledge_documents WHERE id=?',[second.document_id]).title,/Aprendizado das conversas/);
+ }
+});
+
+test('a manual edit made while analysis is pending survives later batches without blocking the final generated document',async()=>{
+ const c=company('mid-reading-edit'),conversation=thread(c);for(let i=0;i<120;i++)message(conversation,'Explicamos os próximos passos em linguagem simples.');const job=learning.startConversationLearning(c,actor),batch=learning.claimConversationLearningBatch(c,job.id),partial=learning.applyConversationLearningBatch(c,job.id,batch,await learning.completeConversationLearningBatch(batch));
+ run("UPDATE knowledge_documents SET title='Documento revisado',content='Orientações aprovadas pela equipe',version=version+1,is_authoritative=1 WHERE id=?",[partial.document_id]);const manual=get('SELECT * FROM knowledge_documents WHERE id=?',[partial.document_id]);const final=await drain(c,job.id);assert.notEqual(final.document_id,partial.document_id);assert.equal(final.status,'completed');assert.deepEqual({...get('SELECT * FROM knowledge_documents WHERE id=?',[partial.document_id])},{...manual});assert.match(get('SELECT content FROM knowledge_documents WHERE id=?',[final.document_id]).content,/análise concluída/);
+});
+
+
+test('a longer refresh keeps the previous completed reference usable until its progressive replacement finishes',async()=>{
+ const c=company('retained-completed-reference'),conversation=thread(c);message(conversation,'Esclarecemos as necessidades antes da proposta.');const first=await drain(c,learning.startConversationLearning(c,actor).id);const previous=learning.learnedConversationKnowledge(c)[0];
+ for(let i=0;i<120;i++)message(conversation,'Explicamos os próximos passos e as alternativas.');const job=learning.startConversationLearning(c,actor),batch=learning.claimConversationLearningBatch(c,job.id),partial=learning.applyConversationLearningBatch(c,job.id,batch,await learning.completeConversationLearningBatch(batch));
+ assert.equal(partial.status,'queued');assert.notEqual(partial.document_id,first.document_id);assert.equal(learning.learnedConversationKnowledge(c)[0].content,previous.content);
+ const completed=await drain(c,job.id);assert.equal(completed.document_id,first.document_id);assert.equal(get('SELECT status FROM knowledge_documents WHERE id=?',[partial.document_id]).status,'archived');assert.equal(learning.learnedConversationKnowledge(c).length,1);assert.match(learning.learnedConversationKnowledge(c)[0].content,/121 mensagens/);
+});
+
+
+test('long automated or unsupported messages are skipped once instead of consuming repeated model batches',async()=>{
+ globalThis.fetch=async(url,options)=>{assert.equal(url,process.env.AI_API_URL);requests.push(JSON.parse(options.body));return Response.json({choices:[{message:{content:JSON.stringify(answer)}}]});};
+ const c=company('skip-long-automated'),conversation=thread(c);message(conversation,'AI_PRIVATE '.repeat(15000),{sender:'ai'});message(conversation,'Esclarecemos as necessidades antes da proposta.');requests=[];const final=await drain(c,learning.startConversationLearning(c,actor).id);assert.equal(final.processed_messages,2);assert.equal(final.skipped_messages,1);assert.equal(final.chunks_processed,1);assert.equal(requests.length,1);assert.equal(JSON.parse(requests[0].messages[1].content).messages.length,1);assert.ok(!JSON.stringify(requests).includes('AI_PRIVATE'));
 });

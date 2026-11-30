@@ -6,10 +6,10 @@ const code=readFileSync(new URL('../public/assets/conversation-learning.js',impo
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return{promise,resolve,reject};};
 function node(){return{hidden:true,disabled:false,textContent:'',innerHTML:'',listeners:{},addEventListener(type,handler){(this.listeners[type]??=[]).push(handler);},click(){for(const h of this.listeners.click||[])h();this.onclick?.();}};}
-function fixture(api){const button=node(),progress=node(),error=node(),closes=[node(),node()],dialog=node(),requests=[],completed=[],timers=new Map();let current=true,serial=0;
+function fixture(api,options={}){const button=node(),progress=node(),error=node(),closes=[node(),node()],dialog=node(),requests=[],completed=[],timers=new Map();let current=true,serial=0;
  Object.assign(dialog,{isConnected:false,querySelector:s=>({'[data-learning-run]':button,'[data-learning-progress]':progress,'[data-learning-error]':error}[s]),querySelectorAll:()=>closes,setAttribute(){},showModal(){this.open=true;},close(){this.open=false;for(const h of this.listeners.close||[])h();},remove(){this.isConnected=false;}});
  const document={createElement:()=>dialog,body:{append(el){el.isConnected=true;}}},context={setInterval:fn=>{timers.set(++serial,fn);return serial;},clearInterval:id=>timers.delete(id),globalThis:{document}};
- runInNewContext(code,context);const controller=context.open({document,api:(path,options)=>{requests.push({path,options});return api(path,options);},isCurrent:()=>current,onComplete:job=>completed.push(job)});
+ runInNewContext(code,context);const controller=context.open({document,api:(path,options)=>{requests.push({path,options});return api(path,options);},isCurrent:()=>current,onComplete:job=>completed.push(job),...options});
  return{button,progress,error,dialog,requests,completed,timers,controller,setCurrent:value=>current=value};
 }
 const status=(job=null,available=true)=>({model:{available},job});
@@ -31,4 +31,19 @@ test('unavailable model and failed status have honest feedback and retry never r
 });
 test('busy background job is observed without duplicate POST and completed empty history does not claim learned knowledge',async()=>{
  let finished=false;const f=fixture(async()=>status(job(finished?{status:'completed',processed_messages:80,document_id:null}:{status:'processing',can_resume:false})));await tick();assert.equal(f.button.disabled,true);assert.equal(f.requests.filter(r=>r.options).length,0);finished=true;for(const fn of f.timers.values())fn();await tick();assert.match(f.progress.innerHTML,/sem padrões humanos suficientes/);assert.equal(f.button.disabled,false);f.controller.close();
+});
+
+
+test('the explicit Learn entry can start immediately and publishes the completed document without a second confirmation',async()=>{
+ const f=fixture(async(path,options)=>!options?status():path.endsWith('/process')?{job:job({status:'completed',processed_messages:80,document_id:55,document_available:true})}:{job:job()},{autoStart:true});await tick();await tick();assert.equal(f.requests.filter(request=>request.options?.method==='POST').length,2);assert.equal(f.completed.length,1);assert.equal(f.completed[0].document_id,55);assert.equal(f.dialog.isConnected,false);assert.equal(f.timers.size,0);
+});
+
+test('background completion refreshes the source list once, while closing partial learning reveals its generated document',async()=>{
+ let ready=false;const f=fixture(async()=>status(job(ready?{status:'completed',document_id:55,document_available:true}:{status:'processing',can_resume:false})));await tick();ready=true;for(const callback of [...f.timers.values()])callback();await tick();assert.equal(f.completed.length,1);assert.equal(f.dialog.isConnected,false);assert.equal(f.timers.size,0);
+ const documents=[],partial=fixture(async()=>status(job({status:'queued',processed_messages:50,document_id:56,document_available:true})),{onDocument:job=>documents.push(job)});await tick();partial.controller.close();await tick();assert.equal(documents.length,1);assert.equal(documents[0].document_id,56);assert.equal(partial.completed.length,0);
+});
+
+
+test('losing the organization or session while a partial document exists never refreshes another source list',async()=>{
+ const documents=[],f=fixture(async()=>status(job({status:'processing',can_resume:false,document_id:57,document_available:true})),{onDocument:job=>documents.push(job)});await tick();f.setCurrent(false);for(const callback of [...f.timers.values()])callback();await tick();assert.equal(f.dialog.isConnected,false);assert.equal(documents.length,0);assert.equal(f.completed.length,0);
 });

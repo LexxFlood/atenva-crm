@@ -50,7 +50,7 @@ test('search Enter opens exactly one first result; Down focuses without selectin
 });
 
 test('next/previous navigate only filtered IDs and repeated refresh does not multiply listeners or buttons',async()=>{
- const f=fixture();f.ids=[2,3];for(let index=0;index<8;index++)f.controller.refresh();assert.equal(f.heading.children.filter(node=>Object.hasOwn(node.dataset,'inboxShortcuts')).length,1);
+ const f=fixture();f.ids=[2,3];for(let index=0;index<8;index++)f.controller.refresh();assert.equal(f.heading.children.filter(node=>Object.hasOwn(node.dataset,'inboxShortcuts')).length,0);assert.equal(f.heading.children.filter(node=>Object.hasOwn(node.dataset,'inboxShortcutStatus')).length,1);
  f.key('ArrowDown',f.body,{altKey:true});await tick();assert.deepEqual(f.calls,[3]);assert.equal(f.doc.activeElement,f.rows.get(3));f.key('ArrowDown',f.rows.get(3),{altKey:true});await tick();assert.deepEqual(f.calls,[3]);f.key('ArrowUp',f.rows.get(3),{altKey:true});await tick();assert.deepEqual(f.calls,[3,2]);f.controller.destroy();f.key('ArrowUp',f.body,{altKey:true});assert.deepEqual(f.calls,[3,2]);
 });
 
@@ -68,6 +68,6 @@ test('Escape delegates contextual closing and restores the composer only if the 
  f.emoji.hidden=false;f.trigger.focus();f.key('Escape',f.trigger);f.emoji.hidden=true;f.controller.destroy();await tick();assert.equal(f.doc.activeElement,f.trigger,'Destroy cancels the pending contextual-focus frame');
 });
 
-test('the help is a native scoped dialog, restores its trigger and is removed on stale destruction',()=>{
- const f=fixture(),button=f.heading.querySelector('[data-inbox-shortcuts]');button.focus();f.controller.openHelp();const dialog=f.body.children.find(node=>node.tagName==='DIALOG');assert.ok(dialog.open);assert.match(dialog.innerHTML,/Ctrl\/Cmd \+ K/);f.controller.openHelp();assert.equal(f.body.children.filter(node=>node.tagName==='DIALOG').length,1);dialog.close();assert.equal(dialog.isConnected,false);assert.equal(f.doc.activeElement,button);f.controller.openHelp();f.current=false;f.controller.destroy();assert.equal(f.body.children.filter(node=>node.tagName==='DIALOG').length,0);assert.equal(f.heading.children.length,0);
+test('the help is available by keyboard without a visible toolbar button, restores focus and is removed on stale destruction',()=>{
+ const f=fixture(),button=f.rows.get(2);button.focus();assert.equal(f.key('h',button,{altKey:true,shiftKey:true}).defaultPrevented,true);const dialog=f.body.children.find(node=>node.tagName==='DIALOG');assert.ok(dialog.open);assert.match(dialog.innerHTML,/Ctrl\/Cmd \+ K/);f.controller.openHelp();assert.equal(f.body.children.filter(node=>node.tagName==='DIALOG').length,1);dialog.close();assert.equal(dialog.isConnected,false);assert.equal(f.doc.activeElement,button);f.controller.openHelp();f.current=false;f.controller.destroy();assert.equal(f.body.children.filter(node=>node.tagName==='DIALOG').length,0);assert.equal(f.heading.children.length,0);
 });

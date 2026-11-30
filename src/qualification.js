@@ -1,7 +1,8 @@
 import {contactType} from '../public/assets/contact-type-policy.js';
 import { all, asJson, get, now, run, transaction } from './db.js';
-import { contactProfile, profileLabels, validProfileValue } from './lead-profile.js';
+import { contactProfile, profileLabels } from './lead-profile.js';
 import {createHash} from 'node:crypto';
+import {qualificationScoreWeights,saveQualificationScoreWeights,refreshCompanyLeadScores,validScoreValue} from './lead-scoring.js';
 
 const allowedFields = new Set(Object.keys(profileLabels));
 
@@ -20,7 +21,7 @@ export function qualificationConfig(companyId = 1) {
   let config = get('SELECT * FROM company_qualification_config WHERE company_id=?', [companyId]);
   if(!config){ensureCompanyQualificationConfig(companyId);config=get('SELECT * FROM company_qualification_config WHERE company_id=?',[companyId]);}
   return { ...config, required_fields: asJson(config?.required_fields, ['phone', 'company']),
-    sql_required_fields: asJson(config?.sql_required_fields, ['need', 'timeframe', 'decision_role']) };
+    sql_required_fields: asJson(config?.sql_required_fields, ['need', 'timeframe', 'decision_role']),score_weights:qualificationScoreWeights(companyId) };
 }
 export function qualificationConfigVersion(config){return createHash('sha256').update(JSON.stringify(config)).digest('base64url');}
 export function qualificationTotals(companyId=1){
@@ -49,16 +50,20 @@ export function saveQualificationConfig(input, companyId = 1) {
     const sqlRequiredFields = [...new Set((input.sql_required_fields || qualificationConfig(companyId).sql_required_fields).filter(field => allowedFields.has(field)))];
     run(`UPDATE company_qualification_config SET mql_stage_id=?,sql_stage_id=?,mql_min_score=?,sql_min_score=?,required_fields=?,sql_required_fields=?,auto_move=?,updated_at=? WHERE company_id=?`,
       [input.mql_stage_id || null, input.sql_stage_id || null, mqlScore, sqlScore, JSON.stringify(requiredFields), JSON.stringify(sqlRequiredFields), input.auto_move ? 1 : 0, now(), companyId]);
+    // Legacy internal callers can still classify an explicitly provided score.
+    // The account settings API supplies score_weights and refreshes real fit
+    // values in the same transaction as the criteria and classification.
+    if(Object.hasOwn(input,'score_weights')){const score_weights=saveQualificationScoreWeights(companyId,input.score_weights);refreshCompanyLeadScores(companyId,{score_weights});}
     recalculateQualifications(companyId);
     return qualificationConfig(companyId);
   });
 }
 
 const contactProjection=`SELECT ct.id,ct.company_id,ct.commercial_type,ct.lifecycle,ct.qualification,
-    ct.phone,ct.email,ct.company,ct.segment,ct.location,ct.name,ct.custom_fields,
+    ct.phone,ct.email,COALESCE(o.name,ct.company) AS company,CASE WHEN o.id IS NOT NULL THEN o.segment ELSE ct.segment END AS segment,ct.location,ct.name,ct.custom_fields,
     d.score, d.status AS deal_status, s.pipeline_id,
     COALESCE(ps.local_position,s.local_position,s.position) AS local_position
-    FROM contacts ct LEFT JOIN deals d ON d.id=(SELECT id FROM approved_deals WHERE contact_id=ct.id ORDER BY id DESC LIMIT 1)
+    FROM contacts ct LEFT JOIN organizations o ON o.id=ct.organization_id AND o.company_id=ct.company_id LEFT JOIN deals d ON d.id=(SELECT id FROM approved_deals WHERE contact_id=ct.id ORDER BY id DESC LIMIT 1)
     LEFT JOIN pipeline_stages s ON s.id=d.stage_id
     LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=ct.company_id`;
 function qualificationStages(companyId,config){
@@ -77,7 +82,7 @@ function qualificationFor(contact,config,stages){
   if(!eligibleMql&&!eligibleSql)return 'lead';
 
   const profile=contactProfile(contact);
-  const validField=field=>validProfileValue(field,profile[field]);
+  const validField=field=>validScoreValue(field,profile[field]);
   if(!config.required_fields.every(validField))return 'lead';
   if(eligibleSql&&config.sql_required_fields.every(validField))return 'sql';
   return eligibleMql?'mql':'lead';
@@ -91,6 +96,12 @@ export function recalculateContactQualification(contactId) {
  const company=contact.company_id||1,config=qualificationConfig(company);
  return saveQualification(contact,qualificationFor(contact,config,qualificationStages(company,config)));
 }
+export function recalculateSelectedQualifications(companyId,contactIds){return transaction(()=>{
+ const ids=[...new Set(contactIds.map(Number).filter(id=>Number.isSafeInteger(id)&&id>0))],totals={lead:0,mql:0,sql:0,customer:0};if(!ids.length)return totals;
+ const config=qualificationConfig(companyId),stages=qualificationStages(companyId,config);
+ for(let offset=0;offset<ids.length;offset+=256){const selected=ids.slice(offset,offset+256);for(const contact of all(`${contactProjection} WHERE ct.company_id=? AND ct.id IN(${selected.map(()=>'?').join(',')}) AND COALESCE(ct.commercial_type,CASE WHEN ct.lifecycle='customer' OR ct.qualification='customer' THEN 'customer' ELSE 'lead' END) IN ('lead','prospect','customer')`,[companyId,...selected]))totals[saveQualification(contact,qualificationFor(contact,config,stages))]+=1;}
+ return totals;
+});}
 export function recalculateQualifications(companyId = 1) {return transaction(()=>{
   const config=qualificationConfig(companyId),stages=qualificationStages(companyId,config),totals={lead:0,mql:0,sql:0,customer:0};let cursor=0;
   // Bound memory while sharing the same current configuration and stage lookup.

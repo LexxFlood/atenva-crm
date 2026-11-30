@@ -67,7 +67,7 @@ test('late access responses cannot update DOM or shared data after scope, user, 
 
 test('the fresh list keeps protected identities and tenant roles enforced, including stale action handlers',async()=>{
  const f=fixture({master:false});await f.render();await f.open();assert.equal(f.accesses()[0].path,'/api/users?scope=team');f.accesses()[0].pending.resolve(users());await tick();
- const protectedStatus=f.view.usersBody.children.find(item=>item.dataset.userStatus==='3');assert.equal(protectedStatus.disabled,true);await protectedStatus.dispatch('click');assert.equal(f.reads.filter(read=>read.options.method).length,0);
+ const protectedStatus=f.view.usersBody.children.find(item=>item.dataset.userStatus==='3');assert.equal(protectedStatus,undefined);assert.equal(f.reads.filter(read=>read.options.method).length,0);assert.match(f.view.usersBody.innerHTML,/data-access-actions/);
  assert.equal(f.view.usersBody.children.some(item=>item.dataset.deleteUser==='3'),false);const role=f.view.usersBody.children.find(item=>item.dataset.userRole==='7');role.value='manager';await role.dispatch('change');assert.equal(f.reads.at(-1).path,'/api/users/7');assert.equal(f.reads.at(-1).options.body.company_id,1);assert.equal(f.reads.at(-1).options.headers['X-CSRF-Token'],'session-one');
  f.context.csrfToken='session-two';role.value='admin';const before=f.reads.length;await role.dispatch('change');assert.equal(f.reads.length,before);
 });

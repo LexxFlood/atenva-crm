@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import {createAgentWorkspace} from '../public/assets/agent-workspace.js';
 
 const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};};
-function fixture({sessions=[],session=null,enabled=0}={}){
+function fixture({sessions=[],session=null,enabled=0,autonomy=1}={}){
  const previous=globalThis.FormData,dialogs=[],calls=[],toasts=[],state={view:'agent',user:{id:4,companyId:1,role:'admin'},agentCommandSessionId:null};let nonce=1,openButton,powerButton,commandForm,pending;
  const scope=()=>`${state.user?.id}:${state.user?.companyId}:${nonce}`;
- const config=()=>({name:`Empresa ${state.user.companyId}`,tone:'Claro',objective:'Ajudar',enabled,autonomy_level:1,confidence_threshold:.72,followup_rules:{enabled:false,delays_hours:[24],max_attempts:2},business_hours:{timezone:'America/Sao_Paulo',weekdays:[1,2],start:'09:00',end:'18:00'}});
+ const config=()=>({name:`Empresa ${state.user.companyId}`,tone:'Claro',objective:'Ajudar',enabled,autonomy_level:autonomy,confidence_threshold:.72,followup_rules:{enabled:false,delays_hours:[24],max_attempts:2},business_hours:{timezone:'America/Sao_Paulo',weekdays:[1,2],start:'09:00',end:'18:00'}});
  const control=()=>({disabled:false,addEventListener(type,fn){this[type]=fn;}});
  const host={set innerHTML(value){this.markup=value;openButton=control();powerButton=control();const send=control();commandForm={elements:{content:{value:'Rascunho de instrução',disabled:false}},querySelector:()=>send,addEventListener(type,fn){this[type]=fn;}};}};
  function createDialog(){
@@ -65,4 +65,26 @@ test('a failed instruction keeps its draft and reenables the composer; stale ins
  const sessions=[{id:12,title:'Ajustes atuais'}];
  const f=fixture({sessions});try{await f.workspace.render();const pending=f.defer(),form=f.commandForm,operation=form.submit({preventDefault(){},currentTarget:form});assert.equal(form.elements.content.disabled,true);pending.reject(Error('Conexão indisponível'));await operation;assert.equal(form.elements.content.value,'Rascunho de instrução');assert.equal(form.elements.content.disabled,false);assert.match(f.toasts[0][1],/Conexão indisponível/);}finally{f.restore();}
  const stale=fixture({sessions});try{await stale.workspace.render();const pending=stale.defer(),form=stale.commandForm,operation=form.submit({preventDefault(){},currentTarget:form}),reads=stale.calls.length;stale.state.user.companyId=2;stale.state.agentCommandSessionId=90;pending.resolve({});await operation;assert.equal(stale.calls.length,reads);assert.equal(stale.state.agentCommandSessionId,90);assert.deepEqual(stale.toasts,[]);}finally{stale.restore();}
+});
+
+test('the agent settings save structured behavior with a Portuguese tone label and leave legacy autonomy and followup configuration untouched',async()=>{
+ const f=fixture();try{
+  await f.workspace.render();const dialog=f.open();assert.doesNotMatch(dialog.markup,/name="autonomy_level"|name="confidence_threshold"|name="followup_/);assert.match(dialog.markup,/Tom de voz/);assert.match(dialog.markup,/Intervenção humana/);
+  dialog.elements.name.value='Atenva Comercial';dialog.elements.behavior_tone.value='consultative';dialog.elements.humanization.value='natural';dialog.elements.response_mode.value='fixed';dialog.elements.response_fixed_seconds.value='9';dialog.elements.grouping_seconds.value='4';dialog.elements.operating_mode.value='always';dialog.elements.interval_0_start.value='';dialog.elements.interval_0_end.value='';dialog.elements.audio.value='requested';dialog.elements.identity.value='when_asked';dialog.handlers.change();await dialog.handlers.submit({preventDefault(){}});
+  const request=f.calls.find(call=>call.options.method==='PUT'&&call.path==='/api/agent/config');assert.ok(request);assert.deepEqual(Object.keys(request.options.body).sort(),['behavior','name','objective','tone']);assert.equal(request.options.body.name,'Atenva Comercial');assert.equal(request.options.body.tone,'Consultivo');assert.equal(request.options.body.behavior.tone,'consultative');assert.equal(request.options.body.behavior.audio,'requested');assert.equal(request.options.body.behavior.identity,'when_asked');assert.equal(request.options.body.behavior.grouping_seconds,4);assert.deepEqual(request.options.body.behavior.response_time,{mode:'fixed',fixed_seconds:9,min_seconds:2,max_seconds:5});assert.deepEqual(request.options.body.behavior.operating_hours.intervals,[{start:'09:00',end:'18:00'}]);
+ }finally{f.restore();}
+});
+
+test('failed saves preserve nested behavior drafts and a reopened dialog restores the selected options for the same company',async()=>{
+ const f=fixture();try{
+  await f.workspace.render();const dialog=f.open(),pending=f.defer();dialog.elements.behavior_tone.value='relaxed';dialog.elements.emojis.value='frequent';dialog.elements.message_splitting.value='split';dialog.elements.response_mode.value='variable';dialog.elements.response_min_seconds.value='5';dialog.elements.response_max_seconds.value='15';dialog.handlers.input();const operation=dialog.handlers.submit({preventDefault(){}});pending.reject(Error('Conexão temporariamente indisponível'));await operation;
+  dialog.close();const reopened=f.open();assert.equal(reopened.elements.behavior_tone.value,'relaxed');assert.equal(reopened.elements.emojis.value,'frequent');assert.equal(reopened.elements.message_splitting.value,'split');assert.equal(reopened.elements.response_min_seconds.value,'5');assert.equal(reopened.elements.response_max_seconds.value,'15');
+ }finally{f.restore();}
+});
+
+
+test('a legacy disabled autonomy setting presents an explicit activation action instead of an unusable active switch',async()=>{
+ const f=fixture({enabled:1,autonomy:0});try{
+  await f.workspace.render();assert.match(f.host.markup,/Ativar Agente de IA/);assert.match(f.host.markup,/aria-checked="false"/);await f.powerButton.click({currentTarget:f.powerButton});const request=f.calls.find(call=>call.options.method==='PUT');assert.deepEqual(request.options.body,{enabled:true});
+ }finally{f.restore();}
 });

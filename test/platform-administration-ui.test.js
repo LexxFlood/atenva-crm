@@ -24,7 +24,7 @@ function dom(){
    get value(){if(explicitValue!==undefined)return explicitValue;if(tag==='select'){const choices=this.querySelectorAll('option');return (choices.find(item=>Object.hasOwn(item.attributes,'selected'))||choices[0])?.attributes.value||'';}return attributes.value||'';},set value(value){explicitValue=String(value);},
    get innerHTML(){return html;},set innerHTML(value){this.children.forEach(disconnect);html=String(value);this.children=parse(html);},
    querySelector(selector){return this.querySelectorAll(selector)[0]||null;},querySelectorAll(selector){const descendants=this.children.flatMap(child=>[child,...child.descendants()]);return descendants.filter(child=>match(child,selector));},descendants(){return this.children.flatMap(child=>[child,...child.descendants()]);},
-   addEventListener(name,handler){events.set(name,[...(events.get(name)||[]),handler]);},async dispatch(name){const event={target:this,currentTarget:this,preventDefault(){}};for(const handler of events.get(name)||[])await handler(event);return await this['on'+name]?.(event);},
+   addEventListener(name,handler){events.set(name,[...(events.get(name)||[]),handler]);},async dispatch(name,properties={}){const event={target:this,currentTarget:this,preventDefault(){},...properties};for(const handler of events.get(name)||[])await handler(event);return await this['on'+name]?.(event);},
    focus(){this.focused=true;},setSelectionRange(){},reportValidity(){return true;},setAttribute(name,value){this.attributes[name]=String(value);},getAttribute(name){return this.attributes[name];},reset(){for(const field of this.querySelectorAll('input'))field.value='';}};
   n.elements={namedItem:name=>n.descendants().find(child=>child.attributes.name===name)||null};all.push(n);return n;
  }
@@ -223,4 +223,15 @@ test('organization-filtered access links use only an active selected membership 
  for(const invalidate of [g=>g.scope.csrf='new-session',g=>g.scope.navigation++,g=>g.state.user.id++,g=>g.state.user.isPlatformAdmin=false,g=>g.controller.destroy()]){
   const w=data();w.users[2].can_resend_access=true;const pending=Promise.withResolvers(),g=fixture({workspace:w});g.mutation(()=>pending.promise);await g.controller.render();await g.click('#platform-tab-access');const button=g.view.root.querySelector('[data-platform-resend-access="4"]'),sending=button.dispatch('click');invalidate(g);await button.dispatch('click');assert.equal(g.requests.filter(request=>request.options.method).length,1);pending.resolve({email_sent:true,status:'sent'});await sending;assert.equal(g.toasts.length,0);assert.equal(button.disabled,true);
  }
+});
+
+
+test('access actions stay in one collapsed list per person and close after choosing an action or Escape',async()=>{
+ const workspace=data();workspace.users.push({...workspace.users[2],id:5,name:'Outra pessoa'});
+ const f=fixture({workspace});await f.controller.render();await f.click('#platform-tab-access');
+ const lists=f.view.root.querySelectorAll('[data-access-actions]');assert.equal(lists.length,2);assert.ok(lists.every(list=>list.tag==='details'&&!list.open));assert.match(f.view.root.innerHTML,/<summary aria-label="Ações de Cliente &lt;Pessoa&gt;">Ações/);
+ lists[0].open=true;await lists[0].dispatch('toggle');lists[1].open=true;await lists[1].dispatch('toggle');assert.equal(lists[0].open,false);
+ const edit=lists[1].querySelector('[data-platform-edit-user="5"]');assert.ok(edit);await lists[1].dispatch('click',{target:{closest:selector=>selector==='button'?edit:null}});assert.equal(lists[1].open,false);await edit.dispatch('click');assert.ok(f.form());
+ lists[1].open=true;let prevented=false;await lists[1].dispatch('keydown',{key:'Escape',preventDefault(){prevented=true;}});assert.equal(lists[1].open,false);assert.equal(prevented,true);assert.equal(lists[1].querySelector('summary').focused,true);
+ await f.click('#platform-tab-staff');assert.ok(f.view.root.querySelector('[data-access-actions]'));assert.equal(f.view.root.querySelector('[data-platform-delete-user="1"]'),null);
 });

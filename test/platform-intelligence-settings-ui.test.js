@@ -17,10 +17,10 @@ function dom(){
  function parse(html){const roots=[],stack=[],voids=new Set(['input','img','br','hr']);for(const token of html.matchAll(/<\/?[a-z][^>]*>|[^<]+/gi)){const text=token[0];if(!text.startsWith('<')){if(stack.length)stack.at(-1).textContent+=text;continue;}const tag=text.match(/^<\/?([\w-]+)/)[1];if(text.startsWith('</')){while(stack.length&&stack.pop().tag!==tag){}continue;}const attributes=Object.fromEntries([...text.slice(tag.length+1,-1).matchAll(/([\w-]+)(?:="([^"]*)")?/g)].map(([,key,value])=>[key,value??''])),child=node(tag,attributes);if(stack.length)stack.at(-1).append(child);else roots.push(child);if(!voids.has(tag))stack.push(child);}return roots;}
  const root=node('div'),body=node('body');body.append(root);document={head:null,body,activeElement:root,createElement:tag=>node(tag),querySelector:selector=>body.querySelector(selector)};return {root,document};
 }
-function fixture({config=initial(),reader=null,editable=true,onOpenAdvancement=null}={}){
+function fixture({config=initial(),reader=null,editable=true,onOpenAdvancement=null,canManageRevenue=()=>false,mountRevenueSettings=null}={}){
  const {root,document}=dom(),requests=[],toasts=[],changes=[],scope={current:true,editable};let value=structuredClone(config);
  const api=async(path,options={})=>{requests.push({path,options:structuredClone(options)});if(reader)return reader(path,options);if(options.method){value={...value,...structuredClone(options.body),revision:value.revision+1};return structuredClone(value);}return structuredClone(value);};
- const controller=mountPlatformIntelligenceSettings(root,{api,companyId:7,isCurrent:()=>scope.current,canEdit:()=>scope.editable,document,onOpenAdvancement,toast:(...args)=>toasts.push(args),onChange:result=>changes.push(result)});
+ const controller=mountPlatformIntelligenceSettings(root,{api,companyId:7,isCurrent:()=>scope.current,canEdit:()=>scope.editable,document,onOpenAdvancement,canManageRevenue,mountRevenueSettings,toast:(...args)=>toasts.push(args),onChange:result=>changes.push(result)});
  return {root,document,requests,toasts,changes,scope,controller,get config(){return value;},set config(next){value=next;},form:key=>document.querySelector('dialog')?.querySelector(`[data-intelligence-feature="${key}"]`),open:async key=>{await root.querySelector(`[data-open-intelligence="${key}"]`).dispatch('click');await tick();},refresh:()=> (document.querySelector('dialog')?.querySelector('[data-refresh-intelligence]')||root.querySelector('[data-refresh-intelligence]')).dispatch('click')};
 }
 
@@ -54,7 +54,7 @@ test('duplicate submits and uncertain network failures never replay activation w
 test('foreign DTOs, malformed confidence and unsafe text never become settings in this organization',async()=>{
  const f=fixture({config:initial({company_id:8,conversation_summary:{enabled:true,detail:'balanced',focus:'Segredo de outra empresa'}})});await tick();assert.match(f.root.innerHTML,/Não foi possível confirmar/);assert.doesNotMatch(f.root.innerHTML,/Segredo de outra/);
  const g=fixture();await tick();await g.open('channel_attribution');const form=g.form('channel_attribution');form.elements.confidence.value='150';await form.dispatch('input');await form.dispatch('submit');assert.equal(g.requests.length,1);assert.ok(g.document.querySelector('dialog').querySelector('[data-intelligence-error]').textContent);
- const h=fixture({config:initial({conversation_summary:{enabled:true,detail:'balanced',focus:'<img src=x onerror=alert(1)>'}})});await tick();await h.open('conversation_summary');assert.match(h.document.querySelector('dialog').innerHTML+h.document.querySelector('dialog').querySelector('[data-intelligence-dialog-content]').innerHTML,/&lt;img/);assert.doesNotMatch(h.document.querySelector('dialog').querySelector('[data-intelligence-dialog-content]').innerHTML,/<img src=x/);
+ const h=fixture({config:initial({conversation_summary:{enabled:true,detail:'balanced',focus:'<img src=x onerror=alert(1)>'}})});await tick();await h.open('conversation_summary');assert.match(h.document.querySelector('dialog').innerHTML+h.document.querySelector('dialog').querySelector('[data-intelligence-form-host]').innerHTML,/&lt;img/);assert.doesNotMatch(h.document.querySelector('dialog').querySelector('[data-intelligence-form-host]').innerHTML,/<img src=x/);
  assert.throws(()=>readPlatformIntelligenceSettings(initial({revision:'0'}),7),/confirmar/);
 });
 
@@ -66,4 +66,14 @@ test('the intelligence list opens one configuration at a time and closes without
 
 test('a delayed external editor cannot replace a newer selected function or remain current',async()=>{
  const pending=deferred();let current,closes=0;const f=fixture({onOpenAdvancement:options=>{current=options.isCurrent;return pending.promise;}});await tick();await f.open('automatic_advancement');assert.equal(current(),true);await f.open('conversation_summary');assert.equal(current(),false);pending.resolve({close:()=>closes++});await tick();assert.equal(closes,1);assert.ok(f.form('conversation_summary'));f.controller.destroy();
+});
+
+
+test('channel attribution opens tracking and conversions inside the same dialog, lazily and with independent permissions',async()=>{
+ let mounts=0,closed=0,dirty=false,settingsOptions;const f=fixture({canManageRevenue:()=>true,mountRevenueSettings:async(host,options)=>{mounts++;settingsOptions=options;host.innerHTML='<form data-combined-revenue>Rastreamento e conversões</form>';return {isDirty:()=>dirty,destroy:()=>closed++};}});await tick();await f.open('channel_attribution');
+ assert.equal(f.root.querySelectorAll('[data-open-intelligence]').length,4);assert.equal(f.document.body.querySelectorAll('dialog').length,1);const section=f.document.querySelector('[data-attribution-revenue]');assert.ok(section);assert.equal(mounts,0);
+ section.open=true;await section.dispatch('toggle');assert.equal(mounts,1);assert.equal(settingsOptions.isCurrent(),true);assert.equal(f.document.body.querySelectorAll('dialog').length,1);dirty=true;assert.equal(f.controller.isDirty(),true);
+ const form=f.form('channel_attribution');form.elements.instructions.value='Contexto preservado';await form.dispatch('input');await form.dispatch('submit');await tick();assert.equal(mounts,1,'Saving analysis settings preserves the tracking form and its unsaved fields');assert.ok(f.document.querySelector('[data-combined-revenue]'));
+ await f.open('conversation_summary');assert.equal(closed,1);assert.equal(settingsOptions.isCurrent(),false);f.controller.destroy();
+ const denied=fixture();await tick();await denied.open('channel_attribution');assert.equal(denied.document.querySelector('[data-attribution-revenue]'),null);assert.equal(denied.requests.length,1);denied.controller.destroy();
 });

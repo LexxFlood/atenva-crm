@@ -46,7 +46,7 @@ export function buildSearchActions(user,visibleViews=[]){
  add('administration','knowledge:playbook','Critérios de Qualificação','critérios regras classificação MQL SQL qualificação pontuação score fit',{action:'intelligence',intelligence:'qualification'});
  add('administration','administration:intelligence','Configurações de Inteligência','inteligência da plataforma funções automáticas configurações IA',{action:'section',selector:'#admin-intelligence-settings'});
  add('administration','administration:summary','Resumo do Atenva','resumo contexto próximo passo informações contato',{action:'intelligence',intelligence:'conversation_summary'});
- add('administration','administration:channel-intelligence','Inteligência de atribuição de canal','origem canal inteligência histórico atribuição lead',{action:'intelligence',intelligence:'channel_attribution'});
+ add('administration','administration:channel-intelligence','Inteligência de atribuição de canal','origem canal inteligência histórico atribuição lead receita vendas conversões meta google consentimento rastreamento',{action:'intelligence',intelligence:'channel_attribution'});
  add('automations','automations:relationships','Relacionamentos e cadências','relacionamento base clientes cadências sequências mensagens follow up',{action:'automationTab',tab:'relationships'});
  add('automations','automations:campaigns','Disparos e campanhas','disparo disparos campanhas mensagens modelos whatsapp envio em massa',{action:'automationTab',tab:'campaigns'});
  if(canUse(user,'pipelines.edit'))add('automations','automations:distribution','Distribuição de leads','rodízio distribuição leads atendentes ativos responsáveis plantão',{action:'automationTab',tab:'distribution'});
@@ -76,7 +76,7 @@ export function buildSearchActions(user,visibleViews=[]){
    ['task-types','Tipos de tarefa','tipos tarefa atividades símbolos cores categorias','#company-task-types']
   ])add('administration',`admin:${id}`,label,keywords,{action:'selector',selector,section:'#admin-company-preferences'});
   if(!readOnly&&canUse(user,'deals.create'))add('administration','admin:business-import','Importar negócios','negócios oportunidades planilha importar csv xlsx excel funil etapa',{action:'selector',selector:'#admin-business-import'});
-  if(!readOnly&&canUse(user,'revenue.manage'))add('administration','admin:revenue','Inteligência de receita','receita atribuição vendas conversões meta google consentimento',{action:'selector',selector:'#company-revenue-preferences',section:'#admin-company-preferences'});
+
   if(admin&&!readOnly)add('administration','admin:permissions','Permissões por nível','permissão permissões níveis gestores atendentes atribuições segurança',{action:'selector',selector:'#company-role-permissions',section:'#admin-company-preferences'});
  }
  if(platform){

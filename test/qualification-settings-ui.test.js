@@ -48,6 +48,14 @@ test('recalculation is explicit and cannot use unsaved criteria or a stale organ
  const late=deferred(),h=fixture({reader:()=>late.promise});const content=h.content().innerHTML;h.scope.current=false;late.resolve(initial());await tick();assert.equal(h.content().innerHTML,content);assert.equal(h.toasts.length,0);h.controller.close();
 });
 
+test('lead scoring weights are configurable in the same criteria dialog and invalid weights never submit',async()=>{
+ const value=initial();value.config.score_weights={phone:50,need:50};const f=fixture({config:value});await tick();
+ let form=f.form();assert.match(f.content().innerHTML,/Lead scoring/);assert.equal(form.elements.score_weight_phone.value,'50');assert.equal(form.elements.score_weight_need.value,'50');
+ form.elements.score_weight_phone.value='90';await form.dispatch('input');await form.dispatch('submit');await tick();
+ const body=f.requests.find(request=>request.options.method==='PUT').options.body;assert.equal(body.score_weights.phone,90);assert.equal(body.score_weights.need,50);assert.equal(body.score_weights.company,0);f.controller.close();
+ const g=fixture();await tick();form=g.form();form.elements.score_weight_phone.value='-1';await form.dispatch('input');await form.dispatch('submit');assert.equal(g.requests.length,1);assert.match(g.content().querySelector('[data-qualification-error]').textContent,/pesos/);g.controller.close();
+});
+
 test('the automatic advancement picker loads only organization funnels and opens the existing workflow for the selected one',async()=>{
  const {document}=dom(),requests=[],opened=[];const controller=openAutomaticAdvancementSettings({companyId:7,document,isCurrent:()=>true,canEdit:()=>false,api:async(path,options)=>{requests.push({path,options});return [{id:1,name:'Comercial',company_id:7},{id:2,name:'Clientes',company_id:7}];},openWorkflow:id=>opened.push(id)});await tick();const content=document.querySelector('dialog').querySelector('[data-intelligence-dialog-content]');assert.equal(requests.length,1);assert.equal(requests[0].path,'/api/pipelines');assert.match(content.innerHTML,/Consultar etapas/);content.querySelector('[data-automatic-pipeline]').value='2';await content.querySelector('[data-open-pipeline-workflow]').dispatch('click');assert.deepEqual(opened,[2]);assert.equal(requests.filter(request=>request.options.method).length,0);assert.equal(document.querySelector('dialog'),null);controller.close();
  assert.throws(()=>readQualificationSettings({...initial(),company_id:8},7),/organização/);

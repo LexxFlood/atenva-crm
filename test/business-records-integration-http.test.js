@@ -65,11 +65,11 @@ test('notes HTTP authorizes fresh company and deal permissions before mutating o
 });
 
 test('qualification criteria preserve read-only GETs, recalculate prospects and isolate writes by current permissions and company',async()=>{
- const s=await actors(),f=fixture(),remote=fixture(b);run("UPDATE contacts SET commercial_type='prospect',qualification='lead' WHERE id=?",[f.contact]);run('UPDATE deals SET score=75 WHERE contact_id=?',[f.contact]);
+ const s=await actors(),f=fixture(),remote=fixture(b);run("UPDATE contacts SET commercial_type='prospect',qualification='lead' WHERE id=?",[f.contact]);
  const before=get('SELECT * FROM contacts WHERE id=?',[f.contact]),read=await call(s.owner,'GET','/api/qualification/config');assert.deepEqual(get('SELECT * FROM contacts WHERE id=?',[f.contact]),before,'Reading criteria must not rewrite qualification');assert.equal(read.company_id,a.id);assert.equal(typeof read.config_version,'string');assert.equal(read.capabilities.edit,true);
- const body={...read.config,mql_stage_id:null,sql_stage_id:null,mql_min_score:60,sql_min_score:90,required_fields:[],sql_required_fields:[],auto_move:false,expected_config_version:read.config_version};
+ const body={...read.config,mql_stage_id:null,sql_stage_id:null,mql_min_score:60,sql_min_score:90,required_fields:[],sql_required_fields:[],score_weights:{phone:75,company:25},auto_move:false,expected_config_version:read.config_version};
  await call(s.owner,'PUT','/api/qualification/config',body,403,{csrf:false});
- const foreignBefore=await call(s.foreign,'GET','/api/qualification/config');await call(s.owner,'PUT','/api/qualification/config',body);assert.equal(get('SELECT qualification FROM contacts WHERE id=?',[f.contact]).qualification,'mql');
+ const foreignBefore=await call(s.foreign,'GET','/api/qualification/config');await call(s.owner,'PUT','/api/qualification/config',body);assert.equal(get('SELECT qualification FROM contacts WHERE id=?',[f.contact]).qualification,'mql');assert.equal(get('SELECT score FROM deals WHERE id=?',[f.deals[0]]).score,75);
  assert.deepEqual((await call(s.foreign,'GET','/api/qualification/config')).config,foreignBefore.config);await call(s.owner,'PUT','/api/qualification/config',body,409);
  const latest=await call(s.owner,'GET','/api/qualification/config');await call(s.owner,'PUT','/api/qualification/config',{...body,expected_config_version:latest.config_version,mql_stage_id:remote.stage},400);
  const policy=await call(s.owner,'GET','/api/company/role-permissions');policy.roles.agent['account.view']=true;await call(s.owner,'PUT','/api/company/role-permissions',policy);const readonly=await call(s.agent,'GET','/api/qualification/config');assert.equal(readonly.capabilities.edit,false);await call(s.agent,'PUT','/api/qualification/config',{...body,expected_config_version:latest.config_version},403);await call(s.agent,'POST','/api/qualification/recalculate',{},403);

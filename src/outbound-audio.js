@@ -1,3 +1,4 @@
+import {recordAgentHumanIntervention} from './agent-operating-policy.js';
 import {MAX_CHAT_UPLOAD_BASE64,CHAT_UPLOAD_LIMIT_LABEL} from '../public/assets/chat-upload-policy.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {get,run,asJson,now,transaction} from './db.js';
@@ -37,7 +38,7 @@ export async function deliverConversationAudio(input,{write=async callback=>call
   const id=transaction(()=>{
    const row=run("INSERT INTO messages(conversation_id,direction,sender_type,sender_id,type,content,status,metadata) VALUES (?,'outbound','human',?,'audio','[Áudio enviado pelo atendente]','queued',?)",[input.conversationId,input.userId,JSON.stringify(metadata)]),id=Number(row.lastInsertRowid);
    run('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?)',[input.key,JSON.stringify({id,hash:input.hash}),now()]);
-   run("UPDATE conversations SET mode='human',unread_count=0,last_message_at=?,updated_at=? WHERE id=?",[now(),now(),input.conversationId]);return id;
+   const mode=recordAgentHumanIntervention(input.companyId,input.conversationId);run("UPDATE conversations SET mode=?,unread_count=0,last_message_at=?,updated_at=? WHERE id=?",[mode,now(),now(),input.conversationId]);return id;
   });return {id,send};
  });
  if(claim.existing)return claim.existing;

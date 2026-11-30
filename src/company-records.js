@@ -1,4 +1,6 @@
 import {all,get,run,transaction,now} from './db.js';
+import {refreshSelectedContactLeadScores} from './lead-scoring.js';
+import {recalculateSelectedQualifications} from './qualification.js';
 
 const fail=(message,statusCode=400)=>Object.assign(new Error(message),{statusCode});
 const clean=(value,max)=>String(value??'').trim().slice(0,max);
@@ -32,5 +34,6 @@ export function saveOrganizationRecord(companyId,input,{currentId=null,skipDealI
  // corresponding business versions so live cards reject older projections.
  run('UPDATE contacts SET company=?,updated_at=? WHERE company_id=? AND organization_id=?',[name,stamp,companyId,id]);
  run('UPDATE deals SET updated_at=?,workflow_version=workflow_version+1 WHERE id<>? AND contact_id IN(SELECT id FROM contacts WHERE company_id=?) AND(organization_id=? OR contact_id IN(SELECT id FROM contacts WHERE company_id=? AND organization_id=?))',[stamp,skipDealId||0,companyId,id,companyId,id]);
+ if(!current||Object.entries(values).some(([field,value])=>['name','segment'].includes(field)&&(current[field]??null)!==(value??null))){const affected=all('SELECT id FROM contacts WHERE company_id=? AND organization_id=?',[companyId,id]).map(contact=>contact.id);refreshSelectedContactLeadScores(companyId,affected);recalculateSelectedQualifications(companyId,affected);}
  return organizationRecord(companyId,id);
 });}

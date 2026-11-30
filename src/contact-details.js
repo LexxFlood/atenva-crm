@@ -2,6 +2,8 @@ import {randomBytes,createHash} from 'node:crypto';
 import {get,run,transaction,asJson,now} from './db.js';
 import {contactName} from '../public/assets/contact-name.js';
 import {contactCompanyRecord,saveOrganizationRecord} from './company-records.js';
+import {refreshContactLeadScores} from './lead-scoring.js';
+import {recalculateContactQualification} from './qualification.js';
 
 const fail=(message,statusCode=400)=>Object.assign(new Error(message),{statusCode});
 const text=(value,max)=>String(value??'').trim().slice(0,max);
@@ -50,5 +52,6 @@ export function updateContactDetails(companyId,contactId,input,{allowCustomField
   if(sourceDealId)run("UPDATE deals SET organization_id=?,updated_at=? WHERE id=? AND contact_id=? AND status='open' AND(organization_id IS NULL OR organization_id IS ?)",[values.organization_id,now(),sourceDealId,contactId,current.organization_id]);
  }
  run('UPDATE deals SET updated_at=?,workflow_version=workflow_version+1 WHERE id<>? AND contact_id<>? AND id IN(SELECT deal_id FROM deal_people WHERE company_id=? AND contact_id=?) AND contact_id IN(SELECT id FROM contacts WHERE company_id=?)',[now(),sourceDealId||0,contactId,companyId,contactId,companyId]);
+ if(entries.some(([field,value])=>['name','phone','email','company','segment','location','organization_id','custom_fields'].includes(field)&&(current[field]??null)!==(value??null))){refreshContactLeadScores(contactId,{companyId});recalculateContactQualification(contactId);}
  const saved=withContactName(get('SELECT * FROM contacts WHERE id=? AND company_id=?',[contactId,companyId]));return {...saved,company_record:contactCompanyRecord(companyId,contactId)};
 });}

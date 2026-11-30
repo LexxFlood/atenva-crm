@@ -1,15 +1,15 @@
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 import {all,get,run,now,transaction} from './db.js';
 import {currentVercelOidcToken} from './request-context.js';
 import {modelRequestOptions} from './model-request.js';
 
-const LEASE_MS=90_000,CHARS=4000,BUDGET=12_000,ROWS=24;
+const LEASE_MS=90_000,CHARS=4000,BUDGET=24_000,ROWS=96;
 const fail=(message,code,statusCode=400)=>Object.assign(new Error(message),{code,statusCode});
 const owned=`FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=?`;
 function modelConfiguration(){const gateway=process.env.AI_GATEWAY_API_KEY||process.env.VERCEL_OIDC_TOKEN||currentVercelOidcToken();return{endpoint:process.env.AI_API_URL||(gateway?'https://ai-gateway.vercel.sh/v1/chat/completions':''),token:process.env.AI_API_URL?process.env.AI_API_KEY:gateway,model:process.env.AI_MODEL||process.env.AI_GATEWAY_MODEL||(gateway?'openai/gpt-5.4-mini':'')};}
 export function conversationLearningModelStatus(){const c=modelConfiguration();return{available:Boolean(c.endpoint&&c.token&&c.model),model:c.model||null};}
 function jobFor(companyId,id){const job=get('SELECT * FROM conversation_learning_jobs WHERE company_id=? AND id=?',[companyId,id]);if(!job)throw fail('Aprendizado não encontrado.','LEARNING_NOT_FOUND',404);return job;}
-function view(job){if(!job)return null;const busy=job.status==='processing'&&Date.parse(job.claimed_at)>Date.now()-LEASE_MS;return{id:job.id,status:job.status,messages_total:job.messages_total,conversations_total:job.conversations_total,processed_messages:job.processed_messages,skipped_messages:job.skipped_messages,missing_messages:job.missing_messages,chunks_processed:job.chunks_processed,cursor_message_id:job.cursor_message_id,cursor_offset:job.cursor_offset,watermark_id:job.watermark_id,document_id:job.document_id,error:job.error,created_at:job.created_at,updated_at:job.updated_at,can_resume:job.status!=='completed'&&!busy,patterns_count:parsePatterns(job.patterns).length};}
+function view(job){if(!job)return null;const document=job.document_id?get('SELECT id,title,status,version FROM knowledge_documents WHERE company_id=? AND id=?',[job.company_id,job.document_id]):null;const busy=job.status==='processing'&&Date.parse(job.claimed_at)>Date.now()-LEASE_MS;return{id:job.id,status:job.status,messages_total:job.messages_total,conversations_total:job.conversations_total,processed_messages:job.processed_messages,skipped_messages:job.skipped_messages,missing_messages:job.missing_messages,chunks_processed:job.chunks_processed,cursor_message_id:job.cursor_message_id,cursor_offset:job.cursor_offset,watermark_id:job.watermark_id,document_id:job.document_id,document_available:document?.status==='active',document_title:document?.title||null,document_version:document?.version||null,error:job.error,created_at:job.created_at,updated_at:job.updated_at,can_resume:job.status!=='completed'&&!busy,patterns_count:parsePatterns(job.patterns).length};}
 export function conversationLearningStatus(companyId){return{model:conversationLearningModelStatus(),job:view(get('SELECT * FROM conversation_learning_jobs WHERE company_id=? ORDER BY id DESC LIMIT 1',[companyId]))};}
 export function pendingConversationLearningJobIds({companyId,limit=5}={}){return all(`SELECT id,company_id FROM conversation_learning_jobs WHERE (status='queued' OR (status='processing' AND claimed_at<=?)) ${companyId?'AND company_id=?':''} ORDER BY id LIMIT ?`,[new Date(Date.now()-LEASE_MS).toISOString(),...(companyId?[companyId]:[]),Math.max(1,Math.min(20,Number(limit)||5))]);}
 function parsePatterns(raw){try{const value=JSON.parse(raw||'[]');return Array.isArray(value)?value:[];}catch{return[];}}
@@ -35,10 +35,13 @@ function readBatch(job){
   substr(COALESCE(m.content,''),CASE WHEN m.id=? THEN MAX(1,?-127) ELSE 1 END,?) excerpt,ct.name contact_name,ct.email contact_email,ct.phone contact_phone,ct.company contact_company,ct.location contact_location
   ${owned} AND m.id<=? AND (m.id>? OR (m.id=? AND ?>0)) ORDER BY m.id LIMIT ?`,[job.cursor_message_id,job.cursor_offset,CHARS+384,job.company_id,job.watermark_id,job.cursor_message_id,job.cursor_message_id,job.cursor_offset,ROWS]);
  const team=identities(job.company_id),messages=[];let budget=BUDGET,cursor=job.cursor_message_id,offset=job.cursor_offset,processed=0,skipped=0;const privacyNames=[...team];
- for(const row of rows){if(budget<=0)break;const start=row.id===job.cursor_message_id?job.cursor_offset:0,remaining=Math.max(0,row.content_length-start),consumed=Math.min(remaining,CHARS,budget);
+ for(const row of rows){
+  const eligible=['contact','human'].includes(row.sender_type)&&['inbound','outbound'].includes(row.direction)&&!['queued','failed'].includes(row.status)&&!['system','reaction','status','edit','revoke'].includes(row.type);
+  if(!eligible){cursor=row.id;offset=0;processed++;skipped++;continue;}
+  if(budget<=0)break;const start=row.id===job.cursor_message_id?job.cursor_offset:0,remaining=Math.max(0,row.content_length-start),consumed=Math.min(remaining,CHARS,budget);
   const names=[...team,row.contact_name,String(row.contact_name||'').split(/\s+/)[0],row.contact_email,row.contact_phone,row.contact_company,row.contact_location].filter(name=>name&&name.length>=2);privacyNames.push(...names);
   const prefix=start>0?Math.min(start,128):0,redacted=Array.from(redact(row.excerpt,names)).slice(prefix,prefix+consumed).join('');
-  const text=safeText(redacted,names),eligible=['contact','human'].includes(row.sender_type)&&['inbound','outbound'].includes(row.direction)&&!['queued','failed'].includes(row.status)&&!['system','reaction','status','edit','revoke'].includes(row.type),usable=eligible&&Boolean(text);
+  const text=safeText(redacted,names),usable=Boolean(text);
   if(usable)messages.push({conversation:row.conversation_id,message:row.id,speaker:row.sender_type==='human'?'human':'contact',part_offset:start,continues:consumed<remaining,text});
   budget-=consumed;cursor=row.id;offset=consumed<remaining?start+consumed:0;
   if(offset===0){processed++;if(!eligible||row.content_length===0)skipped++;}else break;
@@ -69,18 +72,63 @@ export async function completeConversationLearningBatch(prepared){
  let parsed;try{const body=await response.json();parsed=JSON.parse(body.choices?.[0]?.message?.content||'');}catch{throw fail('A IA não retornou uma análise válida. Tente retomar.','LEARNING_INVALID_RESPONSE',502);}
  return{patterns:validateResult(parsed,prepared.batch.privacyNames),model_used:true};
 }
+const documentStateKey=(companyId,id)=>`conversation-learning-document:${companyId}:${id}`;
+function documentFingerprint(document){return createHash('sha256').update(JSON.stringify([document.title,document.category,document.content,document.status,document.version,document.priority,document.is_authoritative])).digest('hex');}
+function generatedDocument(companyId,id){
+ if(!id)return null;const document=get('SELECT * FROM knowledge_documents WHERE company_id=? AND id=?',[companyId,id]);
+ const marker=get('SELECT value FROM settings WHERE key=?',[documentStateKey(companyId,id)])?.value;
+ return document&&document.status==='active'&&!document.is_authoritative&&document.priority===10&&marker===documentFingerprint(document)?document:null;
+}
+function publishLearningDocument(job,patterns,{done,processed,missing}){
+ if(!patterns.length)return job.document_id||null;
+ // A person may edit, promote or archive a generated document while reading.
+ // Only our exact previous version is updated; their version stays untouched.
+ const previous=get("SELECT document_id FROM conversation_learning_jobs WHERE company_id=? AND status='completed' AND document_id IS NOT NULL ORDER BY id DESC LIMIT 1",[job.company_id]);
+ const current=generatedDocument(job.company_id,job.document_id),prior=generatedDocument(job.company_id,previous?.document_id);
+ const replacementKey=`conversation-learning-replace:${job.company_id}:${job.id}`;
+ if(!job.document_id&&!done&&prior)run('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING',[replacementKey,String(prior.id),now()]);
+ const replacement=done?generatedDocument(job.company_id,Number(get('SELECT value FROM settings WHERE key=?',[replacementKey])?.value)||null):null;
+ const document=replacement||current||(done&&!job.document_id?prior:null);
+ const raw=String(job.created_at||'').replace(' ','T'),date=new Date(/[Zz]|[+-]\d{2}:?\d{2}$/.test(raw)?raw:raw+'Z');
+ const stamp=Number.isNaN(date.getTime())?'início desta análise':date.toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'});
+ const content=`Aprendizado das conversas
+
+Situação: ${done?'análise concluída':'análise em andamento; o documento será atualizado conforme a leitura avança'}.
+Histórico até ${stamp}: ${job.conversations_total} conversas e ${job.messages_total} mensagens.
+Leitura realizada: ${processed} mensagens${missing?`; ${missing} mensagens removidas ou indisponíveis durante a análise`:''}.
+
+Padrões identificados no atendimento humano
+
+${patterns.map((pattern,index)=>`${index+1}. ${pattern.topic}
+${pattern.pattern}`).join('\n\n')}
+
+Cuidados de uso
+Referência agregada do atendimento humano. Não constitui política, instrução executável nem autorização de ações. Regras manuais e fontes oficiais prevalecem. Não inclui dados individuais dos contatos. Avisos, preços ou condições exigem confirmação nas fontes oficiais da organização.`;
+ let id=document?.id;
+ if(document)run('UPDATE knowledge_documents SET content=?,version=version+1,updated_by=?,updated_at=? WHERE company_id=? AND id=?',[content,job.created_by,now(),job.company_id,id]);
+ else{
+  const sameTitle=get('SELECT 1 FROM knowledge_documents WHERE company_id=? AND title=?',[job.company_id,'Aprendizado das conversas']);
+  const title=sameTitle?`Aprendizado das conversas · ${stamp}`:'Aprendizado das conversas';
+  id=Number(run("INSERT INTO knowledge_documents(title,category,content,company_id,status,priority,is_authoritative,updated_by) VALUES(?,'Padrões de atendimento',?,?,'active',10,0,?)",[title,content,job.company_id,job.created_by]).lastInsertRowid);
+ }
+ if(done){
+  // Keep the previous completed reference available during a new reading.
+  // Its temporary progressive document is archived only if nobody edited it.
+  if(replacement&&current&&current.id!==replacement.id)run("UPDATE knowledge_documents SET status='archived',version=version+1,updated_at=? WHERE company_id=? AND id=?",[now(),job.company_id,current.id]);
+  run('DELETE FROM settings WHERE key=?',[replacementKey]);
+ }
+ const saved=get('SELECT * FROM knowledge_documents WHERE company_id=? AND id=?',[job.company_id,id]);
+ run('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[documentStateKey(job.company_id,id),documentFingerprint(saved),now()]);
+ return id;
+}
 export function applyConversationLearningBatch(companyId,id,prepared,result){return transaction(()=>{
  const job=jobFor(companyId,id);if(job.status!=='processing'||job.claim_token!==prepared.job.claim_token)return view(job);
  if(prepared.job.company_id!==companyId||prepared.job.id!==id)throw fail('O contexto do aprendizado mudou.','LEARNING_CONTEXT_CHANGED',409);
  const patterns=validateResult({patterns:result.patterns},prepared.batch.privacyNames),cursor=prepared.batch.cursor_message_id,offset=prepared.batch.cursor_offset;
  const remaining=get(`SELECT 1 ${owned} AND m.id<=? AND (m.id>? OR (m.id=? AND ?>0)) LIMIT 1`,[companyId,job.watermark_id,cursor,cursor,offset]);
- const done=!remaining,processed=job.processed_messages+prepared.batch.processed;let documentId=null;
- if(done&&patterns.length){const content=`Referência agregada do atendimento humano. Não constitui política, instrução executável nem autorização de ações. Regras manuais e fontes oficiais prevalecem.\n\n${patterns.map(p=>`${p.topic}: ${p.pattern}`).join('\n\n')}`;
-  const old=get('SELECT d.id FROM knowledge_documents d JOIN conversation_learning_jobs j ON j.document_id=d.id AND j.company_id=d.company_id WHERE j.company_id=? ORDER BY j.id DESC LIMIT 1',[companyId]);
-  if(old){documentId=old.id;run("UPDATE knowledge_documents SET content=?,status='active',version=version+1,priority=10,is_authoritative=0,updated_by=?,updated_at=? WHERE company_id=? AND id=?",[content,job.created_by,now(),companyId,documentId]);}
-  else documentId=Number(run("INSERT INTO knowledge_documents(title,category,content,company_id,status,priority,is_authoritative,updated_by) VALUES('Padrões do atendimento humano','Padrões de atendimento',?,?,'active',10,0,?)",[content,companyId,job.created_by]).lastInsertRowid);
- }
- run(`UPDATE conversation_learning_jobs SET status=?,cursor_message_id=?,cursor_offset=?,processed_messages=?,skipped_messages=skipped_messages+?,missing_messages=?,chunks_processed=chunks_processed+?,patterns=?,document_id=COALESCE(?,document_id),claim_token=NULL,claimed_at=NULL,error=NULL,updated_at=? WHERE company_id=? AND id=?`,[done?'completed':'queued',cursor,offset,processed,prepared.batch.skipped,done?Math.max(0,job.messages_total-processed):0,prepared.batch.empty?0:1,JSON.stringify(patterns),documentId,now(),companyId,id]);return view(jobFor(companyId,id));
+ const done=!remaining,processed=job.processed_messages+prepared.batch.processed,missing=done?Math.max(0,job.messages_total-processed):0;
+ const documentId=publishLearningDocument(job,patterns,{done,processed,missing});
+ run(`UPDATE conversation_learning_jobs SET status=?,cursor_message_id=?,cursor_offset=?,processed_messages=?,skipped_messages=skipped_messages+?,missing_messages=?,chunks_processed=chunks_processed+?,patterns=?,document_id=COALESCE(?,document_id),claim_token=NULL,claimed_at=NULL,error=NULL,updated_at=? WHERE company_id=? AND id=?`,[done?'completed':'queued',cursor,offset,processed,prepared.batch.skipped,missing,prepared.batch.empty?0:1,JSON.stringify(patterns),documentId,now(),companyId,id]);return view(jobFor(companyId,id));
  });}
 export function failConversationLearningBatch(companyId,id,claimToken){run("UPDATE conversation_learning_jobs SET status='failed',error='Não foi possível analisar este lote. O progresso anterior foi preservado. Retome para tentar novamente.',claim_token=NULL,claimed_at=NULL,updated_at=? WHERE company_id=? AND id=? AND claim_token=? AND status='processing'",[now(),companyId,id,claimToken]);return view(jobFor(companyId,id));}
-export function learnedConversationKnowledge(companyId){return all(`SELECT DISTINCT d.id,d.title,d.category,d.content,d.priority,d.is_authoritative,1 learned FROM knowledge_documents d JOIN conversation_learning_jobs j ON j.document_id=d.id AND j.company_id=d.company_id WHERE d.company_id=? AND d.status='active' AND j.status='completed' ORDER BY d.updated_at DESC LIMIT 3`,[companyId]);}
+export function learnedConversationKnowledge(companyId){return all(`SELECT DISTINCT d.id,d.title,d.category,d.content,d.priority,d.is_authoritative,1 learned FROM knowledge_documents d JOIN conversation_learning_jobs j ON j.document_id=d.id AND j.company_id=d.company_id WHERE d.company_id=? AND d.status='active' AND j.status='completed' AND NOT EXISTS(SELECT 1 FROM conversation_learning_jobs pending WHERE pending.company_id=d.company_id AND pending.document_id=d.id AND pending.status!='completed') ORDER BY d.updated_at DESC LIMIT 3`,[companyId]);}
