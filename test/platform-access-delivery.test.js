@@ -12,7 +12,7 @@ const {db,get,all,run}=await import('../src/db.js');
 const {hashPassword,verifyPassword}=await import('../src/auth.js');
 const {platformUsers,deletePlatformUser}=await import('../src/platform-administration.js');
 const {privateOwnerEmail}=await import('../src/private-company.js');
-const {preparePlatformAccessEmail,validatePlatformAccessEmail,sendPlatformAccessEmail,finishPlatformAccessEmail}=await import('../src/platform-access-delivery.js');
+const {preparePlatformAccessEmail,validatePlatformAccessEmail,sendPlatformAccessEmail,finishPlatformAccessEmail,prunePlatformAccessEmails}=await import('../src/platform-access-delivery.js');
 const originalFetch=globalThis.fetch,provider=[];let responseMode='sent',beforeProvider=null;
 globalThis.fetch=async(url,options)=>{assert.equal(url,'https://api.resend.com/emails');provider.push({url,options,body:JSON.parse(options.body)});beforeProvider?.();if(responseMode==='timeout')throw Object.assign(Error('fixture timeout'),{name:'TimeoutError'});return {ok:responseMode!=='failed',json:async()=>responseMode==='sent'?{id:'fixture-provider-'+provider.length}:responseMode==='unconfirmed'?{}:{message:'fixture rejected'}};};
 after(()=>{globalThis.fetch=originalFetch;db.close();rmSync(directory,{recursive:true,force:true});});
@@ -70,4 +70,16 @@ test('accepted delivery survives deletion of its operator without attributing th
  responseMode='sent';const delivery=await sendPlatformAccessEmail(prepared),result=finishPlatformAccessEmail(prepared,delivery);assert.equal(result.email_sent,true);assert.equal(result.status,'sent');
  const record=JSON.parse(get('SELECT value FROM settings WHERE key=?',[prepared.receipt_key]).value),event=get("SELECT user_id,details FROM security_events WHERE event_type='platform_access_email_sent' AND json_extract(details,'$.request_id')=? ORDER BY id DESC LIMIT 1",[JSON.parse(get('SELECT details FROM security_events WHERE id=?',[prepared.audit_event_id]).details).request_id]);
  assert.equal(record.status,'sent');assert.equal(record.provider_id,delivery.id);assert.equal(event.user_id,null);assert.equal(JSON.parse(event.details).actor_user_id,operatorId);assert.equal(JSON.parse(event.details).target_user_id,recipient);
+});
+
+
+test('scheduled cleanup expires only old access receipts with a valid JSON timestamp and respects its batch limit',()=>{
+ const prefix='platform-access-email:cleanup-fixture-',old=Date.now()-3*24*60*60_000,recent=Date.now(),calls=provider.length;
+ const samples=[['a-old',{created_at:old,status:'sent'}],['b-old',{created_at:old,status:'failed'}],['c-recent',{created_at:recent,status:'sending'}],['d-missing',{status:'sent'}],['e-malformed','{not-json']];
+ for(const [suffix,value]of samples)run('INSERT INTO settings(key,value) VALUES(?,?)',[prefix+suffix,typeof value==='string'?value:JSON.stringify(value)]);
+ run('INSERT INTO settings(key,value) VALUES(?,?)',['unrelated-cleanup-fixture',JSON.stringify({created_at:old})]);
+ assert.equal(prunePlatformAccessEmails({limit:1}),1);assert.equal(get('SELECT key FROM settings WHERE key=?',[prefix+'a-old']),undefined);assert.ok(get('SELECT key FROM settings WHERE key=?',[prefix+'b-old']));
+ assert.equal(prunePlatformAccessEmails({limit:100}),1);assert.equal(prunePlatformAccessEmails({limit:100}),0);
+ for(const suffix of ['c-recent','d-missing','e-malformed'])assert.ok(get('SELECT key FROM settings WHERE key=?',[prefix+suffix]));
+ assert.ok(get('SELECT key FROM settings WHERE key=?',['unrelated-cleanup-fixture']));assert.equal(provider.length,calls,'Housekeeping must never send an access email.');
 });

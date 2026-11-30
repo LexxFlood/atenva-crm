@@ -107,6 +107,6 @@ export function finishPlatformAccessEmail(prepared,delivery={}){
 
 export function prunePlatformAccessEmails({limit=100}={}){
  const amount=Number.isSafeInteger(limit)?Math.max(1,Math.min(limit,500)):100;
- const expired=all("SELECT key FROM settings WHERE key GLOB 'platform-access-email:*' AND json_valid(value) AND CAST(json_extract(value,'created_at') AS INTEGER)<? ORDER BY key LIMIT ?",[Date.now()-2*24*60*60_000,amount]);
+ const expired=all("SELECT key FROM settings WHERE key GLOB 'platform-access-email:*' AND json_valid(value) AND CAST(json_extract(CASE WHEN json_valid(value) THEN value ELSE '{}' END,'$.created_at') AS INTEGER)<? ORDER BY key LIMIT ?",[Date.now()-2*24*60*60_000,amount]);
  for(const item of expired)run('DELETE FROM settings WHERE key=?',[item.key]);return expired.length;
 }
