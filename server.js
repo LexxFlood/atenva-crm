@@ -57,6 +57,7 @@ import { managedWhatsAppChallenge } from './src/whatsapp-verification.js';
 import { registerBackgroundTask } from './src/background-task.js';
 import {preparePasswordRecovery,finishPasswordRecovery,verifyPasswordRecovery,completePasswordRecovery,passwordRecoveryEmailConfigured} from './src/password-recovery.js';
 import {sendPasswordRecoveryEmail} from './src/email.js';
+import {preparePlatformAccessEmail,validatePlatformAccessEmail,sendPlatformAccessEmail,finishPlatformAccessEmail,prunePlatformAccessEmails} from './src/platform-access-delivery.js';
 import {setWorkflowContextJobListener} from './src/workflow-context-queue.js';
 import {processWorkflowContextJobs} from './src/workflow-context.js';
 import { createConversationSendQueue } from './src/conversation-send-queue.js';
@@ -778,6 +779,26 @@ async function handleBinaryConversationMedia(request,response,url){
  finally{abort.abort();response.removeListener?.('close',disconnect);}
 }
 
+async function handlePlatformAccessEmailRequest(request,response,url){
+ if(!allowRate(`platform-access-email:${clientIp(request)}`,30,60000))return sendJson(response,429,{error:'Aguarde antes de reenviar outro acesso.'},{'Retry-After':'60'});
+ let body;
+ try{body=JSON.parse((await readBody(request,{maxBytes:4096})).toString('utf8'));}catch(error){return sendJson(response,error.statusCode||400,{error:'Informe os dados do acesso.'});}
+ const actor=()=>{const auth=authenticate(request);if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});if(!sameOrigin(request)||request.headers['x-csrf-token']!==auth.csrfToken)throw Object.assign(new Error('Proteção de sessão inválida. Atualize a página.'),{statusCode:403});return auth;};
+ const write=callback=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot,leaseWaitMs:45000},async()=>{const result=callback();await persistDatabaseSnapshot(databasePath,db);return result;});
+ const read=callback=>withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},callback);
+ let prepared;
+ try{
+  prepared=await write(()=>preparePlatformAccessEmail(actor(),Number(url.pathname.split('/')[4]),body,{idempotencyKey:request.headers['idempotency-key']}));
+  if(prepared.done)return sendJson(response,200,prepared.result);
+  try{await read(()=>validatePlatformAccessEmail(actor(),prepared));}catch(error){await write(()=>finishPlatformAccessEmail(prepared,{sent:false,reason:'access_changed'}));throw error;}
+  // The provider runs outside the database writer. Persist its result even when
+  // delivery is unconfirmed so a retry uses the same provider idempotency key.
+  const delivery=await sendPlatformAccessEmail(prepared);
+  const result=await write(()=>finishPlatformAccessEmail(prepared,delivery));
+  return sendJson(response,result.email_sent?200:502,result.email_sent?result:{...result,error:result.message||'Não foi possível confirmar o envio do e-mail. Tente novamente.'});
+ }catch(error){const status=error.statusCode||503;return sendJson(response,status,{error:error.statusCode?error.message:'Não foi possível reenviar o acesso agora. Tente novamente.',code:error.code||'ACCESS_EMAIL_UNAVAILABLE'});}
+}
+
 async function handleConversationTranscriptionRequest(request,response,url){
  try{
   if(!sameOrigin(request))return sendJson(response,403,{error:'Origem da solicitação recusada.'});
@@ -976,6 +997,7 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
   if(request.method==='POST'&&/^\/api\/conversations\/\d+\/messages$/.test(url.pathname))return keepConversationSendAlive(handleConversationTextRequest(request,response,url));
   if(request.method==='POST'&&/^\/api\/conversations\/\d+\/attachments$/.test(url.pathname))return keepConversationSendAlive(handleConversationAttachmentRequest(request,response,url));
   if(request.method==='POST'&&/^\/api\/conversations\/\d+\/audio$/.test(url.pathname))return keepConversationSendAlive(handleConversationAudioRequest(request,response,url));
+  if(request.method==='POST'&&/^\/api\/platform\/users\/\d+\/resend-access$/.test(url.pathname))return handlePlatformAccessEmailRequest(request,response,url);
   if(request.method==='POST'&&/^\/api\/conversations\/\d+\/messages\/\d+\/transcription$/.test(url.pathname))return handleConversationTranscriptionRequest(request,response,url);
   if(['GET','HEAD'].includes(request.method)&&/^\/api\/conversations\/\d+\/messages\/\d+\/media$/.test(url.pathname))return handleConversationMediaRequest(request,response,url);
   if(request.method==='GET'&&metaReadPaths.has(url.pathname))return handleMetaReadRequest(request,response,url);
@@ -1052,7 +1074,7 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
     try{
       // Scheduled follow-ups run first; share one budget with pending AI work.
       const deadline=Date.now()+100_000;
-      const workflow=await withDatabase(()=>({events:flushWorkflowEvents({limit:200}),sla:checkWorkflowSlas(),intelligence_seed:seedPendingChannelIntelligence({limit:100})}));
+      const workflow=await withDatabase(()=>({events:flushWorkflowEvents({limit:200}),sla:checkWorkflowSlas(),intelligence_seed:seedPendingChannelIntelligence({limit:100}),access_email_receipts_pruned:prunePlatformAccessEmails({limit:100})}));
       const result=await processScheduledMessages(null,{inboundResult:{processed:0,failed:0,results:[]},withDatabase,recordHealth:false});
       result.workflow=workflow;
       if(Date.now()+25000<deadline){

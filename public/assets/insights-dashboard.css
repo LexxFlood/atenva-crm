@@ -88,4 +88,20 @@
 #view-qualification .insights-monthly-chart .insights-month>span{font-size:.7rem;line-height:20px}
 #view-qualification .insights-monthly-chart .insights-month-track{height:100%;min-height:110px;max-width:54px;border:0}
 #view-qualification .insights-monthly-chart .insights-month-track i{box-shadow:inset 0 0 0 1px #00000005}
+
+/* Optional result reports retain full labels and exact values in accessible text. */
+#view-qualification .insights-period-chart{min-height:250px}
+#view-qualification .insights-period-chart .insights-monthly{overscroll-behavior-x:contain;overscroll-behavior-y:auto}
+#view-qualification .insights-period-chart .insights-month{min-width:80px;grid-template-rows:24px minmax(150px,1fr) minmax(36px,auto)}
+#view-qualification .insights-period-chart .insights-month>strong{font-size:.8125rem;line-height:24px}
+#view-qualification .insights-period-chart .insights-month>span{white-space:normal;overflow-wrap:anywhere;font-size:.75rem;line-height:1.35}
+#view-qualification .insights-period-chart .insights-month-track{width:66%;max-width:62px}
+.insights-conversion-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 18px}
+.insights-conversion-head>strong{font-size:1.8rem;color:var(--text);line-height:1.2}
+.insights-conversion-head>span{font-size:.75rem;line-height:1.5;color:var(--muted)}
+.insights-stage-conversions{display:flex;gap:12px;flex-wrap:wrap;list-style:none;margin:16px 0;padding:0}
+.insights-stage-conversions>li{display:flex;align-items:center;gap:10px;padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:var(--surface-soft);font-size:.72rem;line-height:1.4}
+.insights-stage-conversions span{color:var(--muted);overflow-wrap:anywhere}
+.insights-stage-conversions strong{color:var(--text);white-space:nowrap}
+@media(max-width:600px){#view-qualification .insights-period-chart{min-height:230px}.insights-stage-conversions{display:grid;grid-template-columns:minmax(0,1fr)}.insights-stage-conversions>li{justify-content:space-between}}
 #view-qualification .insights-monthly-chart .insights-month-track i:first-child{border-radius:4px 4px 0 0}

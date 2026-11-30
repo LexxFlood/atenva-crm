@@ -1,6 +1,13 @@
 import {presentationChoices} from './chart-presentation.js';
 export const insightBlockId=name=>'report-'+String(name||'bloco').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
 export const insightCatalogDescriptions={
+ 'report-ganhos-por-vendedor':'Quantidade e valor dos negócios ganhos por responsável e fechamento no período.',
+ 'report-negocios-ganhos':'Valor total em BRL dos negócios ganhos no período selecionado.',
+ 'report-conversao-entre-etapas':'Passagens registradas entre etapas e conversão da coorte criada no período.',
+ 'report-desempenho-mensal-de-negocios':'Abertos, ganhos e perdidos por mês de criação, de acordo com o status atual.',
+ 'report-numero-de-ganhos-por-mes':'Quantidade de negócios ganhos agrupados pelo mês de fechamento.',
+ 'report-valor-de-ganhos-por-mes':'Valor em BRL dos ganhos por mês de fechamento.',
+
  'qualification-lead':'Leads capturados no período selecionado, ainda em descoberta.',
  'qualification-mql':'Contatos do período que atendem aos critérios de marketing.',
  'qualification-sql':'Contatos do período qualificados para abordagem comercial.',

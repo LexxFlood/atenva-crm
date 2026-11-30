@@ -37,13 +37,15 @@ export function platformUsers(context){
  return all(`SELECT u.id,u.name,u.email,u.role,u.avatar,u.status,u.is_active,u.is_master,u.active_company_id AS company_id,
  CASE WHEN u.is_master=1 THEN home.name ELSE current.name END AS company_name,
  CASE WHEN u.is_master=1 THEN CAST(visibility.value AS INTEGER) ELSE u.active_company_id END AS team_company_id,
- m.role AS company_role,current.slug AS _active_company_slug,home.slug AS _team_company_slug,CASE WHEN disabled.value='1' THEN 1 ELSE 0 END AS _platform_staff_disabled FROM users u
+ m.role AS company_role,current.slug AS _active_company_slug,home.slug AS _team_company_slug,CASE WHEN disabled.value='1' THEN 1 ELSE 0 END AS _platform_staff_disabled,
+ CASE WHEN substr(u.password_hash,1,7)='scrypt$' AND length(u.password_hash)=168 THEN 1 ELSE 0 END AS _has_password,
+ EXISTS(SELECT 1 FROM user_company_memberships access JOIN company_profiles company ON company.id=access.company_id WHERE access.user_id=u.id AND access.is_active=1 AND company.deleted_at IS NULL AND (company.status='active' OR(company.status='trial' AND(company.trial_ends_at IS NULL OR julianday(company.trial_ends_at)>julianday('now')))) AND (company.slug<>'padock-camiseteria' OR lower(u.email)=?)) AS _can_login_company FROM users u
  LEFT JOIN settings visibility ON visibility.key='platform-admin-team:'||u.id
  LEFT JOIN company_profiles home ON home.id=CAST(visibility.value AS INTEGER)
  LEFT JOIN company_profiles current ON current.id=u.active_company_id
  LEFT JOIN settings disabled ON disabled.key='platform-staff-disabled:'||u.id
  LEFT JOIN user_company_memberships m ON m.user_id=u.id AND m.company_id=CASE WHEN u.is_master=1 THEN home.id ELSE current.id END
- ORDER BY u.is_master DESC,CASE WHEN lower(u.email)=? THEN 0 ELSE 1 END,u.name`,[primaryAdminEmail()]).filter(user=>!isPrivateOwner(user)||isPrivateOwner(context.user)||user.is_master||user._platform_staff_disabled||generalAdmin).map(({_active_company_slug,_team_company_slug,_platform_staff_disabled,...user})=>{
+ ORDER BY u.is_master DESC,CASE WHEN lower(u.email)=? THEN 0 ELSE 1 END,u.name`,[privateOwnerEmail,primaryAdminEmail()]).filter(user=>!isPrivateOwner(user)||isPrivateOwner(context.user)||user.is_master||user._platform_staff_disabled||generalAdmin).map(({_active_company_slug,_team_company_slug,_platform_staff_disabled,_has_password,_can_login_company,...user})=>{
   const principal=isProtectedPlatformOwner(user),own=Number(user.id)===Number(context.user.id),disabled=Boolean(isPrivateOwner(user)&&_platform_staff_disabled&&!user.is_master),staff=Boolean(user.is_master||disabled);
   const protectedPrivate=isPrivateOwner(user)&&!isPrivateOwner(context.user);
   const identityAllowed=staff?Boolean(generalAdmin&&(!principal||own)):!protectedPrivate;
@@ -51,6 +53,7 @@ export function platformUsers(context){
   const privatePointer=(isPrivateCompany(_active_company_slug)||isPrivateCompany(_team_company_slug))&&!isPrivateOwner(context.user);
   return {...user,...(privatePointer?{company_id:null,company_name:null,company_role:null,team_company_id:null}:{}),memberships:memberships.get(user.id)||[],is_general_admin:principal,platform_role:staff?(principal?'general_admin':'onboarding_manager'):null,is_platform_staff:staff,platform_access_disabled:disabled,
    can_promote_to_platform:Boolean(generalAdmin&&!staff&&user.is_active&&!principal),
+   can_resend_access:Boolean(identityAllowed&&user.is_active&&!disabled&&_has_password&&(user.is_master||_can_login_company)),
    can_edit_identity:identityAllowed,can_set_password:identityAllowed,can_edit_email:Boolean(identityAllowed&&!principal&&!isPrivateOwner(user)),
    can_manage_access:accessAllowed,can_delete:accessAllowed,can_edit_role:Boolean(accessAllowed&&!isPrivateOwner(user)),
    can_edit_team:Boolean(!protectedPrivate&&user.is_master&&generalAdmin&&!principal)};

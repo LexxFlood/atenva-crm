@@ -43,7 +43,7 @@ test('expanded operation metrics use real message outcomes, current service mode
 });
 
 test('new metrics remain optional and formats/layouts persist alongside prior customizations',async()=>{
- assert.equal(overviewMetrics.length,15);assert.deepEqual(overviewMetricSelection(null),overviewDefaultMetrics);assert.deepEqual(overviewMetricSelection(['sent_messages','completed_tasks']),['sent_messages','completed_tasks']);
+ assert.equal(overviewMetrics.length,16);assert.deepEqual(overviewMetricSelection(null),overviewDefaultMetrics);assert.deepEqual(overviewMetricSelection(['sent_messages','completed_tasks']),['sent_messages','completed_tasks']);
  for(const key of ['task_status','service_modes','lead_channels','contacts_daily'])assert.ok(overviewOperationalBlocks.includes(key));for(const key of ['won_deals','pipeline_value','funnel'])assert.ok(!overviewOperationalBlocks.includes(key));
  const f=tenant(),layout={operations:{span:22,height:350,presentation:'table',title:'Minha operação'},received_messages:{span:12,height:180,hidden:false,presentation:'table'},task_status:{span:30,height:340,hidden:false,presentation:'pie'},service_modes:{span:30,height:340,hidden:true,presentation:'bars'},lead_channels:{span:30,height:340,presentation:'table'},contacts_daily:{span:30,height:340,presentation:'line'},pipeline_value:{hidden:true,title:'Legacy preserved'}};
  assert.deepEqual(normalizeOverviewLayout(layout),layout);await call(f,'PUT','dashboard/preferences',{layout});await call(f,'PUT','dashboard/preferences',{cards:['received_messages','sent_messages','completed_tasks']});const saved=await call(f,'GET','dashboard/preferences');assert.deepEqual(saved.layout,layout);assert.deepEqual(saved.cards,['received_messages','sent_messages','completed_tasks']);

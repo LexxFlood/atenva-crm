@@ -1,7 +1,7 @@
 import {lossReasonMetrics} from './loss-reasons.js';
 import {internalTaskSql} from './task-origin.js';
 import {all,get} from './db.js';
-import {companyTeam} from './platform-administration.js';
+import {companyOwnerCandidates} from './company-owners.js';
 import {decorateDealSources} from './lead-sources.js';
 import {originEvidenceSql} from './deal-attribution.js';
 import {workflowAnalytics} from './pipeline-workflow.js';
@@ -10,10 +10,11 @@ import {commercialContactSql,inboundLeadSql} from './contact-lifecycle-policy.js
 import {commercialDealSql,historicalSalesSql} from './contact-reporting-policy.js';
 import {pipelineReportSelection,pipelineDealFilter,pipelineContactFilter,pipelineConversationFilter,pipelineTaskFilter} from './report-pipeline-scope.js';
 import {contactNameSql} from './contact-details.js';
+import {stageConversion} from './report-stage-conversion.js';
 const fail=message=>Object.assign(new Error(message),{statusCode:400});
 export function insightsDashboard(companyId,url){
  const {start,end}=reportDateRange(url,{days:90}),selection=pipelineReportSelection(companyId,url),pipelineId=selection.pipeline;
- const members=companyTeam(companyId).filter(user=>user.is_active).map(({id,name})=>({id,name}));
+ const members=companyOwnerCandidates(companyId).map(({id,name})=>({id,name}));
  const ownerText=url.searchParams.get('owner')||'';const owner=ownerText?Number(ownerText):null;
  if(ownerText&&(!Number.isSafeInteger(owner)||!members.some(user=>user.id===owner)))throw fail('Responsável inválido para esta empresa.');
  const ownerScope=`ct.company_id=? AND (? IS NULL OR d.owner_id=?) AND ${pipelineDealFilter(companyId,pipelineId,'d')}`,scope=`${ownerScope} AND ${pipelineId===null?commercialDealSql('d','ct'):'1=1'}`,financialScope=`${ownerScope} AND ${historicalSalesSql('d','ct')}`;
@@ -34,8 +35,8 @@ export function insightsDashboard(companyId,url){
  const forecast=all(`SELECT strftime('%Y-%m',d.expected_close_at) AS month,COUNT(*) AS count,COALESCE(SUM(CASE WHEN d.currency='BRL' THEN d.value_cents ELSE 0 END),0) AS value,
  COALESCE(SUM(CASE WHEN d.currency='BRL' THEN d.value_cents*MIN(100,MAX(0,s.probability))/100.0 ELSE 0 END),0) AS weighted
  FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id WHERE ${scope} AND d.status='open' AND date(d.expected_close_at) BETWEEN ? AND ? GROUP BY month ORDER BY month`,range);
- const team=all(`SELECT d.owner_id,COUNT(*) AS closed,SUM(d.status='won') AS won,SUM(d.status='lost') AS lost,COALESCE(SUM(CASE WHEN d.status='won' AND d.currency='BRL' THEN d.value_cents ELSE 0 END),0) AS revenue
- FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ${financialScope} AND d.status IN ('won','lost') AND ${createdDate('d.closed_at')} BETWEEN ? AND ? GROUP BY d.owner_id ORDER BY revenue DESC,won DESC`,range).map(row=>({...row,name:members.find(user=>user.id===row.owner_id)?.name||'Sem responsável ativo'}));
+ const team=all(`SELECT d.owner_id,COALESCE(u.name,CASE WHEN d.owner_id IS NULL THEN 'Sem responsável' ELSE 'Responsável anterior' END) AS name,COUNT(*) AS closed,SUM(d.status='won') AS won,SUM(d.status='lost') AS lost,COALESCE(SUM(CASE WHEN d.status='won' AND d.currency='BRL' THEN d.value_cents ELSE 0 END),0) AS revenue
+ FROM deals d JOIN contacts ct ON ct.id=d.contact_id LEFT JOIN users u ON u.id=d.owner_id AND EXISTS(SELECT 1 FROM user_company_memberships owner_scope WHERE owner_scope.user_id=u.id AND owner_scope.company_id=ct.company_id) WHERE ${financialScope} AND d.status IN ('won','lost') AND ${createdDate('d.closed_at')} BETWEEN ? AND ? GROUP BY d.owner_id ORDER BY revenue DESC,won DESC`,range);
  const sources=all(`SELECT COALESCE(ls.name,'Não informado') AS source,COUNT(*) AS total,SUM(${won}) AS won,COALESCE(SUM(CASE WHEN ${won} AND d.currency='BRL' THEN d.value_cents ELSE 0 END),0) AS revenue
  FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id LEFT JOIN company_lead_sources ls ON ls.id=d.lead_source_id AND ls.company_id=ct.company_id WHERE ${scope} AND ${createdDate('d.created_at')} BETWEEN ? AND ? GROUP BY COALESCE(ls.name,'Não informado') ORDER BY total DESC LIMIT 10`,range);
  const tracked=`EXISTS(SELECT 1 FROM contact_attribution_events e WHERE e.company_id=ct.company_id AND e.contact_id=ct.id AND e.deal_id=d.id AND ${originEvidenceSql('e')})`;
@@ -75,7 +76,7 @@ export function insightsDashboard(companyId,url){
  const overview=filteredOverview(companyId,{start,end,owner,pipelineId,selectedPipeline:selection.selected});
  const reportStages=stages??overview.stages.map(stage=>({id:stage.id,name:stage.label,count:stage.current_value,stale:stage.stale,value:stage.amount}));
  const workflowUrl=new URL(url);workflowUrl.searchParams.set('start',start);workflowUrl.searchParams.set('end',end);
- return {workflow:workflowAnalytics(companyId,workflowUrl),overview,range:{start,end,owner,pipeline:pipelineId},pipelines:selection.pipelines,members,currency:'BRL',closed:{...closed,win_rate:closed.total?Number(closed.won||0)/closed.total*100:0},portfolio,tasks,service,team,sources,stages:reportStages,tracking,pipeline_results,
+ return {stage_conversion:stageConversion(companyId,{start,end,owner,pipelineId,selectedPipeline:selection.selected}),workflow:workflowAnalytics(companyId,workflowUrl),overview,range:{start,end,owner,pipeline:pipelineId},pipelines:selection.pipelines,members,currency:'BRL',closed:{...closed,win_rate:closed.total?Number(closed.won||0)/closed.total*100:0},portfolio,tasks,service,team,sources,stages:reportStages,tracking,pipeline_results,
  monthly_started:months.map(month=>({month,total:0,open:0,won:0,lost:0,...monthlyStarted.find(row=>row.month===month)})),
  monthly_revenue:months.map(month=>({month,value:0,count:0,...monthlyRevenue.find(row=>row.month===month)})),forecast};
 }

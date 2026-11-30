@@ -29,14 +29,14 @@ const axisValue=(value,format,currency)=>{
 const shortLabel=value=>/^\d{4}-\d{2}-\d{2}$/.test(String(value))?new Date(value+'T12:00:00Z').toLocaleDateString('pt-BR',{day:'numeric',month:'short',timeZone:'America/Sao_Paulo'}):String(value??'');
 const unitLabel=(series,currency)=>series.label+({money:` (${currency})`,percent:' (%)',minutes:' (min)',days:' (dias)'}[series.format]||'');
 
-export function renderPresentation(model,type,{width=720}={}){
+export function renderPresentation(model,type,{width=720,singleView=false}={}){
  const rows=model?.rows||[],series=model?.series||[{label:'Valor'}],currency=model?.currency||'BRL';
  const graphSeries=series.map((s,index)=>({...s,index})).filter(s=>s.chart!==false);
  const format=(value,index,row)=>presentationValue(value,row?.format||series[index]?.format,currency);
  const table=()=>`<div class="presentation-table"><table><caption class="presentation-sr-only">${escape(model?.title||'Valores do relatório')}</caption><thead><tr><th scope="col">${escape(model?.labelTitle||'Indicador')}</th>${series.map(s=>`<th scope="col">${escape(s.label)}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr><th scope="row">${escape(row.label)}</th>${series.map((_,index)=>`<td class="${numeric(row.values?.[index])?'presentation-numeric':''}">${escape(format(row.values?.[index],index,row))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
  const values=rows.flatMap(row=>graphSeries.map(s=>row.values?.[s.index]).filter(numeric).map(Number));
  const legend=()=>`<div class="presentation-legend">${graphSeries.map(s=>`<span><i style="background:${color(s.color,s.index)}"></i>${escape(unitLabel(s,currency))}</span>`).join('')}</div>`;
- const extraValues=()=>`<details class="presentation-values"><summary>${graphSeries.length<series.length?'Ver todos os indicadores':'Ver valores em tabela'}</summary>${table()}</details>`;
+ const extraValues=()=>singleView?'':`<details class="presentation-values"><summary>${graphSeries.length<series.length?'Ver todos os indicadores':'Ver valores em tabela'}</summary>${table()}</details>`;
  if(!rows.length)return `<div class="block-presentation" data-presentation="${escape(type)}"><p class="presentation-empty" ${model?.error?'role="alert"':''}>${escape(model?.error||model?.emptyMessage||'Nenhum dado no período selecionado.')}</p>${model?.error?'<button type="button" class="ghost-button" data-presentation-retry>Tentar novamente</button>':''}</div>`;
  let html='';
  if(type==='table')html=table();
@@ -65,8 +65,9 @@ export function renderPresentation(model,type,{width=720}={}){
 }
 
 export function ensurePresentationStyles(){if(document.querySelector('link[data-presentation-style]'))return;const link=document.createElement('link');link.rel='stylesheet';link.href='/assets/chart-presentation.css?v=20261124-funnel-fit';link.dataset.presentationStyle='';document.head.append(link);}
-export function mountPresentation(node,getModel){
+export function mountPresentation(node,getModel,{singleView=false}={}){
  ensurePresentationStyles();
+ const supplementary=singleView?[...node.querySelectorAll('.presentation-values')].map(el=>({el,hidden:el.hidden})):[];for(const {el}of supplementary)el.hidden=true;
  const persistent='.panel-header,.metric-label,.metric-icon,.insight-chart-title,.insights-block-tools,.insights-block-display,.overview-block-tools,.overview-block-size,.insights-custom-description,.overview-resize-handle,.insights-funnel-summary,.insights-funnel-explanation,[data-presentation-persist]';
  const native=[...node.children].filter(el=>!el.matches(persistent)),original=new Map(native.map(el=>[el,el.style.display]));
  const host=document.createElement('div');host.className='block-presentation-host';host.hidden=true;node.append(host);
@@ -74,8 +75,8 @@ export function mountPresentation(node,getModel){
  const measure=()=>Math.max(260,Math.round(host.getBoundingClientRect().width||node.clientWidth||752)-32);
  const apply=(type='default')=>{
   if(disposed)return;currentType=type;const next=getModel();for(const el of native)el.style.display=type==='default'?original.get(el):'none';host.hidden=type==='default';node.dataset.presentation=type;
-  const width=type==='default'?0:measure();if(type!=='default'&&(previous!==type||model!==next||Math.abs(lastWidth-width)>=4)){const bodyModel=next?.caption&&node.querySelector(':scope>.insights-funnel-explanation')?{...next,caption:''}:next;host.innerHTML=renderPresentation(bodyModel,type,{width});previous=type;model=next;lastWidth=width;}
+  const width=type==='default'?0:measure();if(type!=='default'&&(previous!==type||model!==next||Math.abs(lastWidth-width)>=4)){const bodyModel=next?.caption&&node.querySelector(':scope>.insights-funnel-explanation')?{...next,caption:''}:next;host.innerHTML=renderPresentation(bodyModel,type,{width,singleView});previous=type;model=next;lastWidth=width;}
  };
  const observer=globalThis.ResizeObserver?new ResizeObserver(()=>{if(!node.isConnected){observer.disconnect();return;}if(currentType!=='default'&&!host.hidden)apply(currentType);}):null;observer?.observe(host);
- return {apply,choices:()=>presentationChoices(getModel()?.kind),destroy(){if(disposed)return;disposed=true;observer?.disconnect();for(const el of native)el.style.display=original.get(el);host.remove();delete node.dataset.presentation;}};
+ return {apply,choices:()=>presentationChoices(getModel()?.kind),destroy(){if(disposed)return;disposed=true;observer?.disconnect();for(const el of native)el.style.display=original.get(el);host.remove();for(const {el,hidden}of supplementary)el.hidden=hidden;delete node.dataset.presentation;}};
 }

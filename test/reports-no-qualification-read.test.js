@@ -7,6 +7,7 @@ import {insightFunnelOrientation} from '../public/assets/insights-layout-model.j
 import {reportFunnelMarkup} from '../public/assets/report-funnel.js';
 import {funnelStageShape,funnelBarPercent} from '../public/assets/funnel-shape.js';
 import {insightPresentationModels} from '../public/assets/dashboard-presentations.js';
+import {supplementalInsightModels} from '../public/assets/insights-dashboard.js';
 import {workspaceWarmReads,mutationAffectedViews} from '../public/assets/workspace-performance.js';
 import {createReportSync} from '../public/assets/report-sync.js';
 import {isPlatformOperator,hasActiveCompany,canOpenAccountSettings} from '../public/assets/account-access-policy.js';
@@ -30,7 +31,7 @@ function fixture({configMode='slow',loadReport=async()=>report(),revenue=false,p
   icon:()=>'<svg></svg>',escapeHtml:String,money:String,lossReasonReport:()=>'<p>Motivos de perda</p>',canManageLossReasons:()=>false,canUse:(_user,key)=>revenue&&key.startsWith('revenue.'),decorateInsights(){},bindLossReasonControls(){},morphFunnel:(...args)=>morphs.push(args),openDealDetail(){},toast:(...args)=>toasts.push(args),
   document:{querySelector:selector=>selector.includes('.dynamic-funnel')?stage:host,querySelectorAll:selector=>selector.includes('.dynamic-funnel article')?[stage]:selector==='[data-funnel-orientation]'?controls:[]},
   api:async(path,options)=>{reads.push({path,options});if(path==='/api/qualification/config'){if(configMode==='failure')throw new Error('Qualification unavailable');return new Promise(()=>{});}return loadReport(path,options);},
-  loadModule:async path=>path.includes('insights-dashboard')?{insightsReports:data=>{reports.push(data);return '<div>Blocos do relatório</div>';},bindInsightsReportFilters:options=>filters.push(options)}:path.includes('insights-layout')?{bindInsightsLayout:options=>{const controller={options,destroyed:false,shown:0,destroy(){this.destroyed=true;},showFunnel(){this.shown++;}};layouts.push(controller);return controller;}}:{revenueInsightCards:()=>'<div>Receita autorizada</div>',bindRevenueInsightBlocks:options=>{revenueBindings.push(options);const controller={destroyed:false,refreshes:0,refresh(){this.refreshes++;},onVisibilityChange(){},destroy(){this.destroyed=true;}};revenueControllers.push(controller);return controller;}}};
+  loadModule:async path=>path.includes('insights-dashboard')?{supplementalInsightModels,insightsReports:data=>{reports.push(data);return '<div>Blocos do relatório</div>';},bindInsightsReportFilters:options=>filters.push(options)}:path.includes('insights-layout')?{bindInsightsLayout:options=>{const controller={options,destroyed:false,shown:0,destroy(){this.destroyed=true;},showFunnel(){this.shown++;}};layouts.push(controller);return controller;}}:{revenueInsightCards:()=>'<div>Receita autorizada</div>',bindRevenueInsightBlocks:options=>{revenueBindings.push(options);const controller={destroyed:false,refreshes:0,refresh(){this.refreshes++;},onVisibilityChange(){},destroy(){this.destroyed=true;}};revenueControllers.push(controller);return controller;}}};
  context.scopedPreference=runInNewContext('('+sourceLine('function scopedPreference(')+')',context);
  context.companyRequestHeaders=runInNewContext('('+companyHeaders+')',context);
  context.lazyWorkspaceContext=runInNewContext('('+sourceLine('function lazyWorkspaceContext(')+')',context);

@@ -71,6 +71,7 @@ import { contactBrowser, contactRecord, searchRecords, dealRecord, dealRecords, 
 import {contactTransferApi} from './contact-transfer.js';
 import {conversationTransferOptions,transferContactOwner} from './contact-ownership.js';
 import {companyOwnerCandidates,companyOwnerMembership,assertCompanyOwner} from './company-owners.js';
+import {preparePlatformAccessEmail,validatePlatformAccessEmail,sendPlatformAccessEmail,finishPlatformAccessEmail} from './platform-access-delivery.js';
 import {businessImportApi} from './business-import.js';
 import {instagramStatus,instagramAccounts,connectInstagram,disconnectInstagram,instagramBinding,prepareInstagramTextDelivery,configureInstagramWebhook,processInstagramWebhook} from './instagram.js';
 import { createHash, randomBytes } from 'node:crypto';
@@ -457,7 +458,8 @@ function dashboard(url, companyId) {
   ), deal_metrics AS (
     SELECT
       COALESCE(SUM(d.value_cents) FILTER (WHERE d.status='open'),0) AS pipeline_value,
-      COUNT(*) FILTER (WHERE d.status='won') AS won_deals
+      COUNT(*) FILTER (WHERE d.status='won') AS won_deals,
+      COALESCE(SUM(d.value_cents) FILTER (WHERE d.status='won' AND d.currency='BRL' AND ${reportDateSql('d.closed_at')} BETWEEN :start AND :end),0) AS sales_value_cents
     FROM deals d JOIN contacts ct ON ct.id=d.contact_id
     WHERE ct.company_id=:companyId AND d.status IN ('open','won') AND ${historicalSalesSql('d','ct')}
   ), run_metrics AS (
@@ -514,6 +516,8 @@ function dashboard(url, companyId) {
     FROM contacts ct LEFT JOIN company_lead_sources ls ON ls.company_id=ct.company_id AND ls.id=(SELECT d.lead_source_id FROM approved_deals d JOIN pipeline_stages s ON s.id=d.stage_id AND s.company_id=ct.company_id JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=ct.company_id WHERE d.contact_id=ct.id ORDER BY d.id DESC LIMIT 1)
     WHERE ct.company_id=? AND ${inboundLeadSql('ct')} AND ${reportDateSql('ct.created_at')} BETWEEN ? AND ? GROUP BY 1 ORDER BY 2 DESC,1`,[companyId,range.start,range.end]);
   const metricDetails = {
+    sales_value_cents: all(`SELECT d.id,d.title,d.value_cents,d.closed_at,${contactNameSql('ct')} AS contact_name
+      FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ct.company_id=? AND ${historicalSalesSql('d','ct')} AND d.status='won' AND d.currency='BRL' AND ${reportDateSql('d.closed_at')} BETWEEN ? AND ? ORDER BY d.closed_at DESC,d.id DESC LIMIT 20`,[companyId,range.start,range.end]),
     new_contacts: all(`SELECT id, name, company, source, created_at FROM contacts
       WHERE company_id=? AND ${inboundLeadSql('contacts')} AND ${reportDateSql('created_at')} BETWEEN ? AND ? ORDER BY created_at DESC LIMIT 6`, [companyId, range.start, range.end]),
     open_conversations: all(`SELECT c.id, ct.name, ct.company, c.last_message_at,
@@ -1403,7 +1407,7 @@ async function routeApiHandler(request, response, url, body, context) {
   if (method === 'GET' && path === '/api/dashboard/preferences') return dashboardPreferences(context.user);
   if (method === 'PUT' && path === '/api/dashboard/preferences') {
     if(body.layout!==undefined){const layout=saveOverviewLayout(context.user.companyId,context.user.id,body.layout);return {layout};}
-    const allowed = ['received_messages','sent_messages','completed_tasks','overdue_tasks','undated_tasks','human_conversations','ai_conversations','closed_conversations','unread_in_period','active_days','pending_tasks','new_contacts', 'open_conversations', 'unanswered_conversations', 'response_minutes', 'pipeline_value', 'won_deals', 'active_leads', 'mqls', 'sqls', 'handoffs'];
+    const allowed = ['sales_value_cents','received_messages','sent_messages','completed_tasks','overdue_tasks','undated_tasks','human_conversations','ai_conversations','closed_conversations','unread_in_period','active_days','pending_tasks','new_contacts', 'open_conversations', 'unanswered_conversations', 'response_minutes', 'pipeline_value', 'won_deals', 'active_leads', 'mqls', 'sqls', 'handoffs'];
     const cards = [...new Set((body.cards || []).filter(card => allowed.includes(card)))].slice(0, 8);
     run(`INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)
       ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`, [`dashboard:${context.user.id}`, JSON.stringify({ cards }), now()]);
@@ -2495,6 +2499,12 @@ async function routeApiHandler(request, response, url, body, context) {
   const platformUserMatch=path.match(/^\/api\/platform\/users\/(\d+)$/);
   if(method==='PATCH'&&platformUserMatch)return updatePlatformUser(context,parseId(platformUserMatch[1]),body||{});
   if(method==='DELETE'&&platformUserMatch)return deletePlatformUser(context,parseId(platformUserMatch[1]));
+  const accessEmailMatch=path.match(/^\/api\/platform\/users\/(\d+)\/resend-access$/);
+  if(method==='POST'&&accessEmailMatch){
+    const prepared=preparePlatformAccessEmail(context,parseId(accessEmailMatch[1]),body,{idempotencyKey:request.headers?.['idempotency-key']});if(prepared.done)return prepared.result;
+    validatePlatformAccessEmail(context,prepared);const result=finishPlatformAccessEmail(prepared,await sendPlatformAccessEmail(prepared));
+    if(!result.email_sent)throw Object.assign(new Error(result.message||'Não foi possível confirmar o envio do acesso.'),{statusCode:502,code:result.email_error});return result;
+  }
   if(method==='GET'&&path==='/api/platform/users')return platformUsers(context);
   if (method === 'GET' && path === '/api/users') {
     requireScopedCompany(context);

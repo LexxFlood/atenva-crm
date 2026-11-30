@@ -68,9 +68,27 @@ test('Insights close, loss, monthly and task facts preserve all-day values and f
  assert.equal(report.overview.loss_reasons.reduce((sum,row)=>sum+row.value,0),2);assert.equal(report.overview.loss_reasons.reduce((sum,row)=>sum+row.amount_cents,0),11000);
  assert.deepEqual(report.overview.recovery.map(row=>({...row})),[{label:'remarketing',value:1}]);
  const overview=await company.read('dashboard');assert.deepEqual(overview.loss_reasons,report.overview.loss_reasons);
+ assert.equal(overview.metrics.sales_value_cents,209000);
+ assert.equal(overview.metricDetails.sales_value_cents.length,5);
+ assert.equal(overview.metricDetails.sales_value_cents.reduce((sum,row)=>sum+row.value_cents,0),209000);
+ assert.equal((await company.read('dashboard','start=2026-10-31&end=2026-10-31')).metrics.sales_value_cents,999999);
  const unscoped=await company.read('insights/dashboard');assert.equal(unscoped.closed.revenue,209000);assert.equal(unscoped.tasks.pending_in_period,5);
  const october=await company.read('insights/dashboard',`start=2026-10-31&end=2026-10-31&owner=${company.owner}`);assert.equal(october.closed.revenue,999999);assert.equal(october.monthly_revenue[0].month,'2026-10');assert.equal(october.monthly_revenue[0].value,999999);assert.equal(october.tasks.completed,1);
  const bothMonths=await company.read('insights/dashboard',`start=2026-10-31&end=2026-11-01&owner=${company.owner}`);assert.deepEqual(bothMonths.monthly_revenue.map(({month,value})=>({month,value})),[{month:'2026-10',value:999999},{month:'2026-11',value:110000}]);
+});
+
+test('Overview sales includes only approved BRL wins closed in the selected period',async()=>{
+ const company=tenant(),foreign=tenant();
+ const add=(scope,{status='won',currency='BRL',closed=boundaries.first,value=10000,stage=scope.stage}={})=>{
+  const ct=contact(scope.id,'2026-09-01');
+  return Number(run("INSERT INTO deals(contact_id,stage_id,owner_id,title,status,value_cents,currency,created_at,closed_at) VALUES (?,?,?,'Sales metric fixture',?,?,?,'2026-09-01',?)",[ct,stage,scope.owner,status,value,currency,closed]).lastInsertRowid);
+ };
+ const won=add(company);
+ add(company,{currency:'USD',value:90000});add(company,{status:'open',value:80000});add(company,{status:'lost',value:70000});add(company,{closed:null,value:60000});add(company,{closed:boundaries.after,value:50000});add(foreign,{value:40000});
+ const overview=await company.read('dashboard');
+ assert.equal(overview.metrics.sales_value_cents,10000);
+ assert.deepEqual(overview.metricDetails.sales_value_cents.map(row=>row.id),[won]);
+ assert.equal(overview.metricDetails.sales_value_cents[0].closed_at,boundaries.first);
 });
 
 test('report ranges default to São Paulo and reject impossible days before database queries',async()=>{

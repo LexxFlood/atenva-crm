@@ -48,3 +48,24 @@ export async function sendPasswordRecoveryEmail({to,name,company_name,temporaryP
   return {sent:true,id:providerId.trim()};
  }catch(error){return {sent:false,reason:error?.name==='TimeoutError'||error?.name==='AbortError'?'email_timeout':'email_send_failed'};}
 }
+
+// Existing-account reminders carry only the sign-in address. They never carry
+// a password, invitation token or password-recovery credential.
+export async function sendCurrentAccessEmail({to,name,companyName,loginUrl,from,providerKey}){
+ const apiKey=process.env.RESEND_API_KEY;
+ if(!apiKey)return {sent:false,reason:'email_provider_not_configured'};
+ if(typeof to!=='string'||to.length>254||!/^\S+@\S+\.\S+$/.test(to)||typeof providerKey!=='string'||!/^atenva-access-[a-f0-9]{64}$/.test(providerKey))return {sent:false,reason:'email_send_failed'};
+ let link;try{link=new URL(loginUrl);const local=['localhost','127.0.0.1','[::1]'].includes(link.hostname)&&process.env.NODE_ENV!=='production';if(link.username||link.password||link.search||link.hash||link.protocol!=='https:'&&!(local&&link.protocol==='http:'))return {sent:false,reason:'email_send_failed'};}catch{return {sent:false,reason:'email_send_failed'};}
+ try{
+  const response=await fetch('https://api.resend.com/emails',{
+   method:'POST',signal:AbortSignal.timeout(8000),headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json','Idempotency-Key':providerKey},
+   body:JSON.stringify({from:from||process.env.EMAIL_FROM||'Atenva <convites@atenva.com.br>',to:[to],subject:'Seu acesso à Atenva',
+    text:`Olá, ${name||'pessoa usuária'}.\n\nA administração reenviou seu link de acesso à ${companyName||'Atenva'}.\n\nAcesse: ${link.href}\nE-mail de acesso: ${to}\n\nEntre com sua senha atual. Sua senha não foi alterada e não é enviada por e-mail. Se precisar recuperá-la, use a opção de recuperação na tela de entrada.`,
+    html:`<!doctype html><html><body style="margin:0;background:#f3f7f1;font-family:Arial,sans-serif;color:#10261a"><div style="max-width:560px;margin:32px auto;background:#fff;border:1px solid #dce8dd;border-radius:18px;padding:36px"><div style="font-weight:800;font-size:24px;color:#123723">Atenva</div><h1 style="font-size:26px">Seu link de acesso</h1><p>Olá, ${escapeHtml(name||'pessoa usuária')}.</p><p>A administração reenviou seu acesso à <strong>${escapeHtml(companyName||'Atenva')}</strong>.</p><p>E-mail de acesso: <strong>${escapeHtml(to)}</strong></p><p>Entre com sua <strong>senha atual</strong>. Sua senha não foi alterada e não é enviada por e-mail.</p><p style="margin:28px 0"><a href="${escapeHtml(link.href)}" style="display:inline-block;background:#123723;color:#fff;text-decoration:none;padding:14px 22px;border-radius:10px;font-weight:700">Acessar a Atenva</a></p><p style="font-size:13px;color:#6d7c72">Se precisar recuperar a senha, use a opção de recuperação na tela de entrada.</p></div></body></html>`})
+  });
+  const payload=await response.json().catch(()=>null),id=payload?.id||payload?.data?.id;
+  if(!response.ok)return {sent:false,reason:'email_send_failed'};
+  if(typeof id!=='string'||!id.trim()||id.length>200)return {sent:false,reason:'email_send_unconfirmed'};
+  return {sent:true,id:id.trim()};
+ }catch(error){return {sent:false,reason:error?.name==='TimeoutError'||error?.name==='AbortError'?'email_timeout':'email_send_failed'};}
+}

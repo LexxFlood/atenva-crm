@@ -7,7 +7,7 @@ const records=(series,rows)=>({kind:'records',series:series.map(label=>({label,f
 const month=value=>new Date(`${value}-01T12:00:00Z`).toLocaleDateString('pt-BR',{month:'short',year:'2-digit',timeZone:'America/Sao_Paulo'});
 const date=value=>!value?'—':/^\d{4}-\d{2}-\d{2}$/.test(value)?new Date(value+'T12:00:00Z').toLocaleDateString('pt-BR',{timeZone:'America/Sao_Paulo'}):Number.isFinite(Date.parse(value))?new Date(String(value).includes('T')?value:String(value).replace(' ','T')+'Z').toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'}):String(value);
 export function overviewPresentationModels(d){
- const models={},m=d.metrics||{};for(const [key,value] of Object.entries(m))models[key]=metric('No período',value,key==='response_minutes'?'minutes':key==='pipeline_value'?'money':'number');
+ const models={},m=d.metrics||{};for(const [key,value] of Object.entries(m))models[key]=metric('No período',value,key==='response_minutes'?'minutes':['pipeline_value','sales_value_cents'].includes(key)?'money':'number');
  models.traffic={kind:'volume',labelTitle:'Dia',series:[{label:'Recebidas',color:'#8fcf55'},{label:'Enviadas',color:'#286b50'}],rows:(d.trend||[]).map(item=>row(item.day,item.inbound,item.outbound)),pieRows:[row('Recebidas',(d.trend||[]).reduce((sum,item)=>sum+Number(item.inbound||0),0)),row('Enviadas',(d.trend||[]).reduce((sum,item)=>sum+Number(item.outbound||0),0))]};
  models.operations=stats(overviewOperationRows(m));
  models.task_status={kind:'distribution',labelTitle:'Situação',series:[{label:'Tarefas'}],rows:[row('Pendentes no prazo',Math.max(0,Number(m.pending_tasks||0)-Number(m.overdue_tasks||0))),row('Pendentes atrasadas',m.overdue_tasks??0),row('Concluídas no período',m.completed_tasks??0)]};
