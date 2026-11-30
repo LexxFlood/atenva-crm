@@ -2,6 +2,20 @@
 @media(max-width:600px){.block-presentation{padding:14px}.presentation-bars>div{grid-template-columns:minmax(60px,1fr) minmax(0,2fr)}.presentation-pie{gap:16px}.overview-customize-dialog{padding:18px}.overview-customize-dialog footer{flex-wrap:wrap}.overview-customize-dialog footer button{flex:1 1 120px}}
 .metric-card.highlight .block-presentation{color:inherit}.metric-card.highlight .block-presentation th,.metric-card.highlight .block-presentation td{border-color:#ffffff30}
 
+/* A full-height hit area makes each day easy to inspect, including zero values. */
+.presentation-line-chart{position:relative;min-width:0}
+.presentation-line-hit{cursor:crosshair;outline:none}
+.presentation-line-hit:focus-visible{stroke:var(--green-700);stroke-width:1;stroke-dasharray:3 4}
+.presentation-line-guide{pointer-events:none}
+.presentation-line-guide[hidden],.presentation-line-guide [hidden],.presentation-line-tooltip[hidden]{display:none!important}
+.presentation-line-guide line{stroke:var(--muted);stroke-width:1;stroke-dasharray:3 4;opacity:.7}
+.presentation-line-tooltip{position:absolute;z-index:4;box-sizing:border-box;width:max-content;max-width:calc(100% - 16px);padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--text);box-shadow:0 5px 20px #0002;pointer-events:none;font-size:.78rem;line-height:1.4;overflow-wrap:anywhere}
+.presentation-line-tooltip>strong{display:block;margin-bottom:7px;font-weight:600}
+.presentation-line-tooltip>span{display:flex;gap:7px;align-items:center}
+.presentation-line-tooltip>span>span{min-width:0}
+.presentation-line-tooltip i{width:9px;height:9px;border-radius:3px;flex-shrink:0}
+.presentation-line-tooltip b{font-weight:700;font-variant-numeric:tabular-nums;margin-left:auto;white-space:nowrap}
+
 /* Data-first charts: consistent typography, real axes and exact accessible values. */
 .block-presentation{padding:20px;line-height:1.45}.block-presentation-host{min-width:0;max-width:100%}.block-presentation .presentation-note{margin:0 0 18px;font-size:.75rem}.presentation-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .block-presentation table{font-size:.78rem}.block-presentation th,.block-presentation td{padding:12px 10px;vertical-align:top}.block-presentation thead{background:var(--surface-soft)}.block-presentation tbody th{font-weight:500}.block-presentation td.presentation-numeric{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}.presentation-empty{margin:0;padding:10px 0;font-size:.8rem}.presentation-legend{gap:10px 20px;margin-bottom:20px;color:var(--muted);font-size:.75rem}.presentation-legend i,.presentation-pie li>i{width:10px;height:10px;border-radius:3px}
