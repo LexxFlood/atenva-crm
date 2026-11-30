@@ -12,7 +12,7 @@ const {db,get,run,all,ensureCompanyPipelines}=await import('../src/db.js');
 const {seed}=await import('../src/seed.js');seed();
 const {leadSources}=await import('../src/lead-sources.js');
 const {intelligenceSettings,saveIntelligenceSettings}=await import('../src/platform-intelligence.js');
-const {queueChannelIntelligence,pendingChannelIntelligenceJobs,seedCompanyChannelIntelligence,prepareChannelIntelligence}=await import('../src/channel-intelligence.js');
+const {queueChannelIntelligence,pendingChannelIntelligenceJobs,seedCompanyChannelIntelligence,seedPendingChannelIntelligence,prepareChannelIntelligence,channelIntelligenceRuntime}=await import('../src/channel-intelligence.js');
 const {processChannelIntelligence}=await import('../src/channel-intelligence-worker.js');
 const originalFetch=globalThis.fetch;let sequence=0,activeReservation=null;
 after(()=>{globalThis.fetch=originalFetch;db.close();rmSync(directory,{recursive:true,force:true});});
@@ -97,7 +97,7 @@ test('missing model configuration never guesses a channel or changes data from m
 test('disabling and re-enabling resumes queued, claimed and exhausted jobs without keeping an obsolete claim or retry limit',async()=>{
  const queued=fixture(),processing=fixture({company:queued.company}),failed=fixture({company:queued.company});for(const f of [queued,processing,failed]){message(f,'Vim pelo Instagram e gostaria de um orçamento.');queueChannelIntelligence(f.company,f.conversation);}
  const claimed=prepareChannelIntelligence(processing.company,processing.conversation);assert.ok(claimed.job.claim_token);
- model(()=>{throw Error('Transient synthetic model failure');});for(let i=0;i<3;i++)await processChannelIntelligence(worker(failed));
+ model(()=>{throw Error('Transient synthetic model failure');});for(let i=0;i<3;i++){if(i)run("UPDATE settings SET value=json_set(value,'$.next_attempt_at','2000-01-01T00:00:00Z') WHERE key=?",[`channel-intelligence-job:v1:${failed.company}:${failed.conversation}`]);await processChannelIntelligence(worker(failed));}
  const read=f=>JSON.parse(get('SELECT value FROM settings WHERE key=?',[`channel-intelligence-job:v1:${f.company}:${f.conversation}`]).value);assert.equal(read(failed).attempts,3);assert.equal(read(failed).status,'failed');
  const previousRevisions=new Map([queued,processing,failed].map(f=>[f.conversation,read(f).revision]));config(queued.company,{channel_attribution:{enabled:false}});for(const f of [queued,processing,failed]){const job=read(f);assert.equal(job.status,'disabled');assert.equal(job.claim_token,null);}assert.deepEqual(pendingChannelIntelligenceJobs({companyId:queued.company,limit:100}),[]);
  config(queued.company,{channel_attribution:{enabled:true}});seedCompanyChannelIntelligence(queued.company,{limit:100});
@@ -125,4 +125,106 @@ test('queueing a long existing conversation reads at most one bounded message an
  try{queueChannelIntelligence(f.company,f.conversation);}finally{prototype.get=originalGet;prototype.all=originalAll;}
  assert.ok(reads.length>0);assert.ok(reads.every(rows=>rows.length<=1),'enqueueing must not scan the complete message history');for(const row of reads.flat())for(const value of Object.values(row))if(typeof value==='string')assert.ok(value.length<=16000,'the latest message read is bounded');
  const saved=get('SELECT value FROM settings WHERE key=?',[`channel-intelligence-job:v1:${f.company}:${f.conversation}`]).value;assert.ok(saved.length<3000);assert.doesNotMatch(saved,/Historical context|preserved content|long current context/);
+});
+
+test('adding and renaming active organization sources revisits completed history without requiring a new inbound message',async()=>{
+ const f=fixture(),foreign=fixture(),origin='Conheci vocês no Jornal do Bairro e vim conversar.',id=message(f,origin);message(foreign,origin);
+ model(()=>empty());seedCompanyChannelIntelligence(f.company);await drain(f);assert.equal(get('SELECT source FROM contacts WHERE id=?',[f.contact]).source,'whatsapp');assert.equal(pending(foreign).length,0);
+ const source=Number(run("INSERT INTO company_lead_sources(company_id,code,name,name_key,icon,color,position) VALUES(?,'custom_newspaper','Jornal do Bairro','jornal do bairro','file','#598176',100)",[f.company]).lastInsertRowid);
+ assert.equal(seedPendingChannelIntelligence({companyId:f.company}).queued,1);let calls=0;
+ model(data=>{calls++;assert.equal(data.sources.find(item=>item.id===source).name,calls===1?'Jornal do Bairro':'Jornal da Cidade');assert.equal(data.messages[0].id,id);return {source_id:source,confidence:.99,evidence:[{message_id:id,quote:origin}],reason:'O contato informa sua origem no jornal cadastrado.'};});await drain(f);
+ assert.equal(get('SELECT source FROM contacts WHERE id=?',[f.contact]).source,'custom_newspaper');assert.equal(get('SELECT lead_source_id FROM deals WHERE id=?',[f.deal]).lead_source_id,source);
+ run("UPDATE company_lead_sources SET name='Jornal da Cidade',name_key='jornal da cidade' WHERE id=? AND company_id=?",[source,f.company]);assert.equal(seedPendingChannelIntelligence({companyId:f.company}).queued,1);await drain(f);assert.equal(calls,2);
+ const before=get('SELECT total_changes() n').n;assert.equal(seedPendingChannelIntelligence({companyId:f.company}).queued,0);assert.equal(get('SELECT total_changes() n').n,before);assert.equal(pending(foreign).length,0);
+});
+
+test('historical audio uses only a completed textual transcription and never includes attachment payloads',async()=>{
+ const f=fixture(),origin='Vim pelo Instagram depois de ver as publicações de vocês.',audio=message(f,'[Áudio em processamento] Transcrição pendente.',{type:'audio'}),pendingAudio=message(f,'[Áudio em processamento] Transcrição pendente.',{type:'audio'}),brokenAudio=message(f,'[Áudio sem transcrição] Ouvir mensagem.',{type:'audio'});
+ run('UPDATE messages SET metadata=? WHERE id=?',[JSON.stringify({transcribed:true,transcript:origin,audio_data:'data:audio/ogg;base64,'+'x'.repeat(200000)}),audio]);
+ run('UPDATE messages SET metadata=? WHERE id=?',[JSON.stringify({transcribed:false,transcript:'Vim de um anúncio do Google, ainda sem transcrição confirmada.'}),pendingAudio]);run("UPDATE messages SET metadata='invalid metadata' WHERE id=?",[brokenAudio]);
+ model(data=>{assert.equal(data.messages.find(item=>item.id===audio).text,origin);assert.equal(data.messages.find(item=>item.id===pendingAudio).text,'');assert.equal(data.messages.find(item=>item.id===brokenAudio).text,'');assert.doesNotMatch(JSON.stringify(data),/audio_data|base64|anúncio do Google/);return {source_id:f.source('instagram').id,confidence:.99,evidence:[{message_id:audio,quote:origin}],reason:'Origem declarada pelo contato em áudio transcrito.'};});
+ queueChannelIntelligence(f.company,f.conversation);await drain(f);assert.equal(get('SELECT source FROM contacts WHERE id=?',[f.contact]).source,'instagram');assert.deepEqual(JSON.parse(get('SELECT custom_fields FROM contacts WHERE id=?',[f.contact]).custom_fields).channel_attribution.message_ids,[audio]);
+});
+
+test('transient provider failures retry after bounded backoff beyond three attempts and preserve origin until recovery',async()=>{
+ const f=fixture(),origin='Vim pelo Instagram e quero conhecer o serviço.',id=message(f,origin),key=`channel-intelligence-job:v1:${f.company}:${f.conversation}`;let calls=0;
+ model(()=>{calls++;throw Error('Synthetic temporary provider outage');});queueChannelIntelligence(f.company,f.conversation);
+ for(let i=0;i<4;i++){
+  if(i)run("UPDATE settings SET value=json_set(value,'$.next_attempt_at','2000-01-01T00:00:00Z') WHERE key=?",[key]);
+  await processChannelIntelligence({...worker(f),conversationId:null});const job=JSON.parse(get('SELECT value FROM settings WHERE key=?',[key]).value);assert.equal(job.status,'failed');assert.equal(job.attempts,i+1);assert.ok(Date.parse(job.next_attempt_at)>Date.now());assert.ok(Date.parse(job.next_attempt_at)<=Date.now()+300000);assert.equal(get('SELECT source FROM contacts WHERE id=?',[f.contact]).source,'whatsapp');
+  assert.equal(pending(f).length,0);await processChannelIntelligence(worker(f));assert.equal(calls,i+1,'an explicit worker must also respect the persisted cooldown');
+ }
+ run("UPDATE settings SET value=json_set(value,'$.next_attempt_at','2000-01-01T00:00:00Z') WHERE key=?",[key]);assert.equal(pending(f).length,1);
+ model(()=>({source_id:f.source('instagram').id,confidence:.99,evidence:[{message_id:id,quote:origin}],reason:'Origem explícita após recuperação do provedor.'}));await drain(f);assert.equal(get('SELECT source FROM contacts WHERE id=?',[f.contact]).source,'instagram');assert.equal(channelIntelligenceRuntime(f.company).failed_count,0);
+});
+
+test('a repaired model configuration reopens completed seed cursors and failed jobs immediately',async()=>{
+ const f=fixture(),origin='Vim pelo Instagram e quero um orçamento.',id=message(f,origin),originalKey=process.env.AI_API_KEY;let calls=0;
+ model(()=>{calls++;throw Error('Synthetic missing/rejected key');});seedCompanyChannelIntelligence(f.company);await processChannelIntelligence(worker(f));assert.equal(channelIntelligenceRuntime(f.company).status,'failed');
+ try{
+  process.env.AI_API_KEY='synthetic-repaired-key';assert.equal(seedPendingChannelIntelligence({companyId:f.company}).queued,1);
+  model(()=>({source_id:f.source('instagram').id,confidence:.99,evidence:[{message_id:id,quote:origin}],reason:'Origem explícita com provedor recuperado.'}));await drain(f);assert.equal(get('SELECT source FROM contacts WHERE id=?',[f.contact]).source,'instagram');assert.equal(calls,1);
+ }finally{process.env.AI_API_KEY=originalKey;}
+});
+
+test('backfill includes legacy commercial contacts and excludes staff, partner and unrelated tenants',()=>{
+ const f=fixture(),legacyCustomer=fixture({company:f.company}),staff=fixture({company:f.company}),partner=fixture({company:f.company}),foreign=fixture();
+ run('UPDATE contacts SET commercial_type=NULL WHERE id=?',[f.contact]);run("UPDATE contacts SET commercial_type=NULL,lifecycle='customer' WHERE id=?",[legacyCustomer.contact]);run("UPDATE contacts SET commercial_type='collaborator' WHERE id=?",[staff.contact]);run("UPDATE contacts SET commercial_type='partner' WHERE id=?",[partner.contact]);for(const item of [f,legacyCustomer,staff,partner,foreign])message(item,'Vim pelo Instagram e quero conhecer o serviço.');
+ seedCompanyChannelIntelligence(f.company);assert.deepEqual(pendingChannelIntelligenceJobs({companyId:f.company}).map(item=>item.conversation_id).sort((a,b)=>a-b),[f.conversation,legacyCustomer.conversation].sort((a,b)=>a-b));assert.equal(pending(foreign).length,0);
+});
+
+test('runtime is read-only, scoped to the organization, reports queue recovery and exposes no evidence or provider secrets',async()=>{
+ const f=fixture(),foreign=fixture(),origin='Vim pelo Instagram e quero conversar.',id=message(f,origin);message(foreign,'Outro contato em outra empresa.');queueChannelIntelligence(foreign.company,foreign.conversation);
+ const runtime=()=>{const changes=get('SELECT total_changes() n').n,result=channelIntelligenceRuntime(f.company);assert.equal(get('SELECT total_changes() n').n,changes);assert.doesNotMatch(JSON.stringify(result),/Vim pelo|synthetic-channel-key|contact_id|conversation_id|source_id|message_id/);return result;};
+ assert.equal(runtime().status,'idle');queueChannelIntelligence(f.company,f.conversation);assert.equal(runtime().pending_count,1);assert.equal(runtime().status,'pending');
+ const prepared=prepareChannelIntelligence(f.company,f.conversation);assert.equal(runtime().status,'running');assert.equal(runtime().running_count,1);run("UPDATE settings SET value=json_set(value,'$.claimed_at','2000-01-01T00:00:00Z') WHERE key=?",[`channel-intelligence-job:v1:${f.company}:${f.conversation}`]);assert.equal(runtime().status,'pending');
+ const {failChannelIntelligence}=await import('../src/channel-intelligence.js');failChannelIntelligence(prepared,Object.assign(new Error('private failure'),{code:'MODEL_PRIVATE_FAILURE'}));assert.equal(runtime().status,'failed');assert.equal(runtime().failed_count,1);assert.ok(runtime().next_retry_at);assert.doesNotMatch(JSON.stringify(runtime()),/PRIVATE|private failure/);
+ queueChannelIntelligence(f.company,f.conversation,{force:true});model(()=>({source_id:f.source('instagram').id,confidence:.99,evidence:[{message_id:id,quote:origin}],reason:'Origem explicitamente informada.'}));await drain(f);assert.equal(runtime().status,'completed');assert.ok(runtime().last_completed_at);assert.ok(runtime().last_failed_at);assert.equal(runtime().failed_count,0);assert.equal(runtime().next_retry_at,null);
+ const saved=process.env.AI_API_KEY;delete process.env.AI_API_KEY;try{assert.equal(runtime().status,'unavailable');assert.equal(runtime().reason,'provider_unavailable');}finally{process.env.AI_API_KEY=saved;}
+ run('UPDATE company_lead_sources SET is_active=0 WHERE company_id=?',[f.company]);assert.equal(runtime().reason,'no_sources');config(f.company,{channel_attribution:{enabled:false}});assert.equal(runtime().status,'disabled');assert.equal(runtime().pending_count,0);
+});
+
+test('organization instructions reach the model and confidence changes reprocess existing evidence using the configured threshold',async()=>{
+ const f=fixture(),origin='Vim pelo Instagram para conhecer a empresa.',id=message(f,origin),instructions='As campanhas orgânicas mencionam o perfil principal.';
+ config(f.company,{channel_attribution:{min_confidence:.95,instructions}});let calls=0;
+ model((data,body)=>{calls++;assert.ok(body.messages[0].content.includes(instructions));assert.equal(data.messages[0].id,id);return {source_id:f.source('instagram').id,confidence:.91,evidence:[{message_id:id,quote:origin}],reason:'O contato informa o perfil pelo qual chegou.'};});
+ seedCompanyChannelIntelligence(f.company);await drain(f);assert.equal(get('SELECT source FROM contacts WHERE id=?',[f.contact]).source,'whatsapp');assert.equal(channelIntelligenceRuntime(f.company).reason,'low_confidence');
+ config(f.company,{channel_attribution:{min_confidence:.9}});assert.equal(seedPendingChannelIntelligence({companyId:f.company}).queued,1);await drain(f);assert.equal(calls,2);assert.equal(get('SELECT source FROM contacts WHERE id=?',[f.contact]).source,'instagram');assert.equal(get('SELECT lead_source_id FROM deals WHERE id=?',[f.deal]).lead_source_id,f.source('instagram').id);
+});
+
+test('inactive, expired and deleted organizations cannot start a model call or receive a stale attribution result',async()=>{
+ for(const unavailable of ['inactive','expired','deleted']){
+  const f=fixture(),origin='Vim pelo Instagram e preciso de uma proposta.',id=message(f,origin);queueChannelIntelligence(f.company,f.conversation);let calls=0;model(()=>{calls++;return empty();});
+  const disable=()=>unavailable==='inactive'?run("UPDATE company_profiles SET status='suspended' WHERE id=?",[f.company]):unavailable==='expired'?run("UPDATE company_profiles SET status='trial',trial_ends_at='2000-01-01T00:00:00Z' WHERE id=?",[f.company]):run("UPDATE company_profiles SET deleted_at='2026-11-01T00:00:00Z' WHERE id=?",[f.company]);
+  disable();await processChannelIntelligence(worker(f));assert.equal(calls,0);assert.equal(channelIntelligenceRuntime(f.company).status,'disabled');assert.equal(get('SELECT source FROM contacts WHERE id=?',[f.contact]).source,'whatsapp');
+  run("UPDATE company_profiles SET status='active',trial_ends_at=NULL,deleted_at=NULL WHERE id=?",[f.company]);let enter,release;const reached=new Promise(resolve=>enter=resolve);
+  model(async()=>{calls++;enter();await new Promise(resolve=>release=resolve);return {source_id:f.source('instagram').id,confidence:.99,evidence:[{message_id:id,quote:origin}],reason:'Origem explícita em conversa.'};});const task=processChannelIntelligence(worker(f));await reached;disable();release();await task;
+  assert.equal(calls,1);assert.equal(get('SELECT source FROM contacts WHERE id=?',[f.contact]).source,'whatsapp');assert.equal(get('SELECT lead_source_id FROM deals WHERE id=?',[f.deal]).lead_source_id,f.source('whatsapp').id);
+ }
+});
+
+test('worker limit bounds the total attempted batches across conversations including failures',async()=>{
+ const first=fixture(),second=fixture({company:first.company}),third=fixture({company:first.company});message(first,'Ainda não informei minha origem.');for(let index=0;index<125;index++)message(second,`Histórico comercial sem origem ${index}.`);message(third,'Também não informei a origem.');for(const f of [first,second,third])queueChannelIntelligence(f.company,f.conversation);
+ let calls=0;model(()=>{calls++;return empty();});const result=await processChannelIntelligence({...worker(first),conversationId:null,maxBatches:20,limit:2});assert.equal(result.attempted,2);assert.equal(result.processed,2);assert.equal(calls,2);assert.equal(pendingChannelIntelligenceJobs({companyId:first.company}).length,2,'the third conversation and the second history remainder stay durable');
+ const failed=await processChannelIntelligence({...worker(first),conversationId:null,maxBatches:20,limit:1,authorize:()=>{throw Object.assign(new Error('Synthetic access rejection'),{statusCode:403});}});assert.equal(failed.attempted,1);assert.equal(failed.failed,1);assert.equal(calls,2);
+ model(()=>{calls++;throw Error('Synthetic transient provider failure');});const outage=await processChannelIntelligence({...worker(first),conversationId:null,maxBatches:20,limit:1});assert.equal(outage.attempted,1);assert.equal(outage.failed,1);assert.equal(outage.processed,0);assert.equal(calls,3);
+ for(const limit of [0,-1,21,1.5,'1'])await assert.rejects(()=>processChannelIntelligence({...worker(first),limit}),TypeError);
+});
+
+test('new live conversations outrank a hundred historical backfill jobs without discarding that backlog',async()=>{
+ const first=fixture(),history=[first];for(let index=0;index<99;index++)history.push(fixture({company:first.company}));for(const f of history)message(f,'Histórico comercial que aguarda a atribuição de canal.');
+ assert.equal(seedCompanyChannelIntelligence(first.company,{limit:100}).queued,100);
+ const live=fixture({company:first.company});message(live,'Vim pelo Instagram e quero conversar agora.');queueChannelIntelligence(live.company,live.conversation);
+ const scheduled=pendingChannelIntelligenceJobs({companyId:first.company,limit:100});assert.equal(scheduled[0].conversation_id,live.conversation);assert.equal(scheduled.length,100);let selected=null;
+ model(data=>{selected=data.messages[0].id;return empty();});await processChannelIntelligence({...worker(first),conversationId:null,limit:1,maxBatches:20});assert.equal(selected,get('SELECT id FROM messages WHERE conversation_id=?',[live.conversation]).id);assert.equal(pendingChannelIntelligenceJobs({companyId:first.company,limit:100}).length,100,'all hundred historical conversations remain durably pending');
+ assert.ok(history.every(f=>JSON.parse(get('SELECT value FROM settings WHERE key=?',[`channel-intelligence-job:v1:${f.company}:${f.conversation}`]).value).priority===0));
+});
+
+test('promoting a matching historical job retains its partial cursor, active claim and compare-and-swap revision',async()=>{
+ const f=fixture();for(let index=0;index<125;index++)message(f,`Histórico comercial sem origem ${index}.`);seedCompanyChannelIntelligence(f.company);const key=`channel-intelligence-job:v1:${f.company}:${f.conversation}`,read=()=>JSON.parse(get('SELECT value FROM settings WHERE key=?',[key]).value);
+ assert.equal(read().priority,0);model(()=>empty());await processChannelIntelligence({...worker(f),limit:1});const partial=read();assert.equal(partial.cursor.index,120);assert.equal(partial.priority,0);const claimed=prepareChannelIntelligence(f.company,f.conversation);assert.equal(claimed.job.priority,0);
+ const promoted=queueChannelIntelligence(f.company,f.conversation);assert.equal(promoted.priority,1);assert.equal(promoted.status,'processing');assert.equal(promoted.claim_token,claimed.job.claim_token);assert.equal(promoted.revision,claimed.job.revision);assert.deepEqual(promoted.cursor,partial.cursor);assert.equal(promoted.processed_characters,partial.processed_characters);
+ queueChannelIntelligence(f.company,f.conversation,{priority:'history'});assert.equal(read().priority,1,'a matching seed cannot downgrade a live job');
+ const {finishChannelIntelligence}=await import('../src/channel-intelligence.js');finishChannelIntelligence(claimed,empty());assert.equal(read().status,'completed');assert.equal(read().priority,1);
+ assert.throws(()=>queueChannelIntelligence(f.company,f.conversation,{priority:'urgent'}),error=>error.code==='CHANNEL_PRIORITY_INVALID');
 });

@@ -94,7 +94,7 @@ test('a later model failure keeps the exact earlier checkpoint and the next requ
  const completed=finishConversationSummary(resumed,modelResult(resumed));assert.equal(completed.summary_progress.processed_messages,240);assert.equal(completed.summary_fallback_reason,undefined);
 });
 
-test('invalid or failed provider output falls back honestly without storing raw remote data',async()=>{
+test('invalid or failed provider output keeps truthful local facts without claiming completed AI work or storing raw remote data',async()=>{
  for(const invalid of ['network','status','json','foreign-evidence','extra-field']){
   const f=fixture(),id=message(f,'Preciso entender o valor antes de decidir.');
   globalThis.fetch=async()=>{
@@ -103,7 +103,7 @@ test('invalid or failed provider output falls back honestly without storing raw 
    if(invalid==='json')return Response.json({choices:[{message:{content:'PRIVATE_REMOTE_ECHO invalid-json'}}]});
    return Response.json({choices:[{message:{content:JSON.stringify({summary:'Síntese candidata.',next_action:'Confirmar a dúvida.',evidence_message_ids:[invalid==='foreign-evidence'?id+100000:id],...(invalid==='extra-field'?{secret:'PRIVATE_REMOTE_ECHO'}:{})})}}]});
   };
-  const result=await processConversationSummary(workerOptions(f));assert.equal(result.summary_method,'local');assert.equal(result.summary_progress.complete,true);assert.match(result.summary,/valor/);assert.match(result.summary_fallback_reason,/^SUMMARY_MODEL_(?:INVALID|UNAVAILABLE)$/);
+  const result=await processConversationSummary(workerOptions(f));assert.equal(result.summary_method,'local');assert.equal(result.summary_progress.complete,false);assert.match(result.summary_progress.status,/^(?:failed|unavailable)$/);assert.match(result.summary,/valor/);assert.match(result.summary_fallback_reason,/^SUMMARY_MODEL_(?:INVALID|UNAVAILABLE)$/);assert.equal(get('SELECT summary FROM conversations WHERE id=?',[f.conversation]).summary,'Resumo operacional anterior');
   assert.equal(conversationSummary(f.companyId,f.conversation).summary_fallback_reason,result.summary_fallback_reason);assert.equal(JSON.stringify(all('SELECT value FROM settings WHERE key LIKE ?',[`conversation-summary:v2:${f.companyId}:${f.conversation}`])).includes('PRIVATE_REMOTE_ECHO'),false);
   assert.equal(get('SELECT next_action FROM conversations WHERE id=?',[f.conversation]).next_action,'Handoff preservado');
  }
@@ -117,4 +117,17 @@ test('foreign conversations and foreign citations are rejected; exhausted budget
  assert.throws(()=>finishConversationSummary(prepared,{...modelResult(prepared),evidence_message_ids:[99999999]}),error=>error.code==='SUMMARY_MODEL_INVALID');assert.equal(get('SELECT total_changes() n').n,changes);
  let calls=0;globalThis.fetch=async()=>{calls++;throw Error('must not call');};
  await assert.rejects(()=>processConversationSummary({...workerOptions(f),deadline:Date.now()+1000}),error=>error.code==='SUMMARY_BUDGET_EXHAUSTED');assert.equal(calls,0);assert.equal(get('SELECT total_changes() n').n,changes);
+});
+
+test('failed refresh of a completed synthesis keeps the prior result and remains retryable',async()=>{
+ const f=fixture();message(f,'Necessidade sintetizada anteriormente.');const prepared=prepareConversationSummary(f.companyId,f.conversation);finishConversationSummary(prepared,modelResult(prepared,'Síntese anterior validada.'));
+ globalThis.fetch=async()=>new Response('Unavailable',{status:503});const failed=await processConversationSummary(workerOptions(f));assert.equal(failed.summary,'Síntese anterior validada.');assert.equal(failed.summary_progress.status,'unavailable');assert.equal(prepareConversationSummary(f.companyId,f.conversation,{force:false}).done,undefined);
+ globalThis.fetch=async(_url,init)=>{const input=JSON.parse(JSON.parse(init.body).messages[1].content);return Response.json({choices:[{message:{content:JSON.stringify({summary:'Síntese revisada após recuperação.',next_action:'Confirmar o próximo passo registrado.',evidence_message_ids:[input.messages[0].id]})}}]});};
+ const retried=await processConversationSummary({...workerOptions(f),force:false});assert.equal(retried.summary,'Síntese revisada após recuperação.');assert.equal(retried.summary_progress.status,'completed');
+});
+
+test('a conversation reassigned to a different contact cannot inherit a former contact summary after model failure',async()=>{
+ const first=fixture(),replacement=fixture();message(first,'Necessidade do contato anterior.');const prepared=prepareConversationSummary(first.companyId,first.conversation);finishConversationSummary(prepared,modelResult(prepared,'Síntese exclusiva do contato anterior.'));
+ run('UPDATE conversations SET contact_id=? WHERE id=?',[replacement.contact,first.conversation]);globalThis.fetch=async()=>new Response('Unavailable',{status:503});const failed=await processConversationSummary(workerOptions(first));
+ assert.equal(failed.summary_method,'local');assert.equal(failed.summary_stale,undefined);assert.doesNotMatch(failed.summary,/Síntese exclusiva do contato anterior/);assert.equal(failed.summary_progress.complete,false);
 });

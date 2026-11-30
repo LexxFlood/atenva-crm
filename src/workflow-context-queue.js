@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {all,get,run,now,asJson,transaction} from './db.js';
 import {workflowPipeline} from './pipeline-workflow-policy.js';
+import {workflowContextModelStatus} from './workflow-context-model.js';
 
 const eventTypes=new Set(['MESSAGE_RECEIVED','MESSAGE_SENT','MEETING_SCHEDULED','MEETING_COMPLETED','PROPOSAL_CREATED','PROPOSAL_SENT','PROPOSAL_ACCEPTED','CONTRACT_SENT','CONTRACT_SIGNED','PAYMENT_CREATED','PAYMENT_CONFIRMED','QUALIFICATION_COMPLETED','LEAD_QUALIFIED','FOLLOW_UP_COMPLETED']);
 const messageTypes=new Set(['MESSAGE_RECEIVED','MESSAGE_SENT']);
@@ -15,6 +16,7 @@ const messageFields=`m.id,m.conversation_id,m.direction,m.sender_type,m.sender_i
 const usableMessage=`((m.direction='inbound' AND m.sender_type='contact' AND m.status NOT IN('queued','failed')) OR (m.direction='outbound' AND m.sender_type IN('human','ai') AND m.status IN('sent','delivered','read'))) AND m.type IN('text','button','interactive','image','video','document','audio') AND COALESCE(json_extract(${messageMetadata},'$.audio_pending'),0)!=1 AND trim(${effectiveContent})!='' AND ${effectiveContent} NOT LIKE '[Áudio sem transcrição]%'`;
 let jobListener=null;
 export function setWorkflowContextJobListener(listener){jobListener=typeof listener==='function'?listener:null;}
+export function workflowCompanyActive(companyId){return positive(companyId)&&Boolean(get("SELECT 1 FROM company_profiles WHERE id=? AND deleted_at IS NULL AND(status='active' OR(status='trial' AND(trial_ends_at IS NULL OR julianday(trial_ends_at)>julianday('now'))))",[Number(companyId)]));}
 
 function ownedDeal(companyId,dealId){return get(`SELECT d.*,s.pipeline_id FROM approved_deals d JOIN contacts c ON c.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id AND s.company_id=c.company_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=c.company_id WHERE c.company_id=? AND d.id=? AND d.status='open' AND d.admission_status='approved' AND COALESCE(ps.is_visible,1)=1`,[companyId,dealId]);}
 function held(companyId,dealId){const control=get('SELECT hold_policy,hold_until FROM workflow_deal_controls WHERE company_id=? AND deal_id=?',[companyId,dealId]);return Boolean(control&&(control.hold_policy==='permanent'||control.hold_policy==='deterministic'||control.hold_policy==='timed'&&stamp(control.hold_until)>Date.now()));}
@@ -37,6 +39,7 @@ function contextRules(pipeline,stage){return pipeline.rules.filter(rule=>{
  return rule.from_stage_id===stage.id&&rule.event_type==='CONTEXT_MATCHED'&&['automatic','suggest'].includes(rule.mode)&&typeof rule.natural_context==='string'&&rule.natural_context.trim().length>=8&&to?.is_visible&&to.local_position>stage.local_position&&to.policy.automatic_transition_enabled;
  }).map(rule=>{const to=pipeline.stages.find(value=>value.id===rule.to_stage_id);return {...rule,to_stage_name:to.name,from_policy:stage.policy,to_policy:to.policy};});}
 function policyContext(companyId,deal,event){
+ if(!workflowCompanyActive(companyId))return null;
  const pipeline=workflowPipeline(companyId,deal.pipeline_id),stage=pipeline.stages.find(value=>value.id===deal.stage_id);
  const saved=get('SELECT updated_at FROM workflow_pipeline_policies WHERE company_id=? AND pipeline_id=?',[companyId,deal.pipeline_id]);
  if(!pipeline.enabled||pipeline.config.context_analysis_enabled!==true||!stage?.is_visible||!stage.policy.automatic_transition_enabled||held(companyId,deal.id))return null;
@@ -58,7 +61,7 @@ function loadEvent(id){return get('SELECT * FROM workflow_events WHERE id=?',[id
 export function enqueueWorkflowContextEvent(input){
  if(!positive(input?.id))return null;
  const inserted=transaction(()=>{
-  const event=loadEvent(Number(input.id));if(!event||event.source==='AI'||!eventTypes.has(event.event_type)||!positive(event.company_id)||!positive(event.deal_id))return null;
+  const event=loadEvent(Number(input.id));if(!event||event.source==='AI'||!eventTypes.has(event.event_type)||!positive(event.company_id)||!positive(event.deal_id)||!workflowCompanyActive(event.company_id))return null;
   const existing=get('SELECT * FROM workflow_context_jobs WHERE event_id=?',[event.id]);if(existing)return {job:existing,inserted:false};
   // The default is off: avoid materializing portfolio/policies for every message.
   if(!get(`SELECT 1 FROM deals d JOIN pipeline_stages s ON s.id=d.stage_id JOIN workflow_pipeline_policies p ON p.pipeline_id=s.pipeline_id AND p.company_id=s.company_id WHERE d.id=? AND p.company_id=? AND p.enabled=1 AND json_extract(CASE WHEN json_valid(p.config) THEN p.config ELSE '{}' END,'$.context_analysis_enabled')=1`,[event.deal_id,event.company_id]))return null;
@@ -79,13 +82,30 @@ function recoverExpired(companyId=null){
  const scope=companyId===null?'':' AND company_id=?',params=companyId===null?[]:[companyId];
  run(`UPDATE workflow_context_jobs SET status=CASE WHEN attempts>=? THEN 'failed' ELSE 'pending' END,claim_token=NULL,claimed_at=NULL,available_at=CURRENT_TIMESTAMP,error='claim_expired',updated_at=CURRENT_TIMESTAMP WHERE status='processing' AND julianday(claimed_at)<=julianday('now','-${claimSeconds} seconds')${scope}`,[maxAttempts,...params]);
 }
+const recoverableErrors=new Set(['WORKFLOW_CONTEXT_MODEL_UNAVAILABLE','WORKFLOW_CONTEXT_MODEL_TIMEOUT','WORKFLOW_CONTEXT_MODEL_REJECTED','WORKFLOW_CONTEXT_INVALID_RESPONSE','WORKFLOW_CONTEXT_PROCESSING_FAILED','claim_expired']);
+// A temporary outage must not permanently strand otherwise valid work. Retry
+// at most one three-attempt cycle per five minutes, and never replay obsolete
+// message, policy, ownership or business-version evidence.
+export function recoverFailedWorkflowContextJobs({companyId=null,onlyId=null,limit=20}={}){
+ if(companyId!==null&&!positive(companyId)||onlyId!==null&&!positive(onlyId)||!workflowContextModelStatus().available)return 0;
+ const bounded=Math.max(1,Math.min(100,Number.isSafeInteger(limit)?limit:20));
+ return transaction(()=>{let recovered=0;
+  const errors=[...recoverableErrors],jobs=all(`SELECT * FROM workflow_context_jobs WHERE status='failed' AND error IN(${errors.map(()=>'?').join(',')}) AND julianday(updated_at)<=julianday('now','-5 minutes')${companyId===null?'':' AND company_id=?'}${onlyId===null?'':' AND id=?'} ORDER BY updated_at,id LIMIT ?`,[...errors,...(companyId===null?[]:[Number(companyId)]),...(onlyId===null?[]:[Number(onlyId)]),bounded]);
+  for(const job of jobs){const state=snapshotState(job);
+   if(!state.valid){run("UPDATE workflow_context_jobs SET status='skipped',error=?,updated_at=? WHERE id=? AND status='failed'",[state.reason,now(),job.id]);continue;}
+   recovered+=Number(run("UPDATE workflow_context_jobs SET status='pending',attempts=0,claim_token=NULL,claimed_at=NULL,available_at=CURRENT_TIMESTAMP,error=NULL,result='{}',updated_at=? WHERE id=? AND status='failed'",[now(),job.id]).changes);
+  }
+  return recovered;
+ });
+}
 export function listPendingWorkflowContextJobs({companyId=null,limit=20}={}){
  if(companyId!==null&&!positive(companyId))return [];
  const bounded=Math.max(1,Math.min(100,Number.isSafeInteger(limit)?limit:20));
- return transaction(()=>{recoverExpired(companyId);return all(`SELECT * FROM workflow_context_jobs WHERE status='pending' AND attempts<? AND julianday(available_at)<=julianday('now')${companyId===null?'':' AND company_id=?'} ORDER BY id LIMIT ?`,[maxAttempts,...(companyId===null?[]:[Number(companyId)]),bounded]);});
+ return transaction(()=>{recoverExpired(companyId);recoverFailedWorkflowContextJobs({companyId,limit:bounded});return all(`SELECT * FROM workflow_context_jobs WHERE status='pending' AND attempts<? AND julianday(available_at)<=julianday('now')${companyId===null?'':' AND company_id=?'} ORDER BY id LIMIT ?`,[maxAttempts,...(companyId===null?[]:[Number(companyId)]),bounded]);});
 }
 
 function snapshotState(job){
+ if(!workflowCompanyActive(job.company_id))return {valid:false,reason:'company_inactive'};
  const event=loadEvent(job.event_id);if(!event||event.company_id!==job.company_id||event.deal_id!==job.deal_id||event.deal_uuid!==job.deal_uuid||event.expected_version!==job.expected_version||event.expected_stage_id!==job.expected_stage_id||event.source==='AI'||!eventTypes.has(event.event_type))return {valid:false,reason:'event_changed'};
  const deal=ownedDeal(job.company_id,job.deal_id);if(!deal||deal.workflow_uuid!==job.deal_uuid||deal.workflow_version!==job.expected_version||deal.stage_id!==job.expected_stage_id||deal.contact_id!==event.contact_id||deal.pipeline_id!==job.pipeline_id)return {valid:false,reason:'deal_changed'};
  if(!conversationAllowed(job.company_id,deal,job.conversation_id))return {valid:false,reason:'conversation_changed'};
@@ -104,6 +124,7 @@ export function claimWorkflowContextJob(companyId=null,onlyId=null){
  if(companyId!==null&&!positive(companyId)||onlyId!==null&&!positive(onlyId))return null;
  return transaction(()=>{
   recoverExpired(companyId);
+  recoverFailedWorkflowContextJobs({companyId,onlyId});
   // Bounded traversal also retires obsolete entries without an unbounded cron run.
   const candidates=all(`SELECT * FROM workflow_context_jobs WHERE status='pending' AND attempts<? AND julianday(available_at)<=julianday('now')${companyId===null?'':' AND company_id=?'}${onlyId===null?'':' AND id=?'} ORDER BY id LIMIT 100`,[maxAttempts,...(companyId===null?[]:[Number(companyId)]),...(onlyId===null?[]:[Number(onlyId)])]);
   for(const job of candidates){

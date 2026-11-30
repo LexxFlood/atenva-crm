@@ -111,3 +111,14 @@ test('an incoming message queues durable platform attribution even while the con
   assert.equal(incoming.agent.status,'disabled');assert.equal(providerCalls,calls);assert.equal(get("SELECT count(*) n FROM messages WHERE conversation_id=? AND direction='outbound'",[incoming.conversationId]).n,0);
  }finally{run('UPDATE company_agent_config SET enabled=?,autonomy_level=? WHERE company_id=?',[agent.enabled,agent.autonomy_level,aurora.id]);}
 });
+
+test('a manual summary refresh joins an automatic in-flight analysis without duplicate inference or a false failure',async()=>{
+ const scope=company('summary-concurrency'),actor=await signed(user(scope)),f=conversation(scope),{flushIntelligenceEvidence}=await import('../src/intelligence-evidence.js'),{processPendingConversationSummaries}=await import('../src/conversation-summary-jobs.js');
+ flushIntelligenceEvidence({companyId:scope.id});const entered=deferred(),release=deferred();
+ provider=async evidence=>{assert.equal(evidence.type,'conversation_summary_evidence');entered.resolve();await release.promise;return answer({summary:'O contato aguarda orientação da equipe.',next_action:'Esclarecer a necessidade do contato.',evidence_message_ids:[f.message]});};
+ try{
+  const work=processPendingConversationSummaries({read:async fn=>fn(),write:async fn=>fn(),companyId:scope.id,limit:1,maxBatches:1});await entered.promise;
+  const calls=providerCalls,joined=await call(actor,'POST',`/api/conversations/${f.conversation}/summary`,{});assert.equal(joined.summary_progress.status,'processing');assert.equal(joined.summary_progress.complete,false);assert.equal(providerCalls,calls);
+  release.resolve();assert.equal((await work).completed,1);const saved=await call(actor,'GET',`/api/conversations/${f.conversation}?message_limit=1`);assert.equal(saved.summary_progress.complete,true);assert.match(saved.grounded_summary,/aguarda orientação/);
+ }finally{release.resolve();provider=null;}
+});

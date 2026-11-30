@@ -87,6 +87,13 @@ test('the actual progress formatter prefers characters, supports message counts 
  assert.equal(f.summary.textContent,'<script>texto literal</script>');assert.match(f.progressNode.textContent,/25%/);assert.equal(f.progressNode.hidden,false);
 });
 
+test('unavailable, failed and local summaries are labelled honestly and cannot show a successful update toast',async()=>{
+ const f=fixture();assert.match(f.contactSummaryProgressText({status:'pending',complete:false},'local'),/aguardando processamento automático/);assert.match(f.contactSummaryProgressText({status:'completed',complete:true},'local'),/Informações locais/);
+ assert.match(f.contactSummaryProgressText({status:'unavailable',complete:true},'model'),/último resumo concluído foi preservado/);assert.match(f.contactSummaryProgressText({status:'failed',complete:false},'local'),/análise por IA ainda não foi concluída/);
+ const pending=f.refresh();f.pending[0].resolve({...response('Síntese anterior preservada',{status:'unavailable',complete:false,total_messages:12,processed_messages:0}),summary_stale:true,summary_fallback_reason:'SUMMARY_MODEL_UNAVAILABLE'});await pending;
+ assert.equal(f.captured.summary_stale,true);assert.match(f.progressNode.textContent,/indisponível/);assert.match(f.progressNode.textContent,/preservado/);assert.equal(f.toasts[0][0],'Resumo por IA indisponível');assert.equal(f.toasts[0][2],'error');assert.equal(f.button.disabled,false);
+});
+
 test('late summary responses are rejected by the real workspace context for user, company, CSRF, navigation, permissions and selected conversation changes',async()=>{
  const changes=[
   f=>{f.state.user=null;},f=>{f.state.user={...f.state.user,id:99};},f=>{f.state.user={...f.state.user,companyId:3};},

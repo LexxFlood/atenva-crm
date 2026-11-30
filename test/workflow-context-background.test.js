@@ -24,6 +24,7 @@ const {routeApi} = await import('../src/api.js');
 const {ensureCompanyAgentConfig} = await import('../src/agent.js');
 const {workflowPipeline, saveWorkflowPolicy} = await import('../src/pipeline-workflow-policy.js');
 const {workflowDeal, bindWorkflowDeal, flushWorkflowEvents} = await import('../src/pipeline-workflow.js');
+const {intelligenceSettings,saveIntelligenceSettings}=await import('../src/platform-intelligence.js');
 // Import the actual server listener without opening a port or scheduling test
 // fixture messages. The listener reads NODE_ENV when a real job is enqueued.
 const {default: server} = await import('../server.js');
@@ -66,6 +67,10 @@ test('the real server responds and serves another authenticated read while its w
   const companyId = 1, actor = {user: {id: 1, companyId, role: 'admin', companyRole: 'owner', isMaster: true}};
   const api = (method, path, body = {}) => routeApi({method, headers: {}}, null, new URL('http://fixture' + path), body, actor);
   ensureCompanyAgentConfig(companyId);
+  // This fixture isolates the workflow model's waitUntil lifecycle. Summary
+  // has its own background worker and is exercised by its separate harness.
+  const intelligence=intelligenceSettings(companyId);
+  saveIntelligenceSettings(companyId,1,{...intelligence,conversation_summary:{...intelligence.conversation_summary,enabled:false}});
   run('UPDATE company_agent_config SET enabled=0,autonomy_level=0 WHERE company_id=?', [companyId]);
   const pipeline = await api('POST', '/api/pipelines', {name: 'Context background pipeline', stages: ['Entrada', 'Próximos passos', 'Negociação']});
   const stages = (await api('GET', `/api/pipeline?pipeline_id=${pipeline.id}`)).stages;

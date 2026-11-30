@@ -1,4 +1,4 @@
-import { asJson, get, now, run } from './db.js';
+import { all,asJson, get, now, run } from './db.js';
 
 export const profileLabels = {
   phone: 'telefone', email: 'e-mail', company: 'empresa', segment: 'segmento', location: 'cidade',
@@ -17,9 +17,31 @@ export function validProfileValue(field, value) {
   return (directFields.has(field) || commercialFields.has(field)) && text.length >= 2;
 }
 
+export function profileEvidenceText(message){
+ if(!message||message.direction!=='inbound'||message.sender_type!=='contact'||['queued','failed'].includes(message.status)||['internal','reaction','edit','revoke','status','system','unsupported'].includes(message.type))return '';
+ const metadata=asJson(message.metadata,{});if(metadata?.audio_pending===true)return '';
+ let content=String(message.content||'').trim();
+ if(message.type==='audio'){
+  if(metadata?.transcribed!==true&&metadata?.transcribed!==1)return '';
+  if(typeof metadata.transcript==='string')content=metadata.transcript.trim();
+  if(content.startsWith('[')||content==='Áudio recebido')return '';
+ }
+ return content;
+}
+// Only values still equal to what the machine collected are owned by this
+// mechanism. A human edit is preserved even if its former citation disappears.
+export function invalidCollectedProfileFields(contact){
+ const custom=asJson(contact.custom_fields,{}),candidates=[];
+ for(const field of directFields){const source=custom?.profile_sources?.[field],value=contact[field];if(source?.validation==='format_and_customer_statement'&&typeof source.value==='string'&&value===source.value)candidates.push({field,value,source,direct:true});}
+ for(const field of commercialFields){const source=custom?.commercial?.[field],value=source?.value;if(source?.validation!=='format_and_customer_statement'||typeof value!=='string')continue;const collected=source.collected_value??value;if(value!==collected||!normalize(source.evidence).includes(normalize(value)))continue;candidates.push({field,value,source,direct:false});}
+ if(!candidates.length)return [];
+ const ids=[...new Set(candidates.map(item=>Number(item.source.message_id)).filter(Number.isSafeInteger))],messages=new Map((ids.length?all(`SELECT m.* FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE m.id IN(${ids.map(()=>'?').join(',')}) AND ct.id=? AND ct.company_id=?`,[...ids,contact.id,contact.company_id]):[]).map(message=>[message.id,message]));
+ return candidates.filter(item=>{const text=profileEvidenceText(messages.get(Number(item.source.message_id)));return !text||!item.source.evidence||!normalize(text).includes(normalize(item.source.evidence));});
+}
 export function contactProfile(contact) {
-  const commercial = asJson(contact.custom_fields, {}).commercial || {};
-  return { ...contact, ...Object.fromEntries(Object.entries(commercial).map(([key, item]) => [key, item?.value])) };
+  const custom=asJson(contact.custom_fields,{}),commercial=custom?.commercial||{},profile={...contact,...Object.fromEntries(Object.entries(commercial).map(([key,item])=>[key,item?.value]))};
+  for(const item of invalidCollectedProfileFields(contact))delete profile[item.field];
+  return profile;
 }
 
 // The source is always a customer's message. Model-generated assertions are not evidence.
@@ -34,12 +56,20 @@ export function collectProfileUpdates(contactId, message, proposed = []) {
   if (email) local.push({ field: 'email', value: email, evidence: email });
   for (const [field, pattern] of [
     ['company', /(?:minha empresa (?:é|se chama)|empresa:\s*)\s*([^\n.!?;]{2,120})/i],
-    ['name', /(?:me chamo|meu nome é)\s+([^\n.!?;]{2,80})/i]
+    ['name', /(?:me chamo|meu nome é)\s+([^\n.!?;]{2,80})/i],
+    ['segment', /(?:meu segmento (?:é|:)|segmento:)\s*([^\n.!?;]{2,100})/i],
+    ['location', /(?:minha cidade (?:é|:)|cidade:|moro em)\s*([^\n.!?;]{2,100})/i],
+    ['need', /(?:minha necessidade (?:é|:)|necessidade:|preciso de)\s*([^\n.!?;]{2,180})/i],
+    ['budget', /(?:meu orçamento (?:é|:)|orçamento:)\s*((?:R\$\s*)?\d[\d .,]*(?:reais|mil|por mês|mensais)?)/i],
+    ['timeframe', /(?:meu prazo (?:é|:)|prazo:)\s*([^\n.!?;]{2,100})/i],
+    ['decision_role', /(?:meu cargo (?:é|:)|cargo:|participação na decisão:)\s*([^\n.!?;]{2,100})/i],
+    ['decision_role', /(?:^|[.!?\n]\s*)((?:eu )?sou (?:o|a|um|uma) (?:dono|dona|sócio|sócia|decisor|decisora|responsável pela decisão)[^\n.!?;]{0,60})/i]
   ]) {
     const match = text.match(pattern);
-    if (match) local.push({ field, value: match[1].trim(), evidence: match[0] });
+    const prefix=match?text.slice(Math.max(0,match.index-60),match.index):'';
+    if (match && !/(?:\b(?:n[aã]o|nunca|jamais|se|por exemplo)|se eu|se minha)\s*$/i.test(prefix))local.push({ field, value: match[1].trim(), evidence: match[0] });
   }
-  const custom = asJson(contact.custom_fields, {});
+  const parsedCustom=asJson(contact.custom_fields,{}),custom=parsedCustom&&typeof parsedCustom==='object'&&!Array.isArray(parsedCustom)?parsedCustom:{};
   custom.commercial = { ...custom.commercial };
   custom.profile_sources = { ...custom.profile_sources };
   const changes = [];
@@ -54,8 +84,9 @@ export function collectProfileUpdates(contactId, message, proposed = []) {
         !normalize(text).includes(normalize(evidence)) || !normalize(evidence).includes(normalize(value))) continue;
     applied.add(field);
     const previous = directFields.has(field) ? contact[field] : custom.commercial[field]?.value;
-    if (previous === value) continue;
-    const source = { message_id: message.id, evidence, updated_at: now(), validation: 'format_and_customer_statement' };
+    const previousSource=directFields.has(field)?custom.profile_sources[field]:custom.commercial[field];
+    if (previous === value || Number(previousSource?.message_id)>Number(message.id)) continue;
+    const source = { value,collected_value:value,message_id: message.id, evidence, updated_at: now(), validation: 'format_and_customer_statement' };
     if (directFields.has(field)) {
       run(`UPDATE contacts SET ${field}=?,updated_at=? WHERE id=?`, [value, now(), contactId]);
       custom.profile_sources[field] = source;

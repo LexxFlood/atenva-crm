@@ -77,3 +77,16 @@ test('channel attribution opens tracking and conversions inside the same dialog,
  await f.open('conversation_summary');assert.equal(closed,1);assert.equal(settingsOptions.isCurrent(),false);f.controller.destroy();
  const denied=fixture();await tick();await denied.open('channel_attribution');assert.equal(denied.document.querySelector('[data-attribution-revenue]'),null);assert.equal(denied.requests.length,1);denied.controller.destroy();
 });
+
+
+test('configured activation is separated from unavailable execution and runtime refresh preserves the draft',async()=>{
+ let value=initial({runtime:{conversation_summary:{status:'unavailable',reason:'SUMMARY_MODEL_UNAVAILABLE',pending_count:2,last_completed_at:null}}});
+ const f=fixture({reader:async()=>structuredClone(value)});await tick();assert.equal(f.root.querySelector('[data-intelligence-runtime-label="conversation_summary"]').textContent,'Indisponível');assert.match(f.root.querySelector('[data-intelligence-state="conversation_summary"]').textContent,/Configuração: ativada/);
+ await f.open('conversation_summary');const form=f.form('conversation_summary');form.elements.focus.value='Rascunho não salvo';await form.dispatch('input');let panel=f.document.querySelector('[data-intelligence-runtime-host]');assert.match(panel.innerHTML,/serviço de IA/);assert.doesNotMatch(panel.innerHTML,/<time/);
+ value=initial({runtime:{conversation_summary:{status:'completed',pending_count:0,last_completed_at:'2026-11-30T15:00:00Z'}}});await panel.querySelector('[data-refresh-intelligence-runtime]').dispatch('click');await tick();assert.equal(f.form('conversation_summary').elements.focus.value,'Rascunho não salvo');assert.equal(f.controller.isDirty(),true);assert.equal(f.root.querySelector('[data-intelligence-runtime-label="conversation_summary"]').textContent,'Análise concluída');assert.ok(f.document.querySelector('[data-intelligence-runtime-host]').querySelector('time'));assert.equal(f.requests.filter(request=>request.options.method).length,0);f.controller.destroy();
+});
+
+test('external advancement receives observed runtime and a read-only refresh contract',async()=>{
+ let options;const f=fixture({config:initial({runtime:{automatic_advancement:{status:'pending',pending_count:4}}}),onOpenAdvancement:async value=>{options=value;return {close(){}};}});await tick();await f.open('automatic_advancement');assert.equal(options.runtimeStatus.status,'pending');assert.equal(options.runtimeStatus.pending_count,4);
+ f.config=initial({runtime:{automatic_advancement:{status:'completed',last_completed_at:'2026-11-30T15:00:00Z'}}});const status=await options.onRuntimeRefresh();assert.equal(status.status,'completed');assert.equal(status.last_completed_at,'2026-11-30T15:00:00.000Z');assert.equal(f.requests.filter(request=>request.options.method).length,0);f.controller.destroy();
+});

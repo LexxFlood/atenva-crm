@@ -1,3 +1,8 @@
+import {platformIntelligenceRuntime} from './intelligence-status.js';
+import {cancelConversationSummaryJobs,seedCompanyConversationSummaries,queueConversationSummary} from './conversation-summary-jobs.js';
+import {flushIntelligenceEvidence,registerIntelligenceQualificationRefresh} from './intelligence-evidence.js';
+import {refreshConversationQualification} from './conversation-qualification.js';
+import {registerQualificationAdvancementHandler,flushQualificationAdvancement} from './qualification-advancement.js';
 import {dealPeopleFields,mutateDealPerson,mutateDealCompany,attachContactBusinessLinks} from './deal-people.js';
 import {organizationRecord,saveOrganizationRecord,contactCompanyRecord,attachContactCompanies} from './company-records.js';
 import {salesAutomationApi,processSalesAutomation,distributeInboundLead} from './sales-automation.js';
@@ -18,7 +23,7 @@ import {savePipelineOutcomes,configuredOutcomeTarget,createOutcomeFollowup,pipel
 import {attachConversationBusinesses,updateConversationBusiness,conversationBusinessFields} from './inbox-business.js';
 import {ensureLeadSources} from './lead-source-schema.js';
 import {workflowEnabled,workflowStage,workflowReplyAllowed,snapshotWorkflowVersion,bumpWorkflowStructure,workflowPipeline} from './pipeline-workflow-policy.js';
-import {flushWorkflowEvents,moveWorkflowDeal,workflowEtag,workflowDetail,resolveWorkflowDeal,bindWorkflowDeal,registerWorkflowOutcomeHandler,workflowIdempotent} from './pipeline-workflow.js';
+import {flushWorkflowEvents,moveWorkflowDeal,workflowEtag,workflowDetail,resolveWorkflowDeal,bindWorkflowDeal,registerWorkflowOutcomeHandler,workflowIdempotent,applyQualificationWorkflowTransition,registerWorkflowSummaryHandler} from './pipeline-workflow.js';
 import {revenueApi} from './revenue-api.js';
 import {recordRevenueConversation,flushRevenueDomainEvents,revenueMetric} from './revenue-ledger.js';
 import {captureLeadEvidence,trackingLinks,saveTrackingLink,archiveTrackingLink,editTrackingLink} from './lead-tracking.js';
@@ -1375,8 +1380,8 @@ async function routeApiHandler(request, response, url, body, context) {
     requireScopedCompany(context);requireAccountCapability(context,'view_settings');
     if(!['GET','PUT'].includes(method))throw Object.assign(new Error('Método não permitido.'),{statusCode:405});
     if(method==='PUT')requireAccountCapability(context,'manage_intelligence');
-    const settings=method==='PUT'?transaction(()=>{const saved=saveIntelligenceSettings(context.user.companyId,context.user.id,body);if(saved.channel_attribution.enabled)seedCompanyChannelIntelligence(context.user.companyId,{limit:100});return saved;}):intelligenceSettings(context.user.companyId);
-    return {company_id:context.user.companyId,...settings,capabilities:{edit:accountCapabilities(context).manage_intelligence}};
+    const settings=method==='PUT'?transaction(()=>{const saved=saveIntelligenceSettings(context.user.companyId,context.user.id,body);if(saved.channel_attribution.enabled)seedCompanyChannelIntelligence(context.user.companyId,{limit:100});if(saved.conversation_summary.enabled)seedCompanyConversationSummaries(context.user.companyId,{limit:100});else cancelConversationSummaryJobs(context.user.companyId);return saved;}):intelligenceSettings(context.user.companyId);
+    return {company_id:context.user.companyId,...settings,runtime:platformIntelligenceRuntime(context.user.companyId),capabilities:{edit:accountCapabilities(context).manage_intelligence}};
   }
   if(path==='/api/user/permissions'&&method==='GET')return {permissions:effectivePermissions(context.user)};
   if (method === 'GET' && path === '/api/health') return { status: 'ok', database: 'connected', whatsapp: whatsappDeliveryStatus(context?.user?.companyId||1), ai: agentModelStatus().configured, aiModel: agentModelStatus().model, time: now() };
@@ -1919,7 +1924,7 @@ async function routeApiHandler(request, response, url, body, context) {
   if (method === 'GET' && path === '/api/qualification/config') {
     requireAccountCapability(context,'view_settings');
     const pipeline = get("SELECT id,name FROM pipelines WHERE company_id=? AND kind='sales' ORDER BY is_default DESC,id LIMIT 1",[context.user.companyId]);
-    const stages = pipeline ? all(`SELECT id,COALESCE(display_name,name) AS name,local_position FROM pipeline_stages WHERE pipeline_id=? ORDER BY local_position`, [pipeline.id]) : [];
+    const stages = all(`SELECT s.id,COALESCE(ps.display_name,s.display_name,s.name) AS name,COALESCE(ps.local_position,s.local_position,s.position) AS local_position,s.pipeline_id,p.name AS pipeline_name FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=? LEFT JOIN pipeline_stage_settings ps ON ps.company_id=p.company_id AND ps.stage_id=s.id WHERE s.company_id=p.company_id AND COALESCE(ps.is_visible,1)=1 ORDER BY p.is_default DESC,p.id,local_position,s.id`,[context.user.companyId]);
     const config=qualificationConfig(context.user.companyId);return {company_id:context.user.companyId,config,config_version:qualificationConfigVersion(config),pipeline,stages,totals:qualificationTotals(context.user.companyId),capabilities:{edit:accountCapabilities(context).manage_intelligence}};
   }
   if (method === 'PUT' && path === '/api/qualification/config') {
@@ -2663,6 +2668,9 @@ export { processMetaLeadWebhook, processWebhook };
 
 
 
+registerIntelligenceQualificationRefresh(refreshConversationQualification);
+registerQualificationAdvancementHandler(applyQualificationWorkflowTransition);
+registerWorkflowSummaryHandler((companyId,conversationId,options)=>Boolean(queueConversationSummary(companyId,conversationId,options)));
 registerWorkflowOutcomeHandler(({companyId,deal,outcome,actorId})=>{const target=configuredOutcomeTarget(companyId,deal.pipeline_id,outcome);if(target)createOutcomeFollowup(deal,target,outcome,actorId);});
 export async function routeApi(...args){
  const activityCursor=['POST','PATCH','PUT','DELETE'].includes(args[0].method)?Number(get('SELECT COALESCE(MAX(id),0) AS id FROM activities').id):null;
@@ -2672,6 +2680,7 @@ export async function routeApi(...args){
  if(['POST','PATCH','PUT','DELETE'].includes(method)){
   const companyId=args[4]?.user?.companyId||null;
   if(companyId&&path!=='/api/company/intelligence'&&!path.startsWith('/api/platform/')&&!path.startsWith('/api/support/')&&!path.startsWith('/api/knowledge/conversation-learning')&&!path.startsWith('/api/chatbots')&&!/^\/api\/conversations\/\d+\/(?:chatbot|summary)$/.test(path)){flushWorkflowEvents({companyId});processSalesAutomation({companyId});flushRevenueDomainEvents({companyId});}
+  if(companyId){flushIntelligenceEvidence({companyId,limit:100});flushQualificationAdvancement({companyId,limit:100});}
   if(companyId)identifyNewDealActivities(companyId,activityCursor);
   const business=path.match(/^\/api\/conversations\/(\d+)\/business-fields$/);
   if(business&&companyId&&method==='PATCH')return conversationBusinessFields(companyId,Number(business[1]));

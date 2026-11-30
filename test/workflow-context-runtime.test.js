@@ -15,7 +15,7 @@ const {ensureCompanyAgentConfig}=await import('../src/agent.js');
 const {workflowPipeline,saveWorkflowPolicy}=await import('../src/pipeline-workflow-policy.js');
 const {classifyContact}=await import('../src/contact-classification.js');
 const {workflowDeal,workflowEtag,workflowDetail,bindWorkflowDeal,recordWorkflowEvent,flushWorkflowEvents,setWorkflowControl}=await import('../src/pipeline-workflow.js');
-const {processWorkflowContextJobs}=await import('../src/workflow-context.js');
+const {processWorkflowContextJobs,workflowContextRuntimeStatus}=await import('../src/workflow-context.js');
 const originalFetch=globalThis.fetch;
 globalThis.fetch=()=>{throw new Error('Context runtime fixtures must never contact an external provider');};
 after(()=>{globalThis.fetch=originalFetch;db.close();rmSync(folder,{recursive:true,force:true});});
@@ -64,6 +64,49 @@ test('context analysis is opt-in and a disabled funnel does not schedule model w
   const f=await fixture(options),id=trigger(f);
   if(options.optIn===null)assert.equal(workflowPipeline(f.companyId,f.pipeline.id).config.context_analysis_enabled,false);
   const {result,calls}=await work(f,()=>decision(f,id));assert.equal(calls,0);assert.equal(result.applied,0);noMove(f);assert.equal(outboundCount(f),0);
+ }
+});
+
+test('operational status is tenant-scoped, read-only and distinguishes a failed proof from a completed analysis or actual move',async()=>{
+ const keys=['AI_API_URL','AI_API_KEY','AI_MODEL','AI_GATEWAY_API_KEY','VERCEL_OIDC_TOKEN'],before=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
+ try{
+  Object.assign(process.env,{AI_API_URL:'https://local-status-fixture.invalid/v1/chat/completions',AI_API_KEY:'synthetic-status-only-token',AI_MODEL:'synthetic-status-model'});
+  const f=await fixture(),other=await fixture(),read=()=>workflowContextRuntimeStatus(f.companyId);
+  const changes=get('SELECT total_changes() AS n').n;
+  assert.equal(read().status,'idle');assert.equal(read().configured_pipelines,1);assert.equal(get('SELECT total_changes() AS n').n,changes);
+  const id=trigger(f);assert.equal(read().status,'pending');assert.equal(read().pending_count,1);assert.equal(workflowContextRuntimeStatus(other.companyId).pending_count,0);
+  await work(f,()=>{assert.equal(read().status,'running');assert.equal(read().running_count,1);return decision(f,id,{rule_id:null,evidence:[],reason:'Nenhuma regra foi demonstrada nesta análise.'});});
+  assert.equal(read().status,'completed');assert.ok(read().last_completed_at);assert.equal(read().last_applied_at,null);noMove(f);
+  const invalid=trigger(f);await work(f,()=>decision(f,invalid,{evidence:[{message_id:invalid,quote:'Trecho inventado não enviado por este cliente.',speaker:'contact'}]}));
+  assert.equal(read().status,'failed');assert.equal(read().failed_count,1);assert.ok(read().last_failed_at);assert.equal(read().last_applied_at,null);
+  const failed=get('SELECT status,error FROM workflow_context_jobs WHERE company_id=? ORDER BY id DESC LIMIT 1',[f.companyId]);assert.equal(failed.status,'failed');assert.equal(failed.error,'WORKFLOW_CONTEXT_INVALID_EVIDENCE');
+  const latest=trigger(f);await work(f,()=>decision(f,latest));assert.equal(read().status,'completed');assert.ok(read().last_applied_at);assert.equal(read().failed_count,1);
+  assert.ok(!JSON.stringify(read()).includes(process.env.AI_API_KEY));assert.ok(!JSON.stringify(read()).includes(leadText));
+  delete process.env.AI_API_KEY;assert.equal(read().status,'unavailable');assert.equal(read().reason,'provider_unavailable');
+  const policy=workflowPipeline(f.companyId,f.pipeline.id);saveWorkflowPolicy(f.companyId,f.pipeline.id,1,{...policy,enabled:false,stages:{}});assert.equal(read().status,'disabled');
+  const empty=workflowPipeline(other.companyId,other.pipeline.id);saveWorkflowPolicy(other.companyId,other.pipeline.id,1,{...empty,rules:[],stages:{}});assert.equal(workflowContextRuntimeStatus(other.companyId).reason,'no_rules');
+  const native=workflowPipeline(other.companyId,other.pipeline.id);saveWorkflowPolicy(other.companyId,other.pipeline.id,1,{...native,config:{...native.config,context_analysis_enabled:false},stages:{},rules:[{from_stage_id:other.stages[0].id,to_stage_id:other.stages[1].id,event_type:'LEAD_QUALIFIED',mode:'automatic',conditions:[],required_evidence:[]}]});
+  const nativeStatus=workflowContextRuntimeStatus(other.companyId);assert.equal(nativeStatus.status,'idle');assert.equal(nativeStatus.enabled,true);assert.equal(nativeStatus.configured_pipelines,1);assert.equal(nativeStatus.context_enabled_pipelines,0,'native fact rules do not need an available language model');
+ }finally{for(const key of keys){if(before[key]===undefined)delete process.env[key];else process.env[key]=before[key];}}
+});
+
+test('suspended, cancelled, expired-trial and deleted companies cannot enqueue, claim or apply contextual analysis',async()=>{
+ const deactivate=(f,kind)=>{
+  if(kind==='expired-trial')run("UPDATE company_profiles SET status='trial',trial_ends_at=datetime('now','-1 minute') WHERE id=?",[f.companyId]);
+  else if(kind==='deleted')run('UPDATE company_profiles SET deleted_at=CURRENT_TIMESTAMP WHERE id=?',[f.companyId]);
+  else run('UPDATE company_profiles SET status=? WHERE id=?',[kind,f.companyId]);
+ };
+ for(const kind of ['suspended','cancelled','expired-trial','deleted'])for(const phase of ['before-enqueue','before-claim','inference']){
+  const f=await fixture({actions:[{action:'CREATE_TASK',type:'followup',title:'Somente organização ativa',due_in_minutes:10}]});
+  if(phase==='before-enqueue')deactivate(f,kind);
+  const id=trigger(f);if(phase==='before-claim')deactivate(f,kind);
+  const {result,calls}=await work(f,()=>{assert.equal(phase,'inference');deactivate(f,kind);return decision(f,id);});
+  assert.equal(calls,phase==='inference'?1:0,`${kind}/${phase}`);assert.equal(result.applied,0);assert.equal(result.suggested,0);noMove(f);assert.equal(outboundCount(f),0);assert.equal(get('SELECT COUNT(*) AS n FROM tasks WHERE deal_id=?',[f.deal.id]).n,0);assert.equal(workflowContextRuntimeStatus(f.companyId).reason,'company_inactive');
+  const job=get('SELECT status,error FROM workflow_context_jobs WHERE company_id=? ORDER BY id DESC LIMIT 1',[f.companyId]);
+  if(phase==='before-enqueue')assert.equal(job,undefined);else{assert.equal(job.status,'skipped');if(phase==='before-claim')assert.equal(job.error,'company_inactive');}
+ }
+ for(const trialEnd of [null,'2099-12-31T23:59:59Z']){
+  const f=await fixture();run("UPDATE company_profiles SET status='trial',trial_ends_at=? WHERE id=?",[trialEnd,f.companyId]);const id=trigger(f),{result,calls}=await work(f,()=>decision(f,id));assert.equal(calls,1);assert.equal(result.applied,1,'a current trial keeps its configured workflow');
  }
 });
 
@@ -177,6 +220,29 @@ test('provider failures leave a bounded retry without leaking text or applying a
  const job=get('SELECT * FROM workflow_context_jobs WHERE company_id=? ORDER BY id DESC LIMIT 1',[f.companyId]);assert.equal(job.status,'pending');assert.equal(job.attempts,1);assert.ok(!JSON.stringify(job).includes(secret));assert.ok(!JSON.stringify(failed.result).includes(secret));
  run("UPDATE workflow_context_jobs SET available_at=datetime('now','-1 minute') WHERE id=?",[job.id]);
  const retried=await work(f,()=>decision(f,id));assert.equal(retried.calls,1);assert.equal(retried.result.applied,1);assert.equal(transitionCount(f),1);assert.equal(get('SELECT attempts FROM workflow_context_jobs WHERE id=?',[job.id]).attempts,2);assert.equal(outboundCount(f),0);
+});
+
+test('a restored provider recovers exhausted transient jobs after cooldown while changed evidence and fabricated proofs never replay',async()=>{
+ const {recoverFailedWorkflowContextJobs}=await import('../src/workflow-context-queue.js'),keys=['AI_API_URL','AI_API_KEY','AI_MODEL'],prior=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
+ try{
+  Object.assign(process.env,{AI_API_URL:'https://workflow-recovery-fixture.invalid/v1/chat/completions',AI_API_KEY:'synthetic-recovery-only-key',AI_MODEL:'synthetic-recovery-model'});
+  const f=await fixture(),id=trigger(f);
+  for(let attempt=1;attempt<=3;attempt++){
+   await work(f,()=>{throw Object.assign(Error('synthetic transport timeout'),{code:'WORKFLOW_CONTEXT_MODEL_TIMEOUT'});});
+   run("UPDATE workflow_context_jobs SET available_at=datetime('now','-1 minute') WHERE company_id=?",[f.companyId]);
+  }
+  const job=get('SELECT * FROM workflow_context_jobs WHERE company_id=? ORDER BY id DESC LIMIT 1',[f.companyId]);assert.equal(job.status,'failed');assert.equal(job.attempts,3);assert.equal(recoverFailedWorkflowContextJobs({companyId:f.companyId}),0,'cooldown must prevent immediate retry loops');
+  run("UPDATE workflow_context_jobs SET updated_at=datetime('now','-6 minutes') WHERE id=?",[job.id]);delete process.env.AI_API_KEY;assert.equal(recoverFailedWorkflowContextJobs({companyId:f.companyId}),0,'missing credentials cannot start a new failure cycle');process.env.AI_API_KEY='synthetic-repaired-key';
+  const retried=await work(f,()=>decision(f,id));assert.equal(retried.result.applied,1);assert.equal(transitionCount(f),1);assert.equal(get('SELECT attempts FROM workflow_context_jobs WHERE id=?',[job.id]).attempts,1);await work(f,()=>assert.fail('a completed recovery cannot execute twice'));
+  for(const change of ['message','policy','binding','disabled','invalid-proof']){
+   const stale=await fixture(),triggerId=trigger(stale),staleJob=get('SELECT id FROM workflow_context_jobs WHERE company_id=? ORDER BY id DESC LIMIT 1',[stale.companyId]);
+   run("UPDATE workflow_context_jobs SET status='failed',attempts=3,error=?,updated_at=datetime('now','-6 minutes') WHERE id=?",[change==='invalid-proof'?'WORKFLOW_CONTEXT_INVALID_EVIDENCE':'WORKFLOW_CONTEXT_MODEL_REJECTED',staleJob.id]);
+   if(change==='message')message(stale,{content:'Ainda preciso avaliar melhor e não quero avançar.'});
+   if(change==='policy'||change==='disabled'){const p=workflowPipeline(stale.companyId,stale.pipeline.id);saveWorkflowPolicy(stale.companyId,stale.pipeline.id,1,{...p,enabled:change!=='disabled',stages:{},rules:p.rules.map(rule=>({...rule,natural_context:'Agora é necessário confirmar outro requisito comercial.'}))});}
+   if(change==='binding'){const second=await api(stale,'POST','/api/deals',{contact_id:stale.contactId,stage_id:stale.stages[0].id,title:'Negócio escolhido depois'});bindWorkflowDeal(stale.companyId,stale.conversationId,second.id,1);}
+   const result=await work(stale,()=>decision(stale,triggerId));assert.equal(result.calls,0,change);noMove(stale);assert.equal(get('SELECT status FROM workflow_context_jobs WHERE id=?',[staleJob.id]).status,change==='invalid-proof'?'failed':'skipped',change);
+  }
+ }finally{for(const key of keys){if(prior[key]===undefined)delete process.env[key];else process.env[key]=prior[key];}}
 });
 
 test('custom funnels and customer portfolios advance the same persisted business shown by the API and reports',async()=>{

@@ -2,9 +2,14 @@ import {contactType} from '../public/assets/contact-type-policy.js';
 import { all, asJson, get, now, run, transaction } from './db.js';
 import { contactProfile, profileLabels } from './lead-profile.js';
 import {createHash} from 'node:crypto';
-import {qualificationScoreWeights,saveQualificationScoreWeights,refreshCompanyLeadScores,validScoreValue} from './lead-scoring.js';
+import {leadScore,qualificationScoreWeights,saveQualificationScoreWeights,refreshCompanyLeadScores,validScoreValue} from './lead-scoring.js';
 
 const allowedFields = new Set(Object.keys(profileLabels));
+let qualificationObserver=null;
+// The runtime registers a durable queue; classification itself stays synchronous
+// and never calls the workflow engine recursively while a transition is saving.
+export function registerQualificationObserver(handler){qualificationObserver=typeof handler==='function'?handler:null;}
+function evaluated(companyId,contacts,config){qualificationObserver?.({company_id:companyId,contacts,config});}
 
 export function ensureCompanyQualificationConfig(companyId = 1) {
   const base = get('SELECT * FROM qualification_config WHERE id=1');
@@ -39,11 +44,12 @@ export function saveQualificationConfig(input, companyId = 1) {
   if (!Array.isArray(input.required_fields) || (input.sql_required_fields !== undefined && !Array.isArray(input.sql_required_fields))) {
     throw Object.assign(new Error('Informe os campos de qualificação como listas.'), { statusCode: 400 });
   }
+  if([...input.required_fields,...(input.sql_required_fields||[])].some(field=>!allowedFields.has(field)))throw Object.assign(new Error('Há um campo de qualificação desconhecido.'),{statusCode:400});
   const requiredFields = [...new Set(input.required_fields.filter(field => allowedFields.has(field)))];
   for (const stageId of [input.mql_stage_id,input.sql_stage_id].filter(Boolean)) {
-    const owned = get(`SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id
-      WHERE s.id=? AND p.company_id=? AND s.company_id=?`, [Number(stageId),companyId,companyId]);
-    if (!owned) throw Object.assign(new Error('A etapa de qualificação não pertence a esta empresa.'), { statusCode: 400 });
+    const owned = get(`SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=p.company_id
+      WHERE s.id=? AND p.company_id=? AND s.company_id=? AND COALESCE(ps.is_visible,1)=1`, [Number(stageId),companyId,companyId]);
+    if (!owned) throw Object.assign(new Error('A etapa de qualificação não está disponível nesta empresa.'), { statusCode: 400 });
   }
   return transaction(()=>{
     ensureCompanyQualificationConfig(companyId);
@@ -94,18 +100,48 @@ function saveQualification(contact,qualification){
 export function recalculateContactQualification(contactId) {
  const contact=get(`${contactProjection} WHERE ct.id=?`,[contactId]);if(!contact)return null;
  const company=contact.company_id||1,config=qualificationConfig(company);
- return saveQualification(contact,qualificationFor(contact,config,qualificationStages(company,config)));
+ const result=saveQualification(contact,qualificationFor(contact,config,qualificationStages(company,config)));evaluated(company,[contact],config);return result;
 }
 export function recalculateSelectedQualifications(companyId,contactIds){return transaction(()=>{
  const ids=[...new Set(contactIds.map(Number).filter(id=>Number.isSafeInteger(id)&&id>0))],totals={lead:0,mql:0,sql:0,customer:0};if(!ids.length)return totals;
  const config=qualificationConfig(companyId),stages=qualificationStages(companyId,config);
- for(let offset=0;offset<ids.length;offset+=256){const selected=ids.slice(offset,offset+256);for(const contact of all(`${contactProjection} WHERE ct.company_id=? AND ct.id IN(${selected.map(()=>'?').join(',')}) AND COALESCE(ct.commercial_type,CASE WHEN ct.lifecycle='customer' OR ct.qualification='customer' THEN 'customer' ELSE 'lead' END) IN ('lead','prospect','customer')`,[companyId,...selected]))totals[saveQualification(contact,qualificationFor(contact,config,stages))]+=1;}
+ for(let offset=0;offset<ids.length;offset+=256){const selected=ids.slice(offset,offset+256),contacts=all(`${contactProjection} WHERE ct.company_id=? AND ct.id IN(${selected.map(()=>'?').join(',')}) AND COALESCE(ct.commercial_type,CASE WHEN ct.lifecycle='customer' OR ct.qualification='customer' THEN 'customer' ELSE 'lead' END) IN ('lead','prospect','customer')`,[companyId,...selected]);for(const contact of contacts)totals[saveQualification(contact,qualificationFor(contact,config,stages))]+=1;evaluated(companyId,contacts,config);}
  return totals;
 });}
 export function recalculateQualifications(companyId = 1) {return transaction(()=>{
   const config=qualificationConfig(companyId),stages=qualificationStages(companyId,config),totals={lead:0,mql:0,sql:0,customer:0};let cursor=0;
   // Bound memory while sharing the same current configuration and stage lookup.
-  for(;;){const contacts=all(`${contactProjection} WHERE ct.company_id=? AND ct.id>? AND COALESCE(ct.commercial_type,CASE WHEN ct.lifecycle='customer' OR ct.qualification='customer' THEN 'customer' ELSE 'lead' END) IN ('lead','prospect','customer') ORDER BY ct.id LIMIT 256`,[companyId,cursor]);if(!contacts.length)break;for(const contact of contacts)totals[saveQualification(contact,qualificationFor(contact,config,stages))]+=1;cursor=contacts.at(-1).id;}
+  for(;;){const contacts=all(`${contactProjection} WHERE ct.company_id=? AND ct.id>? AND COALESCE(ct.commercial_type,CASE WHEN ct.lifecycle='customer' OR ct.qualification='customer' THEN 'customer' ELSE 'lead' END) IN ('lead','prospect','customer') ORDER BY ct.id LIMIT 256`,[companyId,cursor]);if(!contacts.length)break;for(const contact of contacts)totals[saveQualification(contact,qualificationFor(contact,config,stages))]+=1;evaluated(companyId,contacts,config);cursor=contacts.at(-1).id;}
   return totals;
 });
+}
+
+function advancementCandidate(contact,deal,config,stages){
+ if(!config.auto_move||!['lead','prospect'].includes(contactType(contact))||contact.lifecycle==='customer'||deal.status!=='open')return null;
+ const profile=contactProfile(contact),matched_fields=[...allowedFields].filter(field=>validScoreValue(field,profile[field])),has=field=>matched_fields.includes(field),score=leadScore(contact,config);
+ if(!config.required_fields.every(has)||score<config.mql_min_score)return null;
+ const targets=[['mql',config.mql_stage_id,config.required_fields]];
+ if(score>=config.sql_min_score&&config.sql_required_fields.every(has))targets.push(['sql',config.sql_stage_id,[...new Set([...config.required_fields,...config.sql_required_fields])]]);
+ targets.sort((left,right)=>(stages.get(Number(left[1]))?.position??Infinity)-(stages.get(Number(right[1]))?.position??Infinity));
+ for(const [qualification,stageId,required_fields] of targets){const target=stages.get(Number(stageId));if(!target||target.pipeline_id!==deal.pipeline_id||target.position<=deal.local_position)continue;
+  return {company_id:contact.company_id,contact_id:contact.id,deal_id:deal.id,deal_uuid:deal.workflow_uuid,expected_version:deal.workflow_version,from_stage_id:deal.stage_id,pipeline_id:deal.pipeline_id,target_stage_id:target.id,qualification,config_version:qualificationConfigVersion(config),profile_version:createHash('sha256').update(JSON.stringify([...allowedFields].map(field=>[field,profile[field]??null]))).digest('base64url'),score,required_fields:[...required_fields],matched_fields};
+ }
+ return null;
+}
+// Qualification by stage position is useful to classify a record, but is never
+// proof for an automatic move. These candidates use current factual profile fit.
+export function qualificationAdvancementCandidates(companyId,contacts,config=null){
+ if(!contacts.length)return [];
+ if(!get("SELECT id FROM company_profiles WHERE id=? AND deleted_at IS NULL AND(status='active' OR(status='trial' AND(trial_ends_at IS NULL OR julianday(trial_ends_at)>julianday('now'))))",[companyId]))return [];
+ config??=qualificationConfig(companyId);if(!config.auto_move)return [];
+ if(config.company_id!=null&&Number(config.company_id)!==Number(companyId))throw Object.assign(new Error('Os critérios pertencem a outra organização.'),{statusCode:400});
+ const owned=contacts.filter(contact=>Number(contact.company_id)===Number(companyId)),byId=new Map(owned.map(contact=>[contact.id,contact])),stages=qualificationStages(companyId,config),result=[];
+ if(!owned.length||!stages.size)return result;
+ const ids=owned.map(contact=>contact.id);
+ for(let offset=0;offset<ids.length;offset+=256){const batch=ids.slice(offset,offset+256);for(const deal of all(`SELECT d.id,d.contact_id,d.stage_id,d.status,d.workflow_uuid,d.workflow_version,s.pipeline_id,COALESCE(ps.local_position,s.local_position,s.position) AS local_position FROM approved_deals d JOIN pipeline_stages s ON s.id=d.stage_id JOIN pipelines p ON p.id=s.pipeline_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=p.company_id WHERE d.contact_id IN(${batch.map(()=>'?').join(',')}) AND p.company_id=? AND s.company_id=? AND d.status='open' AND COALESCE(ps.is_visible,1)=1 ORDER BY d.id`,[...batch,companyId,companyId])){const candidate=advancementCandidate(byId.get(deal.contact_id),deal,config,stages);if(candidate)result.push(candidate);}}
+ return result;
+}
+export function qualificationAdvancementCandidate(companyId,contactId,dealId=null){
+ const contact=get(`${contactProjection} WHERE ct.id=? AND ct.company_id=?`,[contactId,companyId]);if(!contact)return null;
+ const candidates=qualificationAdvancementCandidates(companyId,[contact]);return candidates.find(candidate=>dealId==null||candidate.deal_id===Number(dealId))||null;
 }

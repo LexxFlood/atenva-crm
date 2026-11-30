@@ -8,7 +8,7 @@ const root=mkdtempSync(join(tmpdir(),'atenva-workflow-'));process.env.DATABASE_P
 const {db,get,all,run,ensureCompanyPipelines}=await import('../src/db.js');const {seed}=await import('../src/seed.js');seed();run("INSERT OR IGNORE INTO user_company_memberships(company_id,user_id,role,is_active) VALUES(1,1,'owner',1),(1,2,'agent',1)");
 const {routeApi}=await import('../src/api.js');
 const {workflowPipeline,saveWorkflowPolicy}=await import('../src/pipeline-workflow-policy.js');
-const {workflowDeal,workflowEtag,resolveWorkflowDeal,bindWorkflowDeal,recordWorkflowEvent,flushWorkflowEvents,moveWorkflowDeal,workflowDetail,reviewWorkflowSuggestion,setWorkflowControl,checkWorkflowSlas,workflowAnalytics}=await import('../src/pipeline-workflow.js');
+const {workflowDeal,workflowEtag,resolveWorkflowDeal,bindWorkflowDeal,recordWorkflowEvent,flushWorkflowEvents,moveWorkflowDeal,workflowDetail,reviewWorkflowSuggestion,setWorkflowControl,checkWorkflowSlas,workflowAnalytics,registerWorkflowSummaryHandler}=await import('../src/pipeline-workflow.js');
 const {pipelineWorkflowIntegrationRequest}=await import('../src/pipeline-workflow-api.js');
 const {revenueConfig,saveRevenueConfig}=await import('../src/revenue-config.js');const {flushRevenueDomainEvents}=await import('../src/revenue-ledger.js');
 const {ensureCompanyAgentConfig}=await import('../src/agent.js');ensureCompanyAgentConfig(1);
@@ -27,10 +27,46 @@ async function fixture({event='LEAD_QUALIFIED',mode='automatic',critical=false,a
 const emit=(f,source='CRM',confidence=1,evidence={})=>recordWorkflowEvent({companyId:1,contactId:f.contactId,dealId:f.deal.id,conversationId:f.conversationId,eventType:f.policy.rules[0].event_type,source,sourceEventId:randomUUID(),confidence,evidence});
 after(()=>{db.close();rmSync(root,{recursive:true,force:true});});
 
+test('qualification preserves configured rule priority while trying the next legal transition when an earlier condition is unmet',async()=>{
+ const {qualificationConfig,saveQualificationConfig,qualificationAdvancementCandidate}=await import('../src/qualification.js'),{applyQualificationWorkflowTransition}=await import('../src/pipeline-workflow.js');
+ const previous=qualificationConfig(1),f=await fixture({actions:[{action:'CREATE_TASK',type:'followup',title:'Acompanhar qualificação por regra elegível',due_in_minutes:5}]});
+ try{
+  run('UPDATE contacts SET phone=? WHERE id=?',['+5511998877665',f.contactId]);
+  saveQualificationConfig({...previous,mql_stage_id:f.to,sql_stage_id:null,mql_min_score:1,sql_min_score:100,required_fields:['phone'],sql_required_fields:[],auto_move:true,score_weights:{...Object.fromEntries(Object.keys(previous.score_weights).map(field=>[field,0])),phone:100}},1);
+  const policy=workflowPipeline(1,f.pipeline.id),base=policy.rules[0];
+  const saved=saveWorkflowPolicy(1,f.pipeline.id,1,{...policy,stages:{},rules:[{...base,priority:100,conditions:[{field:'deal.score',operator:'gte',value:101}]},{...base,id:undefined,priority:0,conditions:[{field:'deal.score',operator:'gte',value:1}]}]});
+  const candidate=qualificationAdvancementCandidate(1,f.contactId,f.deal.id);assert.ok(candidate);
+  assert.equal(applyQualificationWorkflowTransition(candidate).status,'completed');const detail=workflowDetail(1,f.deal.id);assert.equal(detail.deal.stage_id,f.to);assert.equal(detail.history[0].rule_id,saved.rules[1].id);assert.equal(get('SELECT COUNT(*) AS n FROM tasks WHERE deal_id=?',[f.deal.id]).n,1);
+ }finally{saveQualificationConfig(previous,1);}
+});
+
 test('deterministic evidence moves exactly once, runs linked tasks and preserves versioned history',async()=>{
  const f=await fixture({actions:[{action:'CREATE_TASK',type:'followup',title:'Preparar proposta',due_in_minutes:15},{action:'RECORD_CONVERSION',event_name:'qualified_lead'}]});run("INSERT INTO pipeline_automations(company_id,name,trigger_type,trigger_stage_id,action_type,action_value) VALUES(1,'Tag da etapa','stage_entered',?,'add_tag','Qualificado verificado')",[f.to]);saveRevenueConfig(1,1,{revision:revenueConfig(1).revision,stage_events:{[f.to]:'qualified_lead'}});const event=emit(f);flushWorkflowEvents({companyId:1});const detail=workflowDetail(1,f.deal.id);flushRevenueDomainEvents({companyId:1});assert.equal(get("SELECT COUNT(*) AS n FROM revenue_journey_events WHERE deal_id=? AND event_name='qualified_lead'",[f.deal.id]).n,1);
  assert.equal(detail.deal.stage_id,f.to);assert.equal(detail.deal.workflow_version,2);assert.equal(detail.history[0].event_id,event.id);assert.equal(detail.history[0].rule_id,f.policy.rules[0].id);assert.equal(detail.history[0].pipeline_revision,f.policy.revision);assert.equal(detail.history[0].context.initiated_by_type,'crm');
  assert.equal(get('SELECT COUNT(*) AS n FROM tasks WHERE deal_id=?',[f.deal.id]).n,1);assert.ok(get("SELECT 1 FROM contact_tags WHERE contact_id=? AND tag='Qualificado verificado'",[f.contactId]));flushWorkflowEvents({companyId:1});assert.equal(get('SELECT COUNT(*) AS n FROM tasks WHERE deal_id=?',[f.deal.id]).n,1);assert.equal(get("SELECT COUNT(*) AS n FROM activities WHERE deal_id=? AND action='pipeline_automation'",[f.deal.id]).n,1);
+});
+test('a legacy move blocked by workflow rules is recorded as skipped without claiming an executed transition',async()=>{
+ const f=await fixture();const automation=Number(run("INSERT INTO pipeline_automations(company_id,name,trigger_type,trigger_stage_id,target_stage_id,action_type) VALUES(1,'Movimento legado controlado','stage_entered',?,?,'move_deal')",[f.to,f.stages[0].id]).lastInsertRowid);
+ emit(f);flushWorkflowEvents({companyId:1});assert.equal(workflowDeal(1,f.deal.id).stage_id,f.to);
+ const action=workflowDetail(1,f.deal.id).actions.find(row=>row.action_key===`legacy:${automation}`);assert.equal(action.status,'skipped');assert.match(JSON.parse(action.result).skipped,/regras de transição/);
+ assert.equal(get("SELECT COUNT(*) AS n FROM activities WHERE deal_id=? AND action='pipeline_automation'",[f.deal.id]).n,0);assert.equal(get("SELECT COUNT(*) AS n FROM activities WHERE deal_id=? AND action='pipeline_automation_skipped'",[f.deal.id]).n,1);
+});
+test('the stage summary action queues the actual evidence model and preserves its previous result until completion',async()=>{
+ const {queueConversationSummary,processPendingConversationSummaries}=await import('../src/conversation-summary-jobs.js'),{intelligenceSettings,saveIntelligenceSettings}=await import('../src/platform-intelligence.js');
+ const originalFetch=globalThis.fetch,keys=['AI_API_URL','AI_API_KEY','AI_MODEL'],prior=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
+ let calls=0,queued=0,targetCalls=0;
+ try{
+  Object.assign(process.env,{AI_API_URL:'https://workflow-summary-fixture.invalid/v1/chat/completions',AI_API_KEY:'synthetic-workflow-summary-key',AI_MODEL:'synthetic-workflow-summary-model'});
+  const f=await fixture({actions:[{action:'GENERATE_CONVERSATION_SUMMARY'}]});run('UPDATE conversations SET summary=? WHERE id=?',['Resumo anterior confirmado.',f.conversationId]);
+  registerWorkflowSummaryHandler((companyId,conversationId,options)=>{assert.equal(companyId,1);assert.equal(conversationId,f.conversationId);assert.equal(options.force,true);queued++;return Boolean(queueConversationSummary(companyId,conversationId,options));});
+  globalThis.fetch=async(url,options)=>{assert.equal(String(url),process.env.AI_API_URL);calls++;const input=JSON.parse(JSON.parse(options.body).messages[1].content);assert.equal(input.type,'conversation_summary_evidence');const target=input.messages.some(message=>message.id===f.messageId);if(target)targetCalls++;return {ok:true,json:async()=>({choices:[{message:{content:JSON.stringify({summary:target?'A pessoa solicitou uma proposta para a empresa e informou intenção de fechar.':'Síntese da conversa fornecida neste lote.',next_action:'Preparar a proposta solicitada.',evidence_message_ids:[target?f.messageId:input.messages[0].id]})}}]})};};
+  emit(f);flushWorkflowEvents({companyId:1});assert.equal(queued,1);assert.equal(calls,0);assert.equal(get('SELECT summary FROM conversations WHERE id=?',[f.conversationId]).summary,'Resumo anterior confirmado.');
+  const action=workflowDetail(1,f.deal.id).actions.find(row=>row.action_key.includes('GENERATE_CONVERSATION_SUMMARY'));assert.equal(JSON.parse(action.result).queued,true);
+  const phase=async callback=>callback();const result=await processPendingConversationSummaries({companyId:1,read:phase,write:phase,deadline:Date.now()+65000,limit:20});assert.ok(result.completed>=1);assert.equal(targetCalls,1);assert.ok(calls>=targetCalls);assert.match(get('SELECT summary FROM conversations WHERE id=?',[f.conversationId]).summary,/solicitou uma proposta/);flushWorkflowEvents({companyId:1});assert.equal(queued,1);
+  const settings=intelligenceSettings(1);saveIntelligenceSettings(1,1,{...settings,conversation_summary:{...settings.conversation_summary,enabled:false}});
+  const disabled=await fixture({actions:[{action:'GENERATE_CONVERSATION_SUMMARY'}]});emit(disabled);flushWorkflowEvents({companyId:1});assert.equal(queued,1);assert.equal(workflowDetail(1,disabled.deal.id).actions.find(row=>row.action_key.includes('GENERATE_CONVERSATION_SUMMARY')).status,'skipped');
+  const latest=intelligenceSettings(1);saveIntelligenceSettings(1,1,{...latest,conversation_summary:{...latest.conversation_summary,enabled:true}});
+ }finally{registerWorkflowSummaryHandler(null);globalThis.fetch=originalFetch;for(const key of keys){if(prior[key]===undefined)delete process.env[key];else process.env[key]=prior[key];}}
 });
 test('unmet conditions and missing evidence do not move a business',async()=>{const f=await fixture({conditions:[{field:'deal.score',operator:'gte',value:90}],required:['budget_confirmed']});const event=emit(f);flushWorkflowEvents({companyId:1});assert.equal(workflowDeal(1,f.deal.id).stage_id,f.stages[0].id);assert.equal(get('SELECT status FROM workflow_events WHERE id=?',[event.id]).status,'ignored');});
 test('medium confidence generates a reviewable suggestion; rejection does not move',async()=>{const f=await fixture();const event=emit(f,'AI',.78,{message_id:f.messageId,quote:'Preciso de proposta'});flushWorkflowEvents({companyId:1});const suggestion=workflowDetail(1,f.deal.id).suggestions[0];assert.equal(get('SELECT status FROM workflow_events WHERE id=?',[event.id]).status,'suggested');assert.ok(suggestion);reviewWorkflowSuggestion(1,suggestion.id,1,{action:'reject',reason:'Ainda falta qualificação.',expected_version:workflowEtag(f.deal)});assert.equal(workflowDeal(1,f.deal.id).stage_id,f.deal.stage_id);assert.equal(get('SELECT status FROM workflow_suggestions WHERE id=?',[suggestion.id]).status,'rejected');});
