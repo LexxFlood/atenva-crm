@@ -1,8 +1,11 @@
 import {all} from './db.js';
+import {defaultWorkflowStage} from '../public/assets/pipeline-workflow-policy.js';
+export function withStageType(stage){const {workflow_policy,...record}=stage;let configured={};try{configured=JSON.parse(workflow_policy||'{}');}catch{}return {...record,stage_type:configured.stage_type||defaultWorkflowStage(record).stage_type,is_visible:stage.is_visible??1};}
 export function inboxFunnelStages(companyId){
- return all(`SELECT s.id,s.pipeline_id,COALESCE(ps.display_name,s.display_name,s.name) AS name,p.name AS pipeline_name,p.kind,COALESCE(ps.local_position,s.local_position,s.position) AS local_position
+ return all(`SELECT s.id,s.pipeline_id,s.is_closed,w.config AS workflow_policy,COALESCE(ps.display_name,s.display_name,s.name) AS name,p.name AS pipeline_name,p.kind,COALESCE(ps.local_position,s.local_position,s.position) AS local_position
  FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=p.company_id
- WHERE p.company_id=? AND s.company_id=? AND COALESCE(ps.is_visible,1)=1 ORDER BY p.is_default DESC,p.id,COALESCE(ps.local_position,s.local_position,s.position),s.id`,[companyId,companyId]);
+ LEFT JOIN workflow_stage_policies w ON w.stage_id=s.id AND w.company_id=s.company_id
+ WHERE p.company_id=? AND s.company_id=? AND COALESCE(ps.is_visible,1)=1 ORDER BY p.is_default DESC,p.id,COALESCE(ps.local_position,s.local_position,s.position),s.id`,[companyId,companyId]).map(withStageType);
 }
 // Use the same visible-stage and deal-status rules as the account's Funnel board.
 export function withInboxFunnelPositions(companyId,conversations){

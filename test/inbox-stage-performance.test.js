@@ -8,10 +8,10 @@ const payload=stageId=>({deal_id:7,expected_deal_uuid:business.workflow_uuid,exp
 
 test('an editor with the selected business version prepares every stage with no preliminary request',async()=>{
  for(const status of ['open','lost'])for(const [stageId,outcome] of [[12,'open'],[13,'won'],[14,'lost'],[15,'lost']]){
-  let reads=0;const input=payload(stageId),result=await prepareInboxStageChange({deal:{...business,status},stages,stageId,payload:input,api:async()=>{reads++;throw new Error('unexpected workflow read');}});
+  let reads=0;const input=payload(stageId),result=await prepareInboxStageChange({deal:{...business,status},stages,stageId,payload:input,requestLoss:async()=>({lost_reason_id:9,recovery_strategy:'arquivar'}),api:async()=>{reads++;throw new Error('unexpected workflow read');}});
   assert.equal(reads,0);assert.equal(result.status,outcome);assert.equal(result.reopen,status!=='open'&&outcome==='open');assert.equal(result.workflow_expected_version,'selected-business:4');
   for(const [key,value] of Object.entries(input))assert.equal(result[key],value,`retain ${key}`);
-  assert.equal('override' in result,false);assert.equal('reason' in result,false);assert.equal('lost_reason_id' in result,false);
+  assert.equal('override' in result,false);assert.equal('reason' in result,false);assert.equal('lost_reason_id' in result,outcome==='lost');
  }
 });
 

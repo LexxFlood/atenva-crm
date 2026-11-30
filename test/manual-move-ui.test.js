@@ -27,13 +27,13 @@ test('manual movement metadata is immediate for every stage and preserves versio
  assert.throws(()=>workflowMoveFields({detail:{...detail(),stages:[{id:11,type:'NORMAL',is_visible:0}]},toStageId:11}),/não está disponível/);
 });
 
-test('the real Inbox preparer moves to open, won and lost without opening a dialog or requesting loss reasons',async()=>{
+test('the real Inbox preparer preserves immediate metadata and requests a reason for terminal loss stages',async()=>{
  for(const enabled of [true,false])for(const stageId of [11,12,13,14]){
-  const reads=[],payload={deal_id:7,stage_id:stageId,deal_title:'Same business'},result=await prepareInboxStageChange({deal,stageId,payload,api:async(path,options)=>{reads.push({path,options});return detail(enabled);}});
+  const reads=[],payload={deal_id:7,stage_id:stageId,deal_title:'Same business'},result=await prepareInboxStageChange({deal,stages:detail(enabled).stages,stageId,payload,requestLoss:async()=>({lost_reason_id:9,lost_reason_details:'Motivo informado',recovery_strategy:'arquivar'}),api:async(path,options)=>{reads.push({path,options});return detail(enabled);}});
   assert.deepEqual(reads,[]);
   assert.equal(result.workflow_expected_version,'fixture-deal:3');assert.equal(result.deal_title,payload.deal_title);
   assert.equal(Object.hasOwn(result,'workflow_reason'),false);assert.equal(Object.hasOwn(result,'workflow_override'),false);
-  assert.equal(Object.hasOwn(result,'lost_reason_id'),false);
+  assert.equal(Object.hasOwn(result,'lost_reason_id'),[13,14].includes(stageId));
  }
  const incomplete={...deal,workflow_version:undefined};let current=true;
  assert.equal(await prepareInboxStageChange({deal:incomplete,stageId:11,payload:{},isCurrent:()=>current,api:async()=>{current=false;return detail();}}),null);
@@ -92,4 +92,9 @@ test('a workflow read from a replaced login cannot submit a movement for the sam
   await assert.rejects(()=>captured.api('/api/deals/7/move',{method:'POST',body:{to_stage_id:11}}),error=>error.staleRequest===true);
   assert.equal(calls.length,1);assert.equal(captured.isCurrent(),false);
  }
+});
+
+
+test('the Inbox loss preparer accepts stage_type catalog metadata and cancellation never creates a write',async()=>{
+ let asked=0;const input={deal,stages:[{id:13,stage_type:'LOST'}],stageId:13,payload:{deal_id:7,stage_id:13},api:async()=>assert.fail('No preliminary read')};assert.equal(await prepareInboxStageChange({...input,requestLoss:async()=>{asked++;return null;}}),null);assert.equal(asked,1);const result=await prepareInboxStageChange({...input,requestLoss:async()=>({lost_reason_id:9,lost_reason_details:'Projeto suspenso'})});assert.equal(result.status,'lost');assert.equal(result.lost_reason_id,9);assert.equal(result.lost_reason_details,'Projeto suspenso');
 });

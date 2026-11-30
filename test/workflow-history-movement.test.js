@@ -33,9 +33,9 @@ function host(){
  return root;
 }
 
-function fixture({status='open',canEdit=true,pauseMutation=false,failMutation=false,failRefresh=false,ackTransform=value=>value}={}){
+function fixture({status='open',canEdit=true,pauseMutation=false,failMutation=false,failRefresh=false,ackTransform=value=>value,lossSelection={lost_reason_id:5,lost_reason_details:'Motivo específico',recovery_strategy:'arquivar'}}={}){
  const content=host(),dialog={isConnected:true,attributes:{},setAttribute(name,value){this.attributes[name]=String(value);},removeAttribute(name){delete this.attributes[name];},close(){this.isConnected=false;}};
- const mutations=[],reads=[],errors=[],forms=[],changedDetails=[];let modalCount=0,changes=0,current=true;
+ const mutations=[],reads=[],errors=[],forms=[],changedDetails=[],lossPrompts=[];let modalCount=0,changes=0,current=true;
  const gate=Promise.withResolvers();
  const detail={enabled:true,pipeline_revision:3,stage_policy:{stage_type:'LEAD'},etag:'stable-uuid:7',deal:{id:42,pipeline_id:8,workflow_uuid:'stable-uuid',workflow_version:7,stage_id:1,status,value_cents:0,currency:'BRL'},
   stages:[{id:1,name:'Entrada',type:'LEAD',is_visible:true},{id:2,name:'Qualificado',type:'QUALIFIED',is_visible:true},{id:3,name:'Ganho',type:'WON',is_visible:true},{id:4,name:'Perdido',type:'LOST',is_visible:true}],
@@ -45,30 +45,30 @@ function fixture({status='open',canEdit=true,pauseMutation=false,failMutation=fa
   mutations.push({path,options});if(pauseMutation)await gate.promise;if(failMutation)throw Object.assign(Error('Fixture conflict'),{status:409});
   const suggestion=path==='/api/pipeline-workflow/suggestions/9';
   if(path.endsWith('/move')||path.endsWith('/reopen')||suggestion){
-   const from=detail.deal.stage_id,target=detail.stages.find(stage=>stage.id===(suggestion?2:options.body.to_stage_id));detail.deal.stage_id=target.id;detail.deal.status=suggestion?'open':options.body.status;detail.deal.workflow_version++;detail.etag=`stable-uuid:${detail.deal.workflow_version}`;
+   const from=detail.deal.stage_id,target=detail.stages.find(stage=>stage.id===(suggestion?detail.suggestions[0].to_stage_id:options.body.to_stage_id));detail.deal.stage_id=target.id;detail.deal.status=suggestion?'open':options.body.status;detail.deal.workflow_version++;detail.etag=`stable-uuid:${detail.deal.workflow_version}`;
    detail.history.unshift({id:detail.deal.workflow_version,from_name:detail.stages.find(stage=>stage.id===from).name,to_name:target.name,reason:'Etapa confirmada pelo servidor',occurred_at:'2026-11-24T15:00:00Z',initiated_by_type:'human',pipeline_revision:3,context:{}});
    if(suggestion)detail.suggestions=[];
   }
   const saved=structuredClone(detail);
   return ackTransform(suggestion?saved:{deal:saved.deal,etag:saved.etag,workflow_detail:saved});
  };
- const context={workflowMoveFields,crypto,Date,JSON,Object,Number,Boolean,api,
+ const context={workflowMoveFields,crypto,Date,JSON,Object,Number,Boolean,api,openLossReasonPrompt:async options=>{lossPrompts.push(options);return options.isCurrent()?lossSelection:null;},
   modal(){modalCount++;return {dialog,content};},errorBox(root,error){errors.push(error);},
   reasonForm(title){forms.push(title);const formHost=host();formHost.innerHTML='<form><button type="submit">Confirmar</button></form>';return {dialog:{isConnected:true,close(){}},content:formHost};},
   fillLossFields:()=>assert.fail('manual history movement must not open loss/confirmation fields'),
   confirm:()=>assert.fail('manual movement must not ask for confirmation'),prompt:()=>assert.fail('manual movement must not ask for justification')};
  runInNewContext(`${constants}\n${actual}\nthis.open=openDealWorkflow;`,context);
- return {content,dialog,detail,mutations,reads,errors,forms,changedDetails,gate,get modalCount(){return modalCount;},get changes(){return changes;},set current(value){current=value;},open:()=>context.open({api,dealId:42,canEdit,isCurrent:()=>current,onChange:value=>{changes++;changedDetails.push(value);}})};
+ return {content,dialog,detail,mutations,reads,errors,forms,changedDetails,lossPrompts,gate,get modalCount(){return modalCount;},get changes(){return changes;},set current(value){current=value;},open:()=>context.open({api,dealId:42,canEdit,isCurrent:()=>current,onChange:value=>{changes++;changedDetails.push(value);}})};
 }
 
-test('history movement uses the inline destination directly with version and replay protection, including loss without a second dialog',async()=>{
+test('history movement keeps version and replay protection and requests the required reason when its destination is a loss',async()=>{
  const f=fixture();await f.open();assert.deepEqual(f.errors,[]);
  assert.equal(f.modalCount,1);assert.match(f.content.innerHTML,/data-move-stage/);assert.doesNotMatch(f.content.innerHTML,/Mover com justificativa/);
  const selector=f.content.querySelector('[data-move-stage]');assert.ok(selector);
  selector.value='4';await selector.fire('change');
  assert.equal(f.mutations.length,1);const request=f.mutations[0];
  assert.equal(request.path,'/api/deals/42/move');assert.equal(request.options.method,'POST');assert.equal(request.options.body.to_stage_id,4);assert.equal(request.options.body.status,'lost');
- assert.equal(request.options.headers['If-Match'],'stable-uuid:7');assert.match(request.options.headers['Idempotency-Key'],/^[a-f\d-]{36}$/i);
+ assert.equal(request.options.headers['If-Match'],'stable-uuid:7');assert.match(request.options.headers['Idempotency-Key'],/^[a-f\d-]{36}$/i);assert.equal(f.lossPrompts.length,1);assert.equal(request.options.body.lost_reason_id,5);assert.equal(request.options.body.lost_reason_details,'Motivo específico');
  assert.equal(f.forms.length,0);assert.equal(f.modalCount,1);assert.equal(f.changes,1);assert.equal(f.reads.length,1);assert.deepEqual(f.errors,[]);
  assert.match(f.content.innerHTML,/Etapa confirmada pelo servidor/);
  assert.equal(f.changedDetails[0].deal.id,42);assert.equal(f.changedDetails[0].deal.workflow_uuid,'stable-uuid');assert.equal(f.changedDetails[0].etag,'stable-uuid:8');assert.equal(f.changedDetails[0].workflow_detail,undefined,'the callback receives the normalized detail rather than the response wrapper');
@@ -143,4 +143,10 @@ test('a pending move blocks suggestion approval and its late result never repain
 test('read-only history exposes no movement or review controls, while refusal keeps its existing form',async()=>{
  const readonly=fixture({canEdit:false});await readonly.open();assert.equal(readonly.content.querySelector('[data-move-stage]'),null);assert.equal(readonly.content.querySelectorAll('[data-review]').length,0);assert.equal(readonly.mutations.length,0);
  const editable=fixture();await editable.open();await editable.content.querySelector('[data-review="reject"]').fire('click');assert.deepEqual(editable.forms,['Recusar sugestão']);assert.equal(editable.mutations.length,0);assert.deepEqual(editable.errors,[]);
+});
+
+
+test('cancelling a required loss reason leaves history and version untouched, and a terminal suggestion also requests its reason',async()=>{
+ const cancelled=fixture({lossSelection:null});await cancelled.open();const selector=cancelled.content.querySelector('[data-move-stage]');selector.value='4';await selector.fire('change');assert.equal(cancelled.mutations.length,0);assert.equal(cancelled.detail.etag,'stable-uuid:7');assert.equal(selector.disabled,false);assert.equal(selector.value,'');assert.equal(cancelled.changes,0);assert.deepEqual(cancelled.errors,[]);
+ const suggested=fixture();suggested.detail.suggestions[0].to_stage_id=4;await suggested.open();await suggested.content.querySelector('[data-review="approve"]').fire('click');assert.equal(suggested.lossPrompts.length,1);assert.equal(suggested.mutations.length,1);assert.equal(suggested.mutations[0].options.body.lost_reason_id,5);assert.equal(suggested.mutations[0].options.body.lost_reason_details,'Motivo específico');
 });

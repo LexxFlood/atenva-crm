@@ -86,7 +86,7 @@ function updateConversationBusinessTransaction(context,conversationId,input){ret
   if(hasFields||hasTitle)run('UPDATE deals SET updated_at=? WHERE id=?',[now(),deal.id]);
   if(target){
    const enabled=target.workflow.enabled;
-   const moved=moveWorkflowDeal(companyId,deal.id,context.user.id,{to_stage_id:target.id,expected_version:workflowEtag(deal),reason:input.workflow_reason,observation:input.observation,lost_reason_id:input.lost_reason_id,recovery_strategy:input.recovery_strategy});
+   const moved=moveWorkflowDeal(companyId,deal.id,context.user.id,{to_stage_id:target.id,expected_version:workflowEtag(deal),reason:input.workflow_reason,observation:input.observation,lost_reason_id:input.lost_reason_id,lost_reason_details:input.lost_reason_details,recovery_strategy:input.recovery_strategy});
    if(!enabled&&moved.deal.status==='open')runStageAutomations(deal.id,target.id,companyId,context.user.id);
   }
  }

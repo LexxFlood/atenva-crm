@@ -421,11 +421,12 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .deal-item[aria-busy="true"] { cursor: progress; border-color: var(--green, #3c8d68); }
 .pipeline-move-pending { display: block; color: var(--green, #3c8d68); font-size: 12px; font-weight: 600; margin-top: 8px; }
 .stage-column { min-height: 540px; background: #f0f3ed; border: 1px solid rgba(101,168,116,.55); border-radius: 15px; padding: 12px; }
-.stage-header { display: flex; align-items: center; padding: 5px 3px 12px; }
+.stage-header { display: grid; grid-template-columns: 8px minmax(0,1fr) max-content max-content; align-items: center; column-gap: 7px; min-width: 0; padding: 5px 3px 12px; }
 .stage-dot { width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; }
-.stage-header strong { font-size: 0.75rem; }
-.stage-header b { margin-left: 6px; color: var(--muted); font-size: 0.5rem; font-weight: 600; }
-.stage-header span { margin-left: auto; color: var(--muted); font-size: 0.5625rem; }
+.stage-header > .stage-dot { margin-right: 0; }
+.stage-header > strong { min-width: 0; font-size: 0.75rem; line-height: 1.4; overflow-wrap: anywhere; }
+.stage-header > b { margin-left: 0; color: var(--muted); font-size: 0.5rem; font-weight: 600; white-space: nowrap; }
+.stage-header > span { justify-self: end; min-width: max-content; margin-left: 0; color: var(--muted); font-size: 0.5625rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .new-deal-card { width: 100%; min-height: 70px; margin: 0 0 10px; padding: 12px; display: flex; align-items: center; gap: 10px; text-align: left; color: var(--green-700); background: rgba(255,255,255,.58); border: 1px dashed rgba(36,96,68,.48); border-radius: 12px; cursor: pointer; transition: .18s ease; }
 .new-deal-card:hover { color: var(--green-950); background: white; border-color: var(--green-600); transform: translateY(-1px); box-shadow: 0 6px 18px rgba(20,42,26,.07); }
 .new-deal-card > svg { width: 18px; flex: 0 0 auto; }

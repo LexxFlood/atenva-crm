@@ -4,21 +4,34 @@ import {ensureCompanyLossReasons,lossReasonKey} from './loss-reason-schema.js';
 import {reportDateSql} from './dashboard-customization.js';
 import {commercialDealSql} from './contact-reporting-policy.js';
 const fail=(message,statusCode=400)=>Object.assign(new Error(message),{statusCode});
+export const lossReasonRequiresDetails=reason=>/^outros?(?:$|[\s:()\-–—])/u.test(lossReasonKey(reason?.name||''));
 export function lossReasons(companyId){
  ensureCompanyLossReasons(db,companyId);
  return all(`SELECT r.id,r.name,r.icon,r.color,r.position,r.is_active,
  (SELECT count(*) FROM approved_deals d JOIN contacts c ON c.id=d.contact_id WHERE c.company_id=r.company_id AND d.loss_reason_id=r.id AND d.status='lost') AS usage_count
- FROM company_loss_reasons r WHERE r.company_id=? AND r.is_active=1 ORDER BY r.position,r.id`,[companyId]);
+ FROM company_loss_reasons r WHERE r.company_id=? AND r.is_active=1 ORDER BY r.position,r.id`,[companyId]).map(reason=>({...reason,requires_details:lossReasonRequiresDetails(reason)}));
 }
-export function resolveLossReason(companyId,input,{optional=false}={}){
+export function resolveLossReason(companyId,input){
  const id=input?.lost_reason_id,hasId=id!==undefined&&id!==null&&id!=='';
- if(optional&&!hasId&&!lossReasonKey(input?.lost_reason||''))return null;
+ if(hasId&&(!['number','string'].includes(typeof id)||!/^\d+$/.test(String(id))||!Number.isSafeInteger(Number(id))||Number(id)<1))throw fail('Selecione um motivo de perda disponível nesta conta.');
  ensureCompanyLossReasons(db,companyId);
  const reason=hasId
   ?get('SELECT * FROM company_loss_reasons WHERE company_id=? AND id=? AND is_active=1',[companyId,Number(id)])
   :get('SELECT * FROM company_loss_reasons WHERE company_id=? AND name_key=? AND is_active=1',[companyId,lossReasonKey(input?.lost_reason||'')]);
  if(!reason)throw fail('Selecione um motivo de perda disponível nesta conta.');
- return reason;
+ const raw=input?.lost_reason_details;if(raw!==undefined&&(typeof raw!=='string'||raw.length>4000||raw.includes('\u0000')))throw fail('Descreva o motivo de perda com até 4.000 caracteres.');
+ const details=String(raw||'').trim(),requires_details=lossReasonRequiresDetails(reason);if(requires_details&&!details)throw fail('Descreva o motivo de perda ao selecionar Outros.');
+ return {...reason,requires_details,details};
+}
+// Loss notes share the normal note history and preserve the original author.
+// A transition version is unique for this business UUID, including reopen/loss
+// cycles; retries therefore cannot append a second note for the same loss.
+export function recordLossNote(companyId,deal,reason,actorId,{actorType='human'}={}){
+ if(!deal?.workflow_uuid||!reason?.id)throw fail('O negócio e o motivo precisam estar disponíveis para registrar a perda.',409);
+ const transitionKey=`${deal.workflow_uuid}:${Number(deal.workflow_version)||1}`,saved=get("SELECT id FROM activities WHERE deal_id=? AND contact_id=? AND action='deal_note' AND json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.company_id')=? AND json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.loss_transition_key')=? LIMIT 1",[deal.id,deal.contact_id,companyId,transitionKey]);if(saved)return saved.id;
+ const author=actorId?get('SELECT name FROM users WHERE id=?',[actorId]):null,details=reason.details||'',metadata={company_id:Number(companyId),deal_uuid:deal.workflow_uuid,author_name:author?.name||(actorType==='human'?'Usuário':'Automação Atenva'),loss_transition_key:transitionKey,loss_reason_id:reason.id,loss_reason_name:reason.name,loss_reason_details:details};
+ const text=`Negócio marcado como perdido.\nMotivo: ${reason.name}${details?`\nDetalhes: ${details}`:''}`;
+ return Number(run("INSERT INTO activities(contact_id,deal_id,actor_type,actor_id,action,description,metadata,created_at) VALUES(?,?,?,?,'deal_note',?,?,?)",[deal.contact_id,deal.id,actorType==='human'?'human':'system',actorId||null,text,JSON.stringify(metadata),now()]).lastInsertRowid);
 }
 export function editLossReasons(companyId,method,id,input={}){
  input=input&&typeof input==='object'&&!Array.isArray(input)?input:{};

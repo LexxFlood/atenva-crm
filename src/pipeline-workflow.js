@@ -3,7 +3,7 @@ import {all,get,run,now,asJson,transaction} from './db.js';
 import {workflowPipeline,workflowStage,workflowEnabled,workflowFail} from './pipeline-workflow-policy.js';
 import {workflowEventLabels,workflowCriticalEvents} from '../public/assets/pipeline-workflow-policy.js';
 import {contactProfile,profileScore} from './lead-profile.js';
-import {resolveLossReason} from './loss-reasons.js';
+import {resolveLossReason,recordLossNote} from './loss-reasons.js';
 import {recordAttribution,stopCadencesForContact} from './relationships.js';
 import {recalculateContactQualification} from './qualification.js';
 import {registerBeforeSnapshot} from './persistence-hooks.js';
@@ -11,7 +11,7 @@ import {recordRevenueJourney,flushRevenueDomainEvents} from './revenue-ledger.js
 import {sealRevenue,openRevenue} from './revenue-privacy.js';
 import {revenueConfig} from './revenue-config.js';
 import {runStageAutomations} from './pipeline-automation.js';
-import {classifyContact} from './contact-classification.js';
+import {classifyContact,assertContactPipeline} from './contact-classification.js';
 import {commercialContactSql} from './contact-lifecycle-policy.js';
 import {commercialDealSql} from './contact-reporting-policy.js';
 import {pipelineReportSelection,pipelineDealFilter} from './report-pipeline-scope.js';
@@ -153,13 +153,13 @@ function runAction(companyId,deal,stage,history,action){
  default:throw fail('Ação indisponível.');
  }
 }
-function enterStage(companyId,deal,stage,history){
+function enterStage(companyId,deal,stage,history,{preserveOwner=false}={}){
  const eligible=automationEligible(companyId,deal);
  run("INSERT OR IGNORE INTO workflow_action_runs(company_id,history_id,action_key,status,result,completed_at) VALUES(?,?,'stage_initialized',?,?,?)",[companyId,history.id,eligible?'completed':'skipped',eligible?null:JSON.stringify({skipped:excludedAutomationReason}),now()]);
  if(!eligible)return;
  if(!stage.policy.ai_enabled||!stage.policy.ai_can_reply){const conversationId=dealConversation(deal);if(conversationId){run("UPDATE conversations SET mode='human',updated_at=? WHERE id=?",[now(),conversationId]);run("UPDATE scheduled_messages SET status='cancelled' WHERE conversation_id=? AND status='scheduled' AND claimed_at IS NULL AND json_extract(payload,'$.automatic')=1",[conversationId]);}}
  const p=stage.policy;run('INSERT INTO workflow_deal_controls(deal_id,company_id,waiting_for,waiting_since,next_action_at,responsible_party,follow_up_policy,squad,solution,segment) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(deal_id) DO UPDATE SET waiting_for=excluded.waiting_for,waiting_since=excluded.waiting_since,next_action_at=excluded.next_action_at,responsible_party=excluded.responsible_party,follow_up_policy=excluded.follow_up_policy,squad=excluded.squad,updated_at=CURRENT_TIMESTAMP',[deal.id,companyId,p.waiting_for,p.waiting_for?now():null,p.next_action_minutes?new Date(Date.now()+p.next_action_minutes*60000).toISOString():null,p.responsible_party,p.follow_up_policy,p.squad,stage.workflow.config.solution,stage.workflow.config.segment]);
- const actions=[...(p.assignment_strategy!=='none'?[{action:'ASSIGN_OWNER',strategy:p.assignment_strategy,owner_id:p.default_owner_id}]:[]),...p.on_enter];
+ const actions=[...(p.assignment_strategy!=='none'?[{action:'ASSIGN_OWNER',strategy:p.assignment_strategy,owner_id:p.default_owner_id}]:[]),...p.on_enter].filter(action=>!preserveOwner||action.action!=='ASSIGN_OWNER');
  for(const [index,action] of actions.entries()){const key=`stage:${index}:${action.action}`,inserted=run('INSERT OR IGNORE INTO workflow_action_runs(company_id,history_id,action_key) VALUES(?,?,?)',[companyId,history.id,key]);if(!inserted.changes)continue;
   try{transaction(()=>{const result=runAction(companyId,workflowDeal(companyId,deal.id),stage,history,action);run("UPDATE workflow_action_runs SET status=?,attempts=attempts+1,result=?,completed_at=? WHERE company_id=? AND history_id=? AND action_key=?",[result.skipped?'skipped':'completed',JSON.stringify(result),now(),companyId,history.id,key]);});}catch(error){run("UPDATE workflow_action_runs SET status='failed',attempts=attempts+1,last_error=? WHERE company_id=? AND history_id=? AND action_key=?",[safeText(error.message),companyId,history.id,key]);addAlert(companyId,deal,history.id,`action:${index}`,'Uma ação da etapa precisa de revisão',safeText(error.message));}
  }
@@ -173,8 +173,8 @@ export function setWorkflowControl(companyId,id,actorId,input){return transactio
 });}
 export function moveWorkflowDeal(companyId,id,actorId,input,{event=null,rule=null,override=false,human=true,statusOnly=false}={}){human=human===true;return transaction(()=>{
  if(!get('SELECT 1 FROM approved_deals WHERE id=?',[id]))throw fail('Este negócio foi retirado do funil pela classificação do contato.',409);
- const deal=workflowDeal(companyId,id);checkWorkflowVersion(deal,input.expected_version);const from=workflowStage(companyId,deal.stage_id),to=workflowStage(companyId,Number(input.to_stage_id));if(!to||!to.is_visible||to.workflow.pipeline.company_id!==companyId)throw fail('Etapa não encontrada.',404);if(from.pipeline_id!==to.pipeline_id)throw fail('Selecione uma etapa do mesmo funil. Para outro processo, crie um negócio separado.');
- const reason=safeText(input.reason);if(!human&&reason.length<4)throw fail('Informe o motivo da movimentação.');const policy=from.workflow;
+ const deal=workflowDeal(companyId,id);checkWorkflowVersion(deal,input.expected_version);const from=workflowStage(companyId,deal.stage_id),to=workflowStage(companyId,Number(input.to_stage_id));if(!to||!to.is_visible||to.workflow.pipeline.company_id!==companyId)throw fail('Etapa não encontrada.',404);const crossPipeline=from.pipeline_id!==to.pipeline_id;if(crossPipeline&&!human)throw fail('Uma regra automática só pode mover etapas do próprio funil.');if(input.pipeline_id!==undefined&&(!Number.isSafeInteger(Number(input.pipeline_id))||Number(input.pipeline_id)!==to.pipeline_id))throw fail('A etapa selecionada não pertence ao funil de destino.');if(crossPipeline)assertContactPipeline(companyId,deal.contact_id,to.id,{creating:false,existingDealId:id});
+ const reason=safeText(input.reason);if(!human&&reason.length<4)throw fail('Informe o motivo da movimentação.');const policy=crossPipeline?to.workflow:from.workflow;
  const evidence=input.evidence&&typeof input.evidence==='object'?input.evidence:{},manualEvent=human&&!event;event||={source:'HUMAN',event_type:input.reopen?'DEAL_REOPENED':'MANUAL_MOVE',confidence:1,evidence:JSON.stringify(evidence)};
  if(!human){const blocked=ruleFailure(companyId,deal,from,to,rule,event,{human,override});if(blocked)throw fail(blocked,409,'WORKFLOW_CRITERIA');}
  const targetStatus=human&&statusOnly===true&&['won','lost'].includes(input.status)?input.status:to.policy.stage_type==='WON'?'won':['LOST','ARCHIVED'].includes(to.policy.stage_type)?'lost':input.status==='won'?'won':input.status==='lost'?'lost':'open';
@@ -183,11 +183,12 @@ export function moveWorkflowDeal(companyId,id,actorId,input,{event=null,rule=nul
  if(!human&&deal.status!=='open'&&targetStatus==='open'&&!input.reopen)throw fail('Use a opção Reabrir para um negócio encerrado.',409);
  if(!human&&(isCritical(to)||workflowCriticalEvents.includes(event.event_type)||targetStatus!=='open')&&!trustedCritical(event,to,asJson(event.evidence,{})))throw fail('Esta decisão exige confirmação humana ou evidência de uma integração autenticada.',409);
  const lossInput={...asJson(event.evidence,{}),...input},keepLoss=human&&deal.status==='lost'&&targetStatus==='lost';
- let loss=null;if(targetStatus==='lost')loss=keepLoss&&lossInput.lost_reason_id===undefined&&lossInput.lost_reason===undefined?{id:deal.loss_reason_id,name:deal.lost_reason}:resolveLossReason(companyId,lossInput,{optional:human});
+ let loss=null;if(targetStatus==='lost')loss=keepLoss&&lossInput.lost_reason_id===undefined&&lossInput.lost_reason===undefined&&lossInput.lost_reason_details===undefined?{id:deal.loss_reason_id,name:deal.lost_reason}:resolveLossReason(companyId,lossInput);
  const recovery=targetStatus==='lost'?(keepLoss&&input.recovery_strategy===undefined&&asJson(event.evidence,{}).recovery_strategy===undefined?deal.recovery_strategy||'arquivar':input.recovery_strategy||asJson(event.evidence,{}).recovery_strategy||'arquivar'):null;if(recovery&&!['retomada','remarketing','arquivar'].includes(recovery))throw fail('Tratamento da perda inválido.');
  if(targetStatus==='won'&&event.source==='INTEGRATION'&&event.event_type==='PAYMENT_CONFIRMED'&&deal.value_cents===0)run('UPDATE deals SET value_cents=? WHERE id=?',[asJson(event.evidence,{}).value_cents,id]);
  const context={event_id:event.id||null,...(manualEvent?{event_type:event.event_type}:{}),rule_id:rule?.id||null,initiated_by_type:human?'human':event.source==='AI'?'ai':event.source.toLowerCase(),actor_id:actorId,confidence:event.confidence,reason,observation:safeText(input.observation),evidence:asJson(event.evidence,{}),override,conversation_id:event.conversation_id||null,pipeline_revision:policy.revision};
  run('UPDATE deals SET stage_id=?,status=?,lost_reason=?,loss_reason_id=?,recovery_strategy=?,closed_at=?,transition_context=?,updated_at=? WHERE id=? AND workflow_version=?',[to.id,targetStatus,loss?.name||null,loss?.id||null,recovery,targetStatus==='open'?null:targetStatus===deal.status?deal.closed_at||now():now(),JSON.stringify(context),now(),id,deal.workflow_version]);
+ if(targetStatus==='lost'&&deal.status!=='lost')recordLossNote(companyId,deal,loss,actorId,{actorType:human?'human':'system'});
  const moved=workflowDeal(companyId,id),history=get('SELECT * FROM workflow_stage_history WHERE company_id=? AND deal_uuid=? ORDER BY id DESC LIMIT 1',[companyId,moved.workflow_uuid]);
  if(targetStatus==='won')classifyContact(companyId,actorId,deal.contact_id,'customer',{sourceDealId:id});
  else if(targetStatus==='lost'&&!get("SELECT 1 FROM deals WHERE contact_id=? AND status='won' AND id!=?",[deal.contact_id,id]))run("UPDATE contacts SET lifecycle='inactive',updated_at=? WHERE id=?",[now(),deal.contact_id]);
@@ -198,8 +199,9 @@ export function moveWorkflowDeal(companyId,id,actorId,input,{event=null,rule=nul
  run("UPDATE workflow_suggestions SET status='stale',reviewed_at=? WHERE company_id=? AND deal_id=? AND status='pending' AND expected_version!=?",[now(),companyId,id,moved.workflow_version]);
  run("UPDATE workflow_alerts SET status='resolved' WHERE company_id=? AND deal_id=? AND status='open'",[companyId,id]);
  run("UPDATE scheduled_messages SET status='cancelled' WHERE status='scheduled' AND claimed_at IS NULL AND json_extract(payload,'$.deal_id')=? AND json_extract(payload,'$.kind')='workflow'",[id]);
+ if(crossPipeline)run('DELETE FROM workflow_deal_controls WHERE company_id=? AND deal_id=?',[companyId,id]);
  if(human&&policy.config.manual_policy!=='none')run('INSERT INTO workflow_deal_controls(deal_id,company_id,hold_policy,hold_until,updated_by) VALUES(?,?,?,?,?) ON CONFLICT(deal_id) DO UPDATE SET hold_policy=excluded.hold_policy,hold_until=excluded.hold_until,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP',[id,companyId,policy.config.manual_policy,policy.config.manual_policy==='timed'?new Date(Date.now()+policy.config.manual_hold_minutes*60000).toISOString():null,actorId]);
- if(policy.enabled)enterStage(companyId,moved,to,history);recalculateContactQualification(deal.contact_id);
+ if(policy.enabled)enterStage(companyId,moved,to,history,{preserveOwner:crossPipeline});recalculateContactQualification(deal.contact_id);
  const current=workflowDeal(companyId,id);return {deal:current,history_id:history.id,etag:workflowEtag(current)};
 });}
 

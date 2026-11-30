@@ -9,6 +9,7 @@ for(const suffix of ['', '-wal', '-shm'])if(existsSync(process.env.DATABASE_PATH
 const {db,get,run,all}=await import('../src/db.js');
 const {seed}=await import('../src/seed.js');
 seed();
+run("INSERT OR IGNORE INTO user_company_memberships(company_id,user_id,role,is_active) VALUES(1,1,'manager',1)");
 const {processInboundMessage,queueInboundMessage,processPendingInboundMessages}=await import('../src/agent.js');
 const {collectProfileUpdates,contactProfile}=await import('../src/lead-profile.js');
 const {qualificationConfig,recalculateContactQualification,saveQualificationConfig}=await import('../src/qualification.js');

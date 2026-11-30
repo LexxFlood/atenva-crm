@@ -34,16 +34,16 @@ test('human stage jumps and backward moves require neither criteria, evidence, r
  const current=workflowDeal(1,f.deal.id);await api('POST',`/api/deals/${f.deal.id}/move`,{to_stage_id:f.stages[1].id,override:true},{'if-match':workflowEtag(current),'idempotency-key':randomUUID()},agent);assert.equal(workflowDeal(1,f.deal.id).stage_id,f.stages[1].id);
 });
 
-test('human losses may omit a reason, reopen implicitly, and keep unknown losses in the reports',async()=>{
+test('human losses require a configured reason, reopen implicitly, and keep historical unknown losses in the reports',async()=>{
  for(const enabled of [false,true]){
-  const f=await fixture({enabled});await patch(f,{stage_id:f.stages[4].id});const lost=workflowDeal(1,f.deal.id);assert.equal(lost.status,'lost');assert.equal(lost.loss_reason_id,null);assert.equal(lost.lost_reason,null);assert.equal(lost.recovery_strategy,'arquivar');assert.ok(lossReasonMetrics(1,{pipelineId:f.pipeline.id}).some(row=>row.label==='Não informado'&&row.value===1));
+  const f=await fixture({enabled}),reason=get('SELECT id,name FROM company_loss_reasons WHERE company_id=1 AND is_active=1 ORDER BY id LIMIT 1');await assert.rejects(()=>patch(f,{stage_id:f.stages[4].id}),error=>error.statusCode===400);assert.equal(workflowDeal(1,f.deal.id).status,'open');await patch(f,{stage_id:f.stages[4].id,lost_reason_id:reason.id});const lost=workflowDeal(1,f.deal.id);assert.equal(lost.status,'lost');assert.equal(lost.loss_reason_id,reason.id);assert.equal(lost.lost_reason,reason.name);assert.equal(lost.recovery_strategy,'arquivar');assert.ok(lossReasonMetrics(1,{pipelineId:f.pipeline.id}).some(row=>row.label===reason.name&&row.value===1));const legacy=await fixture({enabled});run("UPDATE deals SET status='lost',loss_reason_id=NULL,lost_reason=NULL WHERE id=?",[legacy.deal.id]);assert.ok(lossReasonMetrics(1,{pipelineId:legacy.pipeline.id}).some(row=>row.label==='Não informado'&&row.value===1));
   await patch(f,{stage_id:f.stages[0].id});const reopened=workflowDeal(1,f.deal.id);assert.equal(reopened.status,'open');assert.equal(reopened.closed_at,null);assert.equal(reopened.loss_reason_id,null);if(enabled)assert.equal(workflowDetail(1,f.deal.id).history[0].context.event_type,'DEAL_REOPENED');
  }
 });
 
 test('explicit human outcomes work without a configured terminal stage or a fabricated stage',async()=>{
  for(const status of ['lost','won']){
-  const f=await fixture({terminal:false});await patch(f,{status});const closed=workflowDeal(1,f.deal.id);assert.equal(closed.status,status);assert.equal(closed.stage_id,f.deal.stage_id);assert.ok(closed.closed_at);assert.equal(closed.value_cents,f.deal.value_cents);
+  const f=await fixture({terminal:false});await patch(f,{status,...(status==='lost'?{lost_reason_id:get('SELECT id FROM company_loss_reasons WHERE company_id=1 AND is_active=1 ORDER BY id LIMIT 1').id}:{})});const closed=workflowDeal(1,f.deal.id);assert.equal(closed.status,status);assert.equal(closed.stage_id,f.deal.stage_id);assert.ok(closed.closed_at);assert.equal(closed.value_cents,f.deal.value_cents);
   if(status==='lost'){await patch(f,{status:'open'});assert.equal(workflowDeal(1,f.deal.id).status,'open');}
   else{assert.equal(get('SELECT commercial_type FROM contacts WHERE id=?',[f.contact]).commercial_type,'customer');assert.equal(closed.historical_commercial_won,1);assert.equal(get('SELECT 1 FROM approved_deals WHERE id=?',[f.deal.id]),undefined);await assert.rejects(()=>patch(f,{stage_id:f.stages[1].id}),error=>error.statusCode===409);}
  }
@@ -51,9 +51,9 @@ test('explicit human outcomes work without a configured terminal stage or a fabr
 
 test('explicit terminal stages determine status and reopening rejects unavailable or terminal destinations',async()=>{
  for(const [index,status]of [[3,'won'],[4,'lost']]){
-  const f=await fixture();await api('POST',`/api/deals/${f.deal.id}/move`,{to_stage_id:f.stages[index].id,status:'open',statusOnly:true},{'if-match':workflowEtag(f.deal),'idempotency-key':randomUUID()},agent);assert.equal(workflowDeal(1,f.deal.id).status,status);
+  const f=await fixture();await api('POST',`/api/deals/${f.deal.id}/move`,{to_stage_id:f.stages[index].id,status:'open',statusOnly:true,...(status==='lost'?{lost_reason_id:get('SELECT id FROM company_loss_reasons WHERE company_id=1 AND is_active=1 ORDER BY id LIMIT 1').id}:{})},{'if-match':workflowEtag(f.deal),'idempotency-key':randomUUID()},agent);assert.equal(workflowDeal(1,f.deal.id).status,status);
  }
- const f=await fixture();await patch(f,{status:'lost'});const lost=workflowDeal(1,f.deal.id),company=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES('Foreign reopen',?,'active')",[`manual-reopen-foreign-${serial}`]).lastInsertRowid);ensureCompanyPipelines(company);const foreign=get('SELECT id FROM pipeline_stages WHERE company_id=? LIMIT 1',[company]);
+ const f=await fixture();await patch(f,{status:'lost',lost_reason_id:get('SELECT id FROM company_loss_reasons WHERE company_id=1 AND is_active=1 ORDER BY id LIMIT 1').id});const lost=workflowDeal(1,f.deal.id),company=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES('Foreign reopen',?,'active')",[`manual-reopen-foreign-${serial}`]).lastInsertRowid);ensureCompanyPipelines(company);const foreign=get('SELECT id FROM pipeline_stages WHERE company_id=? LIMIT 1',[company]);
  for(const [target,status]of [[999999,404],[foreign.id,404],[f.stages[3].id,400],[f.stages[4].id,400]]){
   await assert.rejects(()=>api('POST',`/api/deals/${f.deal.id}/reopen`,{to_stage_id:target},{'if-match':workflowEtag(lost),'idempotency-key':randomUUID()},agent),error=>error.statusCode===status);assert.equal(workflowDeal(1,f.deal.id).workflow_version,lost.workflow_version);
  }
@@ -61,7 +61,7 @@ test('explicit terminal stages determine status and reopening rejects unavailabl
 });
 
 test('an eligible closed business can be reopened through bulk without losing atomic replay',async()=>{
- const f=await fixture();await patch(f,{status:'lost'});const lost=workflowDeal(1,f.deal.id),key=randomUUID(),body={ids:[lost.id],pipeline_id:f.pipeline.id,action:'stage',stage_id:f.stages[1].id,workflow_versions:{[lost.id]:workflowEtag(lost)}};
+ const f=await fixture();await patch(f,{status:'lost',lost_reason_id:get('SELECT id FROM company_loss_reasons WHERE company_id=1 AND is_active=1 ORDER BY id LIMIT 1').id});const lost=workflowDeal(1,f.deal.id),key=randomUUID(),body={ids:[lost.id],pipeline_id:f.pipeline.id,action:'stage',stage_id:f.stages[1].id,workflow_versions:{[lost.id]:workflowEtag(lost)}};
  await api('POST','/api/deals/bulk',body,{'idempotency-key':key},agent);const after=workflowDeal(1,lost.id);assert.equal(after.status,'open');assert.equal(after.stage_id,f.stages[1].id);await api('POST','/api/deals/bulk',body,{'idempotency-key':key},agent);assert.equal(workflowDeal(1,lost.id).workflow_version,after.workflow_version);
 });
 

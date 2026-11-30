@@ -53,7 +53,7 @@ test('terminal PATCH includes the customer classification and exclusion of the h
 test('move and reopen keep their legacy envelope and return the final workflow detail without a follow-up read',async()=>{
  const f=await fixture({automatic:true}),moved=await api('POST',`/api/deals/${f.deal.id}/move`,{to_stage_id:f.stages[1].id},guarded(f));
  assert.ok(moved.history_id);assert.equal(moved.deal.stage_id,f.stages[2].id);assert.equal(moved.etag,workflowEtag(moved.deal));assert.deepEqual(plain(moved.workflow_detail),plain({...workflowDetail(1,f.deal.id),deal:moved.deal}));assert.equal(moved.workflow_detail.actions.some(action=>action.status==='completed'),true);
- const other=await fixture();await api('PATCH',`/api/deals/${other.deal.id}`,{status:'lost'},guarded(other));const reopened=await api('POST',`/api/deals/${other.deal.id}/reopen`,{to_stage_id:other.stages[0].id},guarded(other));assert.equal(reopened.deal.status,'open');assert.equal(reopened.workflow_detail.history[0].to_status,'open');assert.equal(reopened.etag,reopened.workflow_detail.etag);
+ const other=await fixture();await api('PATCH',`/api/deals/${other.deal.id}`,{status:'lost',lost_reason:'Preço'},guarded(other));const reopened=await api('POST',`/api/deals/${other.deal.id}/reopen`,{to_stage_id:other.stages[0].id},guarded(other));assert.equal(reopened.deal.status,'open');assert.equal(reopened.workflow_detail.history[0].to_status,'open');assert.equal(reopened.etag,reopened.workflow_detail.etag);
 });
 
 test('approved suggestions retain the existing workflow-detail response shape and current final data',async()=>{
@@ -66,7 +66,7 @@ test('bulk opt-in returns final rich records in requested order while the defaul
  const saved=await api('POST','/api/deals/bulk',body,headers);assert.equal(saved.updated,2);assert.deepEqual(saved.deals.map(deal=>deal.id),ids);for(const deal of saved.deals)assert.deepEqual(plain(deal),plain(await api('GET',`/api/deals/${deal.id}`)));
  const versions=saved.deals.map(deal=>deal.workflow_version);await api('POST','/api/deals/bulk',body,headers);assert.deepEqual(ids.map(id=>workflowDeal(1,id).workflow_version),versions);
  assert.deepEqual(await api('POST','/api/deals/bulk',{ids,pipeline_id:f.pipeline.id,action:'stage',stage_id:f.stages[2].id}),{updated:2,ids});
- for(const action of ['lost','won']){const closed=await api('POST','/api/deals/bulk',{ids,pipeline_id:f.pipeline.id,action,return_deals:true});assert.equal(closed.deals.length,2);for(const deal of closed.deals){assert.equal(deal.status,action);assert.deepEqual(plain(deal),plain(await api('GET',`/api/deals/${deal.id}`)));}}
+ for(const action of ['lost','won']){const closed=await api('POST','/api/deals/bulk',{ids,pipeline_id:f.pipeline.id,action,return_deals:true,...(action==='lost'?{lost_reason:'Preço'}:{})});assert.equal(closed.deals.length,2);for(const deal of closed.deals){assert.equal(deal.status,action);assert.deepEqual(plain(deal),plain(await api('GET',`/api/deals/${deal.id}`)));}}
 });
 
 test('idempotent response enrichment never substitutes a recycled deal identity for the original one',async()=>{
