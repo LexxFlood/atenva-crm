@@ -3033,7 +3033,7 @@ async function renderPlatformAdministration(){
   const context=lazyWorkspaceContext('platform-administration');if(!context.isCurrent())return;
   const initialRead=context.api('/api/platform/workspace').then(value=>({value}),error=>({error}));
   const workspace=await getPlatformAdministrationWorkspace();
-  if(context.isCurrent())await workspace.render({initialRead,intelligence:payload?.intelligence});
+  if(context.isCurrent())await workspace.render({initialRead});
 }
 
 async function completeTask(id, completed = true) { await api(`/api/tasks/${id}`, { method: 'PATCH', body: { status: completed ? 'completed' : 'pending' } }); toast(completed?'Tarefa concluída':'Tarefa reaberta', 'O histórico e o calendário foram atualizados.'); await refreshTaskSurfaces(); }
