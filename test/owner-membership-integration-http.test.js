@@ -39,7 +39,7 @@ run("UPDATE user_company_memberships SET role='admin' WHERE company_id=? AND use
 run("UPDATE users SET status='offline' WHERE id=?",[accountAdmin.id]);
 run('UPDATE users SET is_master=1 WHERE id IN(?,?)',[platformMember.id,platformUnlinked.id]);
 run("UPDATE user_company_memberships SET role='manager' WHERE company_id=? AND user_id=?",[a.id,platformMember.id]);
-const expectedIds=[owner.id,old.id,agent.id,otherAgent.id,accountAdmin.id,platformMember.id].sort((a,b)=>a-b);
+const expectedIds=[owner.id,old.id,agent.id,otherAgent.id,accountAdmin.id].sort((a,b)=>a-b);
 const ids=rows=>rows.map(row=>row.id).sort((a,b)=>a-b);
 const operations=['business','conversation','transfer','bulk'];
 async function change(actor,f,operation,target,{key=crypto.randomUUID(),status=200,csrf=true,extras={}}={}){
@@ -49,23 +49,23 @@ async function change(actor,f,operation,target,{key=crypto.randomUUID(),status=2
 }
 async function grants(actor,values){const policy=await call(actor,'GET','/api/company/role-permissions');Object.assign(policy.roles.agent,values);await call(actor,'PUT','/api/company/role-permissions',policy);}
 
-test('responsible-owner HTTP catalogs include every active explicit organization role and exclude inactive, foreign and unlinked platform users',async()=>{
+test('responsible-owner HTTP catalogs include active organization roles and exclude linked or unlinked platform staff',async()=>{
  const s=await actors(),f=fixture(),before=digest(f);
- for(const actor of [s.owner,s.agent]){const catalog=await call(actor,'GET','/api/users?scope=owners');assert.deepEqual(ids(catalog),expectedIds);assert.ok(catalog.every(row=>row.is_active===1&&row.company_id===a.id));assert.equal(catalog.find(row=>row.id===platformMember.id).role,'manager');assert.equal(catalog.find(row=>row.id===accountAdmin.id).role,'admin');for(const row of catalog){assert.equal('password_hash' in row,false);}
+ for(const actor of [s.owner,s.agent]){const catalog=await call(actor,'GET','/api/users?scope=owners');assert.deepEqual(ids(catalog),expectedIds);assert.ok(catalog.every(row=>row.is_active===1&&row.company_id===a.id&&row.owner_assignment_allowed===1));assert.equal(catalog.find(row=>row.id===accountAdmin.id).role,'admin');for(const row of catalog){assert.equal('password_hash' in row,false);}
   const transfer=await call(actor,'GET',`/api/conversations/${f.conversations[0]}/transfer`);assert.deepEqual(ids(transfer.owners),expectedIds);assert.equal(transfer.contact_id,f.contact);
  }
- const foreignCatalog=await call(s.foreign,'GET','/api/users?scope=owners');assert.ok(!ids(foreignCatalog).some(id=>expectedIds.includes(id)));assert.ok(foreignCatalog.some(row=>row.id===platformUnlinked.id));await call(s.foreign,'GET',`/api/conversations/${f.conversations[0]}/transfer`,undefined,404);assert.equal(digest(f),before);
+ const foreignCatalog=await call(s.foreign,'GET','/api/users?scope=owners');assert.ok(!ids(foreignCatalog).some(id=>expectedIds.includes(id)));assert.ok(!foreignCatalog.some(row=>row.id===platformUnlinked.id));await call(s.foreign,'GET',`/api/conversations/${f.conversations[0]}/transfer`,undefined,404);assert.equal(digest(f),before);
 });
 
-test('all manual owner HTTP paths accept administrator, manager, attendant and explicitly linked platform users and retain null assignment',async()=>{
- const s=await actors();for(const target of [accountAdmin,old,otherAgent,platformMember])for(const operation of operations){const f=fixture();await change(s.owner,f,operation,target.id);assigned(f,target.id);await change(s.owner,f,operation,null);assigned(f,null);assert.equal(get('SELECT sender_id FROM messages WHERE id=?',[f.message]).sender_id,old.id);}
+test('all manual owner HTTP paths accept active administrator, manager and attendant roles and retain null assignment',async()=>{
+ const s=await actors();for(const target of [accountAdmin,old,otherAgent])for(const operation of operations){const f=fixture();await change(s.owner,f,operation,target.id);assigned(f,target.id);await change(s.owner,f,operation,null);assigned(f,null);assert.equal(get('SELECT sender_id FROM messages WHERE id=?',[f.message]).sender_id,old.id);}
 });
 
 test('owner HTTP writes recheck active users and active organization memberships after listing and reject cross-tenant targets atomically',async()=>{
  const s=await actors();for(const operation of operations){const f=fixture();assert.ok((await call(s.owner,'GET','/api/users?scope=owners')).some(row=>row.id===accountAdmin.id));const before=digest(f);
   run('UPDATE users SET is_active=0 WHERE id=?',[accountAdmin.id]);try{await change(s.owner,f,operation,accountAdmin.id,{status:400});assert.equal(digest(f),before);}finally{run('UPDATE users SET is_active=1 WHERE id=?',[accountAdmin.id]);}
   run('UPDATE user_company_memberships SET is_active=0 WHERE company_id=? AND user_id=?',[a.id,accountAdmin.id]);try{await change(s.owner,f,operation,accountAdmin.id,{status:400});assert.equal(digest(f),before);}finally{run('UPDATE user_company_memberships SET is_active=1 WHERE company_id=? AND user_id=?',[a.id,accountAdmin.id]);}
-  for(const target of [foreign,inactive,removed,platformUnlinked]){await change(s.owner,f,operation,target.id,{status:400});assert.equal(digest(f),before);}
+  for(const target of [foreign,inactive,removed,platformMember,platformUnlinked]){await change(s.owner,f,operation,target.id,{status:400});assert.equal(digest(f),before);}
  }
 });
 
@@ -75,4 +75,24 @@ test('replayed owner assignments cannot select a newly disabled target while ord
 
 test('manual ownership checks fresh actor permissions and CSRF before writes or replay acknowledgements',async()=>{
  const s=await actors();for(const operation of operations){const f=fixture(),key=crypto.randomUUID();await change(s.agent,f,operation,accountAdmin.id,{key});const before=digest(f);await grants(s.owner,{'deals.edit':false,'conversations.edit':false});try{await change(s.agent,f,operation,accountAdmin.id,{key,status:403});await change(s.agent,f,operation,otherAgent.id,{status:403});assert.equal(digest(f),before);}finally{await grants(s.owner,{'deals.edit':true,'conversations.edit':true});}await change(s.owner,f,operation,otherAgent.id,{status:403,csrf:false});assert.equal(digest(f),before);}
+});
+
+test('protected platform owner is assignable only with active membership in the canonical Mais Tracao organization',async()=>{
+ const mt=company('principal-exception');run("UPDATE company_profiles SET slug='mais-tracao' WHERE id=?",[mt.id]);mt.slug='mais-tracao';
+ const tenantOwner=await signed(person(mt,'admin')),principal=get('SELECT id,email FROM users WHERE lower(email)=?',[process.env.PLATFORM_PRIMARY_ADMIN_EMAIL]);assert.ok(principal);
+ for(const companyId of [mt.id,a.id])run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES(?,?,'admin',1)",[companyId,principal.id]);
+ const lookalike=company('same-name');run("UPDATE company_profiles SET name='Grupo Mais Tração' WHERE id=?",[lookalike.id]);run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES(?,?,'admin',1)",[lookalike.id,principal.id]);const lookalikeOwner=await signed(person(lookalike,'admin'));
+ const catalog=await call(tenantOwner,'GET','/api/users?scope=owners'),exception=catalog.find(row=>row.id===principal.id);assert.equal(exception?.owner_assignment_allowed,1);assert.equal(exception?.operational_assignment_exception,1);
+ assert.ok(!(await call((await actors()).owner,'GET','/api/users?scope=owners')).some(row=>row.id===principal.id));assert.ok(!(await call(lookalikeOwner,'GET','/api/users?scope=owners')).some(row=>row.id===principal.id));
+ for(const operation of operations){const f=fixture(mt);await change(tenantOwner,f,operation,principal.id);assert.equal(get('SELECT owner_id FROM deals WHERE id=?',[f.deals[0]]).owner_id,principal.id);assert.equal(get('SELECT assigned_to FROM conversations WHERE id=?',[f.conversations[0]]).assigned_to,principal.id);await change(tenantOwner,f,operation,null);}
+ const f=fixture(mt),before=digest(f);run('UPDATE user_company_memberships SET is_active=0 WHERE company_id=? AND user_id=?',[mt.id,principal.id]);try{assert.ok(!(await call(tenantOwner,'GET','/api/users?scope=owners')).some(row=>row.id===principal.id));for(const operation of operations){await change(tenantOwner,f,operation,principal.id,{status:400});assert.equal(digest(f),before);}}finally{run('UPDATE user_company_memberships SET is_active=1 WHERE company_id=? AND user_id=?',[mt.id,principal.id]);}
+ for(const operation of operations){const foreignFixture=fixture(a),unchanged=digest(foreignFixture);await change((await actors()).owner,foreignFixture,operation,principal.id,{status:400});assert.equal(digest(foreignFixture),unchanged);}
+});
+
+test('historical platform assignees remain visible and unrelated deal edits work without allowing fresh assignment',async()=>{
+ const s=await actors();for(const operation of operations){const f=fixture();run("UPDATE deals SET owner_id=? WHERE contact_id=? AND status='open'",[platformMember.id,f.contact]);run('UPDATE conversations SET assigned_to=? WHERE contact_id=?',[platformMember.id,f.contact]);
+  const detail=await call(s.owner,'GET',`/api/deals/${f.deals[0]}`);assert.equal(detail.owner_id,platformMember.id);assert.equal(detail.owner_name,get('SELECT name FROM users WHERE id=?',[platformMember.id]).name);
+  const title='Historical global assignee retained '+operation;await call(s.owner,'PATCH',`/api/deals/${f.deals[0]}`,{title,owner_id:platformMember.id});assert.deepEqual({...get('SELECT title,owner_id FROM deals WHERE id=?',[f.deals[0]])},{title,owner_id:platformMember.id});
+  const before=digest(f);await change(s.owner,f,operation,platformMember.id,{status:400});assert.equal(digest(f),before);await change(s.owner,f,operation,null);assert.equal(get('SELECT owner_id FROM deals WHERE id=?',[f.deals[0]]).owner_id,null);assert.equal(get('SELECT sender_id FROM messages WHERE id=?',[f.message]).sender_id,old.id);
+ }
 });

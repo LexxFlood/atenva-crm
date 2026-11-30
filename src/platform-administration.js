@@ -2,6 +2,7 @@ import {isPrivateCompany,isPrivateOwner,privateOwnerEmail} from './private-compa
 import {all,get,run,transaction,now} from './db.js';
 import {assertCanManageAccess,isGeneralAdmin,isGeneralAdminUser,isProtectedPlatformOwner,primaryAdminEmail,requirePlatformAdmin,requirePlatformOwner} from './access-levels.js';
 import {hashPassword} from './auth.js';
+import {operationalOwnerScope} from './company-owners.js';
 const fail=(message,statusCode)=>Object.assign(new Error(message),{statusCode});
 const requireMaster=requirePlatformAdmin;
 const disabledStaffKey=id=>`platform-staff-disabled:${id}`;
@@ -20,14 +21,16 @@ function removePrivatePlatformAccess(context,user,{disabled=false}={}){
 // Team visibility is independent of active_company_id (the company being visited).
 export function companyTeam(companyId,includeInactive=false){
  if(isPrivateCompany(get('SELECT slug FROM company_profiles WHERE id=?',[companyId])?.slug))return all(`SELECT u.id,u.name,u.email,'owner' AS role,u.avatar,u.status,u.is_active,0 AS is_master,c.id AS company_id,c.name AS company_name,'owner' AS company_role,0 AS identity_editable FROM users u JOIN user_company_memberships m ON m.user_id=u.id JOIN company_profiles c ON c.id=m.company_id WHERE c.id=? AND lower(u.email)=? AND m.is_active=1 AND u.is_active=1`,[companyId,privateOwnerEmail]);
+ const scope=operationalOwnerScope();
  return all(`SELECT u.id,u.name,u.email,m.role AS role,u.avatar,u.status,
+ CASE WHEN ${scope.exceptionSql} THEN 1 ELSE 0 END AS operational_assignment_exception,
+ CASE WHEN u.is_active=1 AND m.is_active=1 THEN 1 ELSE 0 END AS owner_assignment_allowed,
  CASE WHEN u.is_active=1 AND m.is_active=1 THEN 1 ELSE 0 END AS is_active,u.is_master,c.name AS company_name,c.id AS company_id,m.role AS company_role,
  (u.is_master=0 AND (SELECT count(*) FROM user_company_memberships shared WHERE shared.user_id=u.id)=1) AS identity_editable
  FROM users u JOIN user_company_memberships m ON m.user_id=u.id AND m.company_id=?
  JOIN company_profiles c ON c.id=m.company_id
- LEFT JOIN settings visibility ON visibility.key='platform-admin-team:'||u.id
- WHERE (?=1 OR m.is_active=1) AND (u.is_master=0 OR CAST(visibility.value AS INTEGER)=m.company_id)
- ORDER BY u.name`,[companyId,includeInactive?1:0]);
+ WHERE (?=1 OR m.is_active=1) AND ${scope.sql}
+ ORDER BY u.name`,[...scope.exceptionParams,companyId,includeInactive?1:0,...scope.params]);
 }
 export function platformUsers(context){
  requireMaster(context);

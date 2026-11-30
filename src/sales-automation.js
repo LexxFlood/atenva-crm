@@ -1,3 +1,4 @@
+import {companyOwnerCandidates} from './company-owners.js';
 import {all,asJson,get,now,run,transaction} from './db.js';
 import {requirePermission} from './role-permissions.js';
 import {isPlatformAdmin} from './access-levels.js';
@@ -7,7 +8,7 @@ const key=companyId=>`sales-automation:${companyId}`;
 const defaults={distribution_enabled:false,seller_ids:[],followup_enabled:false,delays_hours:[24,72],enabled_at:null,start_history_id:0};
 const fail=message=>Object.assign(new Error(message),{statusCode:400});
 export function salesAutomationConfig(companyId){return {...defaults,...asJson(get('SELECT value FROM settings WHERE key=?',[key(companyId)])?.value,{})};}
-export function salesSellers(companyId){return all(`SELECT u.id,u.name,m.role FROM users u JOIN user_company_memberships m ON m.user_id=u.id WHERE m.company_id=? AND m.is_active=1 AND u.is_active=1 AND COALESCE(u.is_master,0)=0 ORDER BY u.name,u.id`,[companyId]);}
+export function salesSellers(companyId){return companyOwnerCandidates(companyId).map(({id,name,role})=>({id,name,role}));}
 export function saveSalesAutomation(companyId,input){
  if(!input||Array.isArray(input)||typeof input.distribution_enabled!=='boolean'||Object.hasOwn(input,'followup_enabled')&&typeof input.followup_enabled!=='boolean')throw fail('Informe as automações que deseja habilitar.');
  const previous=salesAutomationConfig(companyId),sellers=salesSellers(companyId),ids=input.seller_ids,delays=input.delays_hours??previous.delays_hours;
@@ -39,7 +40,7 @@ export function distributeInboundLead({companyId,dealId,conversationId,messageId
    JOIN conversations c ON c.id=? AND c.contact_id=ct.id
    JOIN messages m ON m.id=? AND m.conversation_id=c.id AND m.direction='inbound' AND m.sender_type='contact'
    JOIN workflow_stage_history h ON h.company_id=ct.company_id AND h.deal_uuid=d.workflow_uuid AND h.initial=0 AND h.from_stage_id IS NULL AND json_extract(h.context,'$.created')=1
-   WHERE d.id=? AND d.status='open' AND p.kind<>'customers' AND ${inboundLeadSql('ct')}
+   WHERE d.id=? AND d.status='open' AND p.archived_at IS NULL AND p.kind<>'customers' AND ${inboundLeadSql('ct')}
    AND cp.deleted_at IS NULL AND(cp.status='active' OR(cp.status='trial' AND(cp.trial_ends_at IS NULL OR datetime(cp.trial_ends_at)>datetime('now'))))
    AND EXISTS(SELECT 1 FROM activities a WHERE a.deal_id=d.id AND a.contact_id=ct.id AND a.action='whatsapp_lead_received')
    AND NOT EXISTS(SELECT 1 FROM workflow_action_runs a WHERE a.company_id=ct.company_id AND a.history_id=h.id AND a.action_key='sales:distribution:created')`,[companyId,conversationId,messageId,dealId]);
@@ -80,7 +81,7 @@ export function processSalesAutomation({companyId=null,limit=100}={}){
  for(const setting of settings){
   const tenant=Number(setting.key.split(':')[1]),config={...defaults,...asJson(setting.value,{})};
   if(!config.followup_enabled)continue;
-  const histories=all(`SELECT h.id AS history_id,d.*,c.company_id FROM workflow_stage_history h JOIN approved_deals d ON d.workflow_uuid=h.deal_uuid AND d.stage_id=h.to_stage_id JOIN contacts c ON c.id=d.contact_id AND c.company_id=h.company_id JOIN company_profiles cp ON cp.id=c.company_id JOIN pipelines p ON p.id=h.pipeline_id LEFT JOIN workflow_pipeline_policies w ON w.company_id=c.company_id AND w.pipeline_id=p.id WHERE h.company_id=? AND h.initial=0 AND h.id=(SELECT MAX(latest.id) FROM workflow_stage_history latest WHERE latest.company_id=h.company_id AND latest.deal_uuid=h.deal_uuid) AND h.id>? AND d.status='open' AND p.kind<>'customers' AND COALESCE(w.enabled,0)=0 AND cp.deleted_at IS NULL AND (cp.status='active' OR(cp.status='trial' AND(cp.trial_ends_at IS NULL OR datetime(cp.trial_ends_at)>datetime('now')))) AND NOT EXISTS(SELECT 1 FROM workflow_action_runs a WHERE a.company_id=h.company_id AND a.history_id=h.id AND a.action_key='sales:initialized') ORDER BY h.id LIMIT ?`,[tenant,config.start_history_id,limit]);
+  const histories=all(`SELECT h.id AS history_id,d.*,c.company_id FROM workflow_stage_history h JOIN approved_deals d ON d.workflow_uuid=h.deal_uuid AND d.stage_id=h.to_stage_id JOIN contacts c ON c.id=d.contact_id AND c.company_id=h.company_id JOIN company_profiles cp ON cp.id=c.company_id JOIN pipelines p ON p.id=h.pipeline_id LEFT JOIN workflow_pipeline_policies w ON w.company_id=c.company_id AND w.pipeline_id=p.id WHERE h.company_id=? AND h.initial=0 AND h.id=(SELECT MAX(latest.id) FROM workflow_stage_history latest WHERE latest.company_id=h.company_id AND latest.deal_uuid=h.deal_uuid) AND h.id>? AND d.status='open' AND p.archived_at IS NULL AND p.kind<>'customers' AND COALESCE(w.enabled,0)=0 AND cp.deleted_at IS NULL AND (cp.status='active' OR(cp.status='trial' AND(cp.trial_ends_at IS NULL OR datetime(cp.trial_ends_at)>datetime('now')))) AND NOT EXISTS(SELECT 1 FROM workflow_action_runs a WHERE a.company_id=h.company_id AND a.history_id=h.id AND a.action_key='sales:initialized') ORDER BY h.id LIMIT ?`,[tenant,config.start_history_id,limit]);
   for(const deal of histories)transaction(()=>{
    if(config.followup_enabled)for(const hours of config.delays_hours){
     const actionKey=`sales:followup:${hours}`,claim=run("INSERT OR IGNORE INTO workflow_action_runs(company_id,history_id,action_key,status) VALUES(?,?,?,'running')",[tenant,deal.history_id,actionKey]);if(!claim.changes)continue;

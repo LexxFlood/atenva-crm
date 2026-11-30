@@ -15,7 +15,7 @@ function valueCents(raw){
 }
 function selectedStage(companyId,options={}){
  const pipelineId=Number(options.pipeline_id),stageId=Number(options.stage_id);if(!Number.isSafeInteger(pipelineId)||pipelineId<1||!Number.isSafeInteger(stageId)||stageId<1)throw importError('Selecione o funil e a etapa de entrada.');
- const stage=get(`SELECT s.id,s.pipeline_id,p.kind,COALESCE(ps.display_name,s.display_name,s.name) AS name FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=? WHERE s.id=? AND p.id=? AND p.company_id=? AND s.company_id=? AND COALESCE(ps.is_visible,1)=1 AND COALESCE(s.is_closed,0)=0`,[companyId,stageId,pipelineId,companyId,companyId]);
+ const stage=get(`SELECT s.id,s.pipeline_id,p.kind,COALESCE(ps.display_name,s.display_name,s.name) AS name FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=? WHERE s.id=? AND p.id=? AND p.company_id=? AND s.company_id=? AND p.archived_at IS NULL AND COALESCE(ps.is_visible,1)=1 AND COALESCE(s.is_closed,0)=0`,[companyId,stageId,pipelineId,companyId,companyId]);
  if(!stage)throw importError('Funil ou etapa indisponível nesta empresa. Selecione uma etapa aberta e visível.',404);return stage;
 }
 export async function businessImportPreview(companyId,input){

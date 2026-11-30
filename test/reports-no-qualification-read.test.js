@@ -23,22 +23,21 @@ const report=()=>({range:{start:'2026-11-01',end:'2026-11-20'},overview:{stage_b
 
 function fixture({configMode='slow',loadReport=async()=>report(),revenue=false,pollInterval=0}={}){
  const reads=[],layouts=[],filters=[],reports=[],revenueBindings=[],revenueControllers=[],morphs=[],toasts=[],storage=new Map(),stage={style:{setProperty(){}}};
- const controls=['vertical','horizontal'].map(funnelOrientation=>({dataset:{funnelOrientation},events:[],classList:{toggle(){}},setAttribute(){},addEventListener(_event,fn){this.events.push(fn);}}));
- const host={markup:'',writes:0,dataset:{},classList:{remove(){}},events:new Map(),addEventListener(name,handler){const list=this.events.get(name)||[];list.push(handler);this.events.set(name,list);},removeEventListener(name,handler){this.events.set(name,(this.events.get(name)||[]).filter(item=>item!==handler));},set innerHTML(value){this.writes++;this.markup=String(value);controls.forEach(control=>control.events=[]);},get innerHTML(){return this.markup;},insertAdjacentHTML(_position,value){this.markup+=value;},querySelector(){return null;},querySelectorAll(){return [];}};
+ const host={markup:'',writes:0,dataset:{},classList:{remove(){}},events:new Map(),addEventListener(name,handler){const list=this.events.get(name)||[];list.push(handler);this.events.set(name,list);},removeEventListener(name,handler){this.events.set(name,(this.events.get(name)||[]).filter(item=>item!==handler));},set innerHTML(value){this.writes++;this.markup=String(value);},get innerHTML(){return this.markup;},insertAdjacentHTML(_position,value){this.markup+=value;},querySelector(selector){return selector.includes('.dynamic-funnel')?stage:null;},querySelectorAll(){return [];}};
  const context={isPlatformOperator,hasActiveCompany,canOpenAccountSettings,qualificationRequestVersion:0,qualificationPaintVersion:0,qualificationLayoutController:null,qualificationRevenueController:null,qualificationSnapshot:'',qualificationSnapshotContext:null,qualificationRefreshError:'',qualificationFilterDraft:false,recentViews:new Map([['qualification',Date.now()]]),canRefreshQualification:()=>canRefresh,csrfToken:'session-one',navigationToken:1,state:{view:'qualification',user:{id:3,companyId:1,companySlug:'company1',role:'admin',companyRole:'owner',isMaster:false,isGeneralAdmin:false,isPlatformAdmin:false,isPlatformOwner:false,permissions:{}},qualification:null},
   localStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,String(value))},entryProfile:()=>null,setLoading(){},
   normalizeReportFilter,insightFunnelOrientation,reportFunnelMarkup,funnelStageShape,funnelBarPercent,insightPresentationModels,URLSearchParams,
   icon:()=>'<svg></svg>',escapeHtml:String,money:String,lossReasonReport:()=>'<p>Motivos de perda</p>',canManageLossReasons:()=>false,canUse:(_user,key)=>revenue&&key.startsWith('revenue.'),decorateInsights(){},bindLossReasonControls(){},morphFunnel:(...args)=>morphs.push(args),openDealDetail(){},toast:(...args)=>toasts.push(args),
-  document:{querySelector:selector=>selector.includes('.dynamic-funnel')?stage:host,querySelectorAll:selector=>selector.includes('.dynamic-funnel article')?[stage]:selector==='[data-funnel-orientation]'?controls:[]},
+  document:{querySelector:selector=>selector.includes('.dynamic-funnel')?stage:host,querySelectorAll:selector=>selector.includes('.dynamic-funnel article')?[stage]:[]},
   api:async(path,options)=>{reads.push({path,options});if(path==='/api/qualification/config'){if(configMode==='failure')throw new Error('Qualification unavailable');return new Promise(()=>{});}return loadReport(path,options);},
-  loadModule:async path=>path.includes('insights-dashboard')?{supplementalInsightModels,insightsReports:data=>{reports.push(data);return '<div>Blocos do relatório</div>';},bindInsightsReportFilters:options=>filters.push(options)}:path.includes('insights-layout')?{bindInsightsLayout:options=>{const controller={options,destroyed:false,shown:0,destroy(){this.destroyed=true;},showFunnel(){this.shown++;}};layouts.push(controller);return controller;}}:{revenueInsightCards:()=>'<div>Receita autorizada</div>',bindRevenueInsightBlocks:options=>{revenueBindings.push(options);const controller={destroyed:false,refreshes:0,refresh(){this.refreshes++;},onVisibilityChange(){},destroy(){this.destroyed=true;}};revenueControllers.push(controller);return controller;}}};
+  loadModule:async path=>path.includes('insights-dashboard')?{supplementalInsightModels,insightsReports:data=>{reports.push(data);return '<div>Blocos do relatório</div>';},bindInsightsReportFilters:options=>filters.push(options)}:path.includes('insights-layout')?{bindInsightsLayout:options=>{const controller={options,destroyed:false,destroy(){this.destroyed=true;}};layouts.push(controller);return controller;}}:{revenueInsightCards:()=>'<div>Receita autorizada</div>',bindRevenueInsightBlocks:options=>{revenueBindings.push(options);const controller={destroyed:false,refreshes:0,refresh(){this.refreshes++;},onVisibilityChange(){},destroy(){this.destroyed=true;}};revenueControllers.push(controller);return controller;}}};
  context.scopedPreference=runInNewContext('('+sourceLine('function scopedPreference(')+')',context);
  context.companyRequestHeaders=runInNewContext('('+companyHeaders+')',context);
  context.lazyWorkspaceContext=runInNewContext('('+sourceLine('function lazyWorkspaceContext(')+')',context);
  const timers=new Map();let timerId=0,canRefresh=true;
  context.reportsSync=createReportSync({isVisible:()=>context.state.view==='qualification',canRefresh:()=>canRefresh,refresh:()=>render({background:true}),onError:()=>{},pollInterval,setTimer:(callback,delay)=>{const id=++timerId;timers.set(id,{callback,delay});return id;},clearTimer:id=>timers.delete(id)});
  const render=runInNewContext('('+executor+')',context);
- return {context,render,reads,layouts,filters,reports,revenueBindings,revenueControllers,morphs,toasts,storage,controls,host,stage,timers,set canRefresh(value){canRefresh=value;},async runTimer(){const first=timers.entries().next().value;assert.ok(first,'expected a scheduled report refresh');timers.delete(first[0]);await first[1].callback();await tick();}};
+ return {context,render,reads,layouts,filters,reports,revenueBindings,revenueControllers,morphs,toasts,storage,host,stage,timers,set canRefresh(value){canRefresh=value;},async runTimer(){const first=timers.entries().next().value;assert.ok(first,'expected a scheduled report refresh');timers.delete(first[0]);await first[1].callback();await tick();}};
 }
 
 function installMutationTransport(f,{fetchResponse=async()=>Response.json({id:7,stage_id:11})}={}){
@@ -73,8 +72,11 @@ test('filters still persist, issue the exact scoped report query and recreate th
 });
 
 test('funnel orientation and authorized revenue blocks keep their report bindings',async()=>{
- const f=fixture({revenue:true});await f.render();f.controls[0].events[0]();
- assert.equal(f.storage.get('atenva:reports-funnel-orientation:1:3'),'vertical');assert.equal(f.layouts[0].shown,1);assert.equal(f.morphs[0][0],f.stage);assert.equal(f.morphs[0][1],'vertical');
+ const f=fixture({revenue:true});await f.render();
+ assert.equal(f.layouts[0].options.funnelOrientation,'horizontal');assert.equal(typeof f.layouts[0].options.onFunnelOrientation,'function');
+ assert.doesNotMatch(f.host.innerHTML,/data-funnel-orientation|funnel-orientation-controls/);
+ f.layouts[0].options.onFunnelOrientation('vertical');
+ assert.equal(f.storage.get('atenva:reports-funnel-orientation:1:3'),'vertical');assert.equal(f.morphs[0][0],f.stage);assert.equal(f.morphs[0][1],'vertical');
  assert.equal(f.revenueBindings.length,1);assert.equal(f.revenueBindings[0].permissions.view,true);assert.equal(f.revenueBindings[0].isCurrent(),true);
  await f.revenueBindings[0].api('/api/revenue/analytics');assert.equal(f.reads[1].options.headers['X-Atenva-Company'],'company1');assert.equal(f.reads[1].options.headers['X-CSRF-Token'],'session-one');
  f.context.state.user.companyId=2;assert.equal(f.layouts[0].options.isCurrent(),false);assert.equal(f.revenueBindings[0].isCurrent(),false);
@@ -138,11 +140,11 @@ test('refreshes defer during editing and keep one filter-draft handler after rep
 });
 
 test('an unchanged background report commits freshness without remounting blocks or resetting preferences',async()=>{
- const f=fixture({revenue:true,pollInterval:30000});await f.render();f.controls[0].events[0]();
- const markup=f.host.innerHTML,layout=f.layouts[0],revenue=f.revenueControllers[0],paintVersion=f.context.qualificationPaintVersion,orientationHandler=f.controls[0].events[0];
+ const f=fixture({revenue:true,pollInterval:30000});await f.render();f.layouts[0].options.onFunnelOrientation('vertical');
+ const markup=f.host.innerHTML,layout=f.layouts[0],revenue=f.revenueControllers[0],paintVersion=f.context.qualificationPaintVersion,orientationHandler=f.layouts[0].options.onFunnelOrientation;
  await f.runTimer();
  assert.equal(f.reads.length,2);assert.equal(f.reads[1].options.fresh,true);assert.equal(f.host.innerHTML,markup);assert.equal(f.host.writes,1);assert.equal(f.layouts.length,1);assert.equal(f.filters.length,1);assert.equal(f.revenueBindings.length,1);
- assert.equal(layout.destroyed,false);assert.equal(layout.options.isCurrent(),true);assert.equal(revenue.destroyed,false);assert.equal(revenue.refreshes,1,'an unchanged main report still revalidates visible revenue facts without rebinding its controller');assert.equal(f.context.qualificationPaintVersion,paintVersion);assert.equal(f.controls[0].events[0],orientationHandler);assert.equal(f.storage.get('atenva:reports-funnel-orientation:1:3'),'vertical');
+ assert.equal(layout.destroyed,false);assert.equal(layout.options.isCurrent(),true);assert.equal(revenue.destroyed,false);assert.equal(revenue.refreshes,1,'an unchanged main report still revalidates visible revenue facts without rebinding its controller');assert.equal(f.context.qualificationPaintVersion,paintVersion);assert.equal(layout.options.onFunnelOrientation,orientationHandler);assert.equal(f.storage.get('atenva:reports-funnel-orientation:1:3'),'vertical');
  assert.equal(f.context.reportsSync.isFresh(),true);assert.equal(f.timers.size,1);assert.equal([...f.timers.values()][0].delay,30000);
 });
 

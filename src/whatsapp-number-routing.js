@@ -29,7 +29,7 @@ function stagesFor(company){
  FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=s.company_id
  LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=s.company_id
  LEFT JOIN workflow_stage_policies w ON w.stage_id=s.id AND w.company_id=s.company_id
- WHERE s.company_id=? AND p.kind<>'customers'
+ WHERE s.company_id=? AND p.archived_at IS NULL AND p.kind<>'customers'
  ORDER BY p.is_default DESC,p.id,position,s.id`,[company]).filter(stage=>{
   const policy=asJson(stage.config,null),type=(object(policy)?policy.stage_type:null)||defaultWorkflowStage(stage).stage_type;
   return !stage.is_closed&&stage.visible===1&&!['WON','LOST','ARCHIVED'].includes(type);

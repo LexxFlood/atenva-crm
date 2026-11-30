@@ -17,11 +17,12 @@ after(()=>{globalThis.fetch=realFetch;db.close();rmSync(directory,{recursive:tru
 let serial=0;
 function fixture(){
  const company=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES('Deal mail',?,'active')",[`deal-mail-${++serial}`]).lastInsertRowid);ensureCompanyPipelines(company);
+ const owner=Number(run("INSERT INTO users(name,email,role,is_active,active_company_id) VALUES('Scoped mail operator',?,'admin',1,?)",[`mail-operator-${serial}@fixture.test`,company]).lastInsertRowid);run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES(?,?,'owner',1)",[company,owner]);
  const contact=Number(run("INSERT INTO contacts(company_id,name,phone,email) VALUES(?,'Mail person',?,'person@example.test')",[company,`mail-fixture-${serial}`]).lastInsertRowid),stage=get("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=? AND p.kind='sales' ORDER BY s.id LIMIT 1",[company]).id;
- const id=Number(run("INSERT INTO deals(contact_id,stage_id,title) VALUES(?,?,'Scoped mail deal')",[contact,stage]).lastInsertRowid),deal=get('SELECT * FROM deals WHERE id=?',[id]),context={user:{id:1,companyId:company,role:'admin',companyRole:'owner',isMaster:true}};
+ const id=Number(run("INSERT INTO deals(contact_id,stage_id,title) VALUES(?,?,'Scoped mail deal')",[contact,stage]).lastInsertRowid),deal=get('SELECT * FROM deals WHERE id=?',[id]),context={user:{id:owner,companyId:company,role:'admin',companyRole:'owner'}};
  const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',createHash('sha256').update(process.env.INTEGRATION_ENCRYPTION_KEY).digest(),iv),encrypted=Buffer.concat([cipher.update(JSON.stringify({access_token:'fixture-only-access',expires_at:Date.now()+3600000})),cipher.final()]),value=['v1',iv.toString('base64url'),cipher.getAuthTag().toString('base64url'),encrypted.toString('base64url')].join('.');
  run('INSERT INTO settings(key,value) VALUES(?,?)',[`integration:google-calendar:${company}`,value]);
- return {company,contact,deal,call:(method,path,body={})=>routeApi({method},null,new URL('http://local/api/'+path),body,context)};
+ return {company,contact,deal,owner,call:(method,path,body={})=>routeApi({method},null,new URL('http://local/api/'+path),body,context)};
 }
 const mail=f=>({deal_id:f.deal.id,expected_deal_uuid:f.deal.workflow_uuid,to:'person@example.test',subject:'Synthetic proposal',body:'Synthetic content'});
 test('confirmed mail and drafts appear in the exact business history with the permanent identity',async()=>{
@@ -39,7 +40,7 @@ test('foreign or stale business identities fail before the provider, and rejecte
 });
 test('new generic task activities receive their business UUID without modifying unrelated historical activities',async()=>{
  const f=fixture();run("INSERT INTO activities(contact_id,deal_id,actor_type,action,description) VALUES(?,?,'human','legacy_test','Earlier entry')",[f.contact,f.deal.id]);const previous=get('SELECT MAX(id) id FROM activities').id;
- const result=await f.call('POST','tasks',{title:'Synthetic linked task',contact_id:f.contact,deal_id:f.deal.id,assigned_to:1,type:'followup',priority:'normal',due_at:new Date(Date.now()+3600000).toISOString()});assert.ok(result.id);
+ const result=await f.call('POST','tasks',{title:'Synthetic linked task',contact_id:f.contact,deal_id:f.deal.id,assigned_to:f.owner,type:'followup',priority:'normal',due_at:new Date(Date.now()+3600000).toISOString()});assert.ok(result.id);
  const rows=all('SELECT metadata FROM activities WHERE id>? AND deal_id=?',[previous,f.deal.id]);assert.ok(rows.length);for(const row of rows)assert.equal(JSON.parse(row.metadata).deal_uuid,f.deal.workflow_uuid);
  assert.equal(JSON.parse(get('SELECT metadata FROM activities WHERE id=?',[previous]).metadata).deal_uuid,undefined);
 });

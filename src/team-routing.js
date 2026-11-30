@@ -2,11 +2,8 @@ import {companyOwnerCandidates} from './company-owners.js';
 import { all, asJson, get, now, run, transaction } from './db.js';
 
 function eligibleOwners(companyId) {
-  const base = `SELECT u.id,u.name,u.status FROM users u
-    JOIN user_company_memberships m ON m.user_id=u.id
-    WHERE m.company_id=? AND m.is_active=1 AND u.is_active=1 AND COALESCE(u.is_master,0)=0`;
-  const available = all(`${base} AND u.status IN ('online','away') ORDER BY u.id`, [companyId]);
-  return available.length ? available : all(`${base} ORDER BY u.id`, [companyId]);
+  const owners=companyOwnerCandidates(companyId).map(({id,name,status})=>({id,name,status})).sort((a,b)=>a.id-b.id),available=owners.filter(owner=>['online','away'].includes(owner.status));
+  return available.length?available:owners;
 }
 
 export function nextLeadOwner(companyId) {
@@ -25,12 +22,13 @@ export function nextLeadOwner(companyId) {
 }
 
 export function existingLeadOwner(contactId, companyId) {
-  return get(`SELECT u.id,u.name,u.status FROM deals d
+  const allowed=new Set(companyOwnerCandidates(companyId).map(user=>user.id));
+  return all(`SELECT u.id,u.name,u.status FROM deals d
     JOIN contacts c ON c.id=d.contact_id
     JOIN users u ON u.id=d.owner_id
     JOIN user_company_memberships m ON m.user_id=u.id AND m.company_id=c.company_id AND m.is_active=1
     WHERE d.contact_id=? AND c.company_id=? AND d.status='open' AND u.is_active=1
-    ORDER BY d.created_at,d.id LIMIT 1`, [contactId, companyId]);
+    ORDER BY d.created_at,d.id`, [contactId, companyId]).find(user=>allowed.has(user.id));
 }
 
 export const availableAttendants=companyId=>companyOwnerCandidates(companyId).map(({id,name,role})=>({id,name,role}));

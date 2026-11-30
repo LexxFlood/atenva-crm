@@ -80,6 +80,7 @@
 #view-qualification .insights-card-actions{display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:6px;flex:0 0 auto;max-width:100%}
 #view-qualification .insights-format-trigger,#view-qualification .insights-block-tools button{display:grid;place-items:center;width:29px;height:29px;min-width:29px;min-height:29px;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--muted);padding:5px;cursor:pointer}
 #view-qualification .insights-format-trigger svg,#view-qualification .insights-block-tools svg{width:17px;height:17px;display:block}
+#view-qualification .insights-format-trigger[hidden]{display:none}
 #view-qualification .insights-format-trigger:hover,#view-qualification .insights-format-trigger[aria-expanded=true],#view-qualification .insights-block-tools button:hover{background:var(--surface-soft);border-color:var(--line);color:var(--green-700)}
 #view-qualification .insights-block-tools{position:static;padding:0;border:0;background:none;gap:2px;flex-wrap:nowrap;align-items:center}
 #view-qualification .insights-block-drag{position:absolute;top:10px;left:10px;z-index:9;display:grid;place-items:center;width:32px;height:32px;min-width:32px;min-height:32px;margin:0;padding:7px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--green-700);cursor:grab;touch-action:none}
@@ -189,3 +190,5 @@ html[data-theme=dark] #view-qualification .insights-format-trigger:not([data-sel
 #view-qualification .insights-funnel-content>.block-presentation-host{overflow:visible}
 #view-qualification .insights-funnel-content>.block-presentation-host .block-presentation{padding:12px 18px 18px}
 @container insights-funnel (max-width:560px){#view-qualification .insights-chart-panel>.insights-card-header{flex-wrap:wrap}#view-qualification .insights-chart-panel .insights-card-heading{flex:1 1 100%}#view-qualification .insights-chart-panel .insights-card-actions{margin-left:auto;max-width:100%;flex-wrap:wrap}#view-qualification .insights-funnel-summary>p{margin:0;max-width:none;flex:1 1 100%}#view-qualification .insights-funnel-content>.dynamic-funnel{padding-inline:14px}#view-qualification .insights-funnel-summary{margin-inline:14px}#view-qualification .insights-funnel-explanation{margin-inline:14px}}
+
+@container insights-funnel (max-width:560px){#view-qualification .insights-chart-panel>.insights-card-header{flex-wrap:nowrap}#view-qualification .insights-chart-panel .insights-card-heading{flex:1 1 auto;min-width:0}#view-qualification .insights-chart-panel .insights-card-actions{flex:0 0 auto;margin-left:0}}

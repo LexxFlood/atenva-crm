@@ -1,3 +1,4 @@
+import {applyPipelineDeletionSchema} from './pipeline-deletion-schema.js';
 import {applyIntelligenceEvidenceSchema} from './intelligence-evidence-schema.js';
 import {applyDealPeopleSchema} from './deal-people-schema.js';
 import {applyPipelineWorkflowSchema} from './pipeline-workflow-schema.js';
@@ -281,13 +282,20 @@ if (!pipelineColumns.has('company_id')) {
     COMMIT;`);
   db.exec('PRAGMA foreign_keys=ON');
 }
+applyPipelineDeletionSchema(db);
 db.exec('CREATE INDEX IF NOT EXISTS idx_pipelines_company ON pipelines(company_id,is_default,id)');
 db.exec('UPDATE pipeline_stages SET company_id=1 WHERE company_id IS NULL');
 
 function cloneCompanyPipelines(companyId, templateCompanyId = 1) {
   if (db.prepare('SELECT 1 FROM pipelines WHERE company_id=? LIMIT 1').get(companyId)) return false;
-  const templates = db.prepare('SELECT * FROM pipelines WHERE company_id=? ORDER BY is_default DESC,id').all(templateCompanyId);
-  if (!templates.length) return false;
+  const hasArchive=db.prepare('PRAGMA table_info(pipelines)').all().some(column=>column.name==='archived_at');
+  const templates = db.prepare(`SELECT * FROM pipelines WHERE company_id=? ${hasArchive?'AND archived_at IS NULL':''} ORDER BY is_default DESC,id`).all(templateCompanyId);
+  // A new organization receives clean defaults when every template was
+  // archived. An existing organization never regains a removed funnel here.
+  if (!templates.length) templates.push(
+    {name:'Vendas',kind:'sales',color:'#246044',is_default:1,created_at:now(),default_stages:['Entrada','Qualificado','Proposta','Negociação']},
+    {name:'Clientes',kind:'customers',color:'#3C8D68',is_default:0,created_at:now(),default_stages:['Onboarding','Ativo','Expansão']}
+  );
   const pipelineMap = new Map();
   const stageMap = new Map();
   return transaction(() => {
@@ -296,18 +304,18 @@ function cloneCompanyPipelines(companyId, templateCompanyId = 1) {
       const created = db.prepare(`INSERT INTO pipelines(company_id,name,kind,color,is_default,created_at)
         VALUES (?,?,?,?,?,?)`).run(companyId,pipeline.name,pipeline.kind,pipeline.color,pipeline.is_default,pipeline.created_at);
       const newPipelineId = Number(created.lastInsertRowid);
-      pipelineMap.set(pipeline.id,newPipelineId);
-      const stages = db.prepare(`SELECT s.*,COALESCE(ps.display_name,s.display_name,s.name) AS effective_name,
+      if(pipeline.id)pipelineMap.set(pipeline.id,newPipelineId);
+      const stages = pipeline.id?db.prepare(`SELECT s.*,COALESCE(ps.display_name,s.display_name,s.name) AS effective_name,
         COALESCE(ps.local_position,s.local_position,s.position) AS effective_position,COALESCE(ps.is_visible,1) AS is_visible
         FROM pipeline_stages s LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=?
-        WHERE s.pipeline_id=? ORDER BY effective_position,s.position`).all(companyId,pipeline.id);
+        WHERE s.pipeline_id=? ORDER BY effective_position,s.position`).all(templateCompanyId,pipeline.id):pipeline.default_stages.map((name,index)=>({effective_name:name,effective_position:index+1,color:pipeline.color,probability:0,is_closed:0,is_visible:1}));
       for (const stage of stages) {
         nextPosition += 1;
         const createdStage = db.prepare(`INSERT INTO pipeline_stages
           (name,position,color,probability,is_closed,pipeline_id,display_name,local_position,company_id)
-          VALUES (?,?,?,?,?,?,?,?,?)`).run(`${newPipelineId}:${companyId}:${stage.id}`,nextPosition,stage.color,stage.probability,stage.is_closed,newPipelineId,stage.effective_name,stage.effective_position,companyId);
+          VALUES (?,?,?,?,?,?,?,?,?)`).run(`${newPipelineId}:${companyId}:${stage.id||`default:${stage.effective_position}`}`,nextPosition,stage.color,stage.probability,stage.is_closed,newPipelineId,stage.effective_name,stage.effective_position,companyId);
         const newStageId = Number(createdStage.lastInsertRowid);
-        stageMap.set(stage.id,newStageId);
+        if(stage.id)stageMap.set(stage.id,newStageId);
         if (!stage.is_visible) db.prepare(`INSERT INTO pipeline_stage_settings(company_id,stage_id,display_name,local_position,is_visible)
           VALUES (?,?,?,?,0)`).run(companyId,newStageId,stage.effective_name,stage.effective_position);
       }
@@ -491,7 +499,8 @@ export function now() {
 
 export function ensureCompanyPipelines(companyId, templateCompanyId = 1) {
   cloneCompanyPipelines(Number(companyId), Number(templateCompanyId));
-  return db.prepare('SELECT * FROM pipelines WHERE company_id=? ORDER BY is_default DESC,id').all(Number(companyId));
+  const hasArchive=db.prepare('PRAGMA table_info(pipelines)').all().some(column=>column.name==='archived_at');
+  return db.prepare(`SELECT * FROM pipelines WHERE company_id=? ${hasArchive?'AND archived_at IS NULL':''} ORDER BY is_default DESC,id`).all(Number(companyId));
 }
 
 export function closeDatabase() {
@@ -514,6 +523,7 @@ export async function reloadDatabaseFromSnapshot(leaseToken = '') {
     closed=false;
     db.exec('PRAGMA foreign_keys=ON');
     db.exec(schemaSql);
+    applyPipelineDeletionSchema(db);
     ensureInvitationColumns();
     ensureCompanyProfileColumns();
     migrateCompanyContactIdentity(db);

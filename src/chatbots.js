@@ -91,7 +91,7 @@ function conversation(companyId,id){const row=get('SELECT c.*,ct.company_id,ct.p
 function lastInbound(conversationId){return get(`SELECT m.id,m.metadata,m.whatsapp_message_id,m.content FROM messages m WHERE m.conversation_id=? AND ${receivedMessageSql('m')} ORDER BY m.id DESC LIMIT 1`,[conversationId]);}
 const phoneOf=message=>String(asJson(message?.metadata,{}).phone_number_id||'');
 function eligible(companyId,c,{window=true}={}){return companyReady(companyId)&&c.status!=='closed'&&!/[@:a-z]/i.test(String(c.whatsapp_id||c.phone||''))&&/^\d{10,15}$/.test(String(c.whatsapp_id||c.phone||'').replace(/\D/g,''))&&c.consent_status!=='revoked'&&!inboxBlocked(companyId,c.contact_id)&&(!window||customerWindowIsOpen(c.customer_window_until));}
-function catalogFor(companyId){return {...whatsappNumberRouting(companyId),pipelines:all('SELECT id,name FROM pipelines WHERE company_id=? ORDER BY is_default DESC,id',[companyId])};}
+function catalogFor(companyId){return {...whatsappNumberRouting(companyId),pipelines:all('SELECT id,name FROM pipelines WHERE company_id=? AND archived_at IS NULL ORDER BY is_default DESC,id',[companyId])};}
 function destination(companyId,phone,pipeline){const catalog=catalogFor(companyId);if(!catalog.numbers.some(number=>number.phone_number_id===String(phone)))throw fail('Selecione um número desta empresa.');if(!catalog.pipelines.some(item=>item.id===Number(pipeline)))throw fail('Selecione um funil desta empresa.');return catalog;}
 function cancelRun(row,reason,status='canceled'){
  run('UPDATE chatbot_runs SET status=?,reason=?,version=version+1,updated_at=? WHERE id=?',[status,String(reason||'manual_stop').slice(0,100),now(),row.id]);
@@ -119,7 +119,7 @@ function startRun(companyId,c,bot,{userId=null,messageId=null}={}){
  const result=run(`INSERT INTO chatbot_runs(run_uuid,company_id,bot_id,bot_name,revision,graph,conversation_id,contact_id,phone_number_id,pipeline_id,node_id,status,start_message_id,last_input_id,started_by,started_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'running',?,?,?,?,?)`,[randomUUID(),companyId,bot.id,bot.name,bot.revision,bot.graph,c.id,c.contact_id,phone,bot.pipeline_id,asJson(bot.graph).start_node_id,start,input,userId,stamp,stamp]);
  const row=get('SELECT * FROM chatbot_runs WHERE id=?',[Number(result.lastInsertRowid)]);queueNode(row,row.node_id);return safeRun(row);
 }
-function availableBots(companyId,c){const phone=phoneOf(lastInbound(c.id));return all('SELECT * FROM chatbots WHERE company_id=? AND enabled=1 AND deleted_at IS NULL AND phone_number_id=? ORDER BY name,id',[companyId,phone]).map(bot=>({id:bot.id,name:bot.name,enabled:true,phone_number_id:bot.phone_number_id,pipeline_id:bot.pipeline_id,revision:bot.revision}));}
+function availableBots(companyId,c){const phone=phoneOf(lastInbound(c.id));return all('SELECT * FROM chatbots WHERE company_id=? AND enabled=1 AND deleted_at IS NULL AND phone_number_id=? AND EXISTS(SELECT 1 FROM pipelines p WHERE p.id=chatbots.pipeline_id AND p.company_id=chatbots.company_id AND p.archived_at IS NULL) ORDER BY name,id',[companyId,phone]).map(bot=>({id:bot.id,name:bot.name,enabled:true,phone_number_id:bot.phone_number_id,pipeline_id:bot.pipeline_id,revision:bot.revision}));}
 function overview(companyId,id){const c=conversation(companyId,id);return {bots:availableBots(companyId,c),run:conversationChatbotState(companyId,c.id)};}
 
 export function chatbotApi(method,path,body,context,url){

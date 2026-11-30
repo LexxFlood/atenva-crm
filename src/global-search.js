@@ -87,10 +87,10 @@ export function searchRecords(companyId,value){
    LEFT JOIN users owner ON owner.id=t.assigned_to AND EXISTS(SELECT 1 FROM user_company_memberships own WHERE own.user_id=owner.id AND own.company_id=t.company_id)`,
   where:'t.company_id=?',primary:'t.title',secondary:'related.name',recent:'t.created_at',
   fields:['t.title','related.name','related.whatsapp_profile_name','related.company','related.phone','related.whatsapp_id','o.name','d.title','p.name',stageName,'owner.name'],phones:['related.phone','related.whatsapp_id']});
- const pipelines=read({type:'pipeline',projection:"p.id,p.id AS pipeline_id,p.name AS title,'Funil' AS subtitle",from:'pipelines p',where:'p.company_id=?',primary:'p.name',fields:['p.name'],recent:'p.created_at'});
+ const pipelines=read({type:'pipeline',projection:"p.id,p.id AS pipeline_id,p.name AS title,'Funil' AS subtitle",from:'pipelines p',where:'p.company_id=? AND p.archived_at IS NULL',primary:'p.name',fields:['p.name'],recent:'p.created_at'});
  const stages=read({type:'stage',projection:`s.id,s.id AS stage_id,s.pipeline_id,${stageName} AS title,p.name AS subtitle,p.name AS pipeline_name`,
   from:'pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=s.company_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=s.company_id',
-  where:'s.company_id=? AND COALESCE(ps.is_visible,1)=1',primary:stageName,secondary:'p.name',fields:[stageName,'p.name']});
+  where:'s.company_id=? AND p.archived_at IS NULL AND COALESCE(ps.is_visible,1)=1',primary:stageName,secondary:'p.name',fields:[stageName,'p.name']});
  const simple=[['form','crm_forms','name','status','updated_at'],['knowledge','knowledge_documents','title','category','updated_at'],['campaign','campaigns','name','status','created_at'],['cadence','relationship_cadences','name','status','updated_at']].flatMap(([type,table,title,subtitle,recent])=>read({type,projection:`id,${title} AS title,${subtitle} AS subtitle${type==='form'?',is_template':''}`,from:table,where:`company_id=?${type==='knowledge'?" AND status='active'":type==='cadence'?" AND status<>'archived'":''}`,primary:title,fields:[title],recent}));
  return {results:[...contacts,...companies,...deals,...tasks,...pipelines,...stages,...simple]};
 }

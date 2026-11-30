@@ -180,7 +180,7 @@ export async function processInstagramWebhook(body,{expectedCompanyId=null}={}){
      const contactId=Number(contact.lastInsertRowid);const conversation=run("INSERT INTO conversations(contact_id,mode,status) VALUES (?,'human','open')",[contactId]);
      const conversationId=Number(conversation.lastInsertRowid);
      run('INSERT INTO instagram_bindings(conversation_id,company_id,instagram_id,sender_id,last_inbound_at) VALUES (?,?,?,?,?)',[conversationId,account.company_id,account.instagram_id,sender,receivedAt]);
-     const stage=get("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=? AND p.kind='sales' AND s.is_closed=0 ORDER BY s.local_position,s.position LIMIT 1",[account.company_id]);
+     const stage=get("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=? AND p.archived_at IS NULL AND p.kind='sales' AND s.is_closed=0 ORDER BY s.local_position,s.position LIMIT 1",[account.company_id]);
      if(stage)run('INSERT INTO deals(contact_id,stage_id,title) VALUES (?,?,?)',[contactId,stage.id,`Instagram · ${name}`]);
      run("INSERT INTO activities(contact_id,conversation_id,actor_type,action,description) VALUES (?,?,'system','instagram_lead','Lead recebido pelo Direct do Instagram.')",[contactId,conversationId]);
      binding={conversation_id:conversationId,last_inbound_at:receivedAt};

@@ -210,7 +210,7 @@ const reportChanges=createReportChangeChannel({getCompanyId:()=>state.user?.comp
 let refreshVisibleContactPage=null,organizationRefreshPending=false;
 function pipelineWriteScope(){return `${scopedPreference('pipeline-write')}:${pipelineSession}`;}
 function stopPipelineLive(){clearTimeout(pipelineLiveTimer);pipelineLiveTimer=null;}
-function schedulePipelineLive(delay=pipelinePolling.delay()){stopPipelineLive();if(state.user&&state.view==='pipeline'&&!document.hidden&&navigator.onLine!==false)pipelineLiveTimer=setTimeout(refreshPipelineLive,delay);}
+function schedulePipelineLive(delay=pipelinePolling.delay()){stopPipelineLive();if(state.user&&state.view==='pipeline'&&state.pipeline?.pipeline&&!state.pipeline.pipeline.archived_at&&!document.hidden&&navigator.onLine!==false)pipelineLiveTimer=setTimeout(refreshPipelineLive,delay);}
 
 function stopInboxLive() { clearTimeout(inboxLiveTimer); inboxLiveTimer=null; }
 
@@ -1158,7 +1158,7 @@ async function renderOverview() {
       ${allCards.map(key=>metricCard(key,...cardDefinitions[key],key==='sales_value_cents').replace('data-metric=',`data-default-hidden="${!visibleCards.includes(key)}" data-metric=`)).join('')}
     </div>
     <div class="chart-grid">
-      <div class="panel interactive-chart" data-chart-panel data-overview-section="traffic"><div class="panel-header"><div><h3>Volume de mensagens</h3><span>Mensagens recebidas e enviadas em cada dia do período</span></div><div class="chart-tools"><div class="chart-legend"><i class="received"></i>Recebidas <i class="sent"></i>Enviadas</div><button class="icon-button" id="toggle-traffic-chart" title="Alternar gráfico">${icon(state.trafficChart === 'bars' ? 'pie' : 'chart')}</button><button class="icon-button" id="expand-traffic-chart" title="Visualizar gráfico maior">${icon('arrow')}</button></div></div>${state.trafficChart === 'bars' ? `<div class="bar-chart">${state.dashboard.trend.map(item => { const label=new Date(`${item.day}T12:00:00`).toLocaleDateString('pt-BR',{day:'2-digit',month:'short'}); const peak=Math.max(Number(item.inbound||0),Number(item.outbound||0))===maxTrend&&maxTrend>4; return `<div class="bar-group chart-hover-target ${peak?'is-peak':''}" tabindex="0" data-chart-tip="${label} · ${item.inbound} recebidas · ${item.outbound} enviadas" ${peak?`data-peak-label="Pico ${maxTrend}"`:''}><div class="bars"><i class="received" style="height:${robustBarHeight(item.inbound,maxTrend)}%"></i><i class="sent" style="height:${robustBarHeight(item.outbound,maxTrend)}%"></i></div><span>${label}</span></div>`;}).join('')}</div>` : trafficPie(state.dashboard.trend)}</div>
+      <div class="panel interactive-chart" data-chart-panel data-overview-section="traffic"><div class="panel-header"><div><h3>Volume de mensagens</h3><span>Mensagens recebidas e enviadas em cada dia do período</span></div><div class="chart-tools"><div class="chart-legend"><i class="received"></i>Recebidas <i class="sent"></i>Enviadas</div></div></div>${state.trafficChart === 'bars' ? `<div class="bar-chart">${state.dashboard.trend.map(item => { const label=new Date(`${item.day}T12:00:00`).toLocaleDateString('pt-BR',{day:'2-digit',month:'short'}); const peak=Math.max(Number(item.inbound||0),Number(item.outbound||0))===maxTrend&&maxTrend>4; return `<div class="bar-group chart-hover-target ${peak?'is-peak':''}" tabindex="0" data-chart-tip="${label} · ${item.inbound} recebidas · ${item.outbound} enviadas" ${peak?`data-peak-label="Pico ${maxTrend}"`:''}><div class="bars"><i class="received" style="height:${robustBarHeight(item.inbound,maxTrend)}%"></i><i class="sent" style="height:${robustBarHeight(item.outbound,maxTrend)}%"></i></div><span>${label}</span></div>`;}).join('')}</div>` : trafficPie(state.dashboard.trend)}</div>
       <div class="panel" data-overview-section="operations"><div class="panel-header"><div><h3>Andamento da operação</h3><span>Atendimentos e atividades vinculados ao período selecionado</span></div></div>${overviewOperationsMarkup(metrics)}</div>
     </div>
     <div class="overview-grid">
@@ -1196,10 +1196,6 @@ async function renderOverview() {
   document.querySelector('#dashboard-end').addEventListener('change', updateDashboardRange);
   document.querySelector('#dashboard-period').addEventListener('change',event=>{const preset=event.currentTarget.value,range=reportPresetRange(preset);state.dashboardPeriod=preset;if(!range){document.querySelector('#dashboard-start').focus();return;}state.dashboardRange=range;void renderOverview();});
   document.querySelector('#customize-dashboard').addEventListener('click', openDashboardPreferences);
-  document.querySelector('#toggle-traffic-chart').addEventListener('click',()=>{const modes=['default','line','pie','table'],current=overviewLayoutController.getPresentation('traffic');overviewLayoutController.setPresentation('traffic',modes[(modes.indexOf(current)+1)%modes.length]);});
-  document.querySelector('#expand-traffic-chart').addEventListener('click', () => openChartPreview('Volume de mensagens', document.querySelector('[data-chart-panel]')));
-  document.querySelectorAll('[data-metric]').forEach(card => card.addEventListener('click', event => {if(overviewLayoutController?.isEditing()||event.target.closest('[data-resize-direction]'))return;openMetricSummary(card.dataset.metric, cardDefinitions[card.dataset.metric]);}));
-  document.querySelectorAll('[data-metric]').forEach(card => card.addEventListener('keydown', event => { if (event.target===card&&!overviewLayoutController?.isEditing()&&(event.key==='Enter'||event.key===' ')) { event.preventDefault(); openMetricSummary(card.dataset.metric, cardDefinitions[card.dataset.metric]); } }));
   document.querySelectorAll('[data-overview-task]').forEach(button=>button.onclick=async()=>{try{const task=await api('/api/tasks/'+button.dataset.overviewTask);await openTaskModal(null,task);}catch(error){toast('Não foi possível abrir a tarefa',error.message,'error');}});
   document.querySelectorAll('[data-complete-task]').forEach(button => button.addEventListener('click', () => completeTask(button.dataset.completeTask)));
   document.querySelectorAll('[data-open-conversation]').forEach(button => button.addEventListener('click', () => navigate('inbox', Number(button.dataset.openConversation))));
@@ -1283,7 +1279,7 @@ async function openResponseTrend(){
 }
 
 function metricCard(key, iconName, label, value, change, highlight = false) {
-  return `<article class="metric-card ${highlight ? 'highlight' : ''}" data-metric="${key}" tabindex="0" role="button"><span class="metric-icon">${icon(iconName)}</span><span class="metric-label">${label}</span><div class="metric-row"><strong class="metric-value">${value}</strong><span class="metric-change">${change}</span></div></article>`;
+  return `<article class="metric-card ${highlight ? 'highlight' : ''}" data-metric="${key}"><span class="metric-icon">${icon(iconName)}</span><span class="metric-label">${label}</span><div class="metric-row"><strong class="metric-value">${value}</strong><span class="metric-change">${change}</span></div></article>`;
 }
 
 function inboxLoadingRows() {
@@ -2101,6 +2097,11 @@ async function renderPipeline({reuse=false,preserve=false,fresh=false}={}) {
     if (stillCurrent()) document.querySelector('#view-pipeline').classList.remove('is-loading');
   }
   if (!stillCurrent()) return;
+  if(!pipeline.pipeline){
+    stopPipelineLive();state.pipeline=null;state.pipelines=[];state.selectedPipelineId=null;pipelineDataKey='';pipelineLiveKey='';pipelineOrderVersion='';
+    document.querySelector('#view-pipeline').innerHTML=`<section class="panel"><h2>Nenhum funil ativo</h2><p>Os negócios e o histórico dos funis excluídos continuam disponíveis nos contatos e nos relatórios.</p>${canUse(state.user,'pipelines.create')?'<button type="button" class="primary-button" id="new-empty-pipeline">Criar funil</button>':'<p>Solicite a um administrador a criação de um novo funil.</p>'}</section>`;
+    document.querySelector('#new-empty-pipeline')?.addEventListener('click',openNewPipeline);return;
+  }
   pipeline={...pipeline,deals:sortInboundActivity(pipeline.deals)};
   state.pipelines=pipeline.pipelines;state.pipeline=pipeline;state.selectedPipelineId=pipeline.pipeline.id;state.users=activeOrganizationOwners(pipeline.users);state.leadSources=pipeline.lead_sources||[];
   pipelineDataKey=scope+':'+pipelineReadPath();if(pipelinePaginationKey!==pipelineDataKey){pipelinePaginationKey=pipelineDataKey;pipelineStageVisible.clear();pipelineListVisible=pipelineListPageSize;}
@@ -2117,7 +2118,9 @@ async function renderPipeline({reuse=false,preserve=false,fresh=false}={}) {
   document.querySelectorAll('[data-new-deal-stage]').forEach(button => button.addEventListener('click', () => openNewDeal(Number(button.dataset.newDealStage))));
   bindPipelineTools();
   bindDealLeadControls({sources:state.leadSources||[],root:document.querySelector('#view-pipeline'),api,onSaved:(id,field,value,saved)=>{const deal=state.pipeline.deals.find(d=>d.id===id);if(deal){deal[field]=value;if(field==='lead_source_id'){deal.lead_source=(state.leadSources||[]).find(source=>source.id===value)||null;deal.lead_source_manual=saved?.lead_source_manual??1;}}},onError:message=>toast('Não foi possível atualizar',message,'error')});
-  bindDragAndDrop();bindPipelinePages();restore?.();schedulePipelineLive();
+  bindDragAndDrop();bindPipelinePages();restore?.();
+  if(state.pipeline.pipeline.archived_at){document.querySelector('#view-pipeline').insertAdjacentHTML('afterbegin','<section class="panel" role="status"><strong>Funil excluído das listas ativas</strong><p>Esta visualização preserva o histórico. Abra um negócio para consultar os dados ou movê-lo para um funil ativo.</p></section>');document.querySelectorAll('#edit-pipeline,#new-deal,[data-new-deal-stage],#select-visible-deals,[data-select-deal]').forEach(control=>control.disabled=true);}
+  schedulePipelineLive();
 }
 
 function pipelineToolsHtml(){return `<div class="pipeline-filterbar"><label>Período<select id="pipeline-period">${reportPeriodOptions(pipelineFilter,{preferred:pipelineFilter.preset,allowAll:true})}</select></label><label>De<input type="date" id="pipeline-start" value="${pipelineFilter.start}"></label><label>Até<input type="date" id="pipeline-end" value="${pipelineFilter.end}"></label><label>Status<select id="pipeline-status">${[['open','Em aberto'],['won','Ganhos'],['lost','Perdidos'],['deleted','Excluídos'],['all','Todos os negócios']].map(([value,label])=>`<option value="${value}" ${pipelineFilter.status===value?'selected':''}>${label}</option>`).join('')}</select></label><div class="pipeline-view-toggle" role="group" aria-label="Visualização do funil"><button type="button" data-pipeline-view="kanban" aria-pressed="${pipelineFilter.mode==='kanban'}">${icon('pipeline')} Funil</button><button type="button" data-pipeline-view="list" aria-pressed="${pipelineFilter.mode==='list'}">${icon('menu')} Lista</button></div></div><p class="pipeline-filter-note">Abertos: entrada no funil · ganhos e perdidos: fechamento · excluídos: exclusão. Classifique clientes e colaboradores na Lista ou em Conversas para evitar novos leads automáticos.</p>`;}
@@ -2177,13 +2180,41 @@ function bindPipelineEditorRows(host = document.querySelector('#pipeline-stage-e
 
 let pipelineEditorTicket=0;
 async function openPipelineEditor(){
- const ticket=++pipelineEditorTicket,scope=scopedPreference('pipeline-editor'),pipelineId=state.selectedPipelineId,host=document.querySelector('#pipeline-stage-editor'),form=document.querySelector('#edit-pipeline-form');
+ if(!state.pipeline?.pipeline||state.pipeline.pipeline.archived_at)return toast('Selecione um funil ativo','Crie ou abra um funil ativo para editar suas configurações.','error');
+ const ticket=++pipelineEditorTicket,scope=scopedPreference('pipeline-editor'),pipelineId=state.selectedPipelineId,host=document.querySelector('#pipeline-stage-editor'),form=document.querySelector('#edit-pipeline-form'),context=workflowContext();
+ form.__pipelineEditor=null;form.querySelector('[data-pipeline-archive]')?.remove();
  document.querySelector('#edit-pipeline-name').value=state.pipeline.pipeline.name;host.innerHTML=state.pipeline.stages.map(stage=>pipelineStageRow(stage)).join('');bindPipelineEditorRows();
- form.querySelector('[type=submit]').disabled=true;openModal('edit-pipeline-modal');
- try{const data=await api(`/api/pipelines/${pipelineId}/editor`);if(ticket!==pipelineEditorTicket||scope!==scopedPreference('pipeline-editor')||document.querySelector('#edit-pipeline-modal').hidden)return;
+ form.querySelector('[type=submit]').disabled=true;form.querySelector('[type=submit]').textContent='Salvar funil';openModal('edit-pipeline-modal');
+ try{const data=await context.api(`/api/pipelines/${pipelineId}/editor`,{fresh:true});if(ticket!==pipelineEditorTicket||scope!==scopedPreference('pipeline-editor')||document.querySelector('#edit-pipeline-modal').hidden)return;
+ form.__pipelineEditor={ticket,scope,pipelineId,context,deletion:data.deletion};
  const triggerMap=new Map(data.conversation_rules.map(rule=>[rule.stage_id,rule.trigger_phrases]));for(const row of host.children){const input=row.querySelector('[data-stage-triggers]');if(input&&!input.value)input.value=(triggerMap.get(Number(row.dataset.stageId))||[]).join(', ');}
  form.querySelector('[type=submit]').disabled=false;
+ if(data.deletion?.can_delete===true)bindPipelineDeletion(form,form.__pipelineEditor);
  }catch(error){if(ticket===pipelineEditorTicket)toast('Não foi possível carregar as etapas',error.message,'error');}
+}
+
+function bindPipelineDeletion(form,editor){
+ const current=()=>form.__pipelineEditor===editor&&editor.ticket===pipelineEditorTicket&&editor.scope===scopedPreference('pipeline-editor')&&editor.context.isCurrent()&&state.selectedPipelineId===editor.pipelineId&&!document.querySelector('#edit-pipeline-modal').hidden;
+ form.insertAdjacentHTML('beforeend','<section data-pipeline-archive><button type="button" class="ghost-button danger" id="delete-pipeline">Excluir funil</button><div data-pipeline-archive-confirm hidden></div></section>');
+ const section=form.querySelector('[data-pipeline-archive]'),open=section.querySelector('#delete-pipeline'),host=section.querySelector('[data-pipeline-archive-confirm]');
+ open.onclick=()=>{
+  if(!current())return;open.hidden=true;form.querySelector('[type=submit]').disabled=true;
+  host.hidden=false;host.innerHTML=`<p>O funil sairá das listas ativas. Os negócios, anotações e o histórico serão preservados.</p><label>Digite <strong>${escapeHtml(editor.deletion.name)}</strong> para confirmar<input id="delete-pipeline-confirmation" autocomplete="off" maxlength="80"></label><div class="modal-actions"><button type="button" class="ghost-button" data-cancel-pipeline-delete>Cancelar exclusão</button><button type="button" class="primary-button danger" id="confirm-delete-pipeline" disabled>Excluir funil</button></div>`;
+  const input=host.querySelector('input'),confirm=host.querySelector('#confirm-delete-pipeline'),key=crypto.randomUUID();let saving=false;
+  input.oninput=()=>{confirm.disabled=saving||input.value.trim()!==editor.deletion.name;};
+  input.onkeydown=event=>{if(event.key==='Enter'){event.preventDefault();if(!confirm.disabled)confirm.click();}};
+  host.querySelector('[data-cancel-pipeline-delete]').onclick=()=>{if(saving||!current())return;host.hidden=true;host.innerHTML='';open.hidden=false;form.querySelector('[type=submit]').disabled=false;};
+  confirm.onclick=async()=>{
+   if(saving||!current()||input.value.trim()!==editor.deletion.name)return;
+   saving=true;const controls=[...form.querySelectorAll('button,input,select')].map(control=>[control,control.disabled]);controls.forEach(([control])=>control.disabled=true);confirm.textContent='Excluindo…';
+   try{
+    const result=await editor.context.api(`/api/pipelines/${editor.pipelineId}`,{method:'DELETE',headers:{'Idempotency-Key':key},body:{expected_uuid:editor.deletion.uuid,expected_version:editor.deletion.version,confirmation_name:input.value.trim()}});
+    if(!current())return;state.pipelines=state.pipelines.filter(pipeline=>pipeline.id!==editor.pipelineId);state.selectedPipelineId=result.remaining_pipeline_id;state.pipeline=null;pipelineDataKey='';closeModals();toast('Funil excluído','Os negócios e o histórico foram preservados.');await renderPipeline({fresh:true});
+   }catch(error){if(current()&&!error.staleRequest)toast('Não foi possível excluir o funil',error.message,'error');}
+   finally{saving=false;if(current()){controls.forEach(([control,disabled])=>control.disabled=disabled);confirm.textContent='Excluir funil';}}
+  };
+  input.focus();
+ };
 }
 
 function workflowContext(){const scope=scopedPreference('pipeline-workflow'),user=state.user,session=csrfToken,headers={...companyRequestHeaders(),'X-CSRF-Token':session};const current=()=>scope===scopedPreference('pipeline-workflow')&&state.user===user&&csrfToken===session;return {api:async(path,options={})=>{if(!current())throw Object.assign(new Error('A sessão foi alterada.'),{staleRequest:true});const value=await api(path,{...options,headers:{...headers,...options.headers}});if(!current())throw Object.assign(new Error('A sessão foi alterada.'),{staleRequest:true});return value;},isCurrent:current};}
@@ -2263,6 +2294,7 @@ function toggleDealContactFields() {
 document.querySelector('#deal-contact').addEventListener('change',toggleDealContactFields);
 
 function bindDragAndDrop() {
+  if(state.pipeline?.pipeline?.archived_at){document.querySelectorAll('.deal-item').forEach(item=>{item.draggable=false;item.onclick=event=>{if(!event.target.closest('button,select,label')){const deal=state.pipeline.deals.find(row=>row.id===Number(item.dataset.deal));if(deal&&deal.status!=='deleted')openDealEditor(deal);}};});return;}
   let dragged; let moved = false;
   document.querySelectorAll('.deal-item').forEach(item => {
     item.ondragstart = event => { if(item.getAttribute('aria-busy')==='true'){event.preventDefault();return;}dragged = item; moved = true; item.classList.add('dragging'); document.body.classList.add('pipeline-drag-active'); event.dataTransfer.effectAllowed='move'; event.dataTransfer.setData('text/plain',item.dataset.deal); };
@@ -2539,15 +2571,6 @@ function contactTransferContext(){const scope=scopedPreference('contact-transfer
 async function importContacts(){const context=contactTransferContext();try{const {openContactImport}=await import('./assets/contact-transfer.js');if(!context.isCurrent())return;await openContactImport({api:context.api,state,escapeHtml,showToast:toast,isCurrent:context.isCurrent,onComplete:()=>context.isCurrent()?renderContacts():Promise.resolve()});}catch(error){toast('Não foi possível importar',error.message,'error');}}
 async function exportSelectedContacts({contacts=state.contacts,filters={}}={}){const context=contactTransferContext();try{const {openContactExport}=await import('./assets/contact-transfer.js');if(!context.isCurrent())return;await openContactExport({api:context.api,state,escapeHtml,showToast:toast,isCurrent:context.isCurrent,contacts,selectedIds:[...state.selectedContacts],filters});}catch(error){toast('Não foi possível exportar',error.message,'error');}}
 
-function openChartPreview(title, panel) {
-  const chart = panel?.querySelector('.block-presentation-host:not([hidden]) .block-presentation')||panel?.querySelector('.bar-chart,.pie-chart-wrap');
-  if (!chart) return;
-  const host = document.querySelector('#detail-modal-content');
-  host.innerHTML = `<div class="modal-icon">${icon('chart')}</div><p class="overline">Visualização ampliada</p><h2>${escapeHtml(title)}</h2><div class="chart-preview-large"></div>`;
-  host.querySelector('.chart-preview-large').append(chart.cloneNode(true));
-  bindPieTooltips(host);
-  openModal('detail-modal');
-}
 
 async function deleteSelectedContacts() { if(!confirm(`Excluir ${state.selectedContacts.size} contato(s)?`))return; await api('/api/contacts/bulk',{method:'DELETE',body:{ids:[...state.selectedContacts]}});state.selectedContacts.clear();toast('Contatos excluídos','A seleção foi removida.');await renderContacts(); }
 
@@ -3006,7 +3029,7 @@ async function renderQualification({background=false}={}) {
   const winRate=state.insights.win_rate||{won:0,total:0,percentage:0};
   const businessWinRate=report.overview?.stage_basis==='current_business_stage';
   const funnel=state.insights.stages.length?state.insights.stages.map(stage=>({...stage,value:businessWinRate?stage.value:stage.current_value||0})):[{label:'Novos Leads',value:0,color:'#176b50'}];
-  document.querySelector('#view-qualification').innerHTML = `<div class="section-head"><div><h2>Relatórios</h2><p>Resultados no período: conversão, receita, desempenho e comparação entre funis. A operação diária fica em Visão Geral.</p></div><div class="funnel-head-actions"><div class="segmented funnel-orientation-controls" role="group" aria-label="Orientação do funil"><button type="button" title="Funil vertical" aria-label="Funil vertical" data-funnel-orientation="vertical" aria-pressed="${funnelOrientation==='vertical'}" class="${funnelOrientation==='vertical'?'active':''}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 4h16M6 10h12M9 16h6M12 19v3"/></svg></button><button type="button" title="Funil horizontal" aria-label="Funil horizontal" data-funnel-orientation="horizontal" aria-pressed="${funnelOrientation==='horizontal'}" class="${funnelOrientation==='horizontal'?'active':''}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 4v16M10 6v12M16 9v6M19 12h3"/></svg></button></div></div></div><section class="funnel-win-rate" aria-label="Taxa de ganho"><span class="funnel-win-icon">${icon('trend')}</span><div><span>Taxa de ganho</span><strong>${Number(winRate.percentage).toLocaleString('pt-BR',{maximumFractionDigits:1})}%</strong></div><p>${Number(winRate.won).toLocaleString('pt-BR')} de ${Number(winRate.total).toLocaleString('pt-BR')} ${businessWinRate?'negócios do período marcados como ganhos':'contatos do período convertidos em clientes'}<small>${winRate.total?(businessWinRate?'Ganhos ÷ negócios do funil no período':'Ganhos ÷ contatos que entraram no período'):(businessWinRate?'Sem negócios para calcular a taxa':'Sem contatos para calcular a taxa')}</small></p></section>${reportFunnelMarkup(funnel,funnelOrientation,report.overview?.stage_basis==='current_business_stage',icon,escapeHtml)}<div class="qualification-summary"><article class="lead"><span>Lead</span><strong>${totals.lead}</strong><p>Contato capturado, ainda em descoberta.</p></article><article class="mql"><span>MQL</span><strong>${totals.mql}</strong><p>Atende aos critérios mínimos de marketing.</p></article><article class="sql"><span>SQL</span><strong>${totals.sql}</strong><p>Pronto para abordagem comercial.</p></article><article class="customer"><span>Cliente</span><strong>${totals.customer}</strong><p>Oportunidade marcada como ganha.</p></article></div>`;
+  document.querySelector('#view-qualification').innerHTML = `<div class="section-head"><div><h2>Relatórios</h2><p>Resultados no período: conversão, receita, desempenho e comparação entre funis. A operação diária fica em Visão Geral.</p></div><div class="funnel-head-actions"></div></div><section class="funnel-win-rate" aria-label="Taxa de ganho"><span class="funnel-win-icon">${icon('trend')}</span><div><span>Taxa de ganho</span><strong>${Number(winRate.percentage).toLocaleString('pt-BR',{maximumFractionDigits:1})}%</strong></div><p>${Number(winRate.won).toLocaleString('pt-BR')} de ${Number(winRate.total).toLocaleString('pt-BR')} ${businessWinRate?'negócios do período marcados como ganhos':'contatos do período convertidos em clientes'}<small>${winRate.total?(businessWinRate?'Ganhos ÷ negócios do funil no período':'Ganhos ÷ contatos que entraram no período'):(businessWinRate?'Sem negócios para calcular a taxa':'Sem contatos para calcular a taxa')}</small></p></section>${reportFunnelMarkup(funnel,funnelOrientation,report.overview?.stage_basis==='current_business_stage',icon,escapeHtml)}<div class="qualification-summary"><article class="lead"><span>Lead</span><strong>${totals.lead}</strong><p>Contato capturado, ainda em descoberta.</p></article><article class="mql"><span>MQL</span><strong>${totals.mql}</strong><p>Atende aos critérios mínimos de marketing.</p></article><article class="sql"><span>SQL</span><strong>${totals.sql}</strong><p>Pronto para abordagem comercial.</p></article><article class="customer"><span>Cliente</span><strong>${totals.customer}</strong><p>Oportunidade marcada como ganha.</p></article></div>`;
   document.querySelectorAll('#view-qualification .dynamic-funnel article').forEach((element,index)=>{const shape=funnelStageShape(index,funnel.length);element.style.setProperty('--funnel-bar-height',`${funnelBarPercent(funnel[index].value,funnel.map(stage=>stage.value))*1.6}px`);element.style.setProperty('--funnel-bar-percent',`${funnelBarPercent(funnel[index].value,funnel.map(stage=>stage.value))}%`);element.style.setProperty('--funnel-shape-width',`${shape.width}%`);element.style.setProperty('--funnel-mobile-width',`${shape.mobileWidth}%`);element.style.setProperty('--funnel-green',shape.color);element.style.setProperty('--funnel-text',shape.text);});
   const insightHost=document.querySelector('#view-qualification');
   insightHost.insertAdjacentHTML('beforeend',`<div class="insights-grid"><section class="panel loss-reasons-panel"><div class="panel-header"><div><h3>Motivos de perda</h3><span>Perdas encerradas no período e responsável selecionados</span></div>${canManageLossReasons()?'<button type="button" class="ghost-button" data-manage-loss-reasons>Gerenciar motivos</button>':''}</div>${lossReasonReport(state.insights.loss_reasons,{escapeHtml,money})}</section><section class="panel"><div class="panel-header"><div><h3>Retomada x remarketing</h3><span>Tratamento dado aos não clientes</span></div></div><div class="recovery-stats">${state.insights.recovery.map(item=>`<article><strong>${item.value}</strong><span>${escapeHtml(({retomada:'Retomada comercial',remarketing:'Remarketing',arquivar:'Arquivados'})[item.label]||item.label)}</span></article>`).join('')||'<p class="empty-inline">Nenhum histórico ainda.</p>'}</div></section></div>`);
@@ -3025,10 +3048,9 @@ async function renderQualification({background=false}={}) {
   });
   insightHost.oninput=event=>{if(event.target.closest('#insights-report-filters'))qualificationFilterDraft=true;};
   bindInsightsReportFilters({root:insightHost,onApply:filters=>{qualificationFilterDraft=false;try{localStorage.setItem(scopedPreference('insights-report-filters'),JSON.stringify(filters));}catch{}renderQualification();}});
-  const insightLayout=qualificationLayoutController=bindInsightsLayout({root:insightHost,key:scopedPreference('insights-layout'),models:{...insightPresentationModels(report),...supplementalInsightModels(report)},isCurrent:()=>paintVersion===qualificationPaintVersion&&filterScope===scopedPreference('insights-report-filters')&&context.isCurrent(),onVisibilityChange:()=>revenueBlocks?.onVisibilityChange()});
+  qualificationLayoutController=bindInsightsLayout({root:insightHost,key:scopedPreference('insights-layout'),models:{...insightPresentationModels(report),...supplementalInsightModels(report)},funnelOrientation,onFunnelOrientation:orientation=>{try{localStorage.setItem(funnelOrientationKey,orientation);}catch{}morphFunnel(insightHost.querySelector('.dynamic-funnel'),orientation);},isCurrent:()=>paintVersion===qualificationPaintVersion&&filterScope===scopedPreference('insights-report-filters')&&context.isCurrent(),onVisibilityChange:()=>revenueBlocks?.onVisibilityChange()});
   decorateInsights(insightHost,icon);
   bindLossReasonControls(insightHost);
-  document.querySelectorAll('[data-funnel-orientation]').forEach(button=>button.addEventListener('click',()=>{const orientation=button.dataset.funnelOrientation;localStorage.setItem(funnelOrientationKey,orientation);insightLayout.showFunnel();morphFunnel(document.querySelector('#view-qualification .dynamic-funnel'),orientation);document.querySelectorAll('[data-funnel-orientation]').forEach(control=>{control.classList.toggle('active',control===button);control.setAttribute('aria-pressed',String(control===button));});}));
   reportsSync.commit(dataRevision);
   qualificationSnapshot=snapshot;qualificationSnapshotContext=context;
   insightHost.classList.remove('is-loading');
@@ -3591,6 +3613,8 @@ document.querySelector('#deal-form').addEventListener('submit', async event => {
 
 document.querySelector('#edit-pipeline-form').addEventListener('submit', async event => {
   event.preventDefault(); const form=event.currentTarget; const button=form.querySelector('[type=submit]');
+  const editor=form.__pipelineEditor,current=()=>editor&&form.__pipelineEditor===editor&&editor.ticket===pipelineEditorTicket&&editor.scope===scopedPreference('pipeline-editor')&&editor.context.isCurrent()&&state.selectedPipelineId===editor.pipelineId;
+  if(!current())return toast('Reabra o funil','A conta ou o funil selecionado mudou. Reabra a edição para continuar.','error');
   const rows=[...document.querySelectorAll('#pipeline-stage-editor .pipeline-stage-row')];
   const stages=rows.map(row=>({id:row.dataset.stageId?Number(row.dataset.stageId):null,name:row.querySelector('[data-stage-name]').value.trim(),trigger_phrases:row.querySelector('[data-stage-triggers]').value.split(/[,;\n]/).map(value=>value.trim()).filter(Boolean)}));
   if(stages.some(stage=>!stage.name))return toast('Nome obrigatório','Preencha o nome de todas as etapas.','error');
@@ -3600,13 +3624,13 @@ document.querySelector('#edit-pipeline-form').addEventListener('submit', async e
   try{
 
 
-    const updated=await api(`/api/pipelines/${state.selectedPipelineId}/stages`,{method:'PUT',timeoutMs:90000,body:{name,stages}});
-    state.pipelines=state.pipelines.map(pipeline=>pipeline.id===state.selectedPipelineId?{...pipeline,name:updated.name}:pipeline);
+    const updated=await editor.context.api(`/api/pipelines/${editor.pipelineId}/stages`,{method:'PUT',timeoutMs:90000,body:{name,stages,expected_uuid:editor.deletion?.uuid,expected_version:editor.deletion?.version}});
+    if(!current())return;state.pipelines=state.pipelines.map(pipeline=>pipeline.id===editor.pipelineId?{...pipeline,name:updated.name}:pipeline);
     closeModals();toast('Funil atualizado','Nome e etapas foram salvos.');
     await renderPipeline().catch(error=>toast('Funil salvo','Não foi possível atualizar a visualização. Reabra a seção Funis.','error'));
   }
-  catch(error){toast('Não foi possível editar',error.message,'error');}
-  finally{button.disabled=false;button.textContent='Salvar funil';}
+  catch(error){if(current()&&!error.staleRequest)toast('Não foi possível editar',error.message,'error');}
+  finally{if(current()){button.disabled=false;button.textContent='Salvar funil';}}
 });
 
 bindLossReasonControls(document.querySelector('#loss-modal'));

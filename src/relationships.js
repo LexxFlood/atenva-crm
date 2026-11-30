@@ -32,7 +32,7 @@ export function activationAccess(context,{manage=false}={}){
  return {companyId,userId:user.id,canManage};
 }
 
-export function activationPipelines(companyId){return all(`SELECT p.id,p.name,p.kind,COUNT(DISTINCT ct.id) AS customer_count FROM pipelines p JOIN pipeline_stages s ON s.pipeline_id=p.id AND s.company_id=p.company_id JOIN approved_deals d ON d.stage_id=s.id JOIN contacts ct ON ct.id=d.contact_id AND ct.company_id=p.company_id AND ${activationCustomerSql('ct')} WHERE p.company_id=? AND p.kind='customers' GROUP BY p.id ORDER BY p.name,p.id`,[companyId]);}
+export function activationPipelines(companyId){return all(`SELECT p.id,p.name,p.kind,COUNT(DISTINCT ct.id) AS customer_count FROM pipelines p JOIN pipeline_stages s ON s.pipeline_id=p.id AND s.company_id=p.company_id JOIN approved_deals d ON d.stage_id=s.id JOIN contacts ct ON ct.id=d.contact_id AND ct.company_id=p.company_id AND ${activationCustomerSql('ct')} WHERE p.company_id=? AND p.archived_at IS NULL AND p.kind='customers' GROUP BY p.id ORDER BY p.name,p.id`,[companyId]);}
 
 export function activationSelection(companyId,ids){
  ids=activationIds(ids);

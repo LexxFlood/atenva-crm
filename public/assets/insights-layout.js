@@ -1,14 +1,13 @@
 import {bindBlockResize} from './block-resize.js';
 import {bindBlockCanvas} from './block-canvas.js';
 import {insightBlockId,normalizeInsightsLayout,insightCatalogDescriptions} from './insights-layout-model.js';
-import {mountPresentation,presentationLabels,presentationChoices} from './chart-presentation.js';
+import {mountPresentation} from './chart-presentation.js';
+import {blockPresentationChoices,selectedBlockPresentation,visibleBlockPresentation,insightNativePresentation,presentationModeLabel,presentationIcon} from './presentation-controls.js';
 
 const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const activeLayoutBindings=new WeakMap();
 const paths={default:'M4 4h16l-3 5H7L4 4Zm3 8h10l-3 5h-4l-3-5Zm3 8h4',native:'M3 4h18v16H3V4Zm0 5h18M10 9v11',bars:'M5 20V10m7 10V4m7 16v-7',line:'m3 17 6-7 5 3 7-9M3 21h18',pie:'M12 3v9h9A9 9 0 0 0 12 3ZM8 4a9 9 0 1 0 12 12H8V4Z',table:'M3 4h18v16H3V4Zm0 5h18M9 4v16M3 14h18',indicator:'M4 19h16M6 15V9m6 6V4m6 11v-4',list:'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',cards:'M3 4h7v6H3V4Zm11 0h7v6h-7V4ZM3 14h7v6H3v-6Zm11 0h7v6h-7v-6Z',edit:'m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15Z',close:'m6 6 12 12M6 18 18 6',drag:'M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01'};
 const symbol=key=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="'+(key==='drag'?3.3:1.7)+'" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+(paths[key]||paths.bars)+'"/></svg>';
-const modeLabel=(type,definition)=>type==='default'?(definition.kind==='funnel'?'Funil':definition.kind==='metric'?'Indicador':'Visualização padrão'):presentationLabels[type];
-const modeSymbol=(type,definition)=>symbol(type==='default'&&definition.kind!=='funnel'?(definition.kind==='metric'?'indicator':'native'):type);
 export function normalizeFunnelLayout(raw,definitions){
  const next=normalizeInsightsLayout(raw,definitions),funnel=next.blocks['funnel-chart'];
  // The former native default was too short for its summary and six stages.
@@ -16,7 +15,7 @@ export function normalizeFunnelLayout(raw,definitions){
  return {...next,funnelSizing:1};
 }
 
-export function bindInsightsLayout({root,key,models={},onVisibilityChange=()=>{},isCurrent=()=>true}){
+export function bindInsightsLayout({root,key,models={},funnelOrientation='horizontal',onFunnelOrientation=()=>{},onVisibilityChange=()=>{},isCurrent=()=>true}){
  const updates=new AbortController();activeLayoutBindings.get(root)?.abort();activeLayoutBindings.set(root,updates);
  const graph=root.querySelector('.dynamic-funnel');if(!graph)return {refresh:()=>{},isEditing:()=>false};
  const rate=root.querySelector('.funnel-win-rate'),summary=root.querySelector('.qualification-summary'),details=root.querySelector('.insights-grid'),extra=root.querySelector('.insights-extra');
@@ -32,7 +31,8 @@ export function bindInsightsLayout({root,key,models={},onVisibilityChange=()=>{}
  const defaultOrder=[...ids.slice(0,5),'report-negocios-iniciados','report-receita-ganha','report-ticket-medio','report-ciclo-medio-de-venda','report-resultados-por-funil','report-carteira-em-aberto','report-conversao-de-encerrados','report-receita-ganha-por-mes',...ids.slice(5)];
  const definitions=blocks.map((block,index)=>({id:ids[index],name:names[index],span:defaults[index],height:['report-negocios-iniciados','report-receita-ganha-por-mes'].includes(ids[index])?430:0,defaultOrder:defaultOrder.includes(ids[index])?defaultOrder.indexOf(ids[index]):defaultOrder.length+index,kind:models[ids[index]]?.kind||block.dataset.presentationKind||'metric',optional:block.dataset.insightOptional==='true'}));
  let raw={};try{raw=JSON.parse(localStorage.getItem(key)||'{}');}catch{}
- let saved=normalizeFunnelLayout(raw,definitions),editing=false;
+ let saved=normalizeFunnelLayout(raw,definitions),editing=false,activeFunnelOrientation=funnelOrientation;
+ const modelFor=definition=>blocks[ids.indexOf(definition.id)].presentationModel||models[definition.id]||{kind:definition.kind,rows:[]},nativeFor=definition=>definition.id==='funnel-chart'?`funnel-${activeFunnelOrientation}`:insightNativePresentation(definition.id,definition.kind),choicesFor=definition=>blockPresentationChoices(modelFor(definition),nativeFor(definition)),selectedFor=definition=>selectedBlockPresentation(modelFor(definition),nativeFor(definition),saved.blocks[definition.id].presentation),modeLabel=(type,definition)=>presentationModeLabel(visibleBlockPresentation(nativeFor(definition),type)),modeSymbol=(type,definition)=>presentationIcon(visibleBlockPresentation(nativeFor(definition),type));
  const layout=document.createElement('div');layout.className='insights-block-grid';graphPanel.before(layout);blocks.forEach(block=>layout.append(block));summary.remove();details.remove();
  if(extra){const note=extra.querySelector('.insights-report-footnote');if(note)layout.after(note);extra.remove();}root.querySelector('[data-revenue-analysis]')?.remove();
  const toolbar=document.createElement('div');toolbar.className='overview-layout-toolbar insights-layout-toolbar';toolbar.hidden=true;toolbar.innerHTML='<div><strong>Personalizar Relatórios</strong><span>Arraste os blocos e ajuste suas bordas. Use o lápis para renomear.</span></div><span role="status" data-layout-status></span><button type="button" class="ghost-button" data-add-block>Adicionar blocos</button><button type="button" class="ghost-button" data-reset-layout>Restaurar padrão</button><button type="button" class="primary-button" data-finish-layout>Concluir</button>';layout.before(toolbar);
@@ -48,8 +48,8 @@ export function bindInsightsLayout({root,key,models={},onVisibilityChange=()=>{}
    const title=block.querySelector('[data-insight-title]'),badge=title.querySelector(':scope>.insight-symbol')?.cloneNode(true);title.textContent=config.title||definition.name;if(badge)title.prepend(badge);
    const subtitle=block.querySelector('[data-insight-subtitle]');subtitle.textContent=config.subtitle||subtitle.dataset.originalText||'';subtitle.hidden=!subtitle.textContent;
    block.querySelector('[data-edit-insight]').setAttribute('aria-label','Renomear '+(config.title||definition.name));
-   const trigger=block.querySelector('[data-format-trigger]'),label=modeLabel(config.presentation,definition);trigger.innerHTML=modeSymbol(config.presentation,definition);trigger.dataset.selectedFormat=config.presentation;trigger.title='Formato: '+label;trigger.setAttribute('aria-label',(config.title||definition.name)+': '+label+'. Alterar formato');
-   block.presentationController?.apply(config.presentation);
+   const selected=selectedFor(definition),trigger=block.querySelector('[data-format-trigger]'),label=modeLabel(selected,definition);trigger.innerHTML=modeSymbol(selected,definition);trigger.dataset.selectedFormat=visibleBlockPresentation(nativeFor(definition),selected);trigger.hidden=choicesFor(definition).length<2;trigger.title='Formato: '+label;trigger.setAttribute('aria-label',(config.title||definition.name)+': '+label+'. Alterar formato');
+   block.presentationController?.apply(selected);
   }
   if([...layout.children].some((node,index)=>node.dataset.insightsBlock!==saved.order[index]))for(const id of saved.order)layout.append(blocks[ids.indexOf(id)]);
   canvas?.refresh();notify();
@@ -64,7 +64,7 @@ export function bindInsightsLayout({root,key,models={},onVisibilityChange=()=>{}
   const description=definition=>insightCatalogDescriptions[definition.id]||models[definition.id]?.caption||'Indicador de resultados no escopo e período informados pelo bloco.';
   const dialog=modal('Adicionar blocos','<p>Escolha métricas e gráficos de resultados e sua forma de exibição. Atendimento, tarefas e pendências ficam em Visão Geral.</p><label class="insights-catalog-search">Buscar métrica ou bloco<input type="search" data-search-block placeholder="Ex.: receita, conversão, funis"></label><div class="insights-block-catalog">'+definitions.map(definition=>{
    const config=saved.blocks[definition.id],title=config.title||definition.name,details=description(definition);
-   return '<div class="insights-catalog-row" data-catalog-item data-catalog-search="'+escape([title,definition.name,details].join(' '))+'"><label class="insights-catalog-choice"><input type="checkbox" data-show-insight="'+escape(definition.id)+'" '+(config.hidden?'':'checked')+'><span><strong>'+escape(title)+'</strong><small>'+escape(details)+'</small></span></label><label class="insights-catalog-format">Visualização<select data-insight-format="'+escape(definition.id)+'" aria-label="Visualização de '+escape(title)+'">'+presentationChoices(definition.kind).map(mode=>'<option value="'+mode+'" '+(config.presentation===mode?'selected':'')+'>'+escape(presentationLabels[mode])+'</option>').join('')+'</select></label></div>';
+   return '<div class="insights-catalog-row" data-catalog-item data-catalog-search="'+escape([title,definition.name,details].join(' '))+'"><label class="insights-catalog-choice"><input type="checkbox" data-show-insight="'+escape(definition.id)+'" '+(config.hidden?'':'checked')+'><span><strong>'+escape(title)+'</strong><small>'+escape(details)+'</small></span></label><label class="insights-catalog-format">Visualização<select data-insight-format="'+escape(definition.id)+'" aria-label="Visualização de '+escape(title)+'">'+choicesFor(definition).map(mode=>'<option value="'+mode+'" '+(selectedFor(definition)===mode?'selected':'')+'>'+escape(modeLabel(mode,definition))+'</option>').join('')+'</select></label></div>';
   }).join('')+'</div><p class="insights-catalog-empty" data-catalog-empty role="status" hidden>Nenhum bloco encontrado.</p><footer><button type="button" class="primary-button" data-conclude>Concluir</button></footer>');
   dialog.classList.add('insights-catalog-dialog');dialog.setAttribute('aria-label','Adicionar blocos aos Relatórios');
   const current=()=>isCurrent()&&!updates.signal.aborted;
@@ -72,7 +72,7 @@ export function bindInsightsLayout({root,key,models={},onVisibilityChange=()=>{}
   const search=dialog.querySelector('[data-search-block]'),searchKey=value=>String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLocaleLowerCase('pt-BR').trim();
   search.oninput=event=>{const term=searchKey(event.target.value);let shown=0;dialog.querySelectorAll('[data-catalog-item]').forEach(item=>{item.hidden=!searchKey(item.dataset.catalogSearch).includes(term);if(!item.hidden)shown++;});dialog.querySelector('[data-catalog-empty]').hidden=shown>0;};
   dialog.querySelectorAll('[data-show-insight]').forEach(input=>input.onchange=()=>update(input.dataset.showInsight,{hidden:!input.checked}));
-  dialog.querySelectorAll('[data-insight-format]').forEach(select=>select.onchange=()=>{const definition=definitions.find(item=>item.id===select.dataset.insightFormat);if(definition&&presentationChoices(definition.kind).includes(select.value))update(definition.id,{presentation:select.value});});
+  dialog.querySelectorAll('[data-insight-format]').forEach(select=>select.onchange=()=>{const definition=definitions.find(item=>item.id===select.dataset.insightFormat);if(definition&&choicesFor(definition).includes(select.value))update(definition.id,{presentation:select.value});});
   dialog.querySelector('[data-conclude]').onclick=()=>dialog.close();search.focus({preventScroll:true});
  }
  function editBlock(index){
@@ -84,10 +84,10 @@ export function bindInsightsLayout({root,key,models={},onVisibilityChange=()=>{}
  function formatMenu(index){
   if(!isCurrent())return;
   const definition=definitions[index],trigger=blocks[index].querySelector('[data-format-trigger]'),wasOpen=trigger.getAttribute('aria-expanded')==='true';closeFormatMenu();if(wasOpen)return;
-  const current=saved.blocks[definition.id].presentation,menu=document.createElement('div'),events=new AbortController(),nativePopover=typeof menu.showPopover==='function'&&typeof menu.hidePopover==='function';let closed=false;
+  const current=selectedFor(definition),menu=document.createElement('div'),events=new AbortController(),nativePopover=typeof menu.showPopover==='function'&&typeof menu.hidePopover==='function';let closed=false;
   menu.className='insights-format-menu';if(nativePopover)menu.setAttribute('popover','auto');else menu.dataset.fallbackPopover='';
   menu.setAttribute('role','menu');menu.setAttribute('aria-label','Formato de '+(saved.blocks[definition.id].title||definition.name));
-  menu.innerHTML=presentationChoices(definition.kind).map(type=>'<button type="button" role="menuitemradio" aria-checked="'+(type===current)+'" data-format-choice="'+type+'" aria-label="'+escape(modeLabel(type,definition))+'" title="'+escape(modeLabel(type,definition))+'">'+modeSymbol(type,definition)+'</button>').join('');document.body.append(menu);
+  menu.innerHTML=choicesFor(definition).map(type=>'<button type="button" role="menuitemradio" aria-checked="'+(type===current)+'" data-format-choice="'+type+'" aria-label="'+escape(modeLabel(type,definition))+'" title="'+escape(modeLabel(type,definition))+'">'+modeSymbol(type,definition)+'</button>').join('');document.body.append(menu);
   const close=()=>{if(closed)return;closed=true;events.abort();trigger.setAttribute('aria-expanded','false');menu.remove();};closeFormatMenu=close;
   if(nativePopover)menu.showPopover();const rect=trigger.getBoundingClientRect(),size=menu.getBoundingClientRect(),below=rect.bottom+8,top=below+size.height<=innerHeight-12?below:rect.top-size.height-8;menu.style.left=Math.max(12,Math.min(rect.right-size.width,innerWidth-size.width-12))+'px';menu.style.top=Math.max(12,top)+'px';trigger.setAttribute('aria-expanded','true');
   menu.addEventListener('toggle',event=>{if(event.newState==='closed')close();},{signal:events.signal});
@@ -110,7 +110,6 @@ export function bindInsightsLayout({root,key,models={},onVisibilityChange=()=>{}
   const title=document.createElement('h3');title.dataset.insightTitle='';title.textContent=definition.name;if(definition.id==='funnel-chart')title.className='insight-chart-title';
   const subtitle=document.createElement('p');subtitle.dataset.insightSubtitle='';subtitle.dataset.originalText=originalSubtitle?.textContent||'';subtitle.textContent=subtitle.dataset.originalText;subtitle.hidden=!subtitle.textContent;heading.append(title,subtitle);header.append(heading);
   const actions=document.createElement('div');actions.className='insights-card-actions';header.append(actions);
-  if(definition.id==='funnel-chart'){const orientation=root.querySelector('.funnel-orientation-controls');if(orientation)actions.append(orientation);}
   const format=document.createElement('button');format.type='button';format.className='insights-format-trigger';format.dataset.formatTrigger='';format.setAttribute('aria-haspopup','menu');format.setAttribute('aria-expanded','false');format.onclick=()=>formatMenu(index);actions.append(format);
   const tools=document.createElement('div');tools.className='insights-block-tools';tools.hidden=true;tools.innerHTML='<button type="button" data-drag-insight aria-label="Mover '+escape(definition.name)+'" title="Arrastar bloco">'+symbol('drag')+'</button><button type="button" data-edit-insight aria-label="Renomear '+escape(definition.name)+'" title="Renomear bloco">'+symbol('edit')+'</button><button type="button" data-hide-insight aria-label="Remover '+escape(definition.name)+'" title="Remover bloco">'+symbol('close')+'</button>';const drag=tools.querySelector('[data-drag-insight]');drag.className='insights-block-drag';drag.hidden=true;drag.dataset.presentationPersist='';actions.append(tools);
   if(oldHeader){const extras=[...oldHeader.children].filter(node=>!node.contains(originalTitle));if(extras.length){const footer=document.createElement('div');footer.className='insights-content-actions';footer.append(...extras);block.append(footer);}oldHeader.remove();}else{originalTitle?.remove();originalSubtitle?.remove();}
@@ -118,8 +117,8 @@ export function bindInsightsLayout({root,key,models={},onVisibilityChange=()=>{}
   tools.querySelector('[data-edit-insight]').onclick=()=>editBlock(index);tools.querySelector('[data-hide-insight]').onclick=()=>{saved.blocks[definition.id].hidden=true;apply();persist();};
   canvas.bindDrag(drag,definition.id);
   bindBlockResize({grid:layout,node:block,label:definition.name,canvas,getSize:()=>({span:saved.blocks[definition.id].span}),onResize:config=>{Object.assign(saved.blocks[definition.id],config);apply();},onCommit:persist,minHeight:definition.kind==='metric'?128:220,minWidth:definition.kind==='metric'?160:260});
-  const presentation=mountPresentation(definition.id==='funnel-chart'?funnelContent:block,()=>block.presentationModel||models[definition.id]||{kind:definition.kind,rows:[]});
-  block.presentationController=definition.id==='funnel-chart'?{...presentation,apply(type){block.dataset.presentation=type;presentation.apply(type);},destroy(){presentation.destroy();delete block.dataset.presentation;}}:presentation;
+  const presentation=mountPresentation(definition.id==='funnel-chart'?funnelContent:block,()=>block.presentationModel||models[definition.id]||{kind:definition.kind,rows:[]},{singleView:true});
+  block.presentationController=definition.id==='funnel-chart'?{...presentation,apply(type){block.dataset.presentation=type;const orientation=type.startsWith('funnel-')?type.slice(7):null;presentation.apply(orientation?'default':type);if(orientation&&orientation!==activeFunnelOrientation){activeFunnelOrientation=orientation;onFunnelOrientation(orientation);}},destroy(){presentation.destroy();delete block.dataset.presentation;}}:presentation;
  });
  function setEditing(value){editing=value;layout.classList.toggle('is-sizing',editing);toggle.setAttribute('aria-pressed',String(editing));toolbar.hidden=!editing;blocks.forEach(block=>block.querySelectorAll('.insights-block-tools,[data-drag-insight],.overview-resize-handle,[data-block-size]').forEach(node=>node.hidden=!editing));canvas.refresh();}
  toggle.onclick=()=>setEditing(!editing);toolbar.querySelector('[data-finish-layout]').onclick=()=>setEditing(false);toolbar.querySelector('[data-add-block]').onclick=chooseBlocks;toolbar.querySelector('[data-reset-layout]').onclick=()=>{saved=normalizeFunnelLayout({},definitions);apply();persist();};

@@ -1,4 +1,5 @@
 import {platformIntelligenceRuntime} from './intelligence-status.js';
+import {pipelineDeletionMetadata,requirePipelineDeleteAdmin,validatePipelineDeletionIdentity,archivePipeline} from './pipeline-deletion.js';
 import {cancelConversationSummaryJobs,seedCompanyConversationSummaries,queueConversationSummary} from './conversation-summary-jobs.js';
 import {flushIntelligenceEvidence,registerIntelligenceQualificationRefresh} from './intelligence-evidence.js';
 import {refreshConversationQualification} from './conversation-qualification.js';
@@ -81,7 +82,7 @@ import { agendaNotices } from './agenda-notices.js';
 import { contactBrowser, contactRecord, searchRecords, dealRecord, dealRecords, taskRecord } from './record-browser.js';
 import {contactTransferApi} from './contact-transfer.js';
 import {conversationTransferOptions,transferContactOwner} from './contact-ownership.js';
-import {companyOwnerCandidates,companyOwnerMembership,assertCompanyOwner} from './company-owners.js';
+import {companyOwnerCandidates,companyOwnerCandidate,companyOwnerMembership,assertCompanyOwner} from './company-owners.js';
 import {preparePlatformAccessEmail,validatePlatformAccessEmail,sendPlatformAccessEmail,finishPlatformAccessEmail} from './platform-access-delivery.js';
 import {businessImportApi} from './business-import.js';
 import {instagramStatus,instagramAccounts,connectInstagram,disconnectInstagram,instagramBinding,prepareInstagramTextDelivery,configureInstagramWebhook,processInstagramWebhook} from './instagram.js';
@@ -381,7 +382,7 @@ function normalizedPhone(value = '') {
 
 function recoveryPipeline(companyId) {
   const savedId=Number(get('SELECT value FROM settings WHERE key=?',[`company:${companyId}:recovery_pipeline_id`])?.value);
-  return get("SELECT p.id AS pipeline_id,s.id AS stage_id FROM pipelines p JOIN pipeline_stages s ON s.pipeline_id=p.id WHERE p.company_id=? AND (p.id=? OR lower(p.name)='retomada') ORDER BY (p.id=?) DESC,s.local_position LIMIT 1", [companyId,savedId||0,savedId||0]);
+  return get("SELECT p.id AS pipeline_id,s.id AS stage_id FROM pipelines p JOIN pipeline_stages s ON s.pipeline_id=p.id WHERE p.company_id=? AND p.archived_at IS NULL AND (p.id=? OR lower(p.name)='retomada') ORDER BY (p.id=?) DESC,s.local_position LIMIT 1", [companyId,savedId||0,savedId||0]);
 }
 
 function createRecoveryDeal(deal, strategy, reason, userId, companyId) {
@@ -434,7 +435,7 @@ function conversationList(companyId, { id = null, limit = null, report = false, 
 
 function companyPipelines(companyId){return all(`SELECT p.*,
     (SELECT COUNT(*) FROM pipeline_stages s JOIN approved_deals d ON d.stage_id=s.id JOIN contacts ct ON ct.id=d.contact_id WHERE s.pipeline_id=p.id AND ct.company_id=?) AS deal_count
-    FROM pipelines p WHERE p.company_id=? ORDER BY p.is_default DESC, p.id`, [companyId,companyId]);}
+    FROM pipelines p WHERE p.company_id=? AND p.archived_at IS NULL ORDER BY p.is_default DESC, p.id`, [companyId,companyId]);}
 
 function dashboardPreferences(user){
  return {...asJson(get('SELECT value FROM settings WHERE key=?',[`dashboard:${user.id}`])?.value,{cards:['new_contacts','open_conversations','unanswered_conversations','response_minutes','pending_tasks']}),layout:overviewLayout(user.companyId,user.id)};
@@ -982,7 +983,7 @@ async function processMetaLeadWebhook(payload, expectedCompanyId = null) {
         }
         for(const tag of ['Meta Ads',lead.campaign_name,lead.ad_name].map(value=>String(value||'').trim().slice(0,60)).filter(Boolean))run('INSERT OR IGNORE INTO contact_tags(contact_id,tag) VALUES (?,?)',[contact.id,tag]);
         ensureCompanyPipelines(companyId);
-        const stage=get(`SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=? AND p.kind='sales' AND COALESCE(s.is_closed,0)=0 ORDER BY p.is_default DESC,s.local_position,s.position LIMIT 1`,[companyId]);
+        const stage=get(`SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=? AND p.archived_at IS NULL AND p.kind='sales' AND COALESCE(s.is_closed,0)=0 ORDER BY p.is_default DESC,s.local_position,s.position LIMIT 1`,[companyId]);
         const owner=null;
         let deal=null;
         if(contactType(contact)==='customer')reconcileContactLifecycle(companyId,contact.id);
@@ -1123,7 +1124,7 @@ function mutateDealTransaction(method,id,body,context){
     if (!ownedDeal) throw Object.assign(new Error('Oportunidade não encontrada.'), { statusCode: 404 });
     if(body.pipeline_id!==undefined){
       if(!['number','string'].includes(typeof body.pipeline_id)||!/^\d+$/.test(String(body.pipeline_id))||!Number.isSafeInteger(Number(body.pipeline_id))||Number(body.pipeline_id)<1)throw Object.assign(new Error('Selecione um funil válido.'),{statusCode:400});
-      const targetPipeline=get('SELECT id FROM pipelines WHERE id=? AND company_id=?',[Number(body.pipeline_id),context.user.companyId]);if(!targetPipeline)throw Object.assign(new Error('Funil não encontrado nesta conta.'),{statusCode:404});
+      const targetPipeline=get('SELECT id FROM pipelines WHERE id=? AND company_id=? AND archived_at IS NULL',[Number(body.pipeline_id),context.user.companyId]);if(!targetPipeline)throw Object.assign(new Error('Funil não encontrado nesta conta.'),{statusCode:404});
       const originalPipeline=get('SELECT pipeline_id FROM pipeline_stages WHERE id=?',[ownedDeal.stage_id]);if(!body.stage_id&&targetPipeline.id!==originalPipeline.pipeline_id)throw Object.assign(new Error('Selecione uma etapa do funil de destino.'),{statusCode:400});
       if(body.stage_id){const selected=get('SELECT pipeline_id FROM pipeline_stages WHERE id=? AND company_id=?',[parseId(body.stage_id),context.user.companyId]);if(!selected||selected.pipeline_id!==targetPipeline.id)throw Object.assign(new Error('A etapa selecionada não pertence ao funil de destino.'),{statusCode:400});}
     }
@@ -1569,6 +1570,13 @@ async function routeApiHandler(request, response, url, body, context) {
   const dealActivityMatch=path.match(/^\/api\/deals\/(\d+)\/activity$/);
   if(method==='GET'&&dealActivityMatch)return dealActivity(context.user.companyId,parseId(dealActivityMatch[1]),Object.fromEntries(url.searchParams));
   if (method === 'GET' && path === '/api/pipelines') return companyPipelines(context.user.companyId);
+  const pipelineArchiveMatch=path.match(/^\/api\/pipelines\/(\d+)$/);
+  if(method==='DELETE'&&pipelineArchiveMatch){
+    const companyId=context.user.companyId,pipelineId=parseId(pipelineArchiveMatch[1]);
+    requirePipelineDeleteAdmin(companyId,context.user.id);
+    validatePipelineDeletionIdentity(companyId,pipelineId,body);
+    return workflowIdempotent(companyId,`pipeline:${pipelineId}:archive`,request.headers?.['idempotency-key'],body,null,()=>archivePipeline(companyId,pipelineId,context.user.id,body));
+  }
   if(method==='GET'&&path==='/api/pipeline-stages')return inboxFunnelStages(context.user.companyId);
   if (method === 'POST' && path === '/api/pipelines') {
     requirePermission(context,'pipelines.create');
@@ -1581,15 +1589,15 @@ async function routeApiHandler(request, response, url, body, context) {
       const result = run(`INSERT INTO pipelines (company_id,name,kind,color) VALUES (?,?,'custom',?)`, [context.user.companyId,name,body.color || '#246044']);
       const pipelineId = Number(result.lastInsertRowid);
       labels.forEach((label,index)=>run(`INSERT INTO pipeline_stages (name,position,color,probability,is_closed,pipeline_id,display_name,local_position,company_id) VALUES (?,?,?,?,0,?,?,?,?)`,[`${pipelineId}:${context.user.companyId}:${label}`,pipelineId*100+index+1,body.color||'#62B98C',Math.min(100,index*40),pipelineId,label,index+1,context.user.companyId]));
-      return get('SELECT * FROM pipelines WHERE id=?',[pipelineId]);
+      const {workflow_uuid,...created}=get('SELECT * FROM pipelines WHERE id=?',[pipelineId]);return {...created,pipeline_uuid:workflow_uuid};
     });
   }
 
   if (method === 'GET' && path === '/api/pipeline') {
     const pipeline = url.searchParams.get('pipeline_id')
       ? get('SELECT * FROM pipelines WHERE id=? AND company_id=?', [parseId(url.searchParams.get('pipeline_id')),context.user.companyId])
-      : get('SELECT * FROM pipelines WHERE company_id=? ORDER BY is_default DESC, id LIMIT 1',[context.user.companyId]);
-    if (!pipeline) throw Object.assign(new Error('Funil não encontrado'), { statusCode: 404 });
+      : get('SELECT * FROM pipelines WHERE company_id=? AND archived_at IS NULL ORDER BY is_default DESC, id LIMIT 1',[context.user.companyId]);
+    if (!pipeline){if(url.searchParams.get('pipeline_id'))throw Object.assign(new Error('Funil não encontrado'),{statusCode:404});return {pipeline:null,stages:[],deals:[],pipelines:[],users:companyOwnerCandidates(context.user.companyId),lead_sources:leadSources(context.user.companyId,{includeInactive:true}),closed:{won:0,lost:0},workflow_enabled:false};}
     const requestedStatus=url.searchParams.get('status');if(requestedStatus&&!['open','won','lost','all','deleted'].includes(requestedStatus))throw Object.assign(new Error('Status inválido.'),{statusCode:400});
     const periodStart=url.searchParams.get('start'),periodEnd=url.searchParams.get('end');if((periodStart||periodEnd)&&(!/^\d{4}-\d{2}-\d{2}$/.test(periodStart||'')||!/^\d{4}-\d{2}-\d{2}$/.test(periodEnd||'')||periodStart>periodEnd))throw Object.assign(new Error('Período inválido.'),{statusCode:400});
     const statusClause = requestedStatus==='all'||requestedStatus==='deleted'?'':requestedStatus?`AND d.status='${requestedStatus}'`:pipeline.kind === 'customers' ? "AND d.status IN ('open','won')" : "AND d.status='open'";
@@ -1635,13 +1643,14 @@ async function routeApiHandler(request, response, url, body, context) {
   const intake=path.match(/^\/api\/pipelines\/(\d+)\/intake$/),admission=path.match(/^\/api\/deals\/(\d+)\/admission$/);
   if(intake||admission)throw Object.assign(new Error('A aprovação de entrada foi removida. Classifique o tipo do contato.'),{statusCode:410});
 
-  const editorMatch=path.match(/^\/api\/pipelines\/(\d+)\/editor$/);if(method==='GET'&&editorMatch){const pipelineId=parseId(editorMatch[1]);if(!get('SELECT 1 FROM pipelines WHERE id=? AND company_id=?',[pipelineId,context.user.companyId]))throw Object.assign(new Error('Funil não encontrado.'),{statusCode:404});return {stages:inboxFunnelStages(context.user.companyId),outcomes:all('SELECT outcome,target_stage_id FROM pipeline_outcome_rules WHERE company_id=? AND source_pipeline_id=? AND is_active=1',[context.user.companyId,pipelineId]),conversation_rules:all('SELECT stage_id,trigger_phrases FROM conversation_stage_rules WHERE company_id=? AND stage_id IN(SELECT id FROM pipeline_stages WHERE pipeline_id=?)',[context.user.companyId,pipelineId]).map(r=>({...r,trigger_phrases:asJson(r.trigger_phrases,[])}))};}
+  const editorMatch=path.match(/^\/api\/pipelines\/(\d+)\/editor$/);if(method==='GET'&&editorMatch){const pipelineId=parseId(editorMatch[1]);if(!get('SELECT 1 FROM pipelines WHERE id=? AND company_id=? AND archived_at IS NULL',[pipelineId,context.user.companyId]))throw Object.assign(new Error('Funil não encontrado.'),{statusCode:404});return {deletion:pipelineDeletionMetadata(context.user.companyId,pipelineId,context.user.id),stages:inboxFunnelStages(context.user.companyId),outcomes:all('SELECT outcome,target_stage_id FROM pipeline_outcome_rules WHERE company_id=? AND source_pipeline_id=? AND is_active=1',[context.user.companyId,pipelineId]),conversation_rules:all('SELECT stage_id,trigger_phrases FROM conversation_stage_rules WHERE company_id=? AND stage_id IN(SELECT id FROM pipeline_stages WHERE pipeline_id=?)',[context.user.companyId,pipelineId]).map(r=>({...r,trigger_phrases:asJson(r.trigger_phrases,[])}))};}
   match = path.match(/^\/api\/pipelines\/(\d+)\/stages$/);
   if (method === 'PUT' && match) {
     requirePermission(context,'pipelines.edit');
     const pipelineId = parseId(match[1]);
     const pipeline=get('SELECT * FROM pipelines WHERE id=? AND company_id=?',[pipelineId,context.user.companyId]);
-    if (!pipeline) throw Object.assign(new Error('Funil não encontrado.'), { statusCode: 404 });
+    if (!pipeline||pipeline.archived_at) throw Object.assign(new Error('Funil não encontrado nas listas ativas.'), { statusCode: 404 });
+    if(body?.expected_uuid!==undefined){validatePipelineDeletionIdentity(context.user.companyId,pipelineId,body);if(body.expected_version!==pipelineDeletionMetadata(context.user.companyId,pipelineId,context.user.id).version)throw Object.assign(new Error('O funil foi alterado. Reabra a edição antes de salvar.'),{statusCode:409});}
     const name=body?.name===undefined?pipeline.name:String(body.name??'').trim();
     if (!name || name.length>80) throw Object.assign(new Error('Informe um nome de funil com até 80 caracteres.'),{statusCode:400});
     if (get('SELECT 1 FROM pipelines WHERE company_id=? AND id<>? AND lower(name)=lower(?)',[context.user.companyId,pipelineId,name])) throw Object.assign(new Error('Já existe um funil com esse nome nesta conta.'),{statusCode:409});
@@ -1699,7 +1708,7 @@ async function routeApiHandler(request, response, url, body, context) {
     const stageId = parseId(body?.stage_id);
     const stage = get(`SELECT s.id,s.pipeline_id,COALESCE(ps.display_name,s.display_name,s.name) AS name
       FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=?
-      WHERE s.id=? AND p.company_id=? AND s.company_id=? AND COALESCE(ps.is_visible,1)=1`, [context.user.companyId,stageId,context.user.companyId,context.user.companyId]);
+      WHERE s.id=? AND p.company_id=? AND s.company_id=? AND p.archived_at IS NULL AND COALESCE(ps.is_visible,1)=1`, [context.user.companyId,stageId,context.user.companyId,context.user.companyId]);
     if (!stage) throw Object.assign(new Error('Etapa do pipeline não encontrada.'), { statusCode: 404 });
     const title = String(body?.title || '').trim().slice(0, 160);
     if (!title) throw Object.assign(new Error('Informe o nome do negócio.'), { statusCode: 400 });
@@ -1876,7 +1885,7 @@ async function routeApiHandler(request, response, url, body, context) {
   }
   if(method==='PUT'&&path==='/api/pipeline-conversation-rules'){
     requirePermission(context,'pipelines.edit');const pipelineId=parseId(body?.pipeline_id);const input=Array.isArray(body?.rules)?body.rules.slice(0,12):[];
-    if(!get('SELECT 1 FROM pipelines WHERE id=? AND company_id=?',[pipelineId,context.user.companyId]))throw Object.assign(new Error('Funil não encontrado.'),{statusCode:404});
+    if(!get('SELECT 1 FROM pipelines WHERE id=? AND company_id=? AND archived_at IS NULL',[pipelineId,context.user.companyId]))throw Object.assign(new Error('Funil não encontrado.'),{statusCode:404});
     const prepared=input.map(item=>{const stageId=parseId(item.stage_id);const stage=get(`SELECT s.id FROM pipeline_stages s LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=?
       WHERE s.id=? AND s.pipeline_id=? AND s.company_id=? AND COALESCE(ps.is_visible,1)=1`,[context.user.companyId,stageId,pipelineId,context.user.companyId]);if(!stage)throw Object.assign(new Error('Etapa inválida para a automação por conversa.'),{statusCode:400});
       const phrases=[...new Set((Array.isArray(item.trigger_phrases)?item.trigger_phrases:String(item.trigger_phrases||'').split(/[,;\n]/)).map(value=>String(value).trim().slice(0,120)).filter(Boolean))].slice(0,20);return{stageId,phrases};});
@@ -1897,8 +1906,8 @@ async function routeApiHandler(request, response, url, body, context) {
   }
   if (method === 'POST' && path === '/api/pipeline-automations') {
     requireRole(context,['admin','manager']); const name=String(body?.name||'').trim().slice(0,100); if(!name)throw Object.assign(new Error('Informe o nome da automação.'),{statusCode:400});
-    for(const pipelineId of [body.target_pipeline_id].filter(Boolean))if(!get('SELECT 1 FROM pipelines WHERE id=? AND company_id=?',[Number(pipelineId),context.user.companyId]))throw Object.assign(new Error('Pipeline de destino inválido.'),{statusCode:400});
-    for(const stageId of [body.trigger_stage_id,body.target_stage_id].filter(Boolean))if(!get(`SELECT 1 FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE s.id=? AND p.company_id=?`,[Number(stageId),context.user.companyId]))throw Object.assign(new Error('Etapa inválida para esta empresa.'),{statusCode:400});
+    for(const pipelineId of [body.target_pipeline_id].filter(Boolean))if(!get('SELECT 1 FROM pipelines WHERE id=? AND company_id=? AND archived_at IS NULL',[Number(pipelineId),context.user.companyId]))throw Object.assign(new Error('Pipeline de destino inválido.'),{statusCode:400});
+    for(const stageId of [body.trigger_stage_id,body.target_stage_id].filter(Boolean))if(!get(`SELECT 1 FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE s.id=? AND p.company_id=? AND p.archived_at IS NULL`,[Number(stageId),context.user.companyId]))throw Object.assign(new Error('Etapa inválida para esta empresa.'),{statusCode:400});
     const result=run(`INSERT INTO pipeline_automations(company_id,name,trigger_type,trigger_stage_id,target_pipeline_id,target_stage_id,action_type,action_value,is_active) VALUES (?,?,?,?,?,?,?,?,?)`,[context.user.companyId,name,body.trigger_type||'stage_entered',body.trigger_stage_id||null,body.target_pipeline_id||null,body.target_stage_id||null,body.action_type||'move_deal',String(body.action_value||'').slice(0,200)||null,body.is_active===false?0:1]);
     return get('SELECT * FROM pipeline_automations WHERE id=?',[Number(result.lastInsertRowid)]);
   }
@@ -1923,8 +1932,8 @@ async function routeApiHandler(request, response, url, body, context) {
   if (method === 'GET' && path === '/api/tags') return all('SELECT * FROM tag_definitions ORDER BY category,name');
   if (method === 'GET' && path === '/api/qualification/config') {
     requireAccountCapability(context,'view_settings');
-    const pipeline = get("SELECT id,name FROM pipelines WHERE company_id=? AND kind='sales' ORDER BY is_default DESC,id LIMIT 1",[context.user.companyId]);
-    const stages = all(`SELECT s.id,COALESCE(ps.display_name,s.display_name,s.name) AS name,COALESCE(ps.local_position,s.local_position,s.position) AS local_position,s.pipeline_id,p.name AS pipeline_name FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=? LEFT JOIN pipeline_stage_settings ps ON ps.company_id=p.company_id AND ps.stage_id=s.id WHERE s.company_id=p.company_id AND COALESCE(ps.is_visible,1)=1 ORDER BY p.is_default DESC,p.id,local_position,s.id`,[context.user.companyId]);
+    const pipeline = get("SELECT id,name FROM pipelines WHERE company_id=? AND archived_at IS NULL AND kind='sales' ORDER BY is_default DESC,id LIMIT 1",[context.user.companyId]);
+    const stages = all(`SELECT s.id,COALESCE(ps.display_name,s.display_name,s.name) AS name,COALESCE(ps.local_position,s.local_position,s.position) AS local_position,s.pipeline_id,p.name AS pipeline_name FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=? LEFT JOIN pipeline_stage_settings ps ON ps.company_id=p.company_id AND ps.stage_id=s.id WHERE s.company_id=p.company_id AND p.archived_at IS NULL AND COALESCE(ps.is_visible,1)=1 ORDER BY p.is_default DESC,p.id,local_position,s.id`,[context.user.companyId]);
     const config=qualificationConfig(context.user.companyId);return {company_id:context.user.companyId,config,config_version:qualificationConfigVersion(config),pipeline,stages,totals:qualificationTotals(context.user.companyId),capabilities:{edit:accountCapabilities(context).manage_intelligence}};
   }
   if (method === 'PUT' && path === '/api/qualification/config') {
@@ -1989,7 +1998,7 @@ async function routeApiHandler(request, response, url, body, context) {
     if(action.action_type==='update_agent_config'){const allowed=['name','tone','objective','autonomy_level'];const entries=Object.entries(args).filter(([key])=>allowed.includes(key));if(!entries.length)throw Object.assign(new Error('Nenhuma configuração válida foi proposta.'),{statusCode:400});if(entries.some(([key,value])=>key==='autonomy_level'&&(!Number.isInteger(Number(value))||Number(value)<0||Number(value)>3)))throw Object.assign(new Error('Nível de autonomia inválido.'),{statusCode:400});ensureCompanyAgentConfig(context.user.companyId);synchronizeAgentTone(context.user.companyId,args.tone);run(`UPDATE company_agent_config SET ${entries.map(([key])=>`${key}=?`).join(',')},updated_at=? WHERE company_id=?`,[...entries.map(([key,value])=>key==='autonomy_level'?Number(value):String(value).slice(0,key==='objective'?1000:240)),now(),context.user.companyId]);}
     if(action.action_type==='add_learning_rule'){const instruction=String(args.instruction||'').trim().slice(0,2000);if(!instruction)throw Object.assign(new Error('A instrução proposta está vazia.'),{statusCode:400});run(`INSERT INTO agent_learning_rules(company_id,instruction,applies_to,source_type,status,created_by,approved_by,updated_at) VALUES (?,?,?,'manual','approved',?,?,?)`,[context.user.companyId,instruction,String(args.applies_to||'Toda a jornada comercial').slice(0,160),context.user.id,context.user.id,now()]);}
     if(action.action_type==='add_knowledge'){const title=String(args.title||'Conhecimento adicionado pelo agente').trim().slice(0,160);const content=String(args.content||'').trim().slice(0,100000);if(!content)throw Object.assign(new Error('O conteúdo proposto está vazio.'),{statusCode:400});const category=String(args.category||'Geral').slice(0,60);run(`INSERT INTO knowledge_documents(company_id,title,category,content,priority,is_authoritative,updated_by) VALUES (?,?,?,?,60,0,?)`,[context.user.companyId,title,category,content,context.user.id]);if(category.toLowerCase()==='playbook')syncPlaybook(content,context.user.companyId);}
-    if(action.action_type==='create_task'){requirePermission(context,'tasks.create');const title=String(args.title||'').trim().slice(0,160);if(!title)throw Object.assign(new Error('O título da tarefa está vazio.'),{statusCode:400});const dueAt=args.due_at&&!Number.isNaN(new Date(args.due_at).getTime())?new Date(args.due_at).toISOString():null;const assignedTo=args.assigned_to?parseId(args.assigned_to):context.user.id;const contactId=args.contact_id?parseId(args.contact_id):null;const dealId=args.deal_id?parseId(args.deal_id):null;if(!get('SELECT 1 FROM user_company_memberships WHERE company_id=? AND user_id=? AND is_active=1',[context.user.companyId,assignedTo]))throw Object.assign(new Error('O responsável proposto não pertence a esta empresa.'),{statusCode:400});if(contactId&&!get('SELECT 1 FROM contacts WHERE id=? AND company_id=?',[contactId,context.user.companyId]))throw Object.assign(new Error('O contato proposto não pertence a esta empresa.'),{statusCode:400});if(dealId&&!get('SELECT 1 FROM deals d JOIN contacts c ON c.id=d.contact_id WHERE d.id=? AND c.company_id=?',[dealId,context.user.companyId]))throw Object.assign(new Error('O negócio proposto não pertence a esta empresa.'),{statusCode:400});const type=['followup','call','meeting','email','internal'].includes(args.type)?args.type:'followup';const priority=['low','normal','high','urgent'].includes(args.priority)?args.priority:'normal';run(`INSERT INTO tasks(company_id,contact_id,deal_id,assigned_to,title,description,due_at,type,priority,created_by) VALUES (?,?,?,?,?,?,?,?,?,'ai')`,[context.user.companyId,contactId,dealId,assignedTo,title,String(args.description||'Criada pela central de comando do agente.').slice(0,1000),dueAt,type,priority]);}
+    if(action.action_type==='create_task'){requirePermission(context,'tasks.create');const title=String(args.title||'').trim().slice(0,160);if(!title)throw Object.assign(new Error('O título da tarefa está vazio.'),{statusCode:400});const dueAt=args.due_at&&!Number.isNaN(new Date(args.due_at).getTime())?new Date(args.due_at).toISOString():null;const assignedTo=args.assigned_to?assertCompanyOwner(context.user.companyId,args.assigned_to).id:companyOwnerCandidate(context.user.companyId,context.user.id)?.id||null;const contactId=args.contact_id?parseId(args.contact_id):null;const dealId=args.deal_id?parseId(args.deal_id):null;if(contactId&&!get('SELECT 1 FROM contacts WHERE id=? AND company_id=?',[contactId,context.user.companyId]))throw Object.assign(new Error('O contato proposto não pertence a esta empresa.'),{statusCode:400});if(dealId&&!get('SELECT 1 FROM deals d JOIN contacts c ON c.id=d.contact_id WHERE d.id=? AND c.company_id=?',[dealId,context.user.companyId]))throw Object.assign(new Error('O negócio proposto não pertence a esta empresa.'),{statusCode:400});const type=['followup','call','meeting','email','internal'].includes(args.type)?args.type:'followup';const priority=['low','normal','high','urgent'].includes(args.priority)?args.priority:'normal';run(`INSERT INTO tasks(company_id,contact_id,deal_id,assigned_to,title,description,due_at,type,priority,created_by) VALUES (?,?,?,?,?,?,?,?,?,'ai')`,[context.user.companyId,contactId,dealId,assignedTo,title,String(args.description||'Criada pela central de comando do agente.').slice(0,1000),dueAt,type,priority]);}
     run("UPDATE agent_action_proposals SET status='applied',applied_by=?,applied_at=? WHERE id=?",[context.user.id,now(),action.id]);return {status:'applied',action_type:action.action_type};
   }
 
@@ -2122,8 +2131,7 @@ async function routeApiHandler(request, response, url, body, context) {
     }
     const conversationId = body.conversation_id ? parseId(body.conversation_id) : null;
     if(conversationId){const conversation=get('SELECT c.contact_id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.company_id=?',[conversationId,context.user.companyId]);if(!conversation)throw Object.assign(new Error('Conversa não encontrada nesta empresa.'),{statusCode:404});if(contactId&&contactId!==conversation.contact_id)throw Object.assign(new Error('A conversa não pertence a este contato.'),{statusCode:400});contactId=conversation.contact_id;}
-    const assignedTo = body.assigned_to ? parseId(body.assigned_to) : context.user.id;
-    if(assignedTo!==context.user.id&&!get('SELECT 1 FROM user_company_memberships WHERE company_id=? AND user_id=? AND is_active=1',[context.user.companyId,assignedTo]))throw Object.assign(new Error('O responsável não pertence a esta empresa.'),{statusCode:400});
+    const assignedTo = body.assigned_to ? assertCompanyOwner(context.user.companyId,body.assigned_to).id : companyOwnerCandidate(context.user.companyId,context.user.id)?.id||null;
     if(body.due_at&&Number.isNaN(new Date(body.due_at).getTime()))throw Object.assign(new Error('Informe uma data válida.'),{statusCode:400});
     const priority=['urgent','high','normal','low'].includes(body.priority)?body.priority:'normal';
     if (contactId && !get('SELECT 1 FROM contacts WHERE id=? AND company_id=?', [contactId, context.user.companyId])) throw Object.assign(new Error('Contato não encontrado.'), { statusCode: 404 });
@@ -2156,10 +2164,7 @@ async function routeApiHandler(request, response, url, body, context) {
     if (!allowedActions.includes(action)) throw Object.assign(new Error('Ação em lote inválida.'), { statusCode: 400 });
     let assignedTo;
     if (action === 'update' && body.assigned_to !== undefined && body.assigned_to !== '') {
-      assignedTo = parseId(body.assigned_to);
-      if (!get('SELECT 1 FROM user_company_memberships WHERE company_id=? AND user_id=? AND is_active=1', [context.user.companyId, assignedTo])) {
-        throw Object.assign(new Error('O responsável não pertence a esta empresa.'), { statusCode: 400 });
-      }
+      assignedTo = assertCompanyOwner(context.user.companyId,parseId(body.assigned_to)).id;
     }
     const dueAt = action === 'update' && body.due_at ? String(body.due_at) : null;
     if (dueAt && Number.isNaN(new Date(dueAt).getTime())) throw Object.assign(new Error('Informe uma data válida.'), { statusCode: 400 });
@@ -2225,7 +2230,7 @@ async function routeApiHandler(request, response, url, body, context) {
     if(change.priority!==undefined&&!['urgent','high','normal','low'].includes(change.priority))fail('Prioridade inválida.');
     if(change.status!==undefined&&!['pending','completed','cancelled'].includes(change.status))fail('Status inválido.');
     if(change.due_at!==undefined){if(change.due_at){if(Number.isNaN(new Date(change.due_at).getTime()))fail('Informe uma data válida.');change.due_at=new Date(change.due_at).toISOString();}else change.due_at=null;}
-    if(change.assigned_to!==undefined){change.assigned_to=change.assigned_to?parseId(change.assigned_to):null;if(change.assigned_to&&!get('SELECT 1 FROM user_company_memberships WHERE company_id=? AND user_id=? AND is_active=1',[context.user.companyId,change.assigned_to]))fail('O responsável não pertence a esta empresa.');}
+    if(change.assigned_to!==undefined){change.assigned_to=change.assigned_to?parseId(change.assigned_to):null;if(change.assigned_to&&change.assigned_to!==existing.assigned_to)assertCompanyOwner(context.user.companyId,change.assigned_to);}
     if(change.contact_id!==undefined){change.contact_id=change.contact_id?parseId(change.contact_id):null;if(change.contact_id&&!get('SELECT 1 FROM contacts WHERE id=? AND company_id=?',[change.contact_id,context.user.companyId]))fail('Contato não encontrado nesta empresa.');}
     if(change.deal_id!==undefined){change.deal_id=change.deal_id?parseId(change.deal_id):null;if(change.deal_id){const deal=get('SELECT d.id,d.contact_id FROM deals d JOIN contacts c ON c.id=d.contact_id WHERE d.id=? AND c.company_id=?',[change.deal_id,context.user.companyId]);if(!deal)fail('Negócio não encontrado nesta empresa.');if(change.contact_id!=null&&change.contact_id!==deal.contact_id)fail('O contato informado não pertence a este negócio.');change.contact_id=deal.contact_id;}}
     else if(change.contact_id!==undefined&&change.contact_id!==existing.contact_id&&existing.deal_id){const deal=get('SELECT contact_id FROM deals WHERE id=?',[existing.deal_id]);if(deal?.contact_id!==change.contact_id)change.deal_id=null;}

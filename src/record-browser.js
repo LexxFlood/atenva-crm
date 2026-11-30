@@ -57,8 +57,8 @@ export function contactBrowser(companyId, url) {
   const scored=decorateDealScores(companyId,records,{contactIdKey:'score_contact_id'}).map(({score_contact_id,...row})=>row);
   const byId=new Map(scored.map(row=>[row.id,row])),items=attachContactBusinessLinks(companyId,attachContactCompanies(companyId,ids.map(id=>byId.get(id))));
   const options={
-    pipelines:all('SELECT id,name FROM pipelines WHERE company_id=? ORDER BY name',[companyId]),
-    stages:all(`SELECT DISTINCT COALESCE(display_name,name) AS name FROM pipeline_stages WHERE company_id=? ORDER BY name`,[companyId]).map(x=>x.name),
+    pipelines:all('SELECT id,name FROM pipelines WHERE company_id=? AND archived_at IS NULL ORDER BY name',[companyId]),
+    stages:all(`SELECT DISTINCT COALESCE(s.display_name,s.name) AS name FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=s.company_id WHERE s.company_id=? AND p.archived_at IS NULL ORDER BY name`,[companyId]).map(x=>x.name),
     acquisition:sources
   };
   return {items,total,matched,page,pages,page_size:pageSize,options};
@@ -78,7 +78,7 @@ export function contactRecord(companyId,id) {
 export function dealRecords(companyId,identities) {
  if(!identities.length)return [];
  const records=all(`SELECT d.*,${dealRecordVersionSql()} AS record_version,ct.name AS contact_name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS contact_display_name,ct.commercial_type,ct.lifecycle,ct.qualification,ct.custom_fields,ct.location,COALESCE(o.name,ct.company) AS company,ct.phone,ct.email,ct.source,ct.segment,ct.notes AS sdr_notes,o.id AS organization_id,
-   COALESCE(ps.display_name,s.display_name,s.name) AS stage_name,s.pipeline_id,p.name AS pipeline_name,p.kind AS pipeline_kind,u.name AS owner_name,u.avatar AS owner_avatar,
+   COALESCE(ps.display_name,s.display_name,s.name) AS stage_name,s.pipeline_id,p.name AS pipeline_name,p.archived_at AS pipeline_archived_at,p.kind AS pipeline_kind,u.name AS owner_name,u.avatar AS owner_avatar,
    cv.id AS conversation_id,cv.summary AS ai_summary,cv.next_action
    FROM json_each(?) requested JOIN deals d ON d.id=json_extract(requested.value,'$.id') AND (json_extract(requested.value,'$.workflow_uuid') IS NULL OR d.workflow_uuid=json_extract(requested.value,'$.workflow_uuid'))
    JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id AND s.company_id=ct.company_id

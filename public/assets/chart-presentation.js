@@ -72,7 +72,7 @@ export function ensurePresentationStyles(){if(document.querySelector('link[data-
 export function mountPresentation(node,getModel,{singleView=false}={}){
  ensurePresentationStyles();
  const hoverBinding=bindLineChartHover(node);
- const supplementary=singleView?[...node.querySelectorAll('.presentation-values')].map(el=>({el,hidden:el.hidden})):[];for(const {el}of supplementary)el.hidden=true;
+ const supplementary=singleView?[...node.querySelectorAll('.presentation-values,[data-secondary-values]')].map(el=>({el,hidden:el.hidden})):[];for(const {el}of supplementary)el.hidden=true;
  const persistent='.panel-header,.metric-label,.metric-icon,.insight-chart-title,.insights-block-tools,.insights-block-display,.overview-block-tools,.overview-block-size,.insights-custom-description,.overview-resize-handle,.insights-funnel-summary,.insights-funnel-explanation,[data-presentation-persist]';
  const native=[...node.children].filter(el=>!el.matches(persistent)),original=new Map(native.map(el=>[el,el.style.display]));
  const host=document.createElement('div');host.className='block-presentation-host';host.hidden=true;node.append(host);

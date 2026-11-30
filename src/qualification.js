@@ -14,9 +14,9 @@ function evaluated(companyId,contacts,config){qualificationObserver?.({company_i
 export function ensureCompanyQualificationConfig(companyId = 1) {
   const base = get('SELECT * FROM qualification_config WHERE id=1');
   const mqlStage = get(`SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id
-    WHERE p.company_id=? AND p.kind='sales' AND COALESCE(s.display_name,s.name)='Qualificado' ORDER BY p.is_default DESC,s.local_position LIMIT 1`, [companyId]);
+    WHERE p.company_id=? AND p.archived_at IS NULL AND p.kind='sales' AND COALESCE(s.display_name,s.name)='Qualificado' ORDER BY p.is_default DESC,s.local_position LIMIT 1`, [companyId]);
   const sqlStage = get(`SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id
-    WHERE p.company_id=? AND p.kind='sales' AND COALESCE(s.display_name,s.name) IN ('Demonstração','Proposta') ORDER BY p.is_default DESC,s.local_position LIMIT 1`, [companyId]);
+    WHERE p.company_id=? AND p.archived_at IS NULL AND p.kind='sales' AND COALESCE(s.display_name,s.name) IN ('Demonstração','Proposta') ORDER BY p.is_default DESC,s.local_position LIMIT 1`, [companyId]);
   run(`INSERT OR IGNORE INTO company_qualification_config
     (company_id,mql_stage_id,sql_stage_id,mql_min_score,sql_min_score,required_fields,auto_move)
     VALUES (?,?,?,?,?,?,?)`, [companyId, mqlStage?.id || null, sqlStage?.id || null, base?.mql_min_score ?? 55, base?.sql_min_score ?? 80, base?.required_fields || '["phone","company"]', base?.auto_move ?? 1]);
@@ -48,7 +48,7 @@ export function saveQualificationConfig(input, companyId = 1) {
   const requiredFields = [...new Set(input.required_fields.filter(field => allowedFields.has(field)))];
   for (const stageId of [input.mql_stage_id,input.sql_stage_id].filter(Boolean)) {
     const owned = get(`SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=p.company_id
-      WHERE s.id=? AND p.company_id=? AND s.company_id=? AND COALESCE(ps.is_visible,1)=1`, [Number(stageId),companyId,companyId]);
+      WHERE s.id=? AND p.company_id=? AND s.company_id=? AND p.archived_at IS NULL AND COALESCE(ps.is_visible,1)=1`, [Number(stageId),companyId,companyId]);
     if (!owned) throw Object.assign(new Error('A etapa de qualificação não está disponível nesta empresa.'), { statusCode: 400 });
   }
   return transaction(()=>{
@@ -74,7 +74,7 @@ const contactProjection=`SELECT ct.id,ct.company_id,ct.commercial_type,ct.lifecy
     LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=ct.company_id`;
 function qualificationStages(companyId,config){
  const ids=[...new Set([config.mql_stage_id,config.sql_stage_id].filter(Boolean))];
- return new Map((ids.length?all(`SELECT s.id,s.pipeline_id,COALESCE(ps.local_position,s.local_position,s.position) AS position FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=p.company_id WHERE p.company_id=? AND s.id IN(${ids.map(()=>'?').join(',')}) AND COALESCE(ps.is_visible,1)=1`,[companyId,...ids]):[]).map(stage=>[stage.id,stage]));
+ return new Map((ids.length?all(`SELECT s.id,s.pipeline_id,COALESCE(ps.local_position,s.local_position,s.position) AS position FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=p.company_id WHERE p.company_id=? AND p.archived_at IS NULL AND s.id IN(${ids.map(()=>'?').join(',')}) AND COALESCE(ps.is_visible,1)=1`,[companyId,...ids]):[]).map(stage=>[stage.id,stage]));
 }
 function qualificationFor(contact,config,stages){
   const type=contactType(contact);
@@ -138,7 +138,7 @@ export function qualificationAdvancementCandidates(companyId,contacts,config=nul
  const owned=contacts.filter(contact=>Number(contact.company_id)===Number(companyId)),byId=new Map(owned.map(contact=>[contact.id,contact])),stages=qualificationStages(companyId,config),result=[];
  if(!owned.length||!stages.size)return result;
  const ids=owned.map(contact=>contact.id);
- for(let offset=0;offset<ids.length;offset+=256){const batch=ids.slice(offset,offset+256);for(const deal of all(`SELECT d.id,d.contact_id,d.stage_id,d.status,d.workflow_uuid,d.workflow_version,s.pipeline_id,COALESCE(ps.local_position,s.local_position,s.position) AS local_position FROM approved_deals d JOIN pipeline_stages s ON s.id=d.stage_id JOIN pipelines p ON p.id=s.pipeline_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=p.company_id WHERE d.contact_id IN(${batch.map(()=>'?').join(',')}) AND p.company_id=? AND s.company_id=? AND d.status='open' AND COALESCE(ps.is_visible,1)=1 ORDER BY d.id`,[...batch,companyId,companyId])){const candidate=advancementCandidate(byId.get(deal.contact_id),deal,config,stages);if(candidate)result.push(candidate);}}
+ for(let offset=0;offset<ids.length;offset+=256){const batch=ids.slice(offset,offset+256);for(const deal of all(`SELECT d.id,d.contact_id,d.stage_id,d.status,d.workflow_uuid,d.workflow_version,s.pipeline_id,COALESCE(ps.local_position,s.local_position,s.position) AS local_position FROM approved_deals d JOIN pipeline_stages s ON s.id=d.stage_id JOIN pipelines p ON p.id=s.pipeline_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=p.company_id WHERE d.contact_id IN(${batch.map(()=>'?').join(',')}) AND p.company_id=? AND s.company_id=? AND p.archived_at IS NULL AND d.status='open' AND COALESCE(ps.is_visible,1)=1 ORDER BY d.id`,[...batch,companyId,companyId])){const candidate=advancementCandidate(byId.get(deal.contact_id),deal,config,stages);if(candidate)result.push(candidate);}}
  return result;
 }
 export function qualificationAdvancementCandidate(companyId,contactId,dealId=null){

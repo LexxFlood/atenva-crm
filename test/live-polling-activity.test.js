@@ -17,7 +17,7 @@ function fixture({auto=true,view='inbox'}={}){
  let clock=0,sequence=0,active=0,maxActive=0,pipelineRequests=0;const timers=new Map(),documentEvents=new Map(),windowEvents=new Map(),requests=[];
  const listen=(map,type,handler)=>map.set(type,[...(map.get(type)||[]),handler]);
  const classes=new Set(),label={textContent:'Pronto',classList:{add:value=>classes.add(value),remove:value=>classes.delete(value)}};
- const state={view,user:{id:1,companyId:1,role:'agent',permissions:{}},inboxRequestId:1,selectedConversation:null,conversations:[],inboxListVersion:'base'};
+ const state={view,user:{id:1,companyId:1,role:'agent',permissions:{}},pipeline:view==='pipeline'?{pipeline:{id:1,archived_at:null},stages:[],deals:[]}:null,inboxRequestId:1,selectedConversation:null,conversations:[],inboxListVersion:'base'};
  const context={state,organizationRefreshPending:false,refreshOrganizationData(){},csrfToken:'session-one',navigationToken:1,inboxLiveTimer:null,inboxLivePending:false,inboxDetailPending:null,pipelineLiveTimer:null,pipelineLivePending:false,URLSearchParams,mergeInboxListUpdate,
   Date:class extends Date{static now(){return clock;}},inboxPolling:createPollingPolicy(()=>clock),pipelinePolling:createPollingPolicy(()=>clock),
   navigator:{onLine:true},document:{hidden:false,addEventListener:(type,handler)=>listen(documentEvents,type,handler),querySelector:selector=>selector==='[data-inbox-live]'?label:selector==='#nav-unread'?{}:null},window:{addEventListener:(type,handler)=>listen(windowEvents,type,handler)},
@@ -37,6 +37,11 @@ test('continuous typing and pointer activity for 60 seconds cannot postpone live
  const inbox=fixture();inbox.context.scheduleInboxLive();await inbox.activity(60_000);
  assert.equal(inbox.requests.length,24);assert.deepEqual(inbox.requests.map(request=>request.at),Array.from({length:24},(_,index)=>(index+1)*2500));assert.equal(inbox.maxActive(),1);assert.ok(inbox.requests.every(request=>request.path.startsWith('/api/inbox/updates?')));
  const pipeline=fixture({view:'pipeline'});pipeline.context.schedulePipelineLive();await pipeline.activity(60_000);assert.equal(pipeline.pipelineRequests(),24);assert.equal(pipeline.requests.length,0);
+});
+
+test('an empty or archived historical pipeline does not start a live polling loop',async()=>{
+ const empty=fixture({view:'pipeline'});empty.state.pipeline=null;empty.context.schedulePipelineLive();await empty.activity(10_000);assert.equal(empty.pipelineRequests(),0);assert.equal(empty.timers.size,0);
+ const archived=fixture({view:'pipeline'});archived.state.pipeline.pipeline.archived_at='2026-11-30T12:00:00Z';archived.context.schedulePipelineLive();await archived.activity(10_000);assert.equal(archived.pipelineRequests(),0);assert.equal(archived.timers.size,0);
 });
 
 test('an absent timer resumes at the healthy cadence and explicit immediate refresh still replaces a later timer',async()=>{

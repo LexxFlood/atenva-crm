@@ -9,12 +9,12 @@ function user(name,master,companyId){const id=Number(run("INSERT INTO users(name
 const personal=user('Daniel',true,customer),partner=user('Parceiros',true,home),operations=user('Operacao',true,home),admin=user('Cliente',false,customer);
 const context=(id,companyId,isMaster)=>({user:{id,companyId,isMaster,role:'admin'}});const master=context(personal,customer,true),client=context(admin,customer,false);
 const call=(method,path,body={},ctx=master)=>routeApi({method,headers:{host:'atenva.test'}},null,new URL(`https://atenva.test${path}`),body,ctx);
-test('global operators appear only in their explicit home team, independent of visited client',async()=>{
+test('global operators remain in platform administration and never appear in organization teams through a legacy visibility setting',async()=>{
  await call('PATCH',`/api/platform/users/${partner}`,{team_company_id:home});await call('PATCH',`/api/platform/users/${operations}`,{team_company_id:home});
  assert.equal(get('SELECT value FROM settings WHERE key=?',[`platform-admin-team:${personal}`]),undefined);
  run('UPDATE users SET active_company_id=? WHERE id IN (?,?)',[customer,partner,operations]);
  assert.deepEqual((await call('GET','/api/users',{},client)).map(u=>u.id),[admin]);
- const ownTeam=await call('GET','/api/users?scope=team',{},context(personal,home,true));assert.ok(ownTeam.some(u=>u.id===partner));assert.ok(ownTeam.some(u=>u.id===operations));assert.ok(!ownTeam.some(u=>u.id===personal));
+ const ownTeam=await call('GET','/api/users?scope=team',{},context(personal,home,true));assert.ok(!ownTeam.some(u=>u.id===partner));assert.ok(!ownTeam.some(u=>u.id===operations));assert.ok(!ownTeam.some(u=>u.id===personal));
  const operators=await call('GET','/api/platform/users');assert.equal(operators.find(u=>u.id===partner).team_company_id,home);assert.equal(operators.find(u=>u.id===partner).company_name,'produtora');assert.equal(operators.find(u=>u.id===personal).team_company_id,null);assert.equal(operators.find(u=>u.id===personal).company_name,null);
  const session=login({email:'Parceiros@access.test',password:'AcessoSeguro123',ip:'fixture'});assert.equal(session.user.isMaster,true);const auth=authenticate({headers:{cookie:session.cookie.split(';')[0],'x-atenva-company':'cliente'}});assert.equal(auth.user.companyId,customer);assert.equal(auth.user.isMaster,true);
 });

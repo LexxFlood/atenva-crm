@@ -136,8 +136,8 @@ function ensureDeal(contactId, ownerId, intent,conversationId=null) {
   if(!canCreateInboundDeal(contactId,companyId))return null;
   const contact = get('SELECT * FROM contacts WHERE id=? AND company_id=?', [contactId,companyId]);
   const stage = get(`SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id
-    WHERE p.company_id=? AND p.kind='sales' ORDER BY p.is_default DESC, s.local_position LIMIT 1`, [contact.company_id]);
-  if (!stage) throw new Error('Pipeline comercial não configurado para esta empresa.');
+    WHERE p.company_id=? AND p.archived_at IS NULL AND p.kind='sales' ORDER BY p.is_default DESC, s.local_position LIMIT 1`, [contact.company_id]);
+  if (!stage) return null;
   const result = run(`INSERT INTO deals (contact_id, stage_id, owner_id, title, score)
     VALUES (?, ?, ?, ?, ?)`, [contactId, stage.id, null, defaultDealTitle(contact), leadScore(contact)]);
   if(conversationId)bindWorkflowDeal(companyId,conversationId,Number(result.lastInsertRowid));
@@ -190,7 +190,7 @@ function automateDealStage(deal, intent, contactId, message='', analysis=null) {
   const qualified=recalculateContactQualification(contactId);
   const current=get(`SELECT s.pipeline_id,p.kind,COALESCE(ps.local_position,s.local_position,s.position) AS position FROM pipeline_stages s
     JOIN pipelines p ON p.id=s.pipeline_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=p.company_id
-    WHERE s.id=? AND p.company_id=?`,[deal.stage_id,contact.company_id]);
+    WHERE s.id=? AND p.company_id=? AND p.archived_at IS NULL`,[deal.stage_id,contact.company_id]);
   if(!current || current.kind!=='sales')return deal;
   const configured=configuredConversationStage(deal,message,contact?.company_id||1);
   if(configured && !workflowStage(contact.company_id,configured.stage_id)?.policy.critical && !missingProfileFields(contact,criteria.sql_required_fields).length && stageHasRequiredConfirmation(configured.label,deal,contact)){
@@ -265,7 +265,7 @@ function prepareConfiguredModel({ config, contact, conversation, history, knowle
   const workflow=workflowAgentPolicy(contact.company_id,contact.id,conversation.id);
   const stages=workflow.enabled?workflowStage(contact.company_id,workflow.deal.stage_id).workflow.stages.filter(stage=>stage.is_visible).map(stage=>({id:stage.id,name:stage.name,type:stage.policy.stage_type})):all(`SELECT s.id,COALESCE(ps.display_name,s.display_name,s.name) AS name FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id
     LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=p.company_id
-    WHERE p.company_id=? AND p.kind='sales' AND s.is_closed=0 AND COALESCE(ps.is_visible,1)=1`,[contact.company_id||1]);
+    WHERE p.company_id=? AND p.archived_at IS NULL AND p.kind='sales' AND s.is_closed=0 AND COALESCE(ps.is_visible,1)=1`,[contact.company_id||1]);
   const behavior=agentBehaviorConfigured(contact.company_id)?readAgentBehavior(contact.company_id):null;
   const system = `Você é ${config.name}, agente comercial da ${config.company_name}. Tom: ${config.tone}.
 Objetivo: ${config.objective}. Responda em português do Brasil. ${behavior?agentBehaviorPrompt(behavior):'Como padrão, seja breve; ajuste formato, tamanho e vocabulário conforme as orientações explícitas aprovadas pela equipe.'}
