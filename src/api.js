@@ -424,6 +424,7 @@ function dashboard(url, companyId) {
   const range = reportDateRange(url);
   const conversationPeriod=`(${reportDateSql('c.created_at')} BETWEEN :start AND :end OR EXISTS(SELECT 1 FROM messages period_message WHERE period_message.conversation_id=c.id AND period_message.direction IN ('inbound','outbound') AND ${reportDateSql('period_message.created_at')} BETWEEN :start AND :end))`;
   const pendingTaskPeriod=`${reportDateSql('COALESCE(t.due_at,t.created_at)')} BETWEEN :start AND :end`;
+  // Materialize the period check once per conversation for all conversation counts.
   const metrics = get(`WITH contact_metrics AS (
     SELECT
       COUNT(*) FILTER (WHERE commercial_class='lead' AND ${reportDateSql('created_at')} BETWEEN :start AND :end) AS new_contacts,
@@ -436,18 +437,22 @@ function dashboard(url, companyId) {
         ${contactTypeSql('ct')} AS commercial_class
       FROM contacts ct WHERE company_id=:companyId
     )
+  ), conversation_scope AS MATERIALIZED (
+    SELECT c.id,c.status,c.mode,c.unread_count,${conversationPeriod} AS in_period
+    FROM conversations c JOIN contacts ct ON ct.id=c.contact_id
+    WHERE ct.company_id=:companyId AND ${commercialContactSql('ct')}
   ), conversation_metrics AS (
     SELECT
-      COUNT(*) FILTER (WHERE c.status IN ('open','waiting') AND ${conversationPeriod}) AS open_conversations,
-      COUNT(*) FILTER (WHERE c.status IN ('open','waiting') AND ${conversationPeriod} AND
+      COUNT(*) FILTER (WHERE c.status IN ('open','waiting') AND c.in_period) AS open_conversations,
+      COUNT(*) FILTER (WHERE c.status IN ('open','waiting') AND c.in_period AND
         (SELECT direction FROM messages WHERE conversation_id=c.id ORDER BY id DESC LIMIT 1)='inbound') AS unanswered_conversations,
       COUNT(*) FILTER (WHERE c.unread_count>0) AS unread_conversations,
-      COUNT(*) FILTER (WHERE c.mode='human' AND c.status!='closed' AND ${conversationPeriod}) AS handoffs,
-      COUNT(*) FILTER(WHERE c.mode='human' AND c.status IN ('open','waiting') AND ${conversationPeriod}) AS human_conversations,
-      COUNT(*) FILTER(WHERE c.mode IN ('autopilot','copilot') AND c.status IN ('open','waiting') AND ${conversationPeriod}) AS ai_conversations,
-      COUNT(*) FILTER(WHERE c.status='closed' AND ${conversationPeriod}) AS closed_conversations,
-      COUNT(*) FILTER(WHERE c.unread_count>0 AND c.status IN ('open','waiting') AND ${conversationPeriod}) AS unread_in_period
-    FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=:companyId AND ${commercialContactSql('ct')}
+      COUNT(*) FILTER(WHERE c.mode='human' AND c.status!='closed' AND c.in_period) AS handoffs,
+      COUNT(*) FILTER(WHERE c.mode='human' AND c.status IN ('open','waiting') AND c.in_period) AS human_conversations,
+      COUNT(*) FILTER(WHERE c.mode IN ('autopilot','copilot') AND c.status IN ('open','waiting') AND c.in_period) AS ai_conversations,
+      COUNT(*) FILTER(WHERE c.status='closed' AND c.in_period) AS closed_conversations,
+      COUNT(*) FILTER(WHERE c.unread_count>0 AND c.status IN ('open','waiting') AND c.in_period) AS unread_in_period
+    FROM conversation_scope c
   ), deal_metrics AS (
     SELECT
       COALESCE(SUM(d.value_cents) FILTER (WHERE d.status='open'),0) AS pipeline_value,
