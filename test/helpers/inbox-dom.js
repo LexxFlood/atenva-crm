@@ -7,11 +7,11 @@ export class InboxNode{
 }
 const parse=markup=>[...markup.matchAll(/<div class="conversation-row[^>]*data-inbox-row="(\d+)"[^>]*>[\s\S]*?<\/div>/g)].map(match=>new InboxNode(match[1],match[0]));
 export class InboxList{
- constructor(){this.children=[];this.scrollTop=140;this.writes=0;this.ownerDocument={createElement:()=>{const template={content:{firstElementChild:null}};Object.defineProperty(template,'innerHTML',{set(value){template.content.firstElementChild=parse(value)[0]||null;}});return template;}};}
+ constructor(){this.children=[];this.scrollTop=140;this.writes=0;this.ownerDocument={createElement:()=>{const content={children:[]};Object.defineProperty(content,'firstElementChild',{get(){return content.children[0]||null;}});const template={content};Object.defineProperty(template,'innerHTML',{set(value){content.children=parse(value);}});return template;}};}
  get innerHTML(){return this.children.length?this.children.map(node=>node.markup).join(''):this.emptyMarkup||'';}
  set innerHTML(value){this.writes++;this.replaceChildren();this.emptyMarkup=value;for(const node of parse(value))this.insertBefore(node,null);}
  get firstElementChild(){return this.children[0]||null;}
  get childElementCount(){return this.children.length;}
  replaceChildren(){for(const node of this.children)node.parent=null;this.children=[];this.emptyMarkup='';}
- insertBefore(node,cursor){node.remove();const index=cursor?this.children.indexOf(cursor):this.children.length;if(index<0)throw new Error('Invalid cursor');this.children.splice(index,0,node);node.parent=this;}
+ insertBefore(node,cursor){if(node.children){for(const child of [...node.children])this.insertBefore(child,cursor);return;}node.remove();const index=cursor?this.children.indexOf(cursor):this.children.length;if(index<0)throw new Error('Invalid cursor');this.children.splice(index,0,node);node.parent=this;}
 }

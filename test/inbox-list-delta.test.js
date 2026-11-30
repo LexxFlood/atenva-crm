@@ -95,6 +95,15 @@ function livePoll(){
  return {state,context,label,success,timers,reads,original,poll:context.poll,finish:response=>resolve(response)};
 }
 
+test('a current valid live list recovers loading controls after overlapping navigation; stale results cannot enable them',async()=>{
+ for(const stale of [false,true]){
+  const subject=livePoll(),classes=new Set(['inbox-loading']),search={disabled:true},count={textContent:'Carregando contatos…'},layout={classList:{contains:value=>classes.has(value),remove:value=>classes.delete(value)}},list={closest:()=>layout};
+  subject.context.document.querySelector=selector=>selector==='#conversation-list'?list:selector==='#conversation-search'?search:selector==='.conversation-tools-heading>div>span'?count:selector==='[data-inbox-live]'?subject.label:selector==='#nav-unread'?{}:null;subject.context.updateInboxList=()=>{};
+  const pending=subject.poll();if(stale)subject.state.user.companyId++;subject.finish({conversations:changed(subject.original),list_version:'next',messages:[],statuses:[]});await pending;
+  assert.equal(search.disabled,stale);assert.equal(classes.has('inbox-loading'),stale);assert.equal(count.textContent,stale?'Carregando contatos…':`${subject.state.conversations.length} contatos`);
+ }
+});
+
 test('live polling waits for the current detail load and still rejects a stale tenant after that load settles',async()=>{
  const subject=livePoll();subject.context.inboxDetailPending=subject.state.inboxRequestId;
  await subject.poll();assert.equal(subject.reads.length,0,'Current detail loading must not start a competing live read');assert.equal(subject.context.inboxLivePending,false);assert.equal(subject.timers.length,1);assert.equal(subject.state.conversations,subject.original);

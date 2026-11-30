@@ -2,6 +2,10 @@ import {inboxBusinessPill,openInboxBusiness,contactBusinessFields,originFilterOp
 import {dealOriginDetails} from './assets/deal-origin.js';
 import {dealPersonName,dealBusinessName,dealLeadFields,leadSourceOptions,temperatureOptions,bindDealLeadControls} from './assets/deal-lead-fields.js';
 import {contactName} from './assets/contact-name.js';
+import {bindInboxComposer,clearInboxDraftStorage} from './assets/inbox-composer.js';
+import {bindInboxProductivity} from './assets/inbox-productivity.js';
+import {captureConversationPosition,createConversationViewportMemory,bindConversationViewport} from './assets/conversation-viewport.js';
+import {createConversationViewCache} from './assets/conversation-view-cache.js';
 import {activeOrganizationOwners,organizationOwnerOptions} from './assets/organization-owner-options.js';
 import {contactSortOptions,contactSortValue,sortContactRecords} from './assets/contact-sort.js';
 import { CONTENT_APPROVAL_COMPANY_SLUG } from './assets/content-approval-scope.js';
@@ -122,18 +126,17 @@ function preloadVisibleConversations(list,selectedId){
   if(!current())return;
   const bounds=list.getBoundingClientRect();
   const visible=[];
-  for(const button of list.querySelectorAll('[data-conversation]')){
-   const row=button.getBoundingClientRect();
-   if(row.bottom>bounds.top&&row.top<bounds.bottom)visible.push(Number(button.dataset.conversation));
-  }
+  const buttons=list.querySelectorAll('[data-conversation]');let low=0,high=buttons.length;
+  while(low<high){const middle=(low+high)>>1;if(buttons[middle].getBoundingClientRect().bottom<=bounds.top)low=middle+1;else high=middle;}
+  for(let index=low;index<buttons.length;index++){const button=buttons[index],row=button.getBoundingClientRect();if(row.top>=bounds.bottom)break;visible.push(Number(button.dataset.conversation));}
   const index=visible.indexOf(Number(selectedId));
   const adjacent=index<0?visible:[...visible.slice(index+1),...visible.slice(0,index).reverse()];
-  const candidates=adjacent.filter(id=>id&&!conversationReads.get(conversationReadKey(id))).slice(0,8);
+  const candidates=adjacent.filter(id=>id&&!conversationReads.get(conversationReadKey(id))).slice(0,2);
   for(let offset=0;offset<candidates.length;offset+=2){
    if(!current())break;
    await Promise.all(candidates.slice(offset,offset+2).map(id=>prefetchConversation(id,{background:true})));
   }
- },80);
+ },250);
 }
 function conversationMediaUrl(conversationId,messageId,{playback=false}={}){const slug=companyRequestHeaders()['X-Atenva-Company'];return `/api/conversations/${Number(conversationId)}/messages/${Number(messageId)}/media?binary=1&company=${encodeURIComponent(slug||'')}${playback?'&playback=1':''}`;}
 const referenceReads = new Set(['/api/users', '/api/pipelines', '/api/pipeline-stages', '/api/dashboard/preferences', '/api/company/profile','/api/loss-reasons']);
@@ -188,6 +191,9 @@ let voicePlayersCleanup=null;
 let voiceRecorderCleanup=null;
 let chatMediaCleanup=null;
 let chatToolsCleanup=null;
+let inboxComposerBinding=null,inboxProductivityBinding=null,inboxProductivityScope=null,conversationViewportBinding=null;
+const conversationViewportMemory=createConversationViewportMemory();
+const conversationViewCache=createConversationViewCache();let mountedConversationRecord=null,mountedConversationKey=null,mountedConversationSignature=null;
 let messageActionsCleanup=null;
 let sidebarOrderController=null;
 const messageDrafts=new Map(),replyTargets=new Map();
@@ -294,7 +300,7 @@ async function refreshInboxLive() {
     if(listUpdate.valid)inboxPolling.success(listChanged||result.messages?.length>0);else if(listBaseVersion)retryDelay=1000;
     state.conversations=listUpdate.conversations;state.inboxListVersion=listUpdate.version;state.conversationsLoadedAt=listUpdate.valid?Date.now():0;syncInboxFunnelStages(result.funnel_stages);refreshInboxTags();
     const list=document.querySelector('#conversation-list');
-    if(list){if(listChanged)updateInboxList(list,filteredInboxRows(),selectedId);else refreshInboxListClock(list);}
+    if(list){if(listChanged)updateInboxList(list,filteredInboxRows(),selectedId);else refreshInboxListClock(list);if(listUpdate.valid){const layout=list.closest('.inbox-layout');if(layout?.classList.contains('inbox-loading')){layout.classList.remove('inbox-loading');const search=document.querySelector('#conversation-search');if(search)search.disabled=false;const count=document.querySelector('.conversation-tools-heading>div>span');if(count)count.textContent=`${state.conversations.length} contatos`;}}}
     if(listChanged)document.querySelector('#nav-unread').textContent=state.conversations.filter(item=>item.unread_count>0).length;
     const label=document.querySelector('[data-inbox-live]');if(label){label.textContent=listUpdate.valid?'Atualizado agora':'Sincronizando…';label.classList.remove('is-offline');}
     if(!selectedId||state.selectedConversation?.id!==selectedId)return;
@@ -306,10 +312,14 @@ async function refreshInboxLive() {
      if(current.status!==status.status){current.status=status.status;const info=node?.querySelector('.message-info');if(info&&current.direction==='outbound'){info.querySelectorAll('.message-delivery,.message-status').forEach(node=>node.remove());info.insertAdjacentHTML('beforeend',messageDeliveryStatus(current));}}
      for(const field of ['reaction','reaction_received'])if((current.metadata?.[field]||'')!==(status[field]||'')){current.metadata={...current.metadata,[field]:status[field]||''};const reactions=node?.querySelector('.message-reactions');if(reactions)reactions.innerHTML=[current.metadata.reaction,current.metadata.reaction_received].filter(Boolean).map(e=>`<span>${escapeHtml(e)}</span>`).join('');}
     }
-    for(const message of result.messages){if(message.id>(state.selectedConversation.inbox_preferences?.clear_before||0)&&!byId.has(message.id)){messages.push(message);byId.set(message.id,message);changed=true;const scroll=document.querySelector('#message-scroll');if(scroll&&!state.selectedConversation.message_filter&&!(state.selectedConversation.message_preferences?.hidden||[]).includes(message.id)){const atBottom=scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<100;scroll.insertAdjacentHTML('beforeend',renderMessage(message,state.selectedConversation));if(atBottom)scroll.scrollTop=scroll.scrollHeight;}}}
+    const scroll=document.querySelector('#message-scroll'),atBottom=scroll?scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<100:true,incoming=[],hiddenMessages=new Set(state.selectedConversation.message_preferences?.hidden||[]);
+    for(const message of result.messages){if(message.id>(state.selectedConversation.inbox_preferences?.clear_before||0)&&!byId.has(message.id)){messages.push(message);byId.set(message.id,message);changed=true;if(scroll&&!state.selectedConversation.message_filter&&!hiddenMessages.has(message.id))incoming.push(message);}}
+    if(incoming.length){scroll.insertAdjacentHTML('beforeend',incoming.map(message=>renderMessage(message,state.selectedConversation)).join(''));if(conversationViewportBinding)conversationViewportBinding.notify(incoming.length,{atBottom});else if(atBottom)scroll.scrollTop=scroll.scrollHeight;}
+    const previousHistoryPreferences=JSON.stringify([state.selectedConversation.message_preferences,state.selectedConversation.inbox_preferences?.clear_before]);
     Object.assign(state.selectedConversation,result.conversation,{messages});
     const header=document.querySelector('.chat-header'),profile=state.selectedConversation;
     if(header){const title=header.querySelector('.chat-header-copy strong');if(title)title.textContent=contactDisplayName(profile);const avatar=header.querySelector('.contact-avatar');if(avatar&&(avatar.getAttribute('aria-label')!==contactDisplayName(profile)||(avatar.querySelector('img')?.getAttribute('src')||'')!==(profile.profile_picture_url||'')))avatar.outerHTML=contactAvatar(profile);}
+    if(previousHistoryPreferences!==JSON.stringify([profile.message_preferences,profile.inbox_preferences?.clear_before]))redrawMessageHistory();
     syncContactIdentity(profile);syncContactSummary(profile);
     syncConversationMode();syncContactOwnerTransfer(profile);const businessFields=document.querySelector('#contact-business-fields');const businessKey=JSON.stringify([profile.business_deal_id,profile.commercial_type,profile.lead_source_id,profile.lead_source?.name,profile.lead_source?.color,profile.lead_source?.icon,profile.lead_temperature,profile.business?.title,profile.business?.pipeline_name,profile.business?.stage_name,profile.business?.currency,profile.business?.value_cents,profile.business?.score,profile.business?.owner_id,profile.business?.owner_name]);if(businessFields&&businessFields.dataset.businessKey!==businessKey&&!businessFields.contains(document.activeElement)){businessFields.innerHTML=contactBusinessFields(profile);businessFields.dataset.businessKey=businessKey;}const stageLabel=document.querySelector('[data-contact-stage]');if(stageLabel)stageLabel.textContent=state.selectedConversation.stage_name?`${state.selectedConversation.pipeline_name} · ${state.selectedConversation.stage_name}`:'Sem etapa no funil';
     if(document.hasFocus()&&state.selectedConversation.unread_count>0)acknowledgeInboxRead(state.selectedConversation);
@@ -329,6 +339,7 @@ window.addEventListener('focus',()=>reportsSync.schedule(0));
 for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=>{if(state.view==='inbox'){if(!inboxLivePending&&inboxLiveTimer===null)scheduleInboxLive();}else if(state.view==='pipeline'){if(!pipelineLivePending&&pipelineLiveTimer===null)schedulePipelineLive();}},{passive:true});
 
 function resetCompanyScopedState() {
+  inboxComposerBinding?.destroy();inboxComposerBinding=null;inboxProductivityBinding?.destroy();inboxProductivityBinding=null;inboxProductivityScope=null;conversationViewportBinding?.destroy();conversationViewportBinding=null;conversationViewportMemory.clear();conversationViewCache.clear();mountedConversationRecord=null;mountedConversationKey=null;mountedConversationSignature=null;
   organizationRefreshPending=false;refreshVisibleContactPage=null;
   supportWorkspace?.destroy();
   chatbotsWorkspaceController?.destroy();chatbotsWorkspaceController=null;
@@ -682,6 +693,7 @@ async function apiRequest(path, options = {}) {
 }
 
 function showLogin(message = '') {
+  inboxComposerBinding?.destroy();inboxComposerBinding=null;clearInboxDraftStorage();messageDrafts.clear();replyTargets.clear();
   clearPasswordRecovery();
   if(typeof window!=='undefined')discardInitialAuth(window);
   resetCompanyScopedState();
@@ -1276,6 +1288,23 @@ function inboxLoadingRows() {
   return Array.from({ length: 7 }, () => '<div class="conversation-row-skeleton"><i></i><span><b></b><small></small></span></div>').join('');
 }
 
+function conversationViewSignature(conversation){return JSON.stringify([contactDisplayName(conversation),contactAvatar(conversation),conversation.channel,conversation.mode,conversation.agent_available,conversation.rich_media_enabled,conversation.messages,conversation.message_filter,conversation.filtered_messages,conversation.message_preferences,conversation.inbox_preferences?.clear_before,conversation.message_page,pendingTextByConversation.get(draftKey(conversation.id))||[],agentLabel(),contactDetailsAreOpen()]);}
+function markRenderedConversation(){if(mountedConversationRecord===state.selectedConversation&&mountedConversationRecord)mountedConversationSignature=conversationViewSignature(mountedConversationRecord);}
+function ensureConversationViewportStyles(){
+ if(!document.head)return;
+ for(const name of ['conversation-viewport','inbox-productivity']){if(document.getElementById(name+'-style'))continue;const link=document.createElement('link');link.id=name+'-style';link.rel='stylesheet';link.href='/assets/'+name+'.css?v=20261130.1';document.head.append(link);}
+}
+function mountInboxExperience(){
+ const root=document.querySelector('#view-inbox'),id=state.selectedConversation?.id,scope=scopedPreference('inbox-experience'),session=csrfToken;
+ const current=()=>state.view==='inbox'&&scope===scopedPreference('inbox-experience')&&session===csrfToken;
+ if(inboxProductivityScope!==scope+session){inboxProductivityBinding?.destroy();inboxProductivityBinding=bindInboxProductivity({root,isCurrent:current,getConversationIds:()=>filteredInboxRows().map(item=>item.id),getSelectedId:()=>state.selectedConversation?.id,onSelect:selectInboxConversation});inboxProductivityScope=scope+session;}
+ inboxProductivityBinding?.refresh();
+ const form=root.querySelector('#message-form'),scroll=root.querySelector('#message-scroll');if(!id||!form||!scroll)return;
+ const selected=()=>current()&&state.selectedConversation?.id===id,key=draftKey(id);
+ inboxComposerBinding=bindInboxComposer({form,scopeKey:key,isCurrent:selected,getDraft:()=>messageDrafts.get(key),onDraft:value=>messageDrafts.set(key,value),canSend:selected,canAttach:()=>selected()&&state.selectedConversation?.channel!=='instagram',onFiles:files=>{if(!selected())return;if(files.length!==1){toast('Anexar arquivo','Escolha um arquivo por vez para conferir a prévia.','error');return;}return chatToolsCleanup?.previewFile?.(files[0]);}});
+ conversationViewportBinding=bindConversationViewport({scroll,key:scopedPreference('conversation-position')+':'+id+':'+(state.selectedConversation.message_filter||''),memory:conversationViewportMemory,isCurrent:selected,hasOlder:()=>!state.selectedConversation?.message_filter&&Boolean(state.selectedConversation?.message_page?.has_older),loadOlder:loadOlderMessages});
+}
+
 let inboxResize=null,inboxSelectionDismissed=false,conversationPreviewCleanup=null;
 const inboxBatches=createInboxBatches();
 function inboxVisibleRows(items,selectedId){return inboxBatches.view(items,{selectedId,filterKey:JSON.stringify([scopedPreference('inbox-filters'),state.inboxQuery,state.inboxFilter,state.inboxTag,state.inboxOrigin,state.inboxFolder,state.inboxSelectedTags])});}
@@ -1284,20 +1313,25 @@ function updateInboxMore(list,batch){list.dataset.inboxRemaining=String(batch.re
 function loadMoreInboxRows(list){if(!list?.isConnected||state.view!=='inbox'||list.closest('.inbox-layout')?.dataset.inboxScope!==scopedPreference('inbox-filters')||!Number(list.dataset.inboxRemaining))return;inboxBatches.more();updateInboxList(list,filteredInboxRows(),state.selectedConversation?.id);}
 function paintInbox(selectedId = null, options = {}) {
   const { listLoading = false, detailLoading = false } = options;
+  inboxComposerBinding?.destroy();inboxComposerBinding=null;conversationViewportBinding?.destroy();conversationViewportBinding=null;
+  ensureConversationViewportStyles();
   const scope=scopedPreference('inbox-filters');if(state.inboxFilterScope!==scope){state.inboxFilterScope=scope;state.inboxFilter='all';state.inboxTag='';state.inboxQuery='';state.inboxOrigin='';state.inboxStages=[];state.inboxFolder='inbox';state.inboxSelectedTags=[];}
   const selected = Number(state.selectedConversation?.id) === Number(selectedId) ? state.selectedConversation : null;
   const host = document.querySelector('#view-inbox');
   if (!host) return;
   const oldComposer=host.querySelector('#message-form'),oldText=oldComposer?.querySelector('textarea'),wasTyping=oldText===document.activeElement;
   if(oldComposer?.dataset.draftKey&&oldText)messageDrafts.set(oldComposer.dataset.draftKey,{value:oldText.value,start:oldText.selectionStart,end:oldText.selectionEnd});
+  const oldChat=document.querySelector('#view-inbox .chat-column');if(oldChat&&mountedConversationRecord&&mountedConversationKey&&!oldChat.hasAttribute('aria-busy')&&!olderMessageRequest&&!oldChat.querySelector('.voice-recording-panel:not([hidden]),.chat-popover:not([hidden])'))conversationViewCache.put(mountedConversationKey,mountedConversationSignature,oldChat,{messageCount:mountedConversationRecord.messages?.length||0,currentSignature:conversationViewSignature(mountedConversationRecord)});
+  mountedConversationRecord=null;mountedConversationKey=null;mountedConversationSignature=null;
   const layout=host.querySelector('.inbox-layout'),preserveList=Boolean(layout&&layout.dataset.inboxScope===scope&&!listLoading&&!layout.classList.contains('inbox-loading')),items=filteredInboxRows(),batch=inboxVisibleRows(items,selectedId);
   const layoutClass=`inbox-layout ${selectedId ? 'chat-open' : 'list-open'} ${listLoading ? 'inbox-loading' : ''} ${contactDetailsAreOpen() ? '' : 'details-hidden'}`;
   const loadingName=detailLoading?state.conversations.find(item=>Number(item.id)===Number(selectedId)):null;
-  const detailMarkup=`${selected ? renderChat(selected) : detailLoading ? `<section class="chat-column chat-loading" aria-busy="true" aria-label="Carregando conversa"><div class="chat-loading-header"><i></i><span>${loadingName?`<strong>${escapeHtml(contactDisplayName(loadingName))}</strong>`:'<b></b>'}<small></small></span></div><div class="chat-loading-body"><span></span><span></span><span></span></div></section>` : '<div class="empty-state inbox-empty"><h3>Selecione uma conversa</h3><p>Escolha um contato para abrir o atendimento.</p></div>'}${selected ? renderContactDetail(selected) : ''}`;
+  const cachedChat=selected?conversationViewCache.take(conversationSnapshotKey(selected.id),conversationViewSignature(selected)):null;
+  const detailMarkup=`${selected ? cachedChat?'<div data-cached-chat></div>':renderChat(selected) : detailLoading ? `<section class="chat-column chat-loading" aria-busy="true" aria-label="Carregando conversa"><div class="chat-loading-header"><i></i><span>${loadingName?`<strong>${escapeHtml(contactDisplayName(loadingName))}</strong>`:'<b></b>'}<small></small></span></div><div class="chat-loading-body"><span></span><span></span><span></span></div></section>` : '<div class="empty-state inbox-empty"><h3>Selecione uma conversa</h3><p>Escolha um contato para abrir o atendimento.</p></div>'}${selected ? renderContactDetail(selected) : ''}`;
   const markup = preserveList?detailMarkup:`
     <div data-inbox-scope="${escapeHtml(scope)}" class="${layoutClass}">
       <aside class="conversation-column">
-        <div class="conversation-tools"><div class="conversation-tools-heading"><div><strong>Caixa de entrada</strong><span>${listLoading ? 'Carregando contatos…' : `${state.conversations.length} contatos`}</span></div><span class="whatsapp-channel-badge">${icon('whatsapp')} ${state.conversations.some(c=>c.channel==='instagram')?'WhatsApp e Instagram':'WhatsApp'}</span></div><button type="button" class="ghost-button new-manual-conversation" id="new-manual-conversation" data-permission="conversations.create">${icon('plus')} Nova conversa</button><div class="inbox-search">${icon('search')}<input id="conversation-search" value="${escapeHtml(state.inboxQuery)}" placeholder="Pesquisar ou iniciar nova conversa" ${listLoading ? 'disabled' : ''} /></div><div class="inbox-filters"><button class="filter-chip ${state.inboxFilter==='all'?'active':''}" data-filter="all" aria-pressed="${state.inboxFilter==='all'}">Todas</button><button class="filter-chip ${state.inboxFilter==='unread'?'active':''}" data-filter="unread" aria-pressed="${state.inboxFilter==='unread'}">Não lidas</button><label class="inbox-origin-filter"><select id="inbox-origin-filter" aria-label="Filtrar conversas por origem"><option value="">Todas as origens</option></select></label></div><label class="inbox-folder-label">Lista<select id="inbox-folder">${[['inbox','Caixa de entrada'],['favorites','Favoritas'],['archived','Arquivadas'],['hidden','Ocultas para mim']].map(([value,label])=>`<option value="${value}" ${(state.inboxFolder||'inbox')===value?'selected':''}>${label}</option>`).join('')}</select></label></div>
+        <div class="conversation-tools"><div class="conversation-tools-heading"><div><strong>Caixa de entrada</strong><span>${listLoading ? 'Carregando contatos…' : `${state.conversations.length} contatos`}</span></div><span class="whatsapp-channel-badge">${icon('whatsapp')} ${state.conversations.some(c=>c.channel==='instagram')?'WhatsApp e Instagram':'WhatsApp'}</span></div><button type="button" class="ghost-button new-manual-conversation" id="new-manual-conversation" data-permission="conversations.create">${icon('plus')} Nova conversa</button><div class="inbox-search">${icon('search')}<input id="conversation-search" value="${escapeHtml(state.inboxQuery)}" placeholder="Pesquisar nome, número ou mensagem" aria-label="Pesquisar conversas por nome, número ou mensagem" ${listLoading ? 'disabled' : ''} /></div><div class="inbox-filters"><button class="filter-chip ${state.inboxFilter==='all'?'active':''}" data-filter="all" aria-pressed="${state.inboxFilter==='all'}">Todas</button><button class="filter-chip ${state.inboxFilter==='unread'?'active':''}" data-filter="unread" aria-pressed="${state.inboxFilter==='unread'}">Não lidas</button><label class="inbox-origin-filter"><select id="inbox-origin-filter" aria-label="Filtrar conversas por origem"><option value="">Todas as origens</option></select></label></div><label class="inbox-folder-label">Lista<select id="inbox-folder">${[['inbox','Caixa de entrada'],['favorites','Favoritas'],['archived','Arquivadas'],['hidden','Ocultas para mim']].map(([value,label])=>`<option value="${value}" ${(state.inboxFolder||'inbox')===value?'selected':''}>${label}</option>`).join('')}</select></label></div>
         <div class="conversation-list" id="conversation-list">${listLoading ? inboxLoadingRows() : conversationRows(batch.items, selectedId)+inboxMoreMarkup(batch)}</div>
       </aside>
       <div class="inbox-divider" role="separator" tabindex="0" aria-label="Ajustar largura da caixa de entrada" aria-orientation="vertical" aria-controls="conversation-list" title="Arraste para ajustar a conversa. Clique duas vezes para restaurar."></div>
@@ -1310,13 +1344,15 @@ function paintInbox(selectedId = null, options = {}) {
     layout.append(...template.content.children);
     updateInboxList(layout.querySelector('#conversation-list'),items,selectedId);
   }else{host.innerHTML=markup;if(!listLoading){const list=host.querySelector('#conversation-list');primeInboxList(list,batch.items,{revision:inboxRowRevision});list.dataset.inboxRemaining=String(batch.remaining);}}
-  bindInbox({bindList:!preserveList});
+  if(cachedChat)host.querySelector('[data-cached-chat]')?.replaceWith(cachedChat);
+  mountedConversationRecord=selected;mountedConversationKey=selected?conversationSnapshotKey(selected.id):null;
+  bindInbox({bindList:!preserveList,bindChat:!cachedChat});
   if(!listLoading&&!detailLoading)preloadVisibleConversations(host.querySelector('#conversation-list'),selectedId);
   if(preserveList)inboxResize?.reflow();
   else {inboxResize?.destroy();const resizeScope=scopedPreference('inbox-width');inboxResize=bindInboxResize({root:host.querySelector('.inbox-layout'),key:resizeScope,isCurrent:()=>resizeScope===scopedPreference('inbox-width')});}
   const composer=host.querySelector('#message-form'),textarea=composer?.querySelector('textarea'),saved=selectedId?messageDrafts.get(draftKey(selectedId)):null;
   if(composer)composer.dataset.draftKey=draftKey(selectedId);if(textarea&&saved){textarea.value=saved.value;if(wasTyping&&oldComposer?.dataset.draftKey===composer.dataset.draftKey){textarea.focus({preventScroll:true});textarea.setSelectionRange(saved.start,saved.end);}}
-  updateReplyPreview();
+  updateReplyPreview();mountInboxExperience();markRenderedConversation();
   const live=document.createElement('small');live.dataset.inboxLive='';live.className='inbox-live-state';live.textContent='Atualização automática';if(!host.querySelector('[data-inbox-live]'))host.querySelector('.conversation-tools-heading')?.append(live);
 
 }
@@ -1361,6 +1397,7 @@ function confirmInboxRead(conversation){
 
 function dismissInboxConversation(){
   if(state.view!=='inbox')return;
+  inboxComposerBinding?.flush();
   if(state.selectedConversation)rememberConversation(state.selectedConversation);
   state.inboxRequestId++;inboxSelectionDismissed=true;state.selectedConversation=null;
   paintInbox(null);
@@ -1371,10 +1408,12 @@ document.addEventListener('keydown',event=>{
   // Let dialogs, menus and native selectors handle Escape before leaving the chat.
   const layers='dialog[open],.modal-backdrop:not([hidden]),[role="dialog"],[role="menu"],.chat-popover:not([hidden]),.notification-panel:not([hidden]),.tour-overlay,.voice-recording-panel:not([hidden])';
   if(event.target.closest?.('select,[role="combobox"]')||[...document.querySelectorAll(layers)].some(el=>el.getClientRects().length&&getComputedStyle(el).visibility!=='hidden'))return;
-  event.preventDefault();event.stopImmediatePropagation();dismissInboxConversation();
+  event.preventDefault();event.stopImmediatePropagation();
+  if(event.target.id==='conversation-search'&&state.inboxQuery){event.target.value='';state.inboxQuery='';const list=document.querySelector('#conversation-list');if(list)updateInboxList(list,filteredInboxRows(),state.selectedConversation?.id);return;}
+  dismissInboxConversation();
 },true);
 
-function selectInboxConversation(id){closeInboxMessageHover();if(state.selectedConversation?.id===id&&document.querySelector('#message-form')&&!document.querySelector('#view-inbox .chat-column[aria-busy="true"]')){acknowledgeInboxRead(state.selectedConversation);document.querySelector('#message-form textarea')?.focus({preventScroll:true});return;}if(state.selectedConversation)rememberConversation(state.selectedConversation);renderInbox(id);}
+function selectInboxConversation(id){inboxComposerBinding?.flush();closeInboxMessageHover();if(state.selectedConversation?.id===id&&document.querySelector('#message-form')&&!document.querySelector('#view-inbox .chat-column[aria-busy="true"]')){acknowledgeInboxRead(state.selectedConversation);document.querySelector('#message-form textarea')?.focus({preventScroll:true});return;}if(state.selectedConversation)rememberConversation(state.selectedConversation);return renderInbox(id);}
 
 async function renderInbox(preselectedId) {
   if(!state.user||state.view!=='inbox')return;
@@ -1431,6 +1470,7 @@ async function renderInbox(preselectedId) {
   try {
     const conversation=loadedConversation||await conversationReads.load(conversationReadKey(selectedId),()=>api(inboxChatPage(selectedId),warm?{dedupe:false}:{}),{force:Boolean(warm),joinPending:true});
     if(!isCurrent())return;
+    if(warm&&!conversation.message_filter&&warm.messages?.length>conversation.messages?.length&&conversation.messages.some(message=>warm.messages.some(old=>old.id===message.id))){const oldest=Math.min(...conversation.messages.map(message=>message.id));const earlier=warm.messages.filter(message=>message.id<oldest);if(earlier.length){conversation.messages=[...earlier,...conversation.messages];conversation.message_page={...conversation.message_page,oldest_id:warm.message_page?.oldest_id||earlier[0].id,has_older:warm.message_page?.has_older??true};}}
     const unchanged=warm&&JSON.stringify(state.selectedConversation)===JSON.stringify(conversation);
     state.selectedConversation = conversation;rememberConversation(conversation);
     if(!unchanged)paintInbox(selectedId);
@@ -1531,7 +1571,7 @@ async function loadOlderMessages() {
     current.messages=[...new Map([...result.messages,...current.messages].map(m=>[m.id,m])).values()].sort((a,b)=>dateFromUtc(a.created_at)-dateFromUtc(b.created_at)||a.id-b.id);
     current.message_page=result.message_page;
     const scroll=document.querySelector('#message-scroll');
-    if(scroll){const height=scroll.scrollHeight,top=scroll.scrollTop;olderMessageRequest=null;const oldIds=new Set([...scroll.querySelectorAll('[data-message-id]')].map(node=>Number(node.dataset.messageId)));scroll.querySelector('.older-messages')?.remove();const previous={...current,messages:result.messages.filter(message=>!oldIds.has(Number(message.id)))};scroll.insertAdjacentHTML('afterbegin',conversationHistory(previous));voicePlayersCleanup=bindVoicePlayers(document.querySelector('#view-inbox'));scroll.scrollTop=top+scroll.scrollHeight-height;}
+    if(scroll){const height=scroll.scrollHeight,top=scroll.scrollTop;olderMessageRequest=null;const oldIds=new Set([...scroll.querySelectorAll('[data-message-id]')].map(node=>Number(node.dataset.messageId)));scroll.querySelector('.older-messages')?.remove();const previous={...current,messages:result.messages.filter(message=>!oldIds.has(Number(message.id)))};scroll.insertAdjacentHTML('afterbegin',conversationHistory(previous));voicePlayersCleanup=bindVoicePlayers(document.querySelector('#view-inbox'));scroll.scrollTop=top+scroll.scrollHeight-height;conversationViewportBinding?.refresh();rememberConversation(current);markRenderedConversation();}
   }catch(error){if(state.user?.companyId===company&&scope===scopedPreference('history')&&inboxVersion===state.inboxRequestId&&state.selectedConversation?.id===conversation.id)toast('Histórico não carregado',error.message,'error');}
   finally{
     if(olderMessageRequest===request)olderMessageRequest=null;
@@ -1725,12 +1765,12 @@ async function mountConversationChatbot(){
 }
 async function mountBusinessContext(){void mountContactOwnerTransfer();void mountConversationChatbot();const root=document.querySelector('#conversation-business-context'),conversation=state.selectedConversation,id=conversation?.id;if(!root||!id||!['lead','prospect','customer'].includes(contactType(conversation))||!contactDetailsAreOpen()||root.dataset.loading)return;root.dataset.loading='1';if(conversation.business_count<=1&&conversation.business_deal_id){root.innerHTML='<button type="button" class="ghost-button">Histórico e automação</button>';root.querySelector('button').onclick=()=>void openBusinessWorkflow(conversation.business_deal_id);return;}const context=workflowContext(),{mountConversationBusiness}=await import('./assets/pipeline-workflow.js');await mountConversationBusiness({root,...context,conversationId:id,isCurrent:()=>context.isCurrent()&&state.selectedConversation?.id===id,onOpen:dealId=>void openBusinessWorkflow(dealId),onChange:()=>{state.inboxListVersion='';void refreshInboxLive();}});}
 
-function bindInbox({bindList=true}={}) {
+function bindInbox({bindList=true,bindChat=true}={}) {
   document.querySelector('#contact-business-fields')?.addEventListener('click',event=>{if(event.target.closest('[data-edit-business]'))void editInboxBusiness(state.selectedConversation);});
   void mountBusinessContext();
-  document.querySelector('#edit-message-signature')?.addEventListener('click',openMessageSignature);
+  if(bindChat)document.querySelector('#edit-message-signature')?.addEventListener('click',openMessageSignature);
   messageActionsCleanup?.();messageActionsCleanup=null;chatToolsCleanup?.();chatToolsCleanup=null;chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;
-  const scroll = document.querySelector('#message-scroll'); if (scroll) scroll.scrollTop = scroll.scrollHeight;
+  const scroll = document.querySelector('#message-scroll');
   if(state.selectedConversation?.rich_media_enabled){const id=state.selectedConversation.id,scope=scopedPreference('rich-media');chatMediaCleanup=bindChatMedia({root:document.querySelector('#view-inbox'),scope,conversationId:id,api,mediaUrl:conversationMediaUrl,imagePreviews:chatImagePreviews,imageScope:JSON.stringify([scope,csrfToken,state.user?.role,state.user?.companyRole,state.user?.permissions]),isCurrent:()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scopedPreference('rich-media')===scope});}
 
   if(state.selectedConversation?.channel==='instagram'){
@@ -1740,24 +1780,20 @@ function bindInbox({bindList=true}={}) {
   }
   if(bindList)bindInboxList(document.querySelector('#conversation-list'));
   if(scroll)scroll.onclick=event=>{if(event.target.closest('[data-load-older]'))return void loadOlderMessages();const button=event.target.closest('[data-correct-ai]');if(button)openAiCorrection(Number(button.dataset.correctAi));};
-  document.querySelector('#message-form')?.addEventListener('submit', sendMessage);
-  document.querySelector('#message-form textarea')?.addEventListener('input',event=>{const el=event.target;messageDrafts.set(draftKey(state.selectedConversation.id),{value:el.value,start:el.selectionStart,end:el.selectionEnd});});
+  if(bindChat)document.querySelector('#message-form')?.addEventListener('submit', sendMessage);
   {const id=state.selectedConversation?.id,scope=scopedPreference('message-actions');messageActionsCleanup=bindMessageActions({root:document.querySelector('#view-inbox'),api,getConversation:()=>state.selectedConversation,getConversations:()=>state.conversations,isCurrent:()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scope===scopedPreference('message-actions'),onChange:refresh=>{if(refresh){scheduleInboxLive(0);return;}redrawMessageHistory();},onReply:message=>{replyTargets.set(draftKey(id),message);updateReplyPreview();document.querySelector('#message-form textarea')?.focus();},onError:(message,type)=>toast(type==='success'?'Concluído':'Ação da mensagem',message,type||'error')});}
 
   voicePlayersCleanup=bindVoicePlayers(document.querySelector('#view-inbox'));
   if(state.selectedConversation?.channel!=='instagram'){const id=state.selectedConversation?.id,scope=scopedPreference('voice-recorder'),session=csrfToken,isCurrent=()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scope===scopedPreference('voice-recorder')&&session===csrfToken;voiceRecorderCleanup=bindVoiceRecorder({root:document.querySelector('#view-inbox'),conversationId:id,api,isCurrent,onSent:delivery=>{const message=applyMediaDelivery(delivery,id,isCurrent),status=message?.status||delivery?.status;if(!isCurrent())return;toast(status==='failed'?'Áudio recusado pelo WhatsApp':status==='queued'?'Envio em andamento':'Áudio encaminhado',status==='failed'?'Confira os dados da mensagem para ver o motivo.':'Acompanhe a confirmação de entrega na conversa.',status==='failed'?'error':'success');},onError:message=>toast('Não foi possível enviar o áudio',message,'error')});}
-  document.querySelector('#message-form textarea')?.addEventListener('keydown', event => {
-    if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.currentTarget.form.requestSubmit(); }
-  });
   {const id=state.selectedConversation?.id,scope=scopedPreference('chat-tools'),session=csrfToken,isCurrent=()=>state.view==='inbox'&&state.selectedConversation?.id===id&&scope===scopedPreference('chat-tools')&&session===csrfToken;chatToolsCleanup=bindChatTools({root:document.querySelector('#view-inbox'),api,conversationId:id,whatsapp:state.selectedConversation?.channel!=='instagram',isCurrent,onReconcile:()=>{if(isCurrent())scheduleInboxLive(0);},onSent:delivery=>{const message=applyMediaDelivery(delivery,id,isCurrent),status=message?.status||delivery?.status;if(!isCurrent())return;toast(status==='failed'?'Anexo recusado pelo WhatsApp':status==='queued'?'Envio em andamento':'Anexo encaminhado',status==='failed'?'Confira os dados da mensagem para ver o motivo.':'Acompanhe a entrega na conversa.',status==='failed'?'error':'success');},onError:message=>toast('Não foi possível anexar',message,'error')});}
   document.querySelector('#toggle-mode')?.addEventListener('click', toggleConversationMode);
-  document.querySelector('#conversation-ai-switch')?.addEventListener('click',toggleConversationMode);
-  document.querySelector('.chat-header-actions button[title="Ligar para o contato"]')?.addEventListener('click',()=>{const phone=String(state.selectedConversation?.phone||'').replace(/[^+\d]/g,'');if(phone)window.location.href=`tel:${phone}`;});
-  document.querySelector('#schedule-conversation')?.addEventListener('click', openConversationScheduler);
+  if(bindChat)document.querySelector('#conversation-ai-switch')?.addEventListener('click',toggleConversationMode);
+  if(bindChat)document.querySelector('.chat-header-actions button[title="Ligar para o contato"]')?.addEventListener('click',()=>{const phone=String(state.selectedConversation?.phone||'').replace(/[^+\d]/g,'');if(phone)window.location.href=`tel:${phone}`;});
+  if(bindChat)document.querySelector('#schedule-conversation')?.addEventListener('click', openConversationScheduler);
   document.querySelector('#schedule-conversation-side')?.addEventListener('click',()=>void openConversationScheduler({messageOnly:true}));
-  document.querySelector('#back-to-list')?.addEventListener('click',dismissInboxConversation);
-  document.querySelector('#close-conversation-view')?.addEventListener('click',dismissInboxConversation);
-  document.querySelector('#toggle-details')?.addEventListener('click', () => setContactDetailsOpen(!contactDetailsAreOpen()));
+  if(bindChat)document.querySelector('#back-to-list')?.addEventListener('click',dismissInboxConversation);
+  if(bindChat)document.querySelector('#close-conversation-view')?.addEventListener('click',dismissInboxConversation);
+  if(bindChat)document.querySelector('#toggle-details')?.addEventListener('click', () => setContactDetailsOpen(!contactDetailsAreOpen()));
   document.querySelector('#detail-close')?.addEventListener('click', () => setContactDetailsOpen(false));
   document.querySelector('#contact-commercial-type')?.addEventListener('change',classifySidebarContact);
   document.querySelector('#edit-contact-side')?.addEventListener('click',()=>void openCanonicalContactEditor(state.selectedConversation.contact_id));
@@ -1769,7 +1805,8 @@ function bindInbox({bindList=true}={}) {
   if(!bindList)return;
   const updateFilteredInbox=()=>{const list=document.querySelector('#conversation-list');if(list)updateInboxList(list,filteredInboxRows(),state.selectedConversation?.id);};
   document.querySelector('#new-manual-conversation')?.addEventListener('click',()=>void openManualConversation());
-  document.querySelector('#conversation-search')?.addEventListener('input',event=>{state.inboxQuery=event.target.value;updateFilteredInbox();});
+  let searchFrame=null;const searchScope=scopedPreference('inbox-filters'),searchInput=document.querySelector('#conversation-search');
+  searchInput?.addEventListener('input',event=>{state.inboxQuery=event.target.value;if(searchFrame!==null)return;searchFrame=requestAnimationFrame(()=>{searchFrame=null;if(state.view==='inbox'&&searchScope===scopedPreference('inbox-filters')&&searchInput.isConnected)updateFilteredInbox();});});
   document.querySelector('#inbox-folder')?.addEventListener('change',event=>{state.inboxFolder=event.target.value;updateFilteredInbox();});
   bindInboxTagFilter();refreshInboxTags();
   document.querySelectorAll('[data-filter]').forEach(button=>button.addEventListener('click',()=>{
@@ -1829,8 +1866,8 @@ function openAiCorrection(messageId) {
 function redrawMessageHistory(){
  const c=state.selectedConversation,scroll=document.querySelector('#message-scroll');if(!c||!scroll)return;
  if(['favorites','pinned','hidden'].includes(c.message_filter))c.filtered_messages=(c.filtered_messages||[]).filter(m=>(c.message_preferences?.[c.message_filter]||[]).includes(m.id));
- const top=scroll.scrollTop,atBottom=scroll.scrollHeight-scroll.clientHeight-top<100;
- scroll.innerHTML=conversationHistory(c);voicePlayersCleanup?.();voicePlayersCleanup=bindVoicePlayers(document.querySelector('#view-inbox'));scroll.scrollTop=atBottom?scroll.scrollHeight:top;
+ const position=captureConversationPosition(scroll);
+ scroll.innerHTML=conversationHistory(c);voicePlayersCleanup?.();voicePlayersCleanup=bindVoicePlayers(document.querySelector('#view-inbox'));conversationViewportBinding?.restore(position);markRenderedConversation();
  const bar=document.querySelector('.message-tools-bar');if(bar){const template=document.createElement('template');template.innerHTML=messageToolsBar(c);bar.innerHTML=template.content.firstElementChild.innerHTML;bar.querySelector('#clear-message-filter').hidden=!c.message_filter;if(c.message_filter)bar.querySelector('#message-filter-label').textContent=`${c.filtered_messages?.length||0} resultados`;}
 }
 function updateReplyPreview(){
@@ -1912,9 +1949,9 @@ async function sendMessage(event) {
  const pending=(pendingTextByConversation.get(key)||[]).filter(item=>item.status!=='unconfirmed'||Date.now()-Date.parse(item.created_at)<120_000);
  pending.push(temporary);
  pendingTextByConversation.set(key,pending);
- textarea.value='';messageDrafts.set(key,{value:'',start:0,end:0});replyTargets.delete(key);updateReplyPreview();textarea.focus({preventScroll:true});
+ textarea.value='';messageDrafts.set(key,{value:'',start:0,end:0});inboxComposerBinding?.clear();replyTargets.delete(key);updateReplyPreview();textarea.focus({preventScroll:true});
  const scroll=document.querySelector('#message-scroll');
- if(!conversation.message_filter&&scroll){scroll.insertAdjacentHTML('beforeend',renderMessage(temporary,conversation));scroll.scrollTop=scroll.scrollHeight;}
+ if(!conversation.message_filter&&scroll){scroll.insertAdjacentHTML('beforeend',renderMessage(temporary,conversation));scroll.scrollTop=scroll.scrollHeight;conversationViewportBinding?.jump();}
  try{
   const progress=conversation.channel==='instagram'?{}:{
    onProviderAccepted:()=>{
@@ -3153,6 +3190,7 @@ async function navigate(view, payload, {force=false,fromHistory=false}={}) {
     try{await enterPlatformContext();if(intent!==navigationIntent)return;}
     catch(error){if(!error.staleRequest)toast('Não foi possível abrir a Administração Atenva',error.message,'error');return;}
   }
+  if(state.view==='inbox'){inboxComposerBinding?.flush();if(view!=='inbox'){inboxComposerBinding?.destroy();inboxComposerBinding=null;conversationViewportBinding?.destroy();conversationViewportBinding=null;inboxProductivityBinding?.destroy();inboxProductivityBinding=null;inboxProductivityScope=null;}}
   const token = ++navigationToken;
   cancelWorkspaceCodeWarmup();
   if(view!=='inbox'){closeInboxMessageHover();conversationPreviewCleanup?.();conversationPreviewCleanup=null;closeInboxTagPopover();messageActionsCleanup?.();messageActionsCleanup=null;chatToolsCleanup?.();chatToolsCleanup=null;chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;}

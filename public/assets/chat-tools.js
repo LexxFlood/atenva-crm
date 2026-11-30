@@ -63,5 +63,5 @@ export function bindChatTools({root,api,conversationId,isCurrent,onSent,onError,
  }
  on(menu,'click',event=>{const button=event.target.closest('[data-attachment]');if(!button)return;close();const kind=button.dataset.attachment;if(kind==='camera')return void camera();fileInput.accept=kind==='visual'?'image/jpeg,image/png,video/mp4,video/3gpp':kind==='audio'?'audio/mpeg,audio/mp4,audio/aac,audio/ogg,audio/amr,audio/webm':'.pdf,.txt,.docx,.xlsx,.pptx';fileInput.value='';fileInput.click();});
  on(fileInput,'change',()=>{if(fileInput.files[0])preview(fileInput.files[0]);});
- return ()=>{disposed=true;controller.abort();removeDialog();};
+ const cleanup=()=>{disposed=true;controller.abort();removeDialog();};cleanup.previewFile=file=>{if(disposed||!whatsapp||!isCurrent())return;return preview(file);};return cleanup;
 }

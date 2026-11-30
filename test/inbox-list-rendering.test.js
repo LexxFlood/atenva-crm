@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createInboxBatches,primeInboxList,reconcileInboxList} from '../public/assets/inbox-list.js';
-import {InboxList} from './helpers/inbox-dom.js';
+import {InboxList,InboxNode} from './helpers/inbox-dom.js';
 
 const emptyMarkup='<p>Nenhuma conversa corresponde aos filtros.</p>';
 const markup=item=>`<div class="conversation-row" data-inbox-row="${item.id}"><b>${item.name}: ${item.unread_count}</b></div>`;
@@ -35,4 +35,11 @@ test('priming server-rendered rows avoids another render and filters/reordering 
 test('relative-time and branding revisions refresh rows without discarding unchanged rendered content',()=>{
  const list=new InboxList(),item={id:1,name:'Ana',unread_count:0};let minute=0,renders=0;const options={emptyMarkup,revision:()=>minute,renderRow:value=>{renders++;return markup(value);}};
  reconcileInboxList(list,[item],null,options);const node=list.children[0];minute++;assert.equal(reconcileInboxList(list,[item],null,options),false);assert.equal(renders,2);assert.equal(list.children[0],node);
+});
+test('new contiguous rows use a single parse and insertion while existing rows and the load-more footer remain mounted',()=>{
+ const list=new InboxList(),items=Array.from({length:500},(_,index)=>({id:index+1,name:'Pessoa '+index,unread_count:0}));let templates=0,inserts=0;
+ const create=list.ownerDocument.createElement,insert=list.insertBefore.bind(list);list.ownerDocument.createElement=(...args)=>{templates++;return create(...args);};list.insertBefore=(node,cursor)=>{if(node.children)inserts++;return insert(node,cursor);};
+ const options={emptyMarkup,renderRow:markup};reconcileInboxList(list,items,null,options);assert.equal(templates,1);assert.equal(inserts,1);const originals=[...list.children],footer=new InboxNode('footer');list.insertBefore(footer,null);
+ const next=[{id:900,name:'Nova no início',unread_count:1},...items.slice(0,200),{id:901,name:'Nova no meio',unread_count:1},...items.slice(200),{id:902,name:'Nova no fim',unread_count:1}];reconcileInboxList(list,next,901,options);
+ assert.deepEqual(list.children.slice(0,-1).map(node=>Number(node.dataset.inboxRow)),next.map(item=>item.id));assert.equal(list.children.at(-1),footer);for(const node of originals)assert.equal(list.children.find(row=>row.dataset.inboxRow===node.dataset.inboxRow),node);assert.equal(list.children[201].classList.contains('active'),true);assert.equal(templates,2,'All insertion ranges reuse one template per reconciliation');assert.equal(inserts,4);
 });

@@ -49,7 +49,7 @@ function fixture({messages=[],rendered=messages,conversation={},row={}}={}){
  const summary={id:7,last_message_id:10,last_message:'Prévia anterior',last_message_at:'2026-11-23 12:00:00',last_inbound_at:'2026-11-23 12:00:00',last_inbound_id:10,inbound_sort_ms:1795435200000,...row};
  const state={view:'inbox',user:{id:3,companyId:1},selectedConversation:selected,conversations:[summary]},captured={};
  const document={activeElement:composer,querySelector:selector=>({'#conversation-list':list,'#message-scroll':history,'#view-inbox':root,'#message-form':form,'#message-form textarea':composer}[selector]||history.querySelector(selector))};
- const context={state,csrfToken:'session-a',document,dateFromUtc,linkifyMessageText,escapeHtml:escape,
+ const context={state,inboxComposerBinding:null,conversationViewportBinding:null,csrfToken:'session-a',document,dateFromUtc,linkifyMessageText,escapeHtml:escape,
   messageSummary:item=>item.content,scheduleInboxLive:delay=>calls.scheduled.push(delay),syncConversationMode:()=>calls.mode++,
   bindVoicePlayers:target=>{assert.equal(target,root);calls.players++;return ()=>{};},voicePlayersCleanup:()=>{throw Error('Existing audio playback must not be disposed.');},
   renderMessage:item=>{calls.rendered.push(item.id);renderedMessages.set(item.id,plain(item));return `<div data-message-id="${item.id}"></div>`;},

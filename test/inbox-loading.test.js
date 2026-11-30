@@ -54,6 +54,16 @@ test('fresh cached conversations need no detail request to open',async()=>{
  assert.equal(subject.paints.length,1);assert.equal(subject.reads.length,0);assert.equal(subject.state.selectedConversation.id,7);
 });
 
+test('an overlapping fresh window retains already loaded history and its older-page cursor',async()=>{
+ const subject=inboxLoader(),old={id:7,messages:[1,2,3,4].map(id=>({id})),message_page:{oldest_id:1,has_older:false}};
+ subject.state.conversations=[{id:7,last_message_id:5}];subject.state.conversationsLoadedAt=Date.now();subject.context.conversationSnapshot=()=>old;subject.context.inboxChatPage=id=>`/api/conversations/${id}`;subject.context.conversationReads.load=(_key,loader)=>loader();
+ const pending=subject.load(7),fresh={id:7,messages:[3,4,5].map(id=>({id})),message_page:{oldest_id:3,has_older:true},message_preferences:{hidden:[2]}};subject.finish(fresh);await pending;
+ assert.deepEqual(Array.from(subject.state.selectedConversation.messages,message=>message.id),[1,2,3,4,5]);assert.equal(subject.state.selectedConversation.message_page.oldest_id,1);assert.equal(subject.state.selectedConversation.message_page.has_older,false);assert.deepEqual(subject.state.selectedConversation.message_preferences,{hidden:[2]});assert.deepEqual(old.messages.map(message=>message.id),[1,2,3,4]);
+});
+test('disjoint history windows are never joined across an unseen gap',async()=>{
+ const subject=inboxLoader(),old={id:7,messages:[1,2,3,4].map(id=>({id}))};subject.state.conversations=[{id:7,last_message_id:31}];subject.state.conversationsLoadedAt=Date.now();subject.context.conversationSnapshot=()=>old;subject.context.inboxChatPage=id=>`/api/conversations/${id}`;subject.context.conversationReads.load=(_key,loader)=>loader();const pending=subject.load(7);subject.finish({id:7,messages:[{id:30},{id:31}],message_page:{oldest_id:30,has_older:true}});await pending;assert.deepEqual(subject.state.selectedConversation.messages.map(message=>message.id),[30,31]);
+});
+
 function snapshotFixture(){
  const context={state:{user:{id:1,companyId:1,role:'agent',permissions:{}},view:'inbox',conversations:[{id:7,last_message_id:10}]},csrfToken:'session-a',structuredClone,refreshingConversationSnapshots:new WeakSet(),conversationSnapshotRevision:0,conversationPrefetches:new Map(),conversationReads:createReadCache(),conversationSnapshots:createReadCache(),navigator:{},document:{hidden:false},inboxChatPage:id=>`/api/conversations/${id}`,scopedPreference:()=>`${context.state.user.companyId}:${context.state.user.id}`};
  runInNewContext(app.slice(app.indexOf('function conversationReadPrefix('),app.indexOf('function preloadVisibleConversations('))+';this.remember=rememberConversation;this.snapshot=conversationSnapshot;this.prefetch=prefetchConversation;',context);return context;

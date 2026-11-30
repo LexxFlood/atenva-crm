@@ -1,7 +1,23 @@
+const searches=new WeakMap(),normalize=value=>String(value??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLocaleLowerCase('pt-BR'),digits=value=>String(value??'').replace(/\D/g,'');
+function searchable(item){
+ // Object keys are scoped to their loaded inbox and disappear with it. Compare
+ // the actual fields, including nested edits, before reusing normalized text.
+ const fields=[item.name,item.company,item.last_message,item.lead_source?.name,item.phone,item.whatsapp_id,item.whatsapp_profile_name,(item.tags||[]).join(' ')],prior=searches.get(item);
+ if(prior&&fields.every((value,index)=>value===prior.fields[index]))return prior;
+ const next={fields,text:normalize(fields.map(value=>value||'').join(' ')),phones:[digits(item.phone),digits(item.whatsapp_id)]};searches.set(item,next);return next;
+}
 export function filterInboxConversations(items,{query='',unread=false,tag='',tags=[],folder='inbox',origin=''}={}){
- items=items.filter(item=>{const p=item.inbox_preferences||{},hidden=Boolean(p.deleted_before&&(Number(item.last_message_id)||0)<=Math.max(0,p.deleted_before));return folder==='hidden'?hidden:!hidden&&(folder==='archived'?p.archived:folder==='favorites'?p.favorite:!p.archived);});
- const needle=String(query).toLocaleLowerCase('pt-BR'),[kind,id]=String(tag).split(':');
- return items.filter(item=>`${item.name||''} ${item.company||''} ${item.last_message||''} ${item.lead_source?.name||''} ${(item.tags||[]).join(' ')}`.toLocaleLowerCase('pt-BR').includes(needle)&&(!origin||(origin==='none'?!item.lead_source_id:String(item.lead_source_id)===String(origin)))&&(!unread||Number(item.unread_count)>0)&&(!tags.length||tags.some(tag=>(item.tags||[]).includes(tag)))&&(!tag||(kind==='tag'&&(item.tags||[]).includes(String(tag).slice(4)))||(kind==='stage'&&(Array.isArray(item.funnel_positions)?item.funnel_positions:[item]).some(position=>String(position.stage_id)===id))||(kind==='pipeline'&&(Array.isArray(item.funnel_positions)?item.funnel_positions:[item]).some(position=>String(position.pipeline_id)===id))));
+ const needle=normalize(query).trim(),phoneNeedle=/^\+?[\d\s().-]+$/.test(String(query).trim())?digits(query):'',[kind,id]=String(tag).split(':'),selectedTag=kind==='tag'?String(tag).slice(4):'';
+ return items.filter(item=>{
+  const p=item.inbox_preferences||{},hidden=Boolean(p.deleted_before&&(Number(item.last_message_id)||0)<=Math.max(0,p.deleted_before));
+  if(!(folder==='hidden'?hidden:!hidden&&(folder==='archived'?p.archived:folder==='favorites'?p.favorite:!p.archived)))return false;
+  if(origin&&(origin==='none'?item.lead_source_id:String(item.lead_source_id)!==String(origin)))return false;
+  if(unread&&!(Number(item.unread_count)>0))return false;
+  const itemTags=item.tags||[];if(tags.length&&!tags.some(value=>itemTags.includes(value)))return false;
+  if(tag){if(kind==='tag'){if(!itemTags.includes(selectedTag))return false;}else if(!['stage','pipeline'].includes(kind)||(Array.isArray(item.funnel_positions)?item.funnel_positions:[item]).every(position=>String(position[kind+'_id'])!==id))return false;}
+  if(!needle)return true;
+  const search=searchable(item);return Boolean(phoneNeedle&&search.phones.some(phone=>phone.includes(phoneNeedle)))||search.text.includes(needle);
+ });
 }
 export function inboxFunnelGroups(conversations,stages=[]){
  const groups=new Map();

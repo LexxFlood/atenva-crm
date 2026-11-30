@@ -7,7 +7,7 @@ export function inboxPreference(company,user,id){return asJson(get('SELECT value
 export function inboxBlocked(company,contact){return get('SELECT value FROM settings WHERE key=?',[`inbox-block:${company}:${contact}`])?.value==='true';}
 export function decorateInbox(company,user,rows){
  const blocked=new Set(all("SELECT substr(key,?) AS id FROM settings WHERE key GLOB ? AND value='true'",[`inbox-block:${company}:`.length+1,`inbox-block:${company}:*`]).map(row=>Number(row.id)));
- const prefix=`inbox:${company}:${user}:`,prefs=new Map(all('SELECT key,value FROM settings WHERE key LIKE ?',[prefix+'%']).map(r=>[Number(r.key.slice(prefix.length)),asJson(r.value,{})]));
+ const prefix=`inbox:${company}:${user}:`,prefs=new Map(all('SELECT key,value FROM settings WHERE key GLOB ?',[prefix+'*']).map(r=>[Number(r.key.slice(prefix.length)),asJson(r.value,{})]));
  return rows.map(row=>{const p=prefs.get(row.id)||{};return {...row,tags:asJson(row.tag_names,[]),inbox_preferences:p,unread_count:p.manual_unread?Math.max(1,row.unread_count):row.unread_count,inbox_blocked:blocked.has(row.contact_id)};}).sort(compareReceivedOrder);
 }
 export function conversationListAction(company,user,id,body){
