@@ -1,3 +1,5 @@
+import {attachDealPeople,contactRelatedBusinesses,attachContactBusinessLinks,contactBusinessIdSql} from './deal-people.js';
+import {contactCompanyRecord,attachContactCompanies} from './company-records.js';
 import {taskSourceSql} from './task-origin.js';
 import {decorateDealSources} from './lead-sources.js';
 import { all, get } from './db.js';
@@ -7,12 +9,12 @@ import {contactNameSql,dealRecordVersionSql,withDealRecordVersion} from './conta
 export {searchRecords} from './global-search.js';
 
 const acquisitionChannel="CASE ct.source WHEN 'whatsapp' THEN 'WhatsApp' WHEN 'instagram' THEN 'Instagram' WHEN 'facebook' THEN 'Facebook' WHEN 'meta_ads' THEN 'Meta Ads' WHEN 'google_ads' THEN 'Google Ads' WHEN 'indicacao' THEN 'Indicação' WHEN 'organico' THEN 'Orgânico' WHEN 'outro' THEN 'Outro' ELSE 'Cadastro manual' END";
-const projection = `SELECT ct.id,ct.company_id,ct.whatsapp_id,ct.phone,ct.name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS display_name,ct.commercial_type,ct.email,ct.segment,ct.location,ct.profile_picture_url,ct.source,ct.lifecycle,ct.qualification,ct.consent_status,ct.notes,ct.custom_fields,ct.created_at,ct.updated_at,ct.last_seen_at, COALESCE(o.name,ct.company) AS company, o.id AS organization_id, o.phone AS company_phone,o.email AS company_email,o.socials AS company_socials,o.website AS company_website,o.segment AS company_segment,GROUP_CONCAT(t.tag) AS tags,
+const projection = `SELECT ct.id,ct.company_id,ct.whatsapp_id,ct.phone,ct.name,ct.whatsapp_profile_name,ct.social,ct.address,ct.job_title,${contactNameSql('ct')} AS display_name,ct.commercial_type,ct.email,ct.segment,ct.location,ct.profile_picture_url,ct.source,ct.lifecycle,ct.qualification,ct.consent_status,ct.notes,ct.custom_fields,ct.created_at,ct.updated_at,ct.last_seen_at, COALESCE(o.name,ct.company) AS company, o.id AS organization_id, o.phone AS company_phone,o.email AS company_email,o.socials AS company_socials,o.website AS company_website,o.segment AS company_segment,GROUP_CONCAT(t.tag) AS tags,
       ${acquisitionChannel} AS acquisition_channel,
       d.id AS deal_id,d.lead_temperature,d.value_cents, d.score, d.status AS deal_status, d.lost_reason, COALESCE(ps.display_name,s.display_name,s.name) AS stage_name,p.id AS pipeline_id,p.name AS pipeline_name
       FROM contacts ct LEFT JOIN contact_tags t ON t.contact_id=ct.id
       LEFT JOIN organizations o ON o.id=ct.organization_id AND o.company_id=ct.company_id
-      LEFT JOIN deals d ON d.id=(SELECT owned.id FROM approved_deals owned JOIN pipeline_stages own_stage ON own_stage.id=owned.stage_id AND own_stage.company_id=ct.company_id JOIN pipelines own_pipeline ON own_pipeline.id=own_stage.pipeline_id AND own_pipeline.company_id=ct.company_id WHERE owned.contact_id=ct.id ORDER BY owned.id DESC LIMIT 1)
+      LEFT JOIN deals d ON d.id=${contactBusinessIdSql('ct')}
       LEFT JOIN pipeline_stages s ON s.id=d.stage_id AND s.company_id=ct.company_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=ct.company_id LEFT JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=ct.company_id WHERE ct.company_id=? GROUP BY ct.id`;
 
 const sources = ['WhatsApp','Instagram','Facebook','Meta Ads','Google Ads','Indicação','Orgânico','Outro','Cadastro manual'];
@@ -34,7 +36,7 @@ export function contactBrowser(companyId, url) {
   const dealFilter=Boolean(query.get('pipeline')||query.get('stage'));
   const filterRows=`SELECT ct.id,ct.updated_at,ct.name,COALESCE(o.name,ct.company) AS company,o.id AS organization_id,ct.lifecycle,ct.qualification,${acquisitionChannel} AS acquisition_channel${dealFilter?',p.id AS pipeline_id,COALESCE(ps.display_name,s.display_name,s.name) AS stage_name':''}
    FROM contacts ct LEFT JOIN organizations o ON o.id=ct.organization_id AND o.company_id=ct.company_id
-   ${dealFilter?'LEFT JOIN deals d ON d.id=(SELECT id FROM approved_deals WHERE contact_id=ct.id ORDER BY id DESC LIMIT 1) LEFT JOIN pipeline_stages s ON s.id=d.stage_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=ct.company_id LEFT JOIN pipelines p ON p.id=s.pipeline_id':''}
+   ${dealFilter?`LEFT JOIN deals d ON d.id=${contactBusinessIdSql('ct')} LEFT JOIN pipeline_stages s ON s.id=d.stage_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=ct.company_id LEFT JOIN pipelines p ON p.id=s.pipeline_id`:''}
    WHERE ct.company_id=?`;
   const cte=`WITH records AS (${filterRows}) `;
   const total=Number(get('SELECT COUNT(*) AS n FROM contacts WHERE company_id=?',[companyId]).n);
@@ -45,7 +47,7 @@ export function contactBrowser(companyId, url) {
   const page=Math.min(requested,pages);
   const ids=all((filters.length?cte+'SELECT id FROM records'+where:'SELECT id FROM contacts WHERE company_id=?')+' ORDER BY updated_at DESC,id DESC LIMIT ? OFFSET ?',[...(filters.length?params:[companyId]),pageSize,(page-1)*pageSize]).map(row=>row.id);
   const records=ids.length?all(projection.replace('GROUP BY ct.id',`AND ct.id IN (${ids.map(()=>'?').join(',')}) GROUP BY ct.id`),[companyId,...ids]):[];
-  const byId=new Map(records.map(row=>[row.id,row])),items=ids.map(id=>byId.get(id));
+  const byId=new Map(records.map(row=>[row.id,row])),items=attachContactBusinessLinks(companyId,attachContactCompanies(companyId,ids.map(id=>byId.get(id))));
   const options={
     pipelines:all('SELECT id,name FROM pipelines WHERE company_id=? ORDER BY name',[companyId]),
     stages:all(`SELECT DISTINCT COALESCE(display_name,name) AS name FROM pipeline_stages WHERE company_id=? ORDER BY name`,[companyId]).map(x=>x.name),
@@ -60,7 +62,7 @@ export function contactRecord(companyId,id) {
  if(!record)throw Object.assign(Error('Contato não encontrado.'),{statusCode:404});
  const links=get(`SELECT COUNT(d.id) AS deal_count,(SELECT cv.id FROM conversations cv WHERE cv.contact_id=? ORDER BY cv.id DESC LIMIT 1) AS conversation_id
   FROM approved_deals d JOIN pipeline_stages s ON s.id=d.stage_id AND s.company_id=? JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=? WHERE d.contact_id=?`,[id,companyId,companyId,id]);
- Object.assign(record,links);
+ const related=contactRelatedBusinesses(companyId,id);Object.assign(record,links,{related_deal_ids:related.map(row=>row.id),related_businesses:related,company_record:contactCompanyRecord(companyId,id)});
  return record;
 }
 // Mutation responses use the same scoped projection as a fresh business read.
@@ -73,11 +75,11 @@ export function dealRecords(companyId,identities) {
    FROM json_each(?) requested JOIN deals d ON d.id=json_extract(requested.value,'$.id') AND (json_extract(requested.value,'$.workflow_uuid') IS NULL OR d.workflow_uuid=json_extract(requested.value,'$.workflow_uuid'))
    JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id AND s.company_id=ct.company_id
    JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=ct.company_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=ct.company_id LEFT JOIN users u ON u.id=d.owner_id AND EXISTS(SELECT 1 FROM user_company_memberships owner_scope WHERE owner_scope.user_id=u.id AND owner_scope.company_id=ct.company_id)
-   LEFT JOIN organizations o ON o.id=ct.organization_id AND o.company_id=ct.company_id
+   LEFT JOIN organizations o ON o.id=COALESCE(d.organization_id,ct.organization_id) AND o.company_id=ct.company_id
    LEFT JOIN conversations cv ON cv.id=COALESCE((SELECT b.conversation_id FROM workflow_conversation_deals b JOIN conversations linked ON linked.id=b.conversation_id AND linked.contact_id=ct.id WHERE b.company_id=ct.company_id AND b.deal_id=d.id AND b.is_primary=1 ORDER BY linked.id DESC LIMIT 1),(SELECT id FROM conversations WHERE contact_id=ct.id ORDER BY id DESC LIMIT 1))
    WHERE ct.company_id=? ORDER BY CAST(requested.key AS INTEGER)`,[JSON.stringify(identities),companyId]);
  if(!records.length)return [];
- return attachDealTaskActivity(companyId,withContactReceivedOrder(companyId,decorateDealSources(companyId,records.map(withDealRecordVersion)),{sort:false}));
+ return attachDealPeople(companyId,attachDealTaskActivity(companyId,withContactReceivedOrder(companyId,decorateDealSources(companyId,records.map(withDealRecordVersion)),{sort:false})));
 }
 export function dealRecord(companyId,id) {
  const [record]=dealRecords(companyId,[{id}]);

@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {overviewMetrics,overviewOperationalBlocks,overviewMetricSelection,normalizeOverviewLayout} from '../public/assets/overview-layout-model.js';
+import {overviewDefaultMetrics,overviewMetrics,overviewOperationalBlocks,overviewMetricSelection,normalizeOverviewLayout} from '../public/assets/overview-layout-model.js';
 import {createOverviewSaveQueue} from '../public/assets/overview-layout.js';
 
 test('overview catalog is operational and legacy analytical preferences do not discard operational customization',()=>{
- assert.deepEqual(overviewMetrics,['new_contacts','open_conversations','unanswered_conversations','response_minutes','pending_tasks']);for(const key of ['pipeline_value','funnel','loss_reasons','won_deals','active_leads','mqls','sqls','handoffs'])assert.equal(overviewOperationalBlocks.includes(key),false);for(const key of ['traffic','operations','conversations','activity','tasks','automation'])assert.equal(overviewOperationalBlocks.includes(key),true);
- assert.deepEqual(overviewMetricSelection(['mqls','response_minutes','response_minutes']),['response_minutes']);assert.deepEqual(overviewMetricSelection(['mqls','sqls']),overviewMetrics);assert.deepEqual(overviewMetricSelection(null),overviewMetrics);
+ assert.equal(overviewMetrics.length,15);assert.deepEqual(overviewDefaultMetrics,['new_contacts','open_conversations','unanswered_conversations','response_minutes','pending_tasks']);for(const key of ['pipeline_value','funnel','loss_reasons','won_deals','active_leads','mqls','sqls','handoffs'])assert.equal(overviewOperationalBlocks.includes(key),false);for(const key of ['traffic','operations','conversations','activity','tasks','automation'])assert.equal(overviewOperationalBlocks.includes(key),true);
+ assert.deepEqual(overviewMetricSelection(['mqls','response_minutes','response_minutes']),['response_minutes']);assert.deepEqual(overviewMetricSelection(['mqls','sqls']),overviewDefaultMetrics);assert.deepEqual(overviewMetricSelection(null),overviewDefaultMetrics);
  const previous={traffic:{span:37,height:380,title:'Conversas da equipe',presentation:'line'},mqls:{hidden:false,title:'Indicador antigo'},loss_reasons:{hidden:false,order:2}};assert.deepEqual(normalizeOverviewLayout(previous),previous);
 });
 test('overview autosave serializes snapshots and Finish waits for edits made during an in-flight save',async()=>{

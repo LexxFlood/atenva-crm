@@ -53,3 +53,11 @@ test('the catalog only points at visible workspaces and returns inert descriptor
  assert.equal(ids(rows).has('admin:whatsapp'),false);
  assert.equal(ids(buildSearchActions({role:'manager'},views)).has('contacts:import'),true);
 });
+
+test('automatic advancement and qualification search shortcuts open account intelligence rather than their former menus',()=>{
+ for(const user of [{role:'admin',companyRole:'owner',companyId:7},{role:'agent',companyRole:'agent',companyId:7,permissions:{'account.view':true}}]){
+  const rows=buildSearchActions(user,views),advance=rows.find(row=>row.id==='automations:pipelines'),qualification=rows.find(row=>row.id==='knowledge:playbook');
+  assert.equal(advance.view,'administration');assert.equal(advance.action,'intelligence');assert.equal(advance.intelligence,'automatic_advancement');assert.equal(qualification.view,'administration');assert.equal(qualification.label,'Critérios de Qualificação');assert.equal(qualification.intelligence,'qualification');
+ }
+ const hidden=buildSearchActions({role:'agent',companyId:7,permissions:{'account.view':false}},views);assert.equal(hidden.some(row=>['automations:pipelines','knowledge:playbook'].includes(row.id)),false);
+});

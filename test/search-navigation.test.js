@@ -105,3 +105,9 @@ test('task results read current task details, escape their content and open the 
  assert.deepEqual(f.calls.map(call=>call.path),['/api/tasks/9']);assert.equal(f.calls[0].options.fresh,true);assert.match(f.detail.innerHTML,/Ligar para a pessoa/);assert.match(f.detail.innerHTML,/&lt;img/);assert.doesNotMatch(f.detail.innerHTML,/<img/);assert.equal(f.opens.at(-1).name,'detail-modal');
  f.taskButton.onclick();assert.equal(f.state.taskView,'day');assert.equal(f.state.taskCalendarDate.toISOString(),'2026-11-24T15:00:00.000Z');assert.deepEqual(plain(f.navigations.at(-1)),{view:'tasks',payload:{refresh:true},options:{force:true}});
 });
+
+test('intelligence shortcuts and legacy qualification descriptors navigate without triggering a write',async()=>{
+ for(const action of [{id:'new-qualification',view:'administration',action:'intelligence',intelligence:'qualification'},{id:'new-advancement',view:'administration',action:'intelligence',intelligence:'automatic_advancement'},{id:'old-playbook',view:'administration',action:'playbook'}]){
+  const f=fixture({actions:[action]});await f.navigator.onNavigate(action.view,{id:action.id});assert.deepEqual(plain(f.navigations),[{view:'administration',payload:{intelligence:action.intelligence||'qualification'},options:{force:true}}]);assert.equal(f.calls.length,0);
+ }
+});

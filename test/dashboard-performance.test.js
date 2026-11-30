@@ -91,7 +91,7 @@ test('dashboard counters keep each status, date window and company independent',
   assert.deepEqual({...metrics},{
     new_contacts:3,active_leads:3,leads:1,mqls:1,sqls:1,
     open_conversations:1,unanswered_conversations:1,unread_conversations:2,handoffs:1,
-    pipeline_value:0,won_deals:0,ai_resolutions:1,total_runs:3,pending_tasks:0,completed_tasks:0,overdue_tasks:0,response_minutes:null,response_samples:0
+    pipeline_value:0,won_deals:0,ai_resolutions:1,total_runs:3,pending_tasks:0,completed_tasks:0,overdue_tasks:0,undated_tasks:0,human_conversations:1,ai_conversations:0,closed_conversations:0,unread_in_period:1,received_messages:1,sent_messages:0,active_days:1,response_minutes:null,response_samples:0
   });
-  assert.deepEqual({...((await read('2026-11-10')).metrics)},{...metrics,new_contacts:0,open_conversations:0,unanswered_conversations:0,handoffs:0});
+  assert.deepEqual({...((await read('2026-11-10')).metrics)},{...metrics,new_contacts:0,open_conversations:0,unanswered_conversations:0,handoffs:0,human_conversations:0,unread_in_period:0,received_messages:0,active_days:0});
 });

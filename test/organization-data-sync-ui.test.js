@@ -46,7 +46,7 @@ test('conversation and deal labels honor the same manually edited contact identi
 test('live identity updates refresh the sidebar while preserving an open contact form draft',()=>{
  const title={},company={},avatar={getAttribute:()=> 'Nome antigo',querySelector:()=>null,outerHTML:''},fields=Array.from({length:4},()=>({})),name={value:'Rascunho não salvo'},email={value:'draft@example.test'},form={hidden:false,elements:{name,email}};
  const panel={querySelector:selector=>selector==='.detail-profile'?{querySelector:selector=>selector==='h3'?title:selector==='p'?company:selector==='.contact-avatar'?avatar:null}:selector==='#contact-side-form'?form:null,querySelectorAll:()=>fields};
- const context={state:{selectedConversation:{id:5}},document:{querySelector:()=>panel},contactDisplayName:contactName,contactAvatar:person=>`avatar:${contactName(person)}:${person.profile_picture_url||''}`};
+ const context={state:{selectedConversation:{id:5}},document:{querySelector:()=>panel},contactDisplayName:contactName,parseJson:value=>{try{return JSON.parse(value||'{}');}catch{return {};}},contactAvatar:person=>`avatar:${contactName(person)}:${person.profile_picture_url||''}`};
  const sync=runInNewContext(`(${functionSource('syncContactIdentity','contactAvatar')})`,context);
  const contact={id:5,display_name:'Nome salvo',name:'Nome salvo',company:'Empresa',phone:'5511999990000',email:'saved@example.test',segment:'Serviços',location:'Brasília'};
  sync(contact);assert.equal(title.textContent,'Nome salvo');assert.equal(company.textContent,'Empresa');assert.equal(avatar.outerHTML,'avatar:Nome salvo:');assert.equal(fields[1].textContent,contact.email);assert.equal(name.value,'Rascunho não salvo');assert.equal(email.value,'draft@example.test');

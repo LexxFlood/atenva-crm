@@ -22,7 +22,7 @@ function fixture(){
  const context={record:record(),resources:{stages,users,catalogsReady:true},canEdit:true,canDelete:true,busy:false,noteBusy:false,emailBusy:false,dirty:true,emailDirty:true,noteDraft:'Anotação em rascunho',immediatePending:new Map(),immediateRunning:false,immediateActive:null,immediatePromise:null,externalRefreshPending:false,movementRefreshPending:false,movementRefreshLoading:false,current:true,dealId:41,
   root:{isConnected:true,dataset:{},querySelector:selector=>elements.get(selector)||null,querySelectorAll:selector=>selector==='[data-deal-ribbon-stage]'?ribbon:selector==='[data-deal-won],[data-deal-lost],[data-deal-delete]'?[won,lost,remove]:[]},
   document:{querySelector:()=>null},valid:()=>context.current,etag:value=>`${value.workflow_uuid}:${value.workflow_version}`,crypto:{randomUUID},queueMicrotask,
-  status:(...args)=>messages.push(args),apiError:error=>errors.push(error),notify(){},refreshNotes(){},captureFormDraft:()=>null,
+  relatedDrafts:false,hasRelatedDrafts:()=>context.relatedDrafts,status:(...args)=>messages.push(args),apiError:error=>errors.push(error),notify(){},refreshNotes(){},captureFormDraft:()=>null,
   paintSavedRecord:(value,draft)=>{painted.push({value,draft});context.record=value;},onSaved:(...args)=>saved.push(args),prepareMutation:async(_before,body)=>body,
   api:(path,options)=>{const deferred=Promise.withResolvers();calls.push({path,options});pending.push(deferred);return deferred.promise;}
  };

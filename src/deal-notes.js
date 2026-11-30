@@ -1,6 +1,7 @@
 import {all,get,run,now} from './db.js';
+import {createHash} from 'node:crypto';
 import {checkWorkflowVersion,workflowEtag,workflowIdempotent} from './pipeline-workflow.js';
-import {requirePermission} from './role-permissions.js';
+import {requirePermission,effectivePermissions} from './role-permissions.js';
 
 const fail=(message,statusCode=400)=>Object.assign(new Error(message),{statusCode});
 const cleanVersion=value=>String(value||'').replace(/^"|"$/g,'');
@@ -20,8 +21,12 @@ function ownedDeal(companyId,dealId,context){
 
 const safeMetadata="CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END";
 const noteProjection=`SELECT a.id,a.description AS text,a.actor_id AS author_id,
- COALESCE(json_extract(${safeMetadata},'$.author_name'),u.name,'Usuário removido') AS author_name,a.created_at
+ COALESCE(json_extract(${safeMetadata},'$.author_name'),u.name,'Usuário removido') AS author_name,a.created_at,a.metadata AS note_metadata
  FROM activities a LEFT JOIN users u ON u.id=a.actor_id`;
+function noteDto(row,canEdit=true){
+ const {note_metadata,...note}=row;let metadata={};try{metadata=JSON.parse(note_metadata||'{}');}catch{}
+ return {...note,updated_at:metadata.note_updated_at||null,version:createHash('sha256').update(JSON.stringify([note.id,note.text,metadata.note_revision||0,metadata.note_updated_at||null])).digest('base64url'),can_edit:canEdit};
+}
 
 function readNotes(companyId,dealId,input,context){
  const deal=ownedDeal(companyId,dealId,context),limit=Number(input?.limit??100),before=input?.before_id==null||input.before_id===''?null:Number(input.before_id);
@@ -33,7 +38,7 @@ function readNotes(companyId,dealId,input,context){
   AND json_extract(${safeMetadata},'$.company_id')=?
   AND json_extract(${safeMetadata},'$.deal_uuid')=? ${before===null?'':'AND a.id<?'}
   ORDER BY a.id DESC LIMIT ?`,[deal.contact_id,deal.id,Number(companyId),deal.workflow_uuid,...(before===null?[]:[before]),limit+1]);
- const notes=rows.slice(0,limit).reverse().map(note=>({...note})),hasMore=rows.length>limit;
+ const canEdit=Boolean(effectivePermissions(context.user)['deals.edit']),notes=rows.slice(0,limit).reverse().map(note=>noteDto(note,canEdit)),hasMore=rows.length>limit;
  return {deal_id:deal.id,deal_uuid:deal.workflow_uuid,etag:workflowEtag(deal),notes,has_more:hasMore,next_before_id:hasMore?notes[0]?.id||null:null};
 }
 
@@ -58,11 +63,39 @@ function addNote(companyId,dealId,input,context,request){
   const metadata={company_id:Number(companyId),deal_uuid:current.workflow_uuid,author_name:author?.name||'Usuário',client_request_id:key};
   const id=Number(run(`INSERT INTO activities(contact_id,deal_id,actor_type,actor_id,action,description,metadata,created_at)
    VALUES(?,?,'human',?,'deal_note',?,?,?)`,[current.contact_id,current.id,context.user.id,text,JSON.stringify(metadata),createdAt]).lastInsertRowid);
-  return {deal_id:current.id,deal_uuid:current.workflow_uuid,etag:workflowEtag(current),note:{...get(`${noteProjection} WHERE a.id=?`,[id])}};
+  return {deal_id:current.id,deal_uuid:current.workflow_uuid,etag:workflowEtag(current),note:noteDto(get(`${noteProjection} WHERE a.id=?`,[id]))};
  });
 }
 
-export function handleDealNotes(method,companyId,dealId,input,context,request={}){
+function changeNote(method,companyId,dealId,noteId,input,context,request){
+ requirePermission(context,'deals.edit');
+ if(!input||typeof input!=='object'||Array.isArray(input))throw fail('Informe os dados da anotação.');
+ if(!Number.isSafeInteger(Number(noteId))||Number(noteId)<1)throw fail('Anotação inválida.');
+ const deal=ownedDeal(companyId,dealId,context);
+ if(input.expected_deal_uuid!==deal.workflow_uuid)throw fail('O negócio mudou. Reabra os dados antes de continuar.',409);
+ if(typeof input.expected_note_version!=='string'||!input.expected_note_version)throw fail('Atualize a anotação antes de alterar.');
+ if(method==='PATCH'&&(typeof input.text!=='string'||!input.text.trim()||input.text.trim().length>10000||/\u0000/.test(input.text)))throw fail('Escreva uma anotação de até 10.000 caracteres.');
+ const key=requestHeader(request,'idempotency-key')||input.client_request_id;
+ if(input.client_request_id&&requestHeader(request,'idempotency-key')&&input.client_request_id!==requestHeader(request,'idempotency-key'))throw fail('A chave da anotação difere da chave da requisição.');
+ const payload={expected_deal_uuid:deal.workflow_uuid,expected_note_version:input.expected_note_version,...(method==='PATCH'?{text:input.text.trim()}:{})};
+ return workflowIdempotent(Number(companyId),`${method}:deal-note:${deal.workflow_uuid}:${noteId}:author:${context.user.id}`,key,payload,deal.contact_id,()=>{
+  const current=ownedDeal(companyId,dealId,context);if(current.workflow_uuid!==payload.expected_deal_uuid)throw fail('O negócio mudou. Reabra os dados antes de continuar.',409);
+  const row=get(`${noteProjection} WHERE a.id=? AND a.deal_id=? AND a.contact_id=? AND a.action='deal_note' AND json_extract(${safeMetadata},'$.company_id')=? AND json_extract(${safeMetadata},'$.deal_uuid')=?`,[Number(noteId),current.id,current.contact_id,Number(companyId),current.workflow_uuid]);
+  if(!row)throw fail('Anotação não encontrada neste negócio.',404);
+  if(noteDto(row).version!==payload.expected_note_version)throw fail('A anotação foi alterada. Atualize antes de salvar.',409);
+  const stamp=now();
+  if(method==='PATCH'){
+   let metadata={};try{metadata=JSON.parse(row.note_metadata||'{}');}catch{}
+   metadata={...metadata,note_revision:(Number(metadata.note_revision)||0)+1,note_updated_at:stamp,note_edited_by:context.user.id};
+   run('UPDATE activities SET description=?,metadata=? WHERE id=?',[payload.text,JSON.stringify(metadata),Number(noteId)]);
+  }else run("DELETE FROM activities WHERE id=? AND action='deal_note'",[Number(noteId)]);
+  run("INSERT INTO security_events(user_id,event_type,details) VALUES(?,?,?)",[context.user.id,method==='PATCH'?'deal_note_edited':'deal_note_deleted',JSON.stringify({company_id:Number(companyId),deal_id:current.id,deal_uuid:current.workflow_uuid,note_id:Number(noteId),original_author_id:row.author_id,at:stamp})]);
+  return method==='PATCH'?{deal_id:current.id,deal_uuid:current.workflow_uuid,note:noteDto(get(`${noteProjection} WHERE a.id=?`,[Number(noteId)]))}:{deal_id:current.id,deal_uuid:current.workflow_uuid,deleted:true,note_id:Number(noteId)};
+ });
+}
+
+export function handleDealNotes(method,companyId,dealId,input,context,request={},noteId=null){
+ if(noteId!==null&&['PATCH','DELETE'].includes(method))return changeNote(method,companyId,dealId,noteId,input,context,request);
  if(method==='GET')return readNotes(companyId,dealId,input,context);
  if(method==='POST')return addNote(companyId,dealId,input,context,request);
  throw fail('Método não permitido para anotações.',405);

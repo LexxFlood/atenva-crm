@@ -2,7 +2,7 @@
 export function createAdministrationWorkspace(runtime){
  const {state,applyCompanyBrand,canUse,closeModals,companyRequestHeaders,document,escapeHtml,icon,initials,manageCompanyTaskTypes,manageLeadSources,manageLossReasons,openModal,openTextSizeSettings,relativeTime,scopedPreference}=runtime;
 let administrationRenderVersion=0,whatsAppNumbersController=null,intelligenceSettingsController=null;
-async function renderAdministration({initialRead}={}) {
+async function renderAdministration({initialRead,intelligence=null}={}) {
   const context=runtime.captureContext('administration'),{api,toast}=context;if(!context.isCurrent())return;
   const version=++administrationRenderVersion,scope=scopedPreference('administration-load'),session=runtime.csrfToken,navigation=runtime.navigationToken,headers={...companyRequestHeaders(),'X-CSRF-Token':session},sameContext=()=>scope===scopedPreference('administration-load')&&session===runtime.csrfToken&&navigation===runtime.navigationToken&&state.view==='administration'&&context.isCurrent(),current=()=>version===administrationRenderVersion&&sameContext();
   const expandedSection=document.querySelector('#view-administration .admin-section[open]')?.id;
@@ -52,7 +52,7 @@ async function renderAdministration({initialRead}={}) {
   async function loadIntelligenceSettings(){
    if(!current()||intelligenceLoading)return;if(intelligenceSettingsController){if(!intelligenceSettingsController.isDirty())void intelligenceSettingsController.refresh();return;}
    intelligenceLoading=true;const body=intelligenceSection.querySelector('[data-intelligence-settings-body]');body.innerHTML='<p role="status">Carregando configurações de inteligência…</p>';
-   try{const {mountPlatformIntelligenceSettings}=await import('./platform-intelligence-settings.js');if(!current()||!body.isConnected)return;intelligenceSettingsController=mountPlatformIntelligenceSettings(body,{api:(path,options={})=>{if(!current())throw Error('A empresa ou sessão mudou. Reabra as Configurações da Conta.');return api(path,{...options,headers:{...options.headers,...headers}});},companyId,isCurrent:current,canEdit:()=>!readOnlyAccount&&canUse(state.user,'account.intelligence.manage'),escapeHtml,icon,toast,document});}
+   try{const {mountPlatformIntelligenceSettings}=await import('./platform-intelligence-settings.js');if(!current()||!body.isConnected)return;intelligenceSettingsController=mountPlatformIntelligenceSettings(body,{api:(path,options={})=>{if(!current())throw Error('A empresa ou sessão mudou. Reabra as Configurações da Conta.');return api(path,{...options,headers:{...options.headers,...headers}});},companyId,isCurrent:current,canEdit:()=>!readOnlyAccount&&canUse(state.user,'account.intelligence.manage'),escapeHtml,icon,toast,document,onOpenAdvancement:options=>runtime.openAutomaticAdvancementSettings?.(options)});}
    catch(error){if(current()&&body.isConnected){body.innerHTML=`<p role="alert">${escapeHtml(error.message)}</p><button type="button" class="ghost-button" data-intelligence-code-retry>Tentar novamente</button>`;body.querySelector('[data-intelligence-code-retry]').onclick=()=>void loadIntelligenceSettings();}}
    finally{intelligenceLoading=false;}
   }
@@ -147,7 +147,7 @@ async function renderAdministration({initialRead}={}) {
   if(expandedSection){const section=document.getElementById(expandedSection);if(section)section.open=true;}
   if(usersSection.open)void loadAccessUsers();
   if(whatsAppSection.open)void loadWhatsAppNumbers();
-  if(intelligenceSection.open)void loadIntelligenceSettings();
+  if(['conversation_summary','channel_attribution','automatic_advancement','qualification'].includes(intelligence)){intelligenceSection.open=true;await loadIntelligenceSettings();if(current()&&intelligenceSettingsController){await intelligenceSettingsController.ready;if(current())await intelligenceSettingsController.open(intelligence);}}else if(intelligenceSection.open)void loadIntelligenceSettings();
 }
 
  return {render:renderAdministration};

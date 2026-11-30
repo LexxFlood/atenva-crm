@@ -31,6 +31,14 @@ test('read-only users see the current responsible user without mutation and live
  const f=fixture();await f.controller.load();f.controller.sync(2);assert.equal(f.root.querySelector('[data-contact-owner]').value,'2');assert.equal(f.requests.length,1);f.controller.sync(undefined);assert.equal(f.root.querySelector('[data-contact-owner]').value,'2');
 });
 
+test('the first option removes the responsible user immediately and confirms an explicit null acknowledgement',async()=>{
+ const cleared={...ack(null),owner_name:null,transfer:{...ack(null).transfer,owner_name:null},conversation:{...ack(null).conversation,assigned_to:null}};
+ const f=fixture((_path,options)=>options.method?cleared:choices());await f.controller.load();assert.equal(f.root.querySelector('option').disabled,false);
+ await f.select('');assert.deepEqual(f.requests[1].options.body,{owner_id:null});assert.equal(f.changes.length,1);assert.equal(f.root.querySelector('[data-contact-owner]').value,'');assert.equal(f.root.querySelector('[data-contact-owner]').disabled,false);await f.select('');assert.equal(f.requests.length,2);
+ const empty=fixture((_path,options)=>options.method?cleared:{...choices(),owners:[]});await empty.controller.load();assert.equal(empty.root.querySelector('[data-contact-owner]').disabled,false);await empty.select('');assert.equal(empty.requests.length,2);
+ for(const bad of [{contact_id:10,conversation:{id:14,contact_id:10}},{...cleared,owner_id:undefined},{...cleared,owner_id:0}]){const invalid=fixture((_path,options)=>options.method?bad:choices());await invalid.controller.load();await invalid.select('');assert.equal(invalid.changes.length,0);assert.match(invalid.root.innerHTML,/confirmar a transferência/);assert.equal(invalid.root.querySelector('[data-contact-owner]').value,'1');}
+});
+
 test('an ambiguous automatic save rolls back the selection and requires a fresh ownership read without retrying',async()=>{
  let saved=false;const f=fixture((_path,options)=>{if(options.method){saved=true;throw Error('Conexão interrompida');}return choices(saved?2:1);});await f.controller.load();await f.select();
  assert.match(f.root.innerHTML,/Atualize os responsáveis antes/);assert.equal(f.root.querySelector('[data-contact-owner]').disabled,true);assert.equal(f.root.querySelector('[data-contact-owner]').value,'1');await f.select('3');assert.equal(f.requests.length,2);
@@ -63,6 +71,12 @@ function appFixture(reader=(_path,options)=>options.method?ack():choices()){
 
 test('the actual sidebar transfer updates linked inbox assignments and invalidates their caches while preserving the composer and loaded history',async()=>{
  const f=appFixture();for(const id of [14,15,16]){f.reads.put(`conversation:${id}:old`,{});f.snapshots.put(`conversation:${id}:old`,{});}await f.actions.mount();const select=f.root.querySelector('[data-contact-owner]');select.value='2';await select.dispatch('change');assert.equal(f.state.selectedConversation.assigned_to,2);assert.equal(f.state.selectedConversation.messages,f.messages);assert.equal(f.state.selectedConversation.name,'Contato atual');assert.equal(f.state.conversations[0].assigned_to,2);assert.equal(f.state.conversations[1].assigned_to,2);assert.equal(f.state.conversations[1].business.owner_id,2);assert.equal(f.state.conversations[2].assigned_to,1);assert.equal(f.reads.get('conversation:14:old'),undefined);assert.equal(f.snapshots.get('conversation:15:old'),undefined);assert.ok(f.reads.get('conversation:16:old'));assert.deepEqual(f.scheduled,[0]);assert.equal(f.state.inboxListVersion,'');assert.equal(f.state.conversationsLoadedAt,0);assert.equal(f.identities.length,1);assert.equal(f.toasts[0][0],'Contato transferido');assert.equal(f.composer.value,'Rascunho preservado');
+});
+
+test('the sidebar clears linked assignments as null and keeps another contact and drafts intact',async()=>{
+ const cleared={...ack(null),owner_name:null,transfer:{...ack(null).transfer,owner_name:null},conversation:{...ack(null).conversation,assigned_to:null}};
+ const f=appFixture((_path,options)=>options.method?cleared:choices());await f.actions.mount();const select=f.root.querySelector('[data-contact-owner]');select.value='';await select.dispatch('change');
+ assert.equal(f.state.selectedConversation.assigned_to,null);assert.equal(f.state.conversations[0].assigned_to,null);assert.equal(f.state.conversations[1].business.owner_id,null);assert.equal(f.state.conversations[2].assigned_to,1);assert.equal(f.state.selectedConversation.messages,f.messages);assert.equal(f.composer.value,'Rascunho preservado');
 });
 
 test('the actual lazy binding rejects late company, user, session, navigation, conversation and permission responses',async()=>{

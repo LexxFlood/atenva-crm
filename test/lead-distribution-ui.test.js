@@ -11,14 +11,15 @@ const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{reso
 const data={config:{distribution_enabled:true,seller_ids:[7],followup_enabled:true,delays_hours:[24,72]},sellers:[{id:7,name:'Alice & Equipe'},{id:8,name:'Bruno <plantão>'}]};
 
 function fixture(initial=data){
- const writes=[],toasts=[],fieldset={disabled:false},status={textContent:''};let current=true;
+ const writes=[],toasts=[],fieldset={disabled:false},status={textContent:''},nodes=new Map();let current=true;
+ const detail=()=>({textContent:'',hidden:false,classList:{toggle(){},add(){},remove(){}}});for(const selector of ['[data-distribution-count]','[data-distribution-summary]','[data-distribution-badge]','[data-distribution-search]','[data-distribution-all]','[data-distribution-clear]','[data-distribution-no-results]'])nodes.set(selector,detail());
  const form={fields:[['distribution','on'],['seller','7'],['seller','8']],attributes:{},querySelector:()=>fieldset,setAttribute(key,value){this.attributes[key]=value;}};
- const section={innerHTML:'',querySelector:selector=>selector==='form'?form:status},host={replaceChildren(node){this.child=node;}};
+ const section={innerHTML:'',querySelector:selector=>selector==='form'?form:selector==='[data-sales-status]'?status:nodes.get(selector)||null,querySelectorAll:()=>[]},host={replaceChildren(node){this.child=node;}};
  const document={createElement:()=>section};
- const FormData=class{constructor(node){this.fields=node.fields;}has(name){return this.fields.some(([key])=>key===name);}getAll(name){return this.fields.filter(([key])=>key===name).map(([,value])=>value);}};
+ const FormData=class{constructor(node){this.fields=fieldset.disabled?[]:node.fields;}has(name){return this.fields.some(([key])=>key===name);}getAll(name){return this.fields.filter(([key])=>key===name).map(([,value])=>value);}};
  const render=runInNewContext(source.replace('export function renderSalesAutomation','function renderSalesAutomation')+'\nrenderSalesAutomation',{document,FormData});
  render(host,initial,{api:(path,options)=>{const waiting=deferred();writes.push({path,options,waiting});return waiting.promise;},toast:(...args)=>toasts.push(args),isCurrent:()=>current});
- return {section,host,form,fieldset,status,writes,toasts,stale(){current=false;},submit:()=>form.onsubmit({preventDefault(){},currentTarget:form})};
+ return {section,host,form,fieldset,status,nodes,writes,toasts,stale(){current=false;},change:()=>form.onchange(),submit:()=>form.onsubmit({preventDefault(){},currentTarget:form})};
 }
 
 test('the actual distribution renderer names participants and saves only the shift, without hidden follow-up changes',async()=>{
@@ -37,6 +38,13 @@ test('empty selection is validated and failed saves retain the selected shift fo
 
 test('stale session or company cannot submit or paint a late save confirmation',async()=>{
  const f=fixture();const saving=f.submit();f.stale();f.writes[0].waiting.resolve(data);await saving;assert.equal(f.toasts.length,0);assert.equal(f.status.textContent,'Salvando…');await f.submit();assert.equal(f.writes.length,1);
+});
+
+test('the distribution roster summarizes the current shift and shows unsaved edits without altering distribution rules',async()=>{
+ const f=fixture();assert.equal(f.nodes.get('[data-distribution-count]').textContent,'2 de 2');assert.match(f.nodes.get('[data-distribution-summary]').textContent,/Alice.*Bruno/);assert.equal(f.nodes.get('[data-distribution-badge]').textContent,'Alterações pendentes');
+ f.form.fields=[['seller','8']];f.change();assert.equal(f.nodes.get('[data-distribution-count]').textContent,'1 de 2');assert.equal(f.nodes.get('[data-distribution-summary]').textContent,'Bruno <plantão>');assert.match(f.status.textContent,/não salvas/);
+ const saving=f.submit();assert.deepEqual(plain(f.writes[0].options.body),{distribution_enabled:false,seller_ids:[8]});f.writes[0].waiting.resolve(data);await saving;assert.equal(f.nodes.get('[data-distribution-badge]').textContent,'Distribuição pausada');
+ const guarded=fixture({...data,sellers:[{id:7,name:'Alice'},{id:8,name:'Inativo',is_active:0},{id:9,name:'Inativo booleano',is_active:false}]});assert.doesNotMatch(guarded.section.innerHTML,/Inativo/);const guardedSaving=guarded.submit();assert.deepEqual(plain(guarded.writes[0].options.body),{distribution_enabled:true,seller_ids:[7]});guarded.writes[0].waiting.resolve({});await guardedSaving;
 });
 
 function hub({allowed=true,tab='relationships'}={}){

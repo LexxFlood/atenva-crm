@@ -1,3 +1,4 @@
+import {applyDealPeopleSchema} from './deal-people-schema.js';
 import {applyPipelineWorkflowSchema} from './pipeline-workflow-schema.js';
 import {applyPasswordRecoverySchema} from './password-recovery-schema.js';
 import {applyPipelineOutcomeSchema} from './pipeline-outcome-schema.js';
@@ -386,6 +387,7 @@ applyPipelineOutcomeSchema(db);
 applySupportSchema(db);
 applyConversationLearningSchema(db);
 applyChatbotSchema(db);
+applyDealPeopleSchema(db);
 db.exec(`INSERT OR IGNORE INTO tag_definitions (name, category, campaign_name)
   SELECT DISTINCT tag, CASE WHEN lower(tag) IN ('inbound','google ads','meta ads') THEN 'campaign' ELSE 'manual' END,
     CASE WHEN lower(tag) IN ('inbound','google ads','meta ads') THEN tag ELSE NULL END
@@ -526,6 +528,7 @@ export async function reloadDatabaseFromSnapshot(leaseToken = '') {
     applySupportSchema(db);
     applyConversationLearningSchema(db);
     applyChatbotSchema(db);
+    applyDealPeopleSchema(db);
     ensurePerformanceIndexes();
     return true;
   } catch (error) {

@@ -25,7 +25,7 @@ export function createSearchNavigator({state,document,api,navigate,openModal,clo
   if(action.action==='people'||action.action==='companies')state.contactView=action.action==='people'?'people':'companies';
   if(action.action==='automationTab')state.automationTab=action.tab;
   if(action.action==='pipelineMode')preparePipeline({mode:action.mode});
-  const payload=action.action==='integration'?{expanded:action.expanded}:action.action==='playbook'?{openPlaybook:true}:{refresh:true};
+  const payload=action.action==='integration'?{expanded:action.expanded}:action.action==='intelligence'?{intelligence:action.intelligence}:action.action==='playbook'?{intelligence:'qualification'}:{refresh:true};
   if(!await go(action.view,payload))return;
   switch(action.action){
    case 'selector':case 'section':control(action.view,action.selector,action.section);break;

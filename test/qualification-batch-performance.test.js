@@ -35,27 +35,28 @@ function person(scope,{type='lead',qualification='lead',lifecycle='lead',company
  return {id,deal};
 }
 
-test('bulk keyset recalculation covers more than two batches, only lead/customer cohort, with bounded reads and zero no-op updates',()=>{
+test('bulk keyset recalculation covers more than two batches, only lead/prospect/customer cohort, with bounded reads and zero no-op updates',()=>{
  const scope=tenant(),foreign=tenant(),people=[];
  transaction(()=>{for(let index=0;index<600;index++){
   const bucket=index%4,expected=['lead','mql','sql','customer'][bucket];
   people.push({...person(scope,{type:bucket===3?'customer':'lead',qualification:expected,lifecycle:bucket===3?'customer':'lead',score:bucket===3?null:[10,60,90][bucket],commercial:bucket===1?{}:completeCommercial}),expected});
  }});
- // Legacy null types use the same customer/lead fallback as the existing bulk
- // cohort. Prospect/staff/partner/other are deliberately recalculated elsewhere.
+ // Legacy null types use the same customer/lead fallback as the bulk cohort.
+ // Prospects participate too; staff, partners and other contacts stay excluded.
  people.push({...person(scope,{type:null,qualification:'customer',lifecycle:'customer'}),expected:'customer'});
  people.push({...person(scope,{type:null}),expected:'lead'});
- const ignored=['prospect','staff','partner','other'].map(type=>person(scope,{type,qualification:'mql',score:type==='prospect'?90:null}));
+ const prospect=person(scope,{type:'prospect',qualification:'sql',score:90});people.push({...prospect,expected:'sql'});
+ const ignored=['staff','partner','other'].map(type=>person(scope,{type,qualification:'mql'}));
  const hidden=person(foreign,{score:90}),before=all('SELECT id,qualification,updated_at FROM contacts WHERE company_id=? ORDER BY id',[scope.company]);
  operations.length=0;const totals=recalculateQualifications(scope.company),measured=[...operations];
- assert.deepEqual(totals,{lead:151,mql:150,sql:150,customer:151});
+ assert.deepEqual(totals,{lead:151,mql:150,sql:151,customer:151});
  assert.ok(measured.length<20,`Expected bounded SQL, saw ${measured.length} statements`);
  assert.equal(measured.filter(item=>/^\s*UPDATE\b/i.test(item.sql)).length,0);
  assert.deepEqual(all('SELECT id,qualification,updated_at FROM contacts WHERE company_id=? ORDER BY id',[scope.company]),before);
- for(const item of [people[0],people[255],people[256],people[511],people[512],people[599],people[600],people[601]])assert.equal(get('SELECT qualification FROM contacts WHERE id=?',[item.id]).qualification,item.expected);
+ for(const item of [people[0],people[255],people[256],people[511],people[512],people[599],people[600],people[601],people[602]])assert.equal(get('SELECT qualification FROM contacts WHERE id=?',[item.id]).qualification,item.expected);
  for(const item of ignored)assert.deepEqual({...get('SELECT qualification,updated_at FROM contacts WHERE id=?',[item.id])},{qualification:'mql',updated_at:stamp});
  assert.deepEqual({...get('SELECT qualification,updated_at FROM contacts WHERE id=?',[hidden.id])},{qualification:'lead',updated_at:stamp});
- assert.equal(recalculateContactQualification(ignored[0].id),'sql');
+ assert.equal(recalculateContactQualification(prospect.id),'sql');
  assert.equal(get('SELECT qualification FROM contacts WHERE id=?',[hidden.id]).qualification,'lead');
 });
 

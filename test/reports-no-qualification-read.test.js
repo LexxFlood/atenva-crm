@@ -172,8 +172,10 @@ test('old layout and revenue callbacks reject same-identity session or permissio
  }
 });
 
-test('only report warming drops the unused config; legacy pipeline automation still reads it',()=>{
+test('qualification criteria stay out of report warming and Knowledge after moving to account intelligence',()=>{
  assert.deepEqual(workspaceWarmReads.qualification,[]);
- const legacy=source.slice(source.indexOf('async function renderLegacyPipelineAutomations('),source.indexOf('\nasync function ',source.indexOf('async function renderLegacyPipelineAutomations(')+1));
- assert.match(legacy,/api\('\/api\/qualification\/config'\)/);
+ const knowledge=source.slice(source.indexOf('async function renderKnowledge('),source.indexOf('async function openClientOnboarding('));
+ assert.doesNotMatch(knowledge,/qualification\/config|data-knowledge-playbook/);
+ const automations=source.slice(source.indexOf('async function renderAutomations('),source.indexOf('let formsWorkspace;',source.indexOf('async function renderAutomations(')));
+ assert.doesNotMatch(automations,/data-automation-tab="pipelines"/);
 });

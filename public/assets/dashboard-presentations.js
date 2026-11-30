@@ -1,4 +1,5 @@
 import {insightBlockId} from './insights-layout-model.js';
+import {overviewOperationRows} from './overview-layout-model.js';
 const row=(label,...values)=>({label,values});
 const metric=(label,value,format='number')=>({kind:'metric',series:[{label:'Valor',format}],rows:[row(label,value)]});
 const stats=items=>({kind:'mixed',series:[{label:'Valor'}],rows:items.map(([label,value,format])=>({...row(label,value),format}))});
@@ -8,7 +9,11 @@ const date=value=>!value?'—':/^\d{4}-\d{2}-\d{2}$/.test(value)?new Date(value+
 export function overviewPresentationModels(d){
  const models={},m=d.metrics||{};for(const [key,value] of Object.entries(m))models[key]=metric('No período',value,key==='response_minutes'?'minutes':key==='pipeline_value'?'money':'number');
  models.traffic={kind:'volume',labelTitle:'Dia',series:[{label:'Recebidas',color:'#8fcf55'},{label:'Enviadas',color:'#286b50'}],rows:(d.trend||[]).map(item=>row(item.day,item.inbound,item.outbound)),pieRows:[row('Recebidas',(d.trend||[]).reduce((sum,item)=>sum+Number(item.inbound||0),0)),row('Enviadas',(d.trend||[]).reduce((sum,item)=>sum+Number(item.outbound||0),0))]};
- models.operations=stats([['Conversas em andamento',m.open_conversations??0],['Aguardando resposta',m.unanswered_conversations??0],['Tarefas pendentes',m.pending_tasks??0],['Tarefas concluídas',m.completed_tasks??0],['Tarefas atrasadas',m.overdue_tasks??0]]);
+ models.operations=stats(overviewOperationRows(m));
+ models.task_status={kind:'distribution',labelTitle:'Situação',series:[{label:'Tarefas'}],rows:[row('Pendentes no prazo',Math.max(0,Number(m.pending_tasks||0)-Number(m.overdue_tasks||0))),row('Pendentes atrasadas',m.overdue_tasks??0),row('Concluídas no período',m.completed_tasks??0)]};
+ models.service_modes={kind:'distribution',labelTitle:'Modo',series:[{label:'Conversas em andamento'}],rows:[row('Atendimento humano',m.human_conversations??m.handoffs??0),row('Automático ou copiloto',m.ai_conversations??0)]};
+ models.lead_channels={kind:'distribution',labelTitle:'Canal',series:[{label:'Novos leads'}],rows:(d.lead_channels||[]).map(item=>row(item.name,item.count))};
+ models.contacts_daily={kind:'time',labelTitle:'Dia',series:[{label:'Novos leads'}],rows:(d.trend||[]).map(item=>row(item.day,item.contacts))};
  models.funnel={kind:'funnel',labelTitle:'Etapa',series:[{label:'Negócios'},{label:'Valor',format:'money',chart:false}],rows:(d.stages||[]).map(item=>({...row(item.name,item.deal_count,item.value_cents),color:item.color}))};
  models.loss_reasons={kind:'distribution',labelTitle:'Motivo',series:[{label:'Perdas'},{label:'Participação',format:'percent',chart:false},{label:'Valor',format:'money',chart:false}],rows:(d.loss_reasons||[]).map(item=>({...row(item.label,item.value,item.percentage,item.amount_cents),color:item.color}))};
  models.conversations=records(['Última mensagem','Etapa','Não lidas','Última atividade'],(d.conversations||[]).map(item=>row(item.name||item.phone,item.last_message,item.stage_name||'—',item.unread_count,date(item.last_message_at))));

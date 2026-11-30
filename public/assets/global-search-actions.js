@@ -6,10 +6,10 @@ const aliases={
  pipeline:'funil funis etapas colunas negócios oportunidades vendas kanban lista intenção origem',qualification:'relatório relatórios insights métricas análises gráficos conversão receita',
  contacts:'contato contatos pessoa pessoas empresa empresas telefone número whatsapp cliente lead prospect parceiro colaborador',
  tasks:'tarefas agenda calendário atividade atividades lembretes compromisso',email:'email e-mail correio mensagens caixa de entrada',
- automations:'automação automações avanço automático etapas relacionamentos cadências sequências disparos campanhas',
- forms:'formulário formulários pesquisas respostas modelos captação leads',knowledge:'conhecimento playbook fontes documentos qualificação regras MQL SQL',
+ automations:'automação automações relacionamentos cadências sequências disparos campanhas distribuição leads chatbots',
+ forms:'formulário formulários pesquisas respostas modelos captação leads',knowledge:'conhecimento playbook fontes documentos atendimento arquivos materiais',
  agent:'agente atenva inteligência artificial IA autonomia copiloto atendimento',meta:'integrações conectar contas whatsapp facebook instagram meta google agenda anúncios',
- 'meta-ads':'canais aquisição tráfego meta ads google ads anúncios campanhas investimento',administration:'configurações da conta empresa preferências acessos convites usuários permissões whatsapp fluxo número',
+ 'meta-ads':'canais aquisição tráfego meta ads google ads anúncios campanhas investimento',administration:'configurações da conta empresa preferências inteligência resumo origem canal avanço automático qualificação MQL SQL acessos convites usuários permissões whatsapp fluxo número',
  'platform-administration':'administração atenva plataforma empresas organizações contas clientes acessos globais',support:'contato suporte ajuda erro problema solicitação chamado atendimento prints',
  'content-approval':'aprovação conteúdo publicações campanhas revisão',
  'padock-orders':'pedidos encomendas produção','padock-quotes':'orçamentos propostas','padock-clients':'clientes empresas','padock-finance':'financeiro pagamentos recebimentos','padock-fiscal':'notas fiscais nfe','padock-print':'ordens produção impressão'
@@ -43,11 +43,14 @@ export function buildSearchActions(user,visibleViews=[]){
  add('qualification','reports:customize','Personalizar Relatórios','editar adicionar remover mover redimensionar blocos gráficos tabelas relatórios personalizar',{action:'selector',selector:'.funnel-head-actions > button[aria-pressed]'});
  add('forms','forms:new','Criar formulário','novo formulário pesquisa perguntas captação respostas',{action:'selector',selector:'[data-new]'});
  add('knowledge','knowledge:new','Adicionar conhecimento','nova fonte documento conhecimento playbook',{action:'selector',selector:'[data-add-knowledge]'});
- add('knowledge','knowledge:playbook','Playbook de qualificação','critérios regras classificação MQL SQL qualificação pontuação score fit',{action:'playbook'});
+ add('administration','knowledge:playbook','Critérios de Qualificação','critérios regras classificação MQL SQL qualificação pontuação score fit',{action:'intelligence',intelligence:'qualification'});
+ add('administration','administration:intelligence','Configurações de Inteligência','inteligência da plataforma funções automáticas configurações IA',{action:'section',selector:'#admin-intelligence-settings'});
+ add('administration','administration:summary','Resumo do Atenva','resumo contexto próximo passo informações contato',{action:'intelligence',intelligence:'conversation_summary'});
+ add('administration','administration:channel-intelligence','Inteligência de atribuição de canal','origem canal inteligência histórico atribuição lead',{action:'intelligence',intelligence:'channel_attribution'});
  add('automations','automations:relationships','Relacionamentos e cadências','relacionamento base clientes cadências sequências mensagens follow up',{action:'automationTab',tab:'relationships'});
  add('automations','automations:campaigns','Disparos e campanhas','disparo disparos campanhas mensagens modelos whatsapp envio em massa',{action:'automationTab',tab:'campaigns'});
  if(canUse(user,'pipelines.edit'))add('automations','automations:distribution','Distribuição de leads','rodízio distribuição leads atendentes ativos responsáveis plantão',{action:'automationTab',tab:'distribution'});
- add('automations','automations:pipelines','Avanço automático por etapas','automação regras funil avanço etapas critérios gatilhos',{action:'automationTab',tab:'pipelines'});
+ add('administration','automations:pipelines','Avanço Automático','automação regras funil avanço etapas critérios gatilhos',{action:'intelligence',intelligence:'automatic_advancement'});
  add('automations','automations:outcomes','Automações de ganho e perda','ganho perda automações pós venda recuperação clientes',{action:'automationTab',tab:'outcomes'});
  add('automations','automations:chatbots','Chatbots','chatbot robô fluxo automático bot WhatsApp construtor menus opções',{action:'automationTab',tab:'chatbots'});
  for(const [id,label,keywords,expanded] of [

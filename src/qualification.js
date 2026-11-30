@@ -1,6 +1,7 @@
 import {contactType} from '../public/assets/contact-type-policy.js';
 import { all, asJson, get, now, run, transaction } from './db.js';
 import { contactProfile, profileLabels, validProfileValue } from './lead-profile.js';
+import {createHash} from 'node:crypto';
 
 const allowedFields = new Set(Object.keys(profileLabels));
 
@@ -20,6 +21,12 @@ export function qualificationConfig(companyId = 1) {
   if(!config){ensureCompanyQualificationConfig(companyId);config=get('SELECT * FROM company_qualification_config WHERE company_id=?',[companyId]);}
   return { ...config, required_fields: asJson(config?.required_fields, ['phone', 'company']),
     sql_required_fields: asJson(config?.sql_required_fields, ['need', 'timeframe', 'decision_role']) };
+}
+export function qualificationConfigVersion(config){return createHash('sha256').update(JSON.stringify(config)).digest('base64url');}
+export function qualificationTotals(companyId=1){
+ const totals={lead:0,mql:0,sql:0,customer:0};
+ for(const row of all("SELECT qualification,COUNT(*) AS total FROM contacts WHERE company_id=? AND COALESCE(commercial_type,CASE WHEN lifecycle='customer' OR qualification='customer' THEN 'customer' ELSE 'lead' END) IN('lead','prospect','customer') GROUP BY qualification",[companyId]))if(Object.hasOwn(totals,row.qualification))totals[row.qualification]=row.total;
+ return totals;
 }
 
 export function saveQualificationConfig(input, companyId = 1) {
@@ -87,7 +94,7 @@ export function recalculateContactQualification(contactId) {
 export function recalculateQualifications(companyId = 1) {return transaction(()=>{
   const config=qualificationConfig(companyId),stages=qualificationStages(companyId,config),totals={lead:0,mql:0,sql:0,customer:0};let cursor=0;
   // Bound memory while sharing the same current configuration and stage lookup.
-  for(;;){const contacts=all(`${contactProjection} WHERE ct.company_id=? AND ct.id>? AND COALESCE(ct.commercial_type,CASE WHEN ct.lifecycle='customer' OR ct.qualification='customer' THEN 'customer' ELSE 'lead' END) IN ('lead','customer') ORDER BY ct.id LIMIT 256`,[companyId,cursor]);if(!contacts.length)break;for(const contact of contacts)totals[saveQualification(contact,qualificationFor(contact,config,stages))]+=1;cursor=contacts.at(-1).id;}
+  for(;;){const contacts=all(`${contactProjection} WHERE ct.company_id=? AND ct.id>? AND COALESCE(ct.commercial_type,CASE WHEN ct.lifecycle='customer' OR ct.qualification='customer' THEN 'customer' ELSE 'lead' END) IN ('lead','prospect','customer') ORDER BY ct.id LIMIT 256`,[companyId,cursor]);if(!contacts.length)break;for(const contact of contacts)totals[saveQualification(contact,qualificationFor(contact,config,stages))]+=1;cursor=contacts.at(-1).id;}
   return totals;
 });
 }

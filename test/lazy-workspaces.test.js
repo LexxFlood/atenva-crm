@@ -21,11 +21,11 @@ test('the actual scope transport guards requests, results and notices across ide
  }
 });
 test('workspace wrappers overlap exact local reads with imports and never invoke a stale renderer',async()=>{
- for(const view of ['agent','administration']){const f=fixture(view),render=runInNewContext('('+line('async function '+(view==='agent'?'renderAgent':'renderAdministration')+'()')+')',f.context),pending=render();assert.equal(f.calls.length,1);assert.equal(f.calls[0].path,view==='agent'?'/api/agent/workspace?':'/api/administration/workspace');f.context.csrfToken='new-session';let paints=0;f.code.resolve({render:()=>paints++});f.data.reject(new Error('A failed prefetch is observed'));await pending;assert.equal(paints,0);}
+ for(const view of ['agent','administration']){const f=fixture(view),render=runInNewContext('('+line('async function '+(view==='agent'?'renderAgent':'renderAdministration')+'(')+')',f.context),pending=render();assert.equal(f.calls.length,1);assert.equal(f.calls[0].path,view==='agent'?'/api/agent/workspace?':'/api/administration/workspace');f.context.csrfToken='new-session';let paints=0;f.code.resolve({render:()=>paints++});f.data.reject(new Error('A failed prefetch is observed'));await pending;assert.equal(paints,0);}
 });
 test('the Administration wrapper passes its already-started observed read to the loaded renderer',async()=>{
  for(const failed of [false,true]){
-  const f=fixture('administration'),render=runInNewContext('('+line('async function renderAdministration()')+')',f.context),pending=render();let initialRead,renders=0;
+  const f=fixture('administration'),render=runInNewContext('('+line('async function renderAdministration(')+')',f.context),pending=render();let initialRead,renders=0;
   assert.equal(f.calls.length,1);assert.equal(f.calls[0].path,'/api/administration/workspace');
   f.code.resolve({render:options=>{renders++;initialRead=options.initialRead;return initialRead;}});await new Promise(resolve=>setImmediate(resolve));assert.equal(renders,1,'code can mount before the local read settles');
   if(failed)f.data.reject(new Error('Administration unavailable'));else f.data.resolve({companies:[],profile:{name:'Current company'},email:{configured:false}});
@@ -51,4 +51,9 @@ test('a late Agent data result cannot mutate another workspace even after the ch
 test('feature modules stay out of the full eager dependency graph and module preloads',()=>{
  const manifest=JSON.parse(readFileSync(new URL('../public/build/manifest.json',import.meta.url),'utf8')),seen=new Set();function visit(name){if(seen.has(name))return;seen.add(name);for(const dependency of manifest.outputs[name]?.staticImports||[])visit(dependency);}visit(manifest.script);
  for(const suffix of ['agent-workspace.js','administration-workspace.js','integrations-workspace.js']){const entry=Object.entries(manifest.outputs).find(([,value])=>value.entryPoint?.endsWith(suffix));assert.ok(entry,suffix);assert.equal(seen.has(entry[0]),false,suffix);assert.equal(manifest.preloads.includes(entry[0]),false,suffix);}
+});
+
+test('account intelligence deep links reach the loaded Administration renderer while sharing its initial read',async()=>{
+ const f=fixture('administration'),render=runInNewContext('('+line('async function renderAdministration(')+')',f.context);let received;
+ const pending=render({intelligence:'qualification'});f.code.resolve({render:options=>{received=options;return options.initialRead;}});f.data.resolve({company_id:1});await pending;assert.equal(received.intelligence,'qualification');assert.equal(f.calls.length,1);assert.equal(f.calls[0].path,'/api/administration/workspace');
 });

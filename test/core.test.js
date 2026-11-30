@@ -505,26 +505,27 @@ test('Embedded Signup mantém token, WABA e número isolados entre clientes', as
   }finally{globalThis.fetch=originalFetch;for(const key of keys){if(previous[key]===undefined)delete process.env[key];else process.env[key]=previous[key];}}
 });
 test('qualifica Lead, MQL e SQL usando pontuação e Kanban', async () => {
-  const context = { user: { id: 1, role: 'manager', companyId: 1 } };
+  const context = { user: { id: 1, role: 'admin', companyRole: 'admin', companyId: 1 } };
   const stages = await routeApi({ method: 'GET' }, null, new URL('http://local/api/qualification/config'), {}, context);
   await routeApi({ method: 'PUT' }, null, new URL('http://local/api/qualification/config'), {
-    mql_min_score: 50, sql_min_score: 80, mql_stage_id: stages.stages[1].id, sql_stage_id: stages.stages[2].id, required_fields: ['phone', 'company'], sql_required_fields: [], auto_move: true
+    expected_config_version: stages.config_version, mql_min_score: 50, sql_min_score: 80, mql_stage_id: stages.stages[1].id, sql_stage_id: stages.stages[2].id, required_fields: ['phone', 'company'], sql_required_fields: [], auto_move: true
   }, context);
   assert.ok(get("SELECT COUNT(*) AS count FROM contacts WHERE qualification='mql'").count > 0);
   assert.ok(get("SELECT COUNT(*) AS count FROM contacts WHERE qualification='sql'").count > 0);
 });
 
 test('salva critérios e movimentação separadamente sem sobrescrever o playbook', async () => {
-  const context = { user: { id: 1, role: 'manager', companyId: 1 } };
+  const context = { user: { id: 1, role: 'admin', companyRole: 'admin', companyId: 1 } };
   const url = new URL('http://local/api/qualification/config');
-  const before = (await routeApi({ method: 'GET' }, null, url, {}, context)).config;
-  const toggled = await routeApi({ method: 'PUT' }, null, url, { auto_move: false }, context);
+  const initial = await routeApi({ method: 'GET' }, null, url, {}, context);
+  const before = initial.config;
+  const toggled = await routeApi({ method: 'PUT' }, null, url, { auto_move: false, expected_config_version: initial.config_version }, context);
   for (const key of ['mql_min_score', 'sql_min_score', 'mql_stage_id', 'sql_stage_id', 'required_fields', 'sql_required_fields']) {
     assert.deepEqual(toggled[key], before[key], key);
   }
   assert.equal(toggled.auto_move, 0);
   const criteria = await routeApi({ method: 'PUT' }, null, url, {
-    mql_min_score: 51, sql_min_score: 85, required_fields: ['phone'], sql_required_fields: ['need', 'budget']
+    expected_config_version: toggled.config_version, mql_min_score: 51, sql_min_score: 85, required_fields: ['phone'], sql_required_fields: ['need', 'budget']
   }, context);
   assert.equal(criteria.auto_move, 0);
   assert.equal(criteria.mql_min_score, 51);
@@ -532,7 +533,7 @@ test('salva critérios e movimentação separadamente sem sobrescrever o playboo
   assert.equal(criteria.mql_stage_id, before.mql_stage_id);
   assert.deepEqual(criteria.required_fields, ['phone']);
   assert.deepEqual(criteria.sql_required_fields, ['need', 'budget']);
-  await routeApi({ method: 'PUT' }, null, url, before, context);
+  await routeApi({ method: 'PUT' }, null, url, { ...before, expected_config_version: criteria.config_version }, context);
 });
 
 test('importa campanha de planilha, remove duplicados e exige consentimento', async () => {
@@ -1035,7 +1036,7 @@ test('laboratório do agente usa sessões e aplica comandos auditáveis ao Whats
   const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
   const agentWorkspace=readFileSync(new URL('../public/assets/agent-workspace.js',import.meta.url),'utf8');
   assert.match(agentWorkspace,/id="new-agent-session"/);
-  assert.match(agentWorkspace,/class="agent-command-shell"/);
+  assert.match(agentWorkspace,/class="[^"\n]*\bagent-command-shell\b[^"\n]*"/);
   assert.match(agentWorkspace,/data-agent-action-apply/);
 });
 
@@ -1189,13 +1190,19 @@ test('card do funil abre edição direta com conversa no topo e anotação do SD
 
 test('lateral da conversa permite editar e adicionar dados do contato sem sair do chat',async()=>{
   const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
-  const css=readFileSync(new URL('../public/styles.css',import.meta.url),'utf8');
-  assert.match(app,/id="edit-contact-side"/);assert.match(app,/id="contact-side-form"/);assert.match(app,/name="company"/);assert.match(app,/name="location"/);assert.match(app,/Os novos dados já estão disponíveis para toda a equipe/);assert.match(css,/\.contact-side-form/);
+  const css=readFileSync(new URL('../public/assets/contact-record-fields.css',import.meta.url),'utf8');
+  const fields=await import('../public/assets/contact-record-fields.js');
+  assert.match(app,/id="edit-contact-side"/);assert.match(app,/openCanonicalContactEditor\(state\.selectedConversation\.contact_id\)/);assert.match(app,/data-contact-editor-form/);assert.match(app,/Pessoa e empresa atualizadas em todos os negócios e conversas vinculados/);assert.match(css,/\.canonical-contact-editor/);
+  const personMarkup=fields.personFieldsMarkup({}, {includePhoto:true,includeNotes:true}),companyMarkup=fields.companyFieldsMarkup();
+  for(const name of ['name','email','phone','address','job_title','social','notes'])assert.match(personMarkup,new RegExp(`name="${name}"`));
+  for(const name of ['company_name','company_legal_name','company_email','company_address','company_segment'])assert.match(companyMarkup,new RegExp(`name="${name}"`));
   const context={user:{id:1,role:'manager',companyId:1}};
   const contactId=Number(run("INSERT INTO contacts(company_id,phone,name) VALUES (1,'+5561991111064','Contato da lateral')").lastInsertRowid);
   const contact=get('SELECT * FROM contacts WHERE id=?',[contactId]);
-  const updated=await routeApi({method:'PATCH'},null,new URL(`http://local/api/contacts/${contact.id}`),{name:contact.name,phone:contact.phone,email:'lateral@atenva.test',company:'Empresa da lateral',segment:'Serviços',location:'Brasília, DF',notes:'Dado incluído na conversa.'},context);
-  assert.equal(updated.email,'lateral@atenva.test');assert.equal(updated.company,'Empresa da lateral');assert.equal(updated.location,'Brasília, DF');assert.ok(updated.organization_id);
+  const updated=await routeApi({method:'PATCH'},null,new URL(`http://local/api/contacts/${contact.id}`),{name:contact.name,phone:contact.phone,email:'lateral@atenva.test',address:'Brasília, DF',job_title:'Gestora',social:'https://example.test/pessoa',notes:'Dado incluído na conversa.',company_record:{name:'Empresa da lateral',legal_name:'Empresa da Lateral Ltda.',email:'empresa.lateral@atenva.test',address:'Sede em Brasília',segment:'Serviços'}},context);
+  assert.equal(updated.email,'lateral@atenva.test');assert.equal(updated.company,'Empresa da lateral');assert.equal(updated.address,'Brasília, DF');assert.equal(updated.job_title,'Gestora');assert.ok(updated.organization_id);
+  const canonical=await routeApi({method:'GET'},null,new URL(`http://local/api/contacts/${contact.id}`),{},context);
+  assert.equal(canonical.address,updated.address);assert.equal(canonical.job_title,updated.job_title);assert.equal(canonical.social,'https://example.test/pessoa');assert.equal(canonical.company_record.id,updated.organization_id);assert.equal(canonical.company_record.company_id,1);assert.equal(canonical.company_record.legal_name,'Empresa da Lateral Ltda.');assert.equal(canonical.company_record.email,'empresa.lateral@atenva.test');assert.equal(get('SELECT organization_id FROM contacts WHERE id=?',[contact.id]).organization_id,canonical.company_record.id);
 });
 
 test('laterais da conversa permanecem fixas e cada coluna controla a própria rolagem',()=>{
