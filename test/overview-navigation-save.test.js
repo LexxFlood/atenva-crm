@@ -1,3 +1,4 @@
+import {canAccessAgentKnowledge,isAgentKnowledgeView} from '../public/assets/agent-knowledge-access-policy.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -16,7 +17,7 @@ function subject({dirty=true,viewLoads={run:(_key,load)=>load()}}={}){
  const controller={isDirty:()=>dirty,flush:()=>{const pending=deferred();flushes.push(pending);return pending.promise;}};
  const state={view:'overview',user:{id:3,companyId:1,companySlug:'company-a',role:'admin',companyRole:'owner',isMaster:false,isGeneralAdmin:false,isPlatformAdmin:false,isPlatformOwner:false,permissions:{'account.view':true}},activeDealId:null};
  const classList=()=>{const values=new Set();return {toggle(name,on){if(on)values.add(name);else values.delete(name);},add:name=>values.add(name),remove:name=>values.delete(name),contains:name=>values.has(name)};},viewNames=['overview','pipeline','contacts','tasks','qualification'],nodes=Object.fromEntries(viewNames.map(view=>[view,{children:[],classList:classList(),querySelector:()=>null}]));
- const context={state,passwordVisibility:{reset:()=>passwordResets.push(state.view)},companySwitchInProgress:false,agentChannelConfirmation:{invalidate:()=>channelInvalidations.push(state.view)},knowledgeFormContext:{old:true},knowledgeRenderVersion:0,isPlatformOperator,hasActiveCompany,canOpenAccountSettings,reportsSync:createReportSync({isVisible:()=>false,refresh:async()=>{}}),overviewLayoutController:controller,dealWorkspaceController:null,formsWorkspace:null,padockWorkspace:null,CONTENT_APPROVAL_COMPANY_SLUG:'approval-company',
+ const context={canAccessAgentKnowledge,isAgentKnowledgeView,state,passwordVisibility:{reset:()=>passwordResets.push(state.view)},companySwitchInProgress:false,agentChannelConfirmation:{invalidate:()=>channelInvalidations.push(state.view)},knowledgeFormContext:{old:true},knowledgeRenderVersion:0,isPlatformOperator,hasActiveCompany,canOpenAccountSettings,reportsSync:createReportSync({isVisible:()=>false,refresh:async()=>{}}),overviewLayoutController:controller,dealWorkspaceController:null,formsWorkspace:null,padockWorkspace:null,CONTENT_APPROVAL_COMPANY_SLUG:'approval-company',
   scopedPreference:key=>scope+':'+key,renderers:Object.fromEntries(viewNames.map(view=>[view,async()=>{rendered.push({view,scope});}])),
   workspaceRoutes:{overview:'visao-geral',pipeline:'funis',contacts:'contatos',tasks:'tarefas',qualification:'relatorios'},dealIdFromHash:()=>null,dealHash:id=>'#negocio/'+id,
   location:{pathname:'/crm',search:'?workspace=fixture',hash:'#visao-geral'},history:{replaceState:(_state,_title,url)=>historyChanges.push({kind:'replace',url}),pushState:(_state,_title,url)=>historyChanges.push({kind:'push',url})},localStorage:{setItem(){}},

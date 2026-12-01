@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {contactTypes,contactType,contactTypeLabel,contactTypeOptions,setContactTypes,resetContactTypes,defaultContactTypes} from '../public/assets/contact-type-policy.js';
 import {hasActiveCompany,isPlatformOperator} from '../public/assets/account-access-policy.js';
+import {isAgentKnowledgeView,canAccessAgentKnowledge} from '../public/assets/agent-knowledge-access-policy.js';
 import {inboxBusinessPayload,inboxBusinessPill} from '../public/assets/inbox-business.js';
 
 const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
@@ -20,7 +21,7 @@ const catalog=(label='Lead',custom='custom_one')=>[{key:'lead',label},{key:'cust
 afterEach(()=>resetContactTypes());
 function fixture(){
  resetContactTypes();const reads=[],renders=[],editors=[],invalidations=[],state={user:{id:7,companyId:1,role:'admin',companyRole:'admin',isPlatformAdmin:false,permissions:{}},view:'administration',selectedContacts:new Set()};let moduleRead=null;
- const runtime={state,csrfToken:'session-one',navigationToken:1,contactTypes,contactType,contactTypeLabel,contactTypeOptions,setContactTypes,resetContactTypes,hasActiveCompany,isPlatformOperator,escapeHtml:escape,
+ const runtime={state,csrfToken:'session-one',navigationToken:1,contactTypes,contactType,contactTypeLabel,contactTypeOptions,setContactTypes,resetContactTypes,hasActiveCompany,isPlatformOperator,isAgentKnowledgeView,canAccessAgentKnowledge,escapeHtml:escape,
   scopedPreference:key=>`${key}:${state.user?.companyId}:${state.user?.id}`,canUse:()=>true,contactAvatar:()=>'',money:String,
   api:(path,options={})=>{if(path!=='/api/contact-types')return Promise.resolve({});const pending=deferred();reads.push({path,options,pending});return pending.promise;},toast(){},invalidateViewData:path=>invalidations.push(path),
   loadContactTypesEditor:()=>moduleRead?.promise||Promise.resolve({openContactTypes:options=>{editors.push(options);return options;}}),
@@ -58,4 +59,11 @@ test('the real selectors escape organization labels and preserve an unknown curr
  const known=f.dealContactTypeControl({id:1,contact_id:3,title:'Name',commercial_type:'custom_known',status:'open'});assert.match(known,/&lt;img src=x onerror=alert\(1\)&gt;/);assert.doesNotMatch(known,/<img/);assert.match(known,/value="custom_known" selected/);
  const contact={id:9,name:'Person',commercial_type:'custom_new"<value>',phone:'123'},unknown=f.dealContactTypeControl({...contact,contact_id:9,title:'Name',status:'open'});assert.match(unknown,/value="custom_new&quot;&lt;value&gt;" selected/);assert.equal(contactTypeLabel(contact),contact.commercial_type);assert.equal(contactTypes.some(([key])=>key===contact.commercial_type),false,'a contact-specific option cannot contaminate the company catalog');
  const row=f.contactRows([contact]);assert.match(row,/data-contact-type="custom_new&quot;&lt;value&gt;">custom_new&quot;&lt;value&gt;/);const pill=inboxBusinessPill(contact);assert.match(pill,/custom_new&quot;&lt;value&gt;/);const payload=inboxBusinessPayload({contact,deals:[]},{commercial_type:contact.commercial_type});assert.equal(payload.commercial_type,contact.commercial_type);assert.equal(payload.expected_contact_type,contact.commercial_type);
+});
+
+
+test('retired labels stay visible only for the current contact while active selector order follows the organization catalog',()=>{
+ const f=fixture();setContactTypes([{key:'customer',label:'Cliente anterior'},{key:'custom_first',label:'Primeiro ativo'},{key:'lead',label:'Lead anterior'},{key:'custom_retired',label:'Fornecedor <retirado>',is_active:false,retired:true}]);
+ const active=f.dealContactTypeControl({id:10,contact_id:1,title:'Ativo',commercial_type:'lead',status:'open'});assert.ok(active.indexOf('value="customer"')<active.indexOf('value="custom_first"'));assert.ok(active.indexOf('value="custom_first"')<active.indexOf('value="lead"'));assert.doesNotMatch(active,/value="custom_retired"/);
+ const contact={id:11,phone:'123',commercial_type:'custom_retired'},current=f.dealContactTypeControl({...contact,contact_id:11,title:'Histórico',status:'open'});assert.match(current,/value="custom_retired" selected/);assert.match(current,/Fornecedor &lt;retirado&gt;/);assert.equal(contactTypeLabel(contact),'Fornecedor <retirado>');assert.equal(contactTypes.some(([key])=>key==='custom_retired'),false);assert.match(f.contactRows([contact]),/Fornecedor &lt;retirado&gt;/);
 });

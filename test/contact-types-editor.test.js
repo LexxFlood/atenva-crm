@@ -1,70 +1,61 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {openContactTypes} from '../public/assets/contact-types-editor.js';
-
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+const decode=value=>value.replace(/&quot;/g,'"').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&#39;/g,"'").replace(/&amp;/g,'&');
 function editorDom(){
- const previous=globalThis.document,list={innerHTML:'',querySelector:()=>null,querySelectorAll:()=>[]},status={textContent:''},error={hidden:true,textContent:''},create={elements:{label:{value:'',focus(){}}},querySelectorAll:()=>[]},listeners=new Map();
- const dialog={dataset:{},isConnected:false,innerHTML:'',querySelector:selector=>({'[data-contact-type-list]':list,'[data-contact-type-status]':status,'[data-contact-type-error]':error,'[data-contact-type-create]':create}[selector]||null),querySelectorAll:()=>[],addEventListener:(name,listener)=>listeners.set(name,listener),showModal(){},close(){this.closed=true;this.onclose?.();},remove(){this.isConnected=false;}};
- globalThis.document={createElement:()=>dialog,body:{append(value){value.isConnected=true;}}};
- const form=(key,label,removal=false)=>({dataset:{[removal?'contactTypeRemove':'contactTypeEdit']:key},elements:{label:{value:label},replacement_key:{value:label}}});
+ const previous=globalThis.document,listeners=new Map(),listListeners=new Map(),status={textContent:''},error={hidden:true,textContent:''},create={elements:{label:{value:'',focus(){}}},querySelectorAll:()=>[]};let rows=[],handles=[],forms=[],hit=null,focused=null;
+ const classList=()=>{const values=new Set();return {add:(...names)=>names.forEach(name=>values.add(name)),remove:(...names)=>names.forEach(name=>values.delete(name)),contains:name=>values.has(name)};};
+ const list={markup:'',get innerHTML(){return this.markup;},set innerHTML(html){this.markup=html;rows=[];handles=[];forms=[];for(const match of html.matchAll(/data-contact-type-row="([^"]+)"/g)){const key=decode(match[1]),row={dataset:{contactTypeRow:key},classList:classList(),closest:()=>row};const handle={dataset:{contactTypeDrag:key},disabled:false,focus(){focused=key;},setPointerCapture(){},releasePointerCapture(){},closest:selector=>selector==='[data-contact-type-drag]'?handle:row};rows.push(row);handles.push(handle);forms.push({dataset:{contactTypeEdit:key},querySelectorAll:()=>[]});}},contains:row=>rows.includes(row),querySelector:()=>null,querySelectorAll(selector){if(selector==='[data-contact-type-drag]')return handles;if(selector==='[data-contact-type-edit]')return forms;if(selector.includes('.is-'))return rows.filter(row=>selector.split(',').some(name=>row.classList.contains(name.slice(1))));return [];},addEventListener:(name,listener)=>listListeners.set(name,listener)};
+ const dialog={dataset:{},isConnected:false,innerHTML:'',scrollTop:0,querySelector:selector=>({'[data-contact-type-list]':list,'[data-contact-type-status]':status,'[data-contact-type-error]':error,'[data-contact-type-create]':create}[selector]||null),querySelectorAll:()=>[],addEventListener:(name,listener)=>listeners.set(name,listener),showModal(){},getBoundingClientRect:()=>({top:0,bottom:500}),close(){this.closed=true;this.onclose?.();},remove(){this.isConnected=false;}};
+ globalThis.document={createElement:()=>dialog,body:{append(value){value.isConnected=true;}},elementFromPoint:()=>hit};
+ const form=(key,label='',removal=false)=>({dataset:{[removal?'contactTypeRemove':'contactTypeEdit']:key},elements:{label:{value:label}}});
  const button=(data,value)=>({dataset:{[data]:value},hasAttribute:name=>name==='data-cancel-remove'&&data==='cancelRemove',closest(){return this;}});
- return {dialog,list,status,error,create,form,button,submit:target=>listeners.get('submit')({target,preventDefault(){}}),click:target=>listeners.get('click')({target}),restore(){globalThis.document=previous;}};
+ const event=(target,extra={})=>({target,preventDefault(){this.prevented=true;},stopPropagation(){},...extra});
+ return{dialog,list,status,error,create,form,button,get rows(){return rows;},handle:key=>handles.find(handle=>handle.dataset.contactTypeDrag===key),row:key=>rows.find(row=>row.dataset.contactTypeRow===key),focused:()=>focused,hit:key=>hit=rows.find(row=>row.dataset.contactTypeRow===key)||null,submit:target=>listeners.get('submit')(event(target)),click:target=>listeners.get('click')(event(target)),key:async(key,target)=>{listeners.get('keydown')(event(target,{key}));await tick();},listEvent:async(name,target,extra={})=>{const e=event(target,extra);listListeners.get(name)(e);await tick();return e;},restore(){globalThis.document=previous;}};
 }
-const catalog=()=>[{key:'lead',label:'Lead',protected:true,usage_count:3},{key:'customer',label:'Cliente',protected:true,usage_count:1},{key:'custom:1',label:'Fornecedor <VIP>',protected:false,usage_count:2}];
+const catalog=()=>[{key:'lead',label:'Lead anterior',protected:true,usage_count:3},{key:'customer',label:'Cliente',protected:true,usage_count:1},{key:'custom:1',label:'Fornecedor <VIP>',protected:false,usage_count:2},{key:'partner',label:'Parceiro removido',is_active:false,retired:true,usage_count:4}];
 const deferred=()=>{let resolve,reject;const promise=new Promise((done,fail)=>{resolve=done;reject=fail;});return {promise,resolve,reject};};
+function apiFixture(){let items=catalog();const calls=[];return {calls,api:async(path,options={})=>{calls.push({path,options});if(options.method==='PATCH')items=items.map(item=>item.key===decodeURIComponent(path.split('/').at(-1))?{...item,label:options.body.label}:item);if(options.method==='DELETE')items=items.map(item=>item.key===decodeURIComponent(path.split('/').at(-1))?{...item,is_active:false,retired:true}:item);if(options.method==='PUT')items=[...options.body.keys.map(key=>items.find(item=>item.key===key)),...items.filter(item=>item.is_active===false)];return items;}};}
 
-test('contact type editor escapes labels and creates/renames through the company catalog API',async()=>{
- const dom=editorDom(),calls=[],changes=[];let items=catalog();
- try{
-  await openContactTypes({api:async(path,options={})=>{calls.push({path,options});if(options.method==='PATCH')items=items.map(item=>item.key==='lead'?{...item,label:options.body.label}:item);return items;},onChange:items=>changes.push(items)});
-  assert.deepEqual(calls[0],{path:'/api/contact-types',options:{fresh:true}});assert.match(dom.list.innerHTML,/Fornecedor &lt;VIP&gt;/);assert.doesNotMatch(dom.list.innerHTML,/value="Fornecedor <VIP>"/);assert.match(dom.list.innerHTML,/3 contato\(s\) · Tipo permanente/);assert.doesNotMatch(dom.list.innerHTML,/data-remove-type="(?:lead|customer)"/);
-  await dom.submit(dom.form('lead','Oportunidade'));
-  assert.deepEqual(calls.find(call=>call.options.method==='PATCH'),{path:'/api/contact-types/lead',options:{method:'PATCH',body:{label:'Oportunidade'}}});assert.equal(changes[0][0].label,'Oportunidade');
-  dom.create.elements.label.value='Representante';await dom.submit(dom.create);
-  assert.deepEqual(calls.find(call=>call.options.method==='POST'),{path:'/api/contact-types',options:{method:'POST',body:{label:'Representante'}}});assert.equal(dom.create.elements.label.value,'');
+test('editor preserves permanent labels, forbids forged permanent changes and never displays retired options as active',async()=>{
+ const dom=editorDom(),f=apiFixture(),changes=[];try{
+  await openContactTypes({api:f.api,onChange:items=>changes.push(items)});assert.deepEqual(f.calls[0],{path:'/api/contact-types',options:{fresh:true}});assert.match(dom.list.innerHTML,/Fornecedor &lt;VIP&gt;/);assert.match(dom.list.innerHTML,/value="Lead anterior"[^>]*readonly disabled/);assert.doesNotMatch(dom.list.innerHTML,/Parceiro removido|data-remove-type="(?:lead|customer)"/);assert.match(dom.list.innerHTML,/data-contact-type-drag="lead"/);
+  for(const key of ['lead','customer']){await dom.submit(dom.form(key,'Forbidden'));await dom.submit(dom.form(key,'',true));dom.click(dom.button('removeType',key));}assert.equal(f.calls.filter(call=>call.options.method).length,0);
+  await dom.submit(dom.form('custom:1','Representante'));assert.deepEqual(f.calls.find(call=>call.options.method==='PATCH'),{path:'/api/contact-types/custom%3A1',options:{method:'PATCH',body:{label:'Representante'}}});assert.equal(changes[0].find(item=>item.key==='partner').label,'Parceiro removido');
+  dom.create.elements.label.value='Fornecedor novo';await dom.submit(dom.create);assert.deepEqual(f.calls.find(call=>call.options.method==='POST'),{path:'/api/contact-types',options:{method:'POST',body:{label:'Fornecedor novo'}}});assert.equal(dom.create.elements.label.value,'');
  }finally{dom.restore();}
 });
 
-test('removal requires an existing replacement and protected identities reject forged deletion handlers',async()=>{
- const dom=editorDom(),writes=[];
- try{
-  await openContactTypes({api:async(path,options={})=>{if(options.method)writes.push({path,...options});return catalog();}});
-  dom.click(dom.button('removeType','lead'));assert.doesNotMatch(dom.list.innerHTML,/data-contact-type-remove=/);
-  await dom.submit(dom.form('lead','customer',true));assert.equal(writes.length,0);
-  dom.click(dom.button('removeType','custom:1'));assert.match(dom.list.innerHTML,/data-contact-type-remove="custom:1"/);assert.match(dom.list.innerHTML,/negócios e históricos serão preservados/);assert.match(dom.list.innerHTML,/name="replacement_key" required/);assert.match(dom.list.innerHTML,/value="lead"/);assert.doesNotMatch(dom.list.innerHTML,/<option value="custom:1"/);
-  for(const invalid of ['', 'custom:1', 'foreign-type'])await dom.submit(dom.form('custom:1',invalid,true));assert.equal(writes.length,0);
-  await dom.submit(dom.form('custom:1','customer',true));assert.deepEqual(writes,[{path:'/api/contact-types/custom%3A1',method:'DELETE',body:{replacement_key:'customer'}}]);assert.doesNotMatch(dom.list.innerHTML,/data-contact-type-remove=/);
+test('used-type removal has a plain confirmation and no replacement or reclassification payload',async()=>{
+ const dom=editorDom(),f=apiFixture();try{await openContactTypes({api:f.api});dom.click(dom.button('removeType','custom:1'));assert.match(dom.list.innerHTML,/continuam com a mesma classificação/);assert.match(dom.list.innerHTML,/Contatos, conversas, negócios e histórico serão preservados/);assert.doesNotMatch(dom.list.innerHTML,/replacement_key|Reclassificar|reclassificar/);await dom.submit(dom.form('custom:1','',true));assert.deepEqual(f.calls.filter(call=>call.options.method),[{path:'/api/contact-types/custom%3A1',options:{method:'DELETE'}}]);assert.doesNotMatch(dom.list.innerHTML,/data-contact-type-row="custom:1"/);}finally{dom.restore();}
+});
+
+test('keyboard handles persist exact scoped order including permanent entries and retain focus',async()=>{
+ const dom=editorDom(),f=apiFixture();try{await openContactTypes({api:f.api});await dom.key('End',dom.handle('lead'));assert.deepEqual(f.calls.find(call=>call.options.method==='PUT').options.body,{keys:['customer','custom:1','lead']});assert.equal(dom.focused(),'lead');assert.match(dom.status.textContent,/posição 3 de 3/);await dom.key('ArrowUp',dom.handle('lead'));await dom.key('Home',dom.handle('lead'));assert.deepEqual(f.calls.filter(call=>call.options.method==='PUT').at(-1).options.body,{keys:['lead','customer','custom:1']});const count=f.calls.length;await dom.key('ArrowUp',dom.handle('lead'));assert.equal(f.calls.length,count);}finally{dom.restore();}
+});
+
+test('desktop dragging only accepts an internal handle and saves on a valid drop',async()=>{
+ const dom=editorDom(),f=apiFixture(),transfer={setData(){},effectAllowed:'',dropEffect:''};try{await openContactTypes({api:f.api});await dom.listEvent('drop',dom.row('customer'),{dataTransfer:transfer});assert.equal(f.calls.filter(call=>call.options.method).length,0);await dom.listEvent('dragstart',dom.handle('custom:1'),{dataTransfer:transfer});await dom.listEvent('pointercancel',dom.handle('custom:1'),{pointerType:'mouse',pointerId:1});const over=await dom.listEvent('dragover',dom.row('lead'),{dataTransfer:transfer});assert.equal(over.prevented,true);await dom.listEvent('drop',dom.row('lead'),{dataTransfer:transfer});assert.deepEqual(f.calls.find(call=>call.options.method==='PUT'),{path:'/api/contact-types/order',options:{method:'PUT',body:{keys:['custom:1','lead','customer']}}});assert.equal(dom.focused(),'custom:1');}finally{dom.restore();}
+});
+
+test('mobile pointer dragging saves after movement while cancellation, Escape and dropping outside never write',async()=>{
+ const dom=editorDom(),f=apiFixture(),pointer={pointerType:'touch',pointerId:7,button:0,clientX:50,clientY:70};try{await openContactTypes({api:f.api});for(const cancel of ['pointercancel','Escape','outside','outside-up']){
+  await dom.listEvent('pointerdown',dom.handle('lead'),pointer);dom.hit('custom:1');await dom.listEvent('pointermove',dom.handle('lead'),{...pointer,clientY:250});if(cancel==='pointercancel')await dom.listEvent('pointercancel',dom.handle('lead'),pointer);else if(cancel==='Escape')await dom.key('Escape',dom.handle('lead'));else{dom.hit(null);if(cancel==='outside')await dom.listEvent('pointermove',dom.handle('lead'),{...pointer,clientY:520});}await dom.listEvent('pointerup',dom.handle('lead'),pointer);assert.equal(f.calls.filter(call=>call.options.method).length,0,cancel);
+  }
+  await dom.listEvent('pointerdown',dom.handle('lead'),pointer);dom.hit('custom:1');await dom.listEvent('pointermove',dom.handle('lead'),{...pointer,clientY:250});await dom.listEvent('pointerup',dom.handle('lead'),pointer);assert.deepEqual(f.calls.find(call=>call.options.method==='PUT').options.body,{keys:['customer','custom:1','lead']});
  }finally{dom.restore();}
 });
 
-test('read-only permissions apply to actual create, edit and delete handlers',async()=>{
- const dom=editorDom(),writes=[];
- try{
-  await openContactTypes({permissions:{create:false,edit:false,delete:false},api:async(path,options={})=>{if(options.method)writes.push({path,options});return catalog();}});
-  assert.equal(dom.create.hidden,true);assert.doesNotMatch(dom.list.innerHTML,/data-remove-type=|type="submit"/);
-  dom.create.elements.label.value='Novo';await dom.submit(dom.create);await dom.submit(dom.form('custom:1','Novo nome'));await dom.submit(dom.form('custom:1','customer',true));dom.click(dom.button('removeType','custom:1'));
-  assert.deepEqual(writes,[]);assert.doesNotMatch(dom.list.innerHTML,/data-contact-type-remove=/);
- }finally{dom.restore();}
+test('read-only permissions guard forged create, edit, delete, keyboard and drag handlers',async()=>{
+ const dom=editorDom(),f=apiFixture();try{await openContactTypes({permissions:{create:false,edit:false,delete:false,reorder:false},api:f.api});assert.equal(dom.create.hidden,true);assert.doesNotMatch(dom.list.innerHTML,/data-remove-type=|type="submit"/);await dom.submit(dom.create);await dom.submit(dom.form('custom:1','New'));await dom.submit(dom.form('custom:1','',true));await dom.key('End',dom.handle('lead'));await dom.listEvent('dragstart',dom.handle('lead'),{dataTransfer:{setData(){}}});assert.equal(f.calls.filter(call=>call.options.method).length,0);}finally{dom.restore();}
 });
 
 test('scope changes stop stale actions and ignore late mutation responses and errors',async()=>{
- for(const failed of [false,true]){
-  const dom=editorDom(),pending=deferred(),changes=[],writes=[];let current=true;
-  try{
-   await openContactTypes({isCurrent:()=>current,onChange:items=>changes.push(items),api:async(path,options={})=>{if(options.method){writes.push(path);return pending.promise;}return catalog();}});
-   const save=dom.submit(dom.form('lead','Novo lead'));current=false;if(failed)pending.reject(Error('Erro de outra empresa'));else pending.resolve({});await save;
-   assert.equal(writes.length,1);assert.equal(changes.length,0);assert.equal(dom.error.hidden,true);assert.equal(dom.dialog.closed,true);
-  }finally{dom.restore();}
- }
- const dom=editorDom(),writes=[];let current=true;
- try{await openContactTypes({isCurrent:()=>current,api:async(path,options={})=>{if(options.method)writes.push(path);return catalog();}});current=false;await dom.submit(dom.form('lead','Outro contexto'));assert.deepEqual(writes,[]);assert.equal(dom.dialog.closed,true);}finally{dom.restore();}
+ for(const failed of [false,true]){const dom=editorDom(),pending=deferred(),changes=[],writes=[];let current=true;try{await openContactTypes({isCurrent:()=>current,onChange:items=>changes.push(items),api:async(path,options={})=>{if(options.method){writes.push(path);return pending.promise;}return catalog();}});const save=dom.submit(dom.form('custom:1','New'));current=false;if(failed)pending.reject(Error('Foreign company error'));else pending.resolve({});await save;assert.equal(writes.length,1);assert.equal(changes.length,0);assert.equal(dom.error.hidden,true);assert.equal(dom.dialog.closed,true);}finally{dom.restore();}}
+ const dom=editorDom(),f=apiFixture();let current=true;try{await openContactTypes({api:f.api,isCurrent:()=>current});current=false;await dom.key('End',dom.handle('lead'));await dom.submit(dom.form('custom:1','Foreign'));assert.equal(f.calls.filter(call=>call.options.method).length,0);assert.equal(dom.dialog.closed,true);}finally{dom.restore();}
 });
 
-test('failed saves leave an honest error and allow a retry without duplicate in-flight writes',async()=>{
- const dom=editorDom(),pending=deferred(),writes=[];let attempt=0;
- try{
-  await openContactTypes({api:async(path,options={})=>{if(!options.method)return catalog();writes.push(path);if(++attempt===1)return pending.promise;return {};}});
-  const first=dom.submit(dom.form('lead','Novo lead'));await dom.submit(dom.form('lead','Segundo clique'));assert.equal(writes.length,1);pending.reject(Error('Sem conexão'));await first;
-  assert.equal(dom.error.hidden,false);assert.equal(dom.error.textContent,'Sem conexão');await dom.submit(dom.form('lead','Novo lead'));assert.equal(writes.length,2);assert.equal(dom.error.hidden,true);assert.match(dom.status.textContent,/salvos para esta empresa/);
- }finally{dom.restore();}
+test('failed saves preserve confirmed order and permit a retry without duplicate writes',async()=>{
+ const dom=editorDom(),pending=deferred(),writes=[];let attempt=0;try{await openContactTypes({api:async(path,options={})=>{if(!options.method)return catalog();writes.push(path);if(++attempt===1)return pending.promise;return {};}});const first=dom.submit(dom.form('custom:1','New label'));await dom.submit(dom.form('custom:1','Double click'));assert.equal(writes.length,1);pending.reject(Error('Sem conexão'));await first;assert.equal(dom.error.textContent,'Sem conexão');await dom.submit(dom.form('custom:1','New label'));assert.equal(writes.length,2);assert.equal(dom.error.hidden,true);assert.match(dom.status.textContent,/salvos para esta empresa/);}finally{dom.restore();}
 });

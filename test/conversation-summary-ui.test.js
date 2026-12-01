@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {canUse} from '../public/assets/role-permission-policy.js';
+import {canAccessAgentKnowledge,isAgentKnowledgeView} from '../public/assets/agent-knowledge-access-policy.js';
 
 const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const between=(start,end)=>{
@@ -29,7 +30,7 @@ function fixture({progress=null,disabled=false}={}){
  const attributes=new Map(),button={innerHTML:'<svg>spark</svg> Atualizar resumo',disabled,isConnected:true,hasAttribute:key=>attributes.has(key),setAttribute:(key,value)=>attributes.set(key,value),removeAttribute:key=>attributes.delete(key)};
  const composer={value:'Rascunho preservado',selectionStart:4,selectionEnd:7,scrollTop:31},scroll={scrollTop:188},calls=[],toasts=[],pending=[];
  const nodes=new Map([['[data-contact-summary]',summary],['[data-contact-next-action]',action],['[data-contact-next-action-heading]',heading],['#refresh-summary',button],['[data-contact-summary-progress]',progressNode],['#contact-activity-list',activity],['[data-contact-business-section]',business]]);
- const context={state,csrfToken:'csrf-current',navigationToken:5,canUse,icon:()=>'<svg>spark</svg>',
+ const context={canAccessAgentKnowledge,isAgentKnowledgeView,state,csrfToken:'csrf-current',navigationToken:5,canUse,icon:()=>'<svg>spark</svg>',
   document:{activeElement:composer,querySelector(selector){assert.ok(nodes.has(selector),`unexpected DOM query ${selector}`);return nodes.get(selector);}},
   companyRequestHeaders:()=>({'X-Atenva-Company':`company-${state.user?.companyId}`,'X-CSRF-Token':context.csrfToken}),
   api(path,options){const deferred=Promise.withResolvers();calls.push({path,options});pending.push(deferred);return deferred.promise;},

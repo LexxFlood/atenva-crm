@@ -1,3 +1,4 @@
+import {canAccessAgentKnowledge,isAgentKnowledgeView} from '../public/assets/agent-knowledge-access-policy.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -27,7 +28,7 @@ test('restored routes distinguish account settings from platform administration 
 
 function headersFor(user,profile={slug:'stale-entry-tenant'}){
  const start=app.indexOf('function companyRequestHeaders()'),end=app.indexOf('\nasync function refreshSession(',start);assert.ok(start>=0&&end>start);
- const context={state:{user},entryProfile:()=>profile,isPlatformOperator,hasActiveCompany};runInNewContext(app.slice(start,end)+'\nthis.headers=companyRequestHeaders;',context);return plain(context.headers());
+ const context={canAccessAgentKnowledge,isAgentKnowledgeView,state:{user},entryProfile:()=>profile,isPlatformOperator,hasActiveCompany};runInNewContext(app.slice(start,end)+'\nthis.headers=companyRequestHeaders;',context);return plain(context.headers());
 }
 test('actual request headers keep platform neutral despite an old company URL and keep tenant requests bound to their selected company',()=>{
  assert.deepEqual(headersFor(staff),{'X-Atenva-Context':'platform'});assert.deepEqual(headersFor({...staff,isPlatformOwner:true}),{'X-Atenva-Context':'platform'});
@@ -37,13 +38,13 @@ test('actual request headers keep platform neutral despite an old company URL an
 
 test('actual remembered route rejects old tenant and deal routes in a neutral platform context',()=>{
  const start=app.indexOf('function rememberedWorkspaceView()'),end=app.indexOf('\nlet navigationToken',start);assert.ok(start>=0&&end>start);
- const context={state:{user:staff},isPlatformOperator,hasActiveCompany,canOpenAccountSettings,restoredWorkspaceView,location:{hash:'#negocio/42'},dealIdFromHash:()=>42,localStorage:{getItem:()=> 'administration'},scopedPreference:key=>key};
+ const context={canAccessAgentKnowledge,isAgentKnowledgeView,state:{user:staff},isPlatformOperator,hasActiveCompany,canOpenAccountSettings,restoredWorkspaceView,location:{hash:'#negocio/42'},dealIdFromHash:()=>42,localStorage:{getItem:()=> 'administration'},scopedPreference:key=>key};
  runInNewContext(app.slice(start,end)+'\nthis.remember=rememberedWorkspaceView;',context);assert.equal(context.remember(),'platform-administration');context.state.user=actor('agent');context.location.hash='#administracao';context.dealIdFromHash=()=>null;assert.equal(context.remember(),'overview');context.state.user.permissions={'account.view':true};assert.equal(context.remember(),'administration');
 });
 
 test('actual lazy workspace context rejects changed platform capabilities before and after a pending request',async()=>{
  const start=app.indexOf('function lazyWorkspaceContext('),end=app.indexOf('\n',start);assert.ok(start>=0&&end>start);
- let pending=Promise.withResolvers(),calls=0;const context={state:{user:{...staff},view:'platform-administration'},csrfToken:'session-fixture',navigationToken:1,scopedPreference:key=>key,api:()=>{calls++;return pending.promise;},toast(){}};
+ let pending=Promise.withResolvers(),calls=0;const context={canAccessAgentKnowledge,isAgentKnowledgeView,state:{user:{...staff},view:'platform-administration'},csrfToken:'session-fixture',navigationToken:1,scopedPreference:key=>key,api:()=>{calls++;return pending.promise;},toast(){}};
  runInNewContext(app.slice(start,end)+'\nthis.capture=lazyWorkspaceContext;',context);const first=context.capture('platform-administration');assert.equal(first.isCurrent(),true);const result=first.api('/api/platform/workspace');context.state.user.isPlatformOwner=true;pending.resolve({companies:[]});await assert.rejects(result,error=>error.staleRequest===true);assert.equal(calls,1);
  const second=context.capture('platform-administration');context.state.user.isPlatformAdmin=false;await assert.rejects(()=>second.api('/api/platform/workspace'),error=>error.staleRequest===true);assert.equal(calls,1);
 });
@@ -52,14 +53,14 @@ test('actual showApp in a neutral portal skips tenant bootstrap, agent and notif
  const start=app.indexOf('function showApp('),end=app.indexOf('\nfunction updateAgentNavigation(',start);assert.ok(start>=0&&end>start);
  const nodes=new Map(),node=selector=>{if(!nodes.has(selector))nodes.set(selector,{hidden:false,textContent:'',innerHTML:'',dataset:{},querySelector:()=>null});return nodes.get(selector);};
  const nav=['overview','inbox','administration','platform-administration'].map(view=>({dataset:{view},hidden:false}));let startupCalls=0,notifications=0,health=0;const events=[];
- const context={state:{user:null},isPlatformOperator,hasActiveCompany,canOpenAccountSettings,csrfToken:'session',clearPasswordRecovery(){},inboxPolling:{activity(){}},scopedPreference:key=>key,createWorkspaceBootstrapReads(){startupCalls++;throw Error('tenant bootstrap must not run');},configurePadockNavigation(){},CONTENT_APPROVAL_COMPANY_SLUG:'special-client',syncCompanyAddress(){},applyCompanyBrand:user=>events.push(user.companyId),loadTextSizePreference(){},applySidebarState(){},companyAvatar:()=>'',escapeHtml:String,bindCompanyAvatarFallbacks(){},initials:()=> 'PS',sidebarOrderController:{load(){events.push('sidebar');}},applyPermissionControls(){},loadCompanySwitcher(){events.push('companies');},refreshNotifications(){notifications++;},loadHealth(){health++;},scheduledMessageHeartbeat:123,clearInterval(){},document:{querySelector:node,querySelectorAll:selector=>selector==='.nav-item'?nav:[]}};
+ const context={canAccessAgentKnowledge,isAgentKnowledgeView,state:{user:null},isPlatformOperator,hasActiveCompany,canOpenAccountSettings,csrfToken:'session',clearPasswordRecovery(){},inboxPolling:{activity(){}},scopedPreference:key=>key,createWorkspaceBootstrapReads(){startupCalls++;throw Error('tenant bootstrap must not run');},configurePadockNavigation(){},CONTENT_APPROVAL_COMPANY_SLUG:'special-client',syncCompanyAddress(){},applyCompanyBrand:user=>events.push(user.companyId),loadTextSizePreference(){},applySidebarState(){},companyAvatar:()=>'',escapeHtml:String,bindCompanyAvatarFallbacks(){},initials:()=> 'PS',sidebarOrderController:{load(){events.push('sidebar');}},applyPermissionControls(){},loadCompanySwitcher(){events.push('companies');},refreshNotifications(){notifications++;},loadHealth(){health++;},scheduledMessageHeartbeat:123,clearInterval(){},document:{querySelector:node,querySelectorAll:selector=>selector==='.nav-item'?nav:[]}};
  runInNewContext(app.slice(start,end)+'\nthis.show=showApp;',context);context.show(staff);assert.equal(startupCalls,0);assert.equal(notifications,0);assert.equal(health,0);assert.equal(context.scheduledMessageHeartbeat,null);assert.equal(context.state.user,staff);assert.equal(node('.notification-wrap').hidden,true);assert.deepEqual(nav.filter(item=>!item.hidden).map(item=>item.dataset.view),['platform-administration']);
 });
 
 function entrySubject({user={...staff,companyId:7,companySlug:'previous-client'},profile=null}={}){
  const enterStart=app.indexOf('async function enterPlatformContext('),enterEnd=app.indexOf('\nasync function activatePlatformCompany(',enterStart),applyStart=app.indexOf('async function applyEntryProfile('),applyEnd=app.indexOf('\nconst moneyFormats',applyStart);assert.ok(enterStart>=0&&enterEnd>enterStart&&applyStart>=0&&applyEnd>applyStart);
  const calls=[],paint=[],resets=[],target={...staff,companyId:8,companySlug:'target-client'};let pending=null;
- const context={state:{user,view:'overview',companies:[{id:8,slug:'target-client'}]},csrfToken:'session-fixture',companySwitchInProgress:false,invalidateAgentChannelVisit(){},isPlatformOperator,hasActiveCompany,entryProfile:()=>profile,dealWorkspaceController:null,
+ const context={canAccessAgentKnowledge,isAgentKnowledgeView,state:{user,view:'overview',companies:[{id:8,slug:'target-client'}]},csrfToken:'session-fixture',companySwitchInProgress:false,invalidateAgentChannelVisit(){},isPlatformOperator,hasActiveCompany,entryProfile:()=>profile,dealWorkspaceController:null,
   api:async(path,options)=>{calls.push({path,options});if(pending)return pending.promise;return {user:path==='/api/platform/context'?{...staff}:target,csrfToken:'session-fixture'};},resetCompanyScopedState:()=>resets.push(true),showApp:value=>paint.push(value),closeProfilePopover(){}};
  runInNewContext(app.slice(enterStart,enterEnd)+'\n'+app.slice(applyStart,applyEnd)+'\nthis.apply=applyEntryProfile;',context);
  return {context,calls,paint,resets,target,apply:context.apply,setPending:value=>{pending=value;}};
@@ -80,7 +81,7 @@ function companySelector({user={...staff,permissions:{'account.view':true}},comp
  const start=app.indexOf('async function loadCompanySwitcher('),end=app.indexOf('\nasync function applyEntryProfile(',start);assert.ok(start>=0&&end>start);
  const writes=[],requests=[],activations=[],existing=[{id:99,name:'Previously confirmed catalog'}],name={textContent:'Previously confirmed profile'},avatar={innerHTML:'previous-avatar'};let buttons=[],markup='Previously confirmed selector';
  const host={get innerHTML(){return markup;},set innerHTML(value){markup=value;writes.push(value);buttons=[...value.matchAll(/data-company-switch="(\d+)"/g)].map(match=>({dataset:{companySwitch:match[1]},setAttribute(){},removeAttribute(){},addEventListener(_event,callback){this.click=callback;}}));},querySelectorAll:()=>buttons};
- const context={state:{user,companies:existing,view:'overview'},csrfToken:'selector-session',isPlatformOperator,companySwitchInProgress:false,invalidateAgentChannelVisit(){},document:{querySelector:selector=>selector==='#company-switcher'?host:selector==='#profile-name'?name:avatar},companyAvatar:()=>'',escapeHtml:String,bindCompanyAvatarFallbacks(){},syncCompanyAddress(){},closeProfilePopover(){},dealWorkspaceController:null,resetCompanyScopedState(){},showApp(){},navigate(){},saveCompanySelection(){},toast(){},companyRequestHeaders:()=>({}),activatePlatformCompany:async id=>activations.push(id),api:async path=>{requests.push(path);return companies;}};
+ const context={canAccessAgentKnowledge,isAgentKnowledgeView,state:{user,companies:existing,view:'overview'},csrfToken:'selector-session',isPlatformOperator,companySwitchInProgress:false,invalidateAgentChannelVisit(){},document:{querySelector:selector=>selector==='#company-switcher'?host:selector==='#profile-name'?name:avatar},companyAvatar:()=>'',escapeHtml:String,bindCompanyAvatarFallbacks(){},syncCompanyAddress(){},closeProfilePopover(){},dealWorkspaceController:null,resetCompanyScopedState(){},showApp(){},navigate(){},saveCompanySelection(){},toast(){},companyRequestHeaders:()=>({}),activatePlatformCompany:async id=>activations.push(id),api:async path=>{requests.push(path);return companies;}};
  runInNewContext(app.slice(start,end)+'\nthis.load=loadCompanySwitcher;',context);
  return {context,existing,writes,requests,activations,host,name,avatar,load:context.load,get ids(){return buttons.map(button=>Number(button.dataset.companySwitch));},get buttons(){return buttons;}};
 }

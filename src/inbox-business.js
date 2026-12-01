@@ -57,8 +57,8 @@ function updateConversationBusinessTransaction(context,conversationId,input){ret
  if(!input||typeof input!=='object'||Array.isArray(input))throw fail('Informe os dados que deseja atualizar.');
  const conversation=conversationContact(companyId,conversationId),hasType=input.commercial_type!==undefined,hasTitle=input.deal_title!==undefined,hasFields=input.lead_source_id!==undefined||input.lead_temperature!==undefined,hasStage=input.stage_id!==undefined,hasDeal=input.deal_id!==undefined&&input.deal_id!==null;
  if(hasTitle&&(typeof input.deal_title!=='string'||!input.deal_title.trim()||input.deal_title.trim().length>180))throw fail('Informe um nome de negócio com até 180 caracteres.');
- if(hasType&&!validContactType(db,companyId,input.commercial_type))throw fail('Selecione um tipo de contato válido.');
- if(input.expected_contact_type!==undefined){if(!validContactType(db,companyId,input.expected_contact_type))throw fail('Tipo de contato anterior inválido.');if(canonicalContactType(input.expected_contact_type)!==contactType(conversation))throw fail('O tipo de contato mudou. Reabra os dados antes de salvar.',409);}
+ if(hasType&&!validContactType(db,companyId,input.commercial_type,{currentType:conversation}))throw fail('Selecione um tipo de contato válido.');
+ if(input.expected_contact_type!==undefined){if(!validContactType(db,companyId,input.expected_contact_type,{currentType:conversation}))throw fail('Tipo de contato anterior inválido.');if(canonicalContactType(input.expected_contact_type)!==contactType(conversation))throw fail('O tipo de contato mudou. Reabra os dados antes de salvar.',409);}
  if(input.expected_contact_updated_at!==undefined&&(typeof input.expected_contact_updated_at!=='string'||input.expected_contact_updated_at!==conversation.contact_updated_at))throw fail('Os dados do contato mudaram. Reabra o formulário antes de salvar.',409);
  if(!hasDeal&&(hasFields||hasStage||!hasType&&!hasTitle))throw fail('Escolha um negócio para atualizar os dados.');
  if(!hasDeal&&hasTitle&&conversationBusinessContext(companyId,conversationId).deals.length)throw fail('Selecione um negócio deste contato antes de alterar o nome.',409);

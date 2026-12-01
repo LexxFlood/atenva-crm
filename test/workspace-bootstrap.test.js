@@ -25,7 +25,7 @@ function actor(companyId,slug,email,role='agent'){
  return {user:{id,email,role,companyId,companySlug:slug,companyRole:role==='admin'?'owner':role,isMaster:false}};
 }
 const own=company('Bootstrap Own','bootstrap-own'),foreign=company('Foreign Company Sentinel','bootstrap-foreign'),privateId=company('Private Company Sentinel','padock-camiseteria');
-const admin=actor(own,'bootstrap-own','admin@bootstrap.test','admin'),agent=actor(own,'bootstrap-own','agent@bootstrap.test'),other=actor(foreign,'bootstrap-foreign','other@bootstrap.test'),privateOwner=actor(privateId,'padock-camiseteria','daniel10fernandess@gmail.com','admin');
+const admin=actor(own,'bootstrap-own','admin@bootstrap.test','admin'),manager=actor(own,'bootstrap-own','manager@bootstrap.test','manager'),agent=actor(own,'bootstrap-own','agent@bootstrap.test'),other=actor(foreign,'bootstrap-foreign','other@bootstrap.test','manager'),privateOwner=actor(privateId,'padock-camiseteria','daniel10fernandess@gmail.com','admin');
 for(const id of [own,foreign,privateId])ensureCompanyAgentConfig(id);
 run("UPDATE company_agent_config SET name='Own Agent Sentinel' WHERE company_id=?",[own]);
 run("UPDATE company_agent_config SET name='Foreign Agent Sentinel' WHERE company_id=?",[foreign]);
@@ -55,6 +55,7 @@ test('tenant memberships, user preferences and notifications keep the standalone
  const a=await api('/api/workspace/bootstrap',admin),b=await api('/api/workspace/bootstrap',agent),c=await api('/api/workspace/bootstrap',other);
  assert.deepEqual(slot(a,'/api/companies').data.map(item=>item.id),[own]);assert.deepEqual(slot(c,'/api/companies').data.map(item=>item.id),[foreign]);
  assert.equal(slot(a,'/api/agent/config').data.name,'Own Agent Sentinel');assert.equal(slot(c,'/api/agent/config').data.name,'Foreign Agent Sentinel');
+ assert.equal(slot(b,'/api/agent/config').status,403);assert.equal(Object.hasOwn(slot(b,'/api/agent/config'),'data'),false);assert.doesNotMatch(JSON.stringify(b),/Own Agent Sentinel|Foreign Agent Sentinel/);
  assert.equal(slot(a,'/api/user/preferences/sidebar-order').data.order.main[0],'tasks');assert.equal(slot(b,'/api/user/preferences/sidebar-order').data.order.main[0],'contacts');
  assert.equal(slot(a,'/api/notifications/summary').data.inbox.total,0);assert.equal(slot(b,'/api/notifications/summary').data.inbox.total,1);
  assert.equal(slot(a,'/api/notifications/summary').data.agenda.items[0].title,'Own task');
@@ -65,9 +66,9 @@ test('batch preserves private workspace guards and each role receives only its s
  const denied={user:{...admin.user,companyId:privateId,companySlug:'padock-camiseteria',isMaster:true}};
  await assert.rejects(()=>api('/api/workspace/bootstrap',denied),error=>error.statusCode===403);
  const allowed=await api('/api/workspace/bootstrap',privateOwner);assert.equal(allowed.company_id,privateId);assert.ok(allowed.reads.every(item=>item.status===200));
- for(const context of [agent,admin,{user:{...admin.user,isMaster:true}}]){
+ for(const context of [agent,manager,admin,{user:{...admin.user,isMaster:true}}]){
   const result=await api('/api/workspace/bootstrap',context);
-  for(const path of paths)assert.deepEqual(slot(result,path).data,await api(path,context));
+  for(const path of paths){if(context===agent&&path==='/api/agent/config'){assert.equal(slot(result,path).status,403);assert.equal(Object.hasOwn(slot(result,path),'data'),false);await assert.rejects(()=>api(path,context),{statusCode:403});}else{assert.equal(slot(result,path).status,200);assert.deepEqual(slot(result,path).data,await api(path,context));}}
  }
  assert.doesNotMatch(JSON.stringify(await api('/api/workspace/bootstrap',{user:{...admin.user,isMaster:true}})),/Private Company Sentinel/);
 });

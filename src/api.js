@@ -1,5 +1,6 @@
 import {resolveAgentChannel,conversationAgentChannel,agentChannelCatalog,messageAgentPhoneSql,conversationAgentFieldMap} from './agent-channel-scope.js';
 import {agentWorkspaceApi,isAgentWorkspacePath,requestAgentChannel} from './agent-workspace-api.js';
+import {isAgentKnowledgePath,requireAgentKnowledgeAccess,canAccessAgentKnowledge} from './agent-knowledge-access.js';
 import {knowledgeDocuments,createKnowledgeDocument,updateKnowledgeDocument,archiveKnowledgeDocument} from './knowledge-channel.js';
 import {platformIntelligenceRuntime} from './intelligence-status.js';
 import {pipelineDeletionMetadata,requirePipelineDeleteAdmin,validatePipelineDeletionIdentity,archivePipeline} from './pipeline-deletion.js';
@@ -43,7 +44,7 @@ import {padockApi} from './padock-operations.js';
 import {guardPrivateRoute,privateCompanyAllowed,isPrivateCompany,isPrivateOwner} from './private-company.js';
 import {internalTaskSql,taskSourceSql} from './task-origin.js';
 import {taskRelationFilter,relatedTasks,attachDealTaskActivity,taskDealContact} from './task-relations.js';
-import {listContactTypes,editContactTypes,validContactType} from './contact-types.js';
+import {listContactTypes,editContactTypes,reorderContactTypes} from './contact-types.js';
 import {refreshConversationSummary,contactSummaryFields} from './conversation-summary.js';
 import {taskTypes,validTaskType,editTaskType} from './task-types.js';
 import {canProspectContact,canCreateInboundDeal,classifyContact,reconcileContactLifecycle,assertContactPipeline,contactType,recordContactSale} from './contact-classification.js';
@@ -1819,7 +1820,7 @@ async function routeApiHandler(request, response, url, body, context) {
   const classification=path.match(/^\/api\/contacts\/(\d+)\/commercial-type$/);
   if(method==='PATCH'&&classification){if(body?.expected_deal_uuid!==undefined){const source=get('SELECT d.* FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE d.id=? AND d.contact_id=? AND ct.company_id=?',[Number(body.source_deal_id),parseId(classification[1]),context.user.companyId]);if(!source||source.workflow_uuid!==body.expected_deal_uuid||body.expected_version&&workflowEtag(source)!==body.expected_version)throw Object.assign(new Error('O negócio mudou. Atualize a página antes de classificar.'),{statusCode:409});}return classifyContact(context.user.companyId,context.user.id,parseId(classification[1]),body?.commercial_type,{sourceDealId:body?.source_deal_id});}
   if(method==='GET'&&path==='/api/contacts/page')return contactBrowser(context.user.companyId,url);
-  if(method==='GET'&&path==='/api/search')return searchRecords(context.user.companyId,url.searchParams.get('q'));
+  if(method==='GET'&&path==='/api/search')return searchRecords(context.user.companyId,url.searchParams.get('q'),{includeKnowledge:canAccessAgentKnowledge(context)});
   const dealPeople=path.match(/^\/api\/deals\/(\d+)\/people(?:\/(\d+))?$/),dealCompany=path.match(/^\/api\/deals\/(\d+)\/company$/);
   if(dealPeople){const id=parseId(dealPeople[1]);if(method==='GET'&&!dealPeople[2])return {deal_id:id,...dealPeopleFields(context.user.companyId,id)};if(['POST','PATCH','DELETE'].includes(method)){if(method==='POST'&&dealPeople[2]||method!=='POST'&&!dealPeople[2])throw Object.assign(new Error('Selecione a pessoa do negócio.'),{statusCode:400});const result=mutateDealPerson({...context,workflowExpectedVersion:request.headers?.['if-match'],workflowIdempotencyKey:request.headers?.['idempotency-key']},{method,dealId:id,personId:dealPeople[2]?parseId(dealPeople[2]):null,body});return dealRecords(context.user.companyId,[result])[0];}}
   if(dealCompany&&method==='PATCH'){const result=mutateDealCompany({...context,workflowExpectedVersion:request.headers?.['if-match'],workflowIdempotencyKey:request.headers?.['idempotency-key']},parseId(dealCompany[1]),body);return dealRecords(context.user.companyId,[result])[0];}
@@ -2026,10 +2027,14 @@ async function routeApiHandler(request, response, url, body, context) {
   const contactTypeRoute=path.match(/^\/api\/contact-types(?:\/([^/]+))?$/);
   if(contactTypeRoute){
     requireScopedCompany(context);
-    if(method==='GET'&&!contactTypeRoute[1]){const catalog=listContactTypes(db,context.user.companyId);return accountCapabilities(context).view_settings?catalog:catalog.map(({usage_count,...item})=>item);}
+    if(method==='GET'&&!contactTypeRoute[1]){const catalog=listContactTypes(db,context.user.companyId,{includeRetired:true});return accountCapabilities(context).view_settings?catalog:catalog.map(({usage_count,...item})=>item);}
+    if(method==='PUT'&&contactTypeRoute[1]==='order'){
+      requireAccountCapability(context,'edit_profile');
+      return reorderContactTypes(db,context.user.companyId,body?.keys);
+    }
     if((method==='POST'&&!contactTypeRoute[1])||(['PATCH','DELETE'].includes(method)&&contactTypeRoute[1])){
       requireAccountCapability(context,'edit_profile');
-      return editContactTypes(db,context.user.companyId,method,contactTypeRoute[1]?decodeURIComponent(contactTypeRoute[1]):null,body,{actorId:context.user.id,reconcileContact:(company,id,options)=>reconcileContactLifecycle(company,id,options)});
+      return editContactTypes(db,context.user.companyId,method,contactTypeRoute[1]?decodeURIComponent(contactTypeRoute[1]):null,body,{actorId:context.user.id});
     }
     throw Object.assign(new Error('Método não permitido.'),{statusCode:405});
   }
@@ -2646,6 +2651,7 @@ registerQualificationAdvancementHandler(applyQualificationWorkflowTransition);
 registerWorkflowSummaryHandler((companyId,conversationId,options)=>Boolean(queueConversationSummary(companyId,conversationId,options)));
 registerWorkflowOutcomeHandler(({companyId,deal,outcome,actorId})=>{const target=configuredOutcomeTarget(companyId,deal.pipeline_id,outcome);if(target)createOutcomeFollowup(deal,target,outcome,actorId);});
 export async function routeApi(...args){
+ if(isAgentKnowledgePath(args[2]?.pathname))requireAgentKnowledgeAccess(args[4]);
  const activityCursor=['POST','PATCH','PUT','DELETE'].includes(args[0].method)?Number(get('SELECT COALESCE(MAX(id),0) AS id FROM activities').id):null;
  const result=await routeApiHandler(...args),method=args[0].method,path=String(args[2]?.pathname||'');
  const readCompany=args[4]?.user?.companyId;if(method==='GET'&&readCompany&&Array.isArray(result?.deals))result.deals=decorateDealScores(readCompany,result.deals);

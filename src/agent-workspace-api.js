@@ -1,5 +1,6 @@
 import {all,get,run,asJson,now,transaction} from './db.js';
 import {requireRole} from './auth.js';
+import {requireAgentKnowledgeAccess} from './agent-knowledge-access.js';
 import {requirePermission} from './role-permissions.js';
 import {assertCompanyOwner,companyOwnerCandidate} from './company-owners.js';
 import {validateAgentConfig} from './automation-policy.js';
@@ -70,6 +71,7 @@ function applyAction(action,companyId,phone,context,dependencies={}){
  if(action.type==='create_task'){requirePermission(context,'tasks.create');const title=String(args.title||'').trim().slice(0,160);if(!title)throw Object.assign(new Error('O título da tarefa está vazio.'),{statusCode:400});const dueAt=args.due_at&&!Number.isNaN(new Date(args.due_at).getTime())?new Date(args.due_at).toISOString():null;const assignedTo=args.assigned_to?assertCompanyOwner(context.user.companyId,args.assigned_to).id:companyOwnerCandidate(context.user.companyId,context.user.id)?.id||null;const contactId=args.contact_id?id(args.contact_id):null;const dealId=args.deal_id?id(args.deal_id):null;if(contactId&&!get('SELECT 1 FROM contacts WHERE id=? AND company_id=?',[contactId,context.user.companyId]))throw Object.assign(new Error('O contato proposto não pertence a esta empresa.'),{statusCode:400});if(dealId&&!get('SELECT 1 FROM deals d JOIN contacts c ON c.id=d.contact_id WHERE d.id=? AND c.company_id=?',[dealId,context.user.companyId]))throw Object.assign(new Error('O negócio proposto não pertence a esta empresa.'),{statusCode:400});const type=['followup','call','meeting','email','internal'].includes(args.type)?args.type:'followup';const priority=['low','normal','high','urgent'].includes(args.priority)?args.priority:'normal';run(`INSERT INTO tasks(company_id,contact_id,deal_id,assigned_to,title,description,due_at,type,priority,created_by) VALUES (?,?,?,?,?,?,?,?,?,'ai')`,[context.user.companyId,contactId,dealId,assignedTo,title,String(args.description||'Criada pela central de comando do agente.').slice(0,1000),dueAt,type,priority]);}
 }
 export function beginAgentCommandMessage({sessionId,content,phoneNumberId=undefined,clientRequestId=null,context}){return transaction(()=>{
+ requireAgentKnowledgeAccess(context);
  requireRole(context,['admin','manager']);const companyId=context.user.companyId,phone=resolveAgentChannel(companyId,phoneNumberId),session=sessionFor(companyId,sessionId,phone);
  const message=agentCommandText(content);if(!message)throw fail('Escreva uma mensagem.');
  const requestId=clientRequestId==null?null:String(clientRequestId);if(requestId&&!/^[A-Za-z0-9_.:-]{8,120}$/.test(requestId))throw fail('Identificador de envio inválido.');
@@ -80,12 +82,14 @@ export function beginAgentCommandMessage({sessionId,content,phoneNumberId=undefi
  return {sessionId:session.id,companyId,userId:context.user.id,userMessageId:userMessage.id,phoneNumberId:phone,...(completed?{completed}:{}),prepared:prepareAgentCommand({companyId,message,history,phoneNumberId:phone})};
 });}
 export function refreshAgentCommandMessage({task,context}){
+ requireAgentKnowledgeAccess(context);
  requireRole(context,['admin','manager']);if(context.user.companyId!==task.companyId||context.user.id!==task.userId)throw fail('Sessão alterada durante a solicitação.',403);
  const phone=resolveAgentChannel(task.companyId,task.phoneNumberId??undefined);if(phone!==task.phoneNumberId)throw fail('O número do agente mudou durante a solicitação.',409);sessionFor(task.companyId,task.sessionId,phone);
  const history=all('SELECT role,content FROM agent_command_messages WHERE session_id=? AND id<=? ORDER BY id DESC LIMIT 20',[task.sessionId,task.userMessageId]).reverse();
  return {...task,prepared:prepareAgentCommand({companyId:task.companyId,message:task.prepared.prompt,history,phoneNumberId:phone})};
 }
 export function finishAgentCommandMessage({task,plan,context}){return transaction(()=>{
+ requireAgentKnowledgeAccess(context);
  requireRole(context,['admin','manager']);if(context.user.companyId!==task.companyId||context.user.id!==task.userId)throw fail('Sessão não autorizada para este usuário.',403);
  const phone=resolveAgentChannel(task.companyId,task.phoneNumberId??undefined);if(phone!==task.phoneNumberId)throw fail('O número do agente mudou durante a solicitação.',409);const session=sessionFor(task.companyId,task.sessionId,phone),existing=messageResult(session.id,task.userMessageId);if(existing)return existing;
  if(task.prepared.behaviorVersion&&task.prepared.behaviorVersion!==agentBehaviorVersion(task.companyId,phone))throw fail('As instruções do agente mudaram. A resposta anterior foi descartada.',409,'AGENT_CONFIGURATION_CHANGED');
@@ -106,6 +110,7 @@ export function finishAgentCommandMessage({task,plan,context}){return transactio
 });}
 
 export async function agentWorkspaceApi(request,response,url,body,context,dependencies={}){
+ requireAgentKnowledgeAccess(context);
  const method=request.method,path=url.pathname,companyId=context.user.companyId;
  if(method==='GET'&&path==='/api/agent/channels')return agentChannelCatalog(companyId,requestedAgentChannel(url,body));
  const phone=requestAgentChannel(companyId,url,body),row=alias=>agentChannelRowSql(companyId,phone,alias);
@@ -124,7 +129,7 @@ export async function agentWorkspaceApi(request,response,url,body,context,depend
  match=path.match(/^\/api\/agent\/command\/actions\/(\d+)\/(apply|reject)$/);
  if(method==='POST'&&match){requireRole(context,['admin','manager']);const action=get(`SELECT a.* FROM agent_action_proposals a JOIN agent_command_sessions s ON s.id=a.session_id WHERE a.id=? AND a.company_id=? AND s.company_id=a.company_id AND ${row('s')}`,[id(match[1]),companyId]);if(!action)throw fail('Ação não encontrada neste número.',404);if(action.status!=='pending')throw fail('Esta ação já foi revisada.',409);if(match[2]==='reject'){run("UPDATE agent_action_proposals SET status='rejected',applied_by=?,applied_at=? WHERE id=?",[context.user.id,now(),action.id]);return {status:'rejected'};}return transaction(()=>{applyAction({type:action.action_type,arguments:asJson(action.arguments,{})},companyId,phone,context,dependencies);run("UPDATE agent_action_proposals SET status='applied',applied_by=?,applied_at=? WHERE id=?",[context.user.id,now(),action.id]);return {status:'applied',action_type:action.action_type};});}
  if(method==='GET'&&path==='/api/agent/learning')return all(`SELECT r.*,u.name AS created_by_name,a.name AS approved_by_name FROM agent_learning_rules r LEFT JOIN users u ON u.id=r.created_by LEFT JOIN users a ON a.id=r.approved_by WHERE r.company_id=? AND ${row('r')} ORDER BY CASE r.status WHEN 'proposed' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END,r.updated_at DESC,r.id DESC`,[companyId]);
- if(method==='POST'&&path==='/api/agent/preview')return previewAgentResponse({companyId,question:body?.question,phoneNumberId:phone});
+ if(method==='POST'&&path==='/api/agent/preview'){const result=await previewAgentResponse({companyId,question:body?.question,phoneNumberId:phone});requireAgentKnowledgeAccess(context);return result;}
  if(method==='POST'&&path==='/api/agent/learning'){
   requireRole(context,['admin','manager']);const instruction=agentCommandText(body?.instruction);if(!instruction)throw fail('Explique o que o agente deve aprender.');
   const source=body?.source_message_id?id(body.source_message_id):null;

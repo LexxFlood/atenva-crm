@@ -15,7 +15,7 @@ const {routeApi,finishConversationTextDelivery,finishConversationAttachmentDeliv
 after(()=>{globalThis.fetch=originalFetch;db.close();rmSync(folder,{recursive:true,force:true});});
 let serial=0;
 function fixture(){
- const company=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES('Agent behavior API',?,'active')",['agent-behavior-api-'+(++serial)]).lastInsertRowid);ensureCompanyAgentConfig(company);
+ const company=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES('Agent behavior API',?,'active')",['agent-behavior-api-'+(++serial)]).lastInsertRowid);ensureCompanyAgentConfig(company);run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES(?,1,'owner',1)",[company]);
  const context={user:{id:1,role:'admin',companyRole:'owner',companyId:company,isMaster:true}},api=(method,path,body={})=>routeApi({method},null,new URL('http://fixture'+path),body,context);
  return {company,context,api};
 }
@@ -49,6 +49,7 @@ test('an invalid mixed behavior/name save commits neither configuration nor beha
 
 test('a rejected first activation never creates a preliminary legacy row for a fresh organization',async()=>{
  const company=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES('Fresh behavior config',?,'active')",['fresh-behavior-'+(++serial)]).lastInsertRowid),context={user:{id:1,role:'admin',companyRole:'owner',companyId:company,isMaster:true}};
+ run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES(?,1,'owner',1)",[company]);
  assert.equal(config(company),undefined);const changes=get('SELECT total_changes() AS n').n;
  await assert.rejects(()=>routeApi({method:'PUT'},null,new URL('http://fixture/api/agent/config'),{enabled:true,name:'',behavior:{tone:'formal'}},context),error=>error.statusCode===400);
  assert.equal(config(company),undefined);assert.equal(behavior(company),undefined);assert.equal(get('SELECT total_changes() AS n').n,changes);

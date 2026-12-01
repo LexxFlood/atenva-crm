@@ -1,3 +1,4 @@
+import {canAccessAgentKnowledge,isAgentKnowledgeView} from '../public/assets/agent-knowledge-access-policy.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -49,19 +50,20 @@ test('the envelope identity is checked and arbitrary reads are never loaded',asy
 
 const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const showApp=source.match(/function showApp\([^]*?\n}/)[0];
-function appFixture(){
- const pending=Promise.withResolvers(),calls=[],values=[],reads=[],recoveryClears=[],user={id:7,companyId:3,companySlug:'synthetic',name:'Synthetic User',role:'agent',permissions:{'menu.organize':false}};
+function appFixture({role='manager'}={}){
+ const pending=Promise.withResolvers(),calls=[],values=[],reads=[],requestedReads=[],recoveryClears=[],user={id:7,companyId:3,companySlug:'synthetic',name:'Synthetic User',role,companyRole:role,permissions:{'menu.organize':false}};
+ const nav=['overview','agent','knowledge','administration'].map(view=>({dataset:{view},hidden:false}));
  const elements=new Map(),element=selector=>{if(!elements.has(selector))elements.set(selector,{hidden:false,textContent:'',innerHTML:'',classList:{toggle(){}}});return elements.get(selector);};
  const consume=(name,read)=>{const promise=read().then(value=>values.push({name,value}),error=>values.push({name,error}));reads.push(promise);return promise;};
- const context={state:{user},user,csrfToken:'session-a',CONTENT_APPROVAL_COMPANY_SLUG:'other-synthetic',createWorkspaceBootstrapReads,isPlatformOperator,hasActiveCompany,canOpenAccountSettings,canUse,JSON,Boolean,Intl,clearInterval,scheduledMessageHeartbeat:null,
+ const context={canAccessAgentKnowledge,isAgentKnowledgeView,state:{user},user,csrfToken:'session-a',CONTENT_APPROVAL_COMPANY_SLUG:'other-synthetic',createWorkspaceBootstrapReads:options=>{const startup=createWorkspaceBootstrapReads(options);return{read:path=>{requestedReads.push(path);return startup.read(path);}};},isPlatformOperator,hasActiveCompany,canOpenAccountSettings,canUse,JSON,Boolean,Intl,clearInterval,scheduledMessageHeartbeat:null,
   clearPasswordRecovery:()=>recoveryClears.push({companyId:context.state.user?.companyId}),inboxPolling:{activity(){}},scopedPreference:key=>`${key}:${context.state.user?.companyId}:${context.state.user?.id}`,
   api:async(path,options)=>{calls.push({path,options});return pending.promise;},
   configurePadockNavigation(){},syncCompanyAddress(){},applyCompanyBrand(){},loadTextSizePreference(){},applySidebarState(){},applyPermissionControls(){},initials:()=> 'SU',companyAvatar:()=>'',escapeHtml:value=>value,bindCompanyAvatarFallbacks(){},
-  document:{querySelector:element,querySelectorAll:()=>[]},
+  document:{querySelector:element,querySelectorAll:selector=>selector==='.nav-item'?nav:[]},
   sidebarOrderController:{load:(current,read)=>consume('sidebar',read)},loadCompanySwitcher:read=>consume('companies',read),
   refreshNotifications:(render,read)=>consume('notifications',read),loadHealth:read=>consume('connection',read),updateAgentNavigation:config=>values.push({name:'agent',value:config})};
  runInNewContext(`${showApp}\nthis.show=showApp;`,context);
- return {context,user,pending,calls,values,reads,recoveryClears};
+ return {context,user,pending,calls,values,reads,requestedReads,nav,recoveryClears};
 }
 test('the real application startup supplies all navigation chrome with one request',async()=>{
  const f=appFixture();f.context.show(f.user);await Promise.resolve();
@@ -70,9 +72,16 @@ test('the real application startup supplies all navigation chrome with one reque
  f.pending.resolve(envelope());await Promise.all(f.reads);await Promise.resolve();
  assert.deepEqual(f.values.map(item=>item.name).sort(),['agent','companies','connection','notifications','sidebar']);
  assert.equal(f.calls.length,1);assert.ok(f.values.every(item=>!item.error));
+ assert.ok(f.requestedReads.includes('/api/agent/config'));assert.ok(f.nav.filter(node=>['agent','knowledge'].includes(node.dataset.view)).every(node=>!node.hidden));
+});
+test('attendant startup hides Agent and Knowledge and never requests or caches their bootstrap configuration despite delegated account grants',async()=>{
+ const f=appFixture({role:'agent'});f.user.permissions['account.view']=true;f.context.show(f.user);await Promise.resolve();
+ assert.ok(f.nav.filter(node=>['agent','knowledge'].includes(node.dataset.view)).every(node=>node.hidden));
+ assert.equal(f.requestedReads.includes('/api/agent/config'),false);f.pending.resolve(envelope());await Promise.all(f.reads);await Promise.resolve();
+ assert.equal(f.context.state.agentConfig,undefined);assert.equal(f.values.some(value=>value.name==='agent'),false);assert.ok(f.values.some(value=>value.name==='companies'));
 });
 test('the real startup discards a response after session, company or permission changes',async()=>{
- for(const change of [f=>f.context.csrfToken='session-b',f=>f.user.companyId++,f=>f.user.role='manager',f=>f.user.permissions['menu.organize']=true,f=>f.context.state.user={...f.user}]){
+ for(const change of [f=>f.context.csrfToken='session-b',f=>f.user.companyId++,f=>f.user.role='admin',f=>f.user.permissions['menu.organize']=true,f=>f.context.state.user={...f.user}]){
   const f=appFixture();f.context.show(f.user);await Promise.resolve();assert.equal(f.recoveryClears.length,1);change(f);f.pending.resolve(envelope());await Promise.all(f.reads);await Promise.resolve();
   assert.ok(f.values.every(item=>item.error?.staleRequest));assert.equal(f.context.state.agentConfig,undefined);
  }

@@ -13,6 +13,7 @@ const {routeApi,beginAgentCommandMessage,finishAgentCommandMessage,refreshAgentC
 const {companyAgentConfig,ensureCompanyAgentConfig,completeAgentCommand,processInboundMessage,approvedLearningRules,safeAgentRefinement,explicitAgentRefinement,searchKnowledge}=await import('../src/agent.js');
 ensureCompanyAgentConfig(1);
 const other=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES('Other refinements','other-refinements','active')").lastInsertRowid);ensureCompanyPipelines(other);ensureCompanyAgentConfig(other);
+for(const companyId of [1,other])run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES(?,1,'owner',1) ON CONFLICT(company_id,user_id) DO UPDATE SET role='owner',is_active=1",[companyId]);
 const originalFetch=globalThis.fetch,admin={user:{id:1,companyId:1,role:'admin',companyRole:'owner'}},api=(method,path,body={},context=admin)=>routeApi({method,headers:{}},null,new URL('http://fixture'+path),body,context);
 let serial=0;
 function conversation(companyId=1){const contact=Number(run("INSERT INTO contacts(company_id,name,phone,commercial_type) VALUES(?,'Pessoa',?,'lead')",[companyId,`+5511998${String(++serial).padStart(6,'0')}`]).lastInsertRowid),id=Number(run("INSERT INTO conversations(contact_id,mode) VALUES(?,'autopilot')",[contact]).lastInsertRowid),message=Number(run("INSERT INTO messages(conversation_id,direction,sender_type,content) VALUES(?,'inbound','contact','Como funciona?')",[id]).lastInsertRowid);return {id,contact,message};}

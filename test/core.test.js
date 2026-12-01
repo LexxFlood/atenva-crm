@@ -1536,6 +1536,8 @@ test('agent workspace preserves config, learning and session data within the act
   const inaccessible = await read(`/api/agent/workspace?session_id=${otherSession}`);
   assert.notEqual(inaccessible.session?.id, otherSession);
   const emptyCompany = Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Workspace vazio','workspace-vazio','active')").lastInsertRowid);
+  await assert.rejects(()=>routeApi({ method: 'GET' }, null, new URL('http://local/api/agent/workspace'), {}, { user: { id: 1, role: 'manager', companyId: emptyCompany } }),{statusCode:403});
+  run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES(?,1,'manager',1)",[emptyCompany]);
   const empty = await routeApi({ method: 'GET' }, null, new URL('http://local/api/agent/workspace'), {}, { user: { id: 1, role: 'manager', companyId: emptyCompany } });
   assert.equal(empty.session, null);
   assert.deepEqual(empty.sessions, []);

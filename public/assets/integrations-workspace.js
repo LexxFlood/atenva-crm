@@ -127,7 +127,6 @@ function organizeIntegrationProviders({status,google,adsStatus,known={meta:true,
   const assets=root.querySelector('.meta-assets');if(assets)metaGroup.append(assets);
   const providers=[['agenda','Agenda','google-calendar.png','.google-integration-card'],['google-ads','Google Ads','google-ads.svg','.google-ads-card'],['meta','Meta','meta.svg','.integration-meta-group'],['whatsapp','WhatsApp','whatsapp.svg','.official-meta-details']];
   const list=document.createElement('div');list.className='integration-provider-list';
-  const nav=document.createElement('nav');nav.className='integration-provider-nav';nav.setAttribute('aria-label','Integrações disponíveis');
   for(const [key,label,logo,selector] of providers){let card=root.querySelector(selector);if(!card)continue;
     if(card.tagName!=='DETAILS'){
       const content=card,details=document.createElement('details');details.className='panel integration-provider-disclosure';
@@ -139,11 +138,10 @@ function organizeIntegrationProviders({status,google,adsStatus,known={meta:true,
     const connected=key==='agenda'?Boolean(google.connected&&!google.needs_reconnect):key==='meta'?Boolean(status.oauth_connected):key==='google-ads'?Boolean(adsStatus?.connected&&!adsStatus?.needs_reconnect):Boolean(status.connected);
     const needsReauthorization=key==='whatsapp'&&status.requires_reauthorization;
     const summary=card.querySelector(':scope > summary');if(summary){summary.querySelectorAll(':scope > .stage-badge').forEach(badge=>badge.remove());const badge=document.createElement('span');badge.className=`integration-status-badge ${unknown?'':needsReauthorization?'is-disconnected':connected?'is-connected':'is-disconnected'}`;badge.textContent=unknown?'Não verificado':needsReauthorization?'Reautorização necessária':connected?'Conectado':'Não conectado';summary.insertBefore(badge,summary.lastElementChild?.tagName.toLowerCase()==='svg'?summary.lastElementChild:null);}
-    card.open=false;card.id=`integration-provider-${key}`;card.dataset.integrationProvider=key;list.append(card);nav.insertAdjacentHTML('beforeend',`<button type="button" data-provider-target="${key}"><img src="/assets/integrations/${logo}" alt="" width="24" height="24"><span>${label}</span></button>`);
+    card.open=false;card.id=`integration-provider-${key}`;card.dataset.integrationProvider=key;list.append(card);
     if(unknown){const body=card.querySelector(':scope > .integration-disclosure-body,:scope > .google-ads-body,:scope > .meta-layout');if(body){body.innerHTML='<p class="integration-notice" role="status">Não foi possível confirmar esta conexão.</p><button type="button" class="ghost-button" data-retry-provider>Tentar novamente</button>';body.querySelector('button').onclick=()=>renderMeta({expanded:key});}}
   }
-  root.querySelector('.section-head').after(nav);root.append(list);
-  nav.querySelectorAll('[data-provider-target]').forEach(button=>button.addEventListener('click',()=>{const card=root.querySelector(`#integration-provider-${button.dataset.providerTarget}`);if(card.tagName==='DETAILS')card.open=true;card.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'});}));
+  root.append(list);
 }
 
 function integrationScopeKey(){return scopedPreference('integration-details')+JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions]);}

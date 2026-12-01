@@ -5,6 +5,7 @@ import {runInNewContext} from 'node:vm';
 import {createContactOwnerTransfer} from '../public/assets/contact-owner-transfer.js';
 import {createReadCache} from '../public/assets/read-cache.js';
 import {canUse} from '../public/assets/role-permission-policy.js';
+import {isAgentKnowledgeView,canAccessAgentKnowledge} from '../public/assets/agent-knowledge-access-policy.js';
 
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const escapeHtml=value=>String(value).replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
@@ -65,7 +66,7 @@ const lazyContext=source.split('\n').find(line=>line.startsWith('function lazyWo
 const mountSource=source.slice(source.indexOf('async function mountContactOwnerTransfer('),source.indexOf('\nconst conversationChatbotBindings=')).replace("await import('./assets/contact-owner-transfer.js')",'await loadOwnerTransfer()');
 function appFixture(reader=(_path,options)=>options.method?ack():choices()){
  const view=dom(),requests=[],scheduled=[],toasts=[],identities=[],bindings=new WeakMap(),reads=createReadCache(),snapshots=createReadCache(),messages=[{id:7,content:'Histórico que não deve ser substituído'}],state={view:'inbox',user:{id:8,companyId:1,role:'agent',companyRole:'agent',permissions:{'conversations.edit':true}},selectedConversation:{id:14,contact_id:10,assigned_to:1,messages},conversations:[{id:14,contact_id:10,assigned_to:1},{id:15,contact_id:10,assigned_to:1,business:{owner_id:1}},{id:16,contact_id:20,assigned_to:1}],inboxListVersion:'old',conversationsLoadedAt:10};
- const context={state,document:view.document,csrfToken:'session-a',navigationToken:1,canUse,escapeHtml,icon:()=>'',contactOwnerTransferBindings:bindings,conversationReads:reads,conversationSnapshots:snapshots,conversationSnapshotRevision:0,contactDetailsAreOpen:()=>true,conversationReadPrefix:id=>'conversation:'+id+':',scopedPreference:key=>`${key}:${state.user.id}:${state.user.companyId}`,scheduleInboxLive:value=>scheduled.push(value),toast:(...args)=>toasts.push(args),syncContactIdentity:value=>identities.push(value),contactBusinessFields:()=>'<p>Negócio atualizado</p>',loadOwnerTransfer:async()=>({createContactOwnerTransfer}),api:async(path,options)=>{requests.push({path,options});return reader(path,options);}};
+ const context={state,document:view.document,csrfToken:'session-a',navigationToken:1,canUse,isAgentKnowledgeView,canAccessAgentKnowledge,escapeHtml,icon:()=>'',contactOwnerTransferBindings:bindings,conversationReads:reads,conversationSnapshots:snapshots,conversationSnapshotRevision:0,contactDetailsAreOpen:()=>true,conversationReadPrefix:id=>'conversation:'+id+':',scopedPreference:key=>`${key}:${state.user.id}:${state.user.companyId}`,scheduleInboxLive:value=>scheduled.push(value),toast:(...args)=>toasts.push(args),syncContactIdentity:value=>identities.push(value),contactBusinessFields:()=>'<p>Negócio atualizado</p>',loadOwnerTransfer:async()=>({createContactOwnerTransfer}),api:async(path,options)=>{requests.push({path,options});return reader(path,options);}};
  const actions=runInNewContext(`${lazyContext}\n${mountSource}\n({mount:mountContactOwnerTransfer})`,context);return{...view,state,context,actions,requests,scheduled,toasts,identities,reads,snapshots,messages};
 }
 

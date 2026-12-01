@@ -1,3 +1,4 @@
+import {canAccessAgentKnowledge,isAgentKnowledgeView} from '../public/assets/agent-knowledge-access-policy.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -22,7 +23,7 @@ function fixture() {
   }
   const buttons = [1, 2, 3].map(id => Object.assign(node(`campaign-${id}`), {dataset: {campaignId: String(id)}}));
   const state = {view: 'automations', automationTab: 'campaigns', selectedContacts: new Set(), contacts: [], selectedCampaignId: 1, user: {id: 1, companyId: 1, role: 'manager', permissions: {}}};
-  const context = {
+  const context={canAccessAgentKnowledge,isAgentKnowledgeView,
     state, csrfToken: 'session-a', navigationToken: 1,
     scopedPreference: key => `${key}:${state.user?.companyId}:${state.user?.id}`,
     document: {querySelector: node, querySelectorAll: () => buttons},

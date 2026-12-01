@@ -8,6 +8,7 @@ process.env.DATABASE_PATH=join(directory,'db');process.env.WHATSAPP_SIMULATE='tr
 for(const key of ['ORACLE_SNAPSHOT_URL','SUPABASE_SNAPSHOT_URL'])delete process.env[key];
 const {db,get,all,run,ensureCompanyPipelines}=await import('../src/db.js');
 const {seed}=await import('../src/seed.js');seed();
+run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES(1,1,'owner',1) ON CONFLICT(company_id,user_id) DO UPDATE SET role='owner',is_active=1");
 const {routeApi}=await import('../src/api.js');
 const {sourceByCode}=await import('../src/lead-sources.js');
 const {trackingDestination,captureLeadEvidence,saveTrackingLink}=await import('../src/lead-tracking.js');

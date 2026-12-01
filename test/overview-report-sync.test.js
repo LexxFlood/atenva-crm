@@ -1,3 +1,4 @@
+import {canAccessAgentKnowledge,isAgentKnowledgeView} from '../public/assets/agent-knowledge-access-policy.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -19,7 +20,7 @@ function fixture({load=async()=>dashboard()}={}){
  const reads=[],layouts=[],toasts=[],storage=new Map(),timers=new Map(),fields=new Map();let serial=0,editable=true;
  const host={writes:0,markup:'',scrollTop:123,contains:()=>false,classList:{remove(){}},set innerHTML(value){this.writes++;this.markup=String(value);},get innerHTML(){return this.markup;},querySelector:()=>null};
  const field=selector=>{if(!fields.has(selector))fields.set(selector,{textContent:'',addEventListener(){},focus(){},value:''});return fields.get(selector);};
- const context={isPlatformOperator,hasActiveCompany,canOpenAccountSettings,overviewRenderVersion:0,overviewPaintVersion:0,overviewLayoutController:null,overviewSnapshot:'',overviewSnapshotContext:null,overviewRefreshError:'',recentViews:new Map(),csrfToken:'session-one',navigationToken:1,
+ const context={canAccessAgentKnowledge,isAgentKnowledgeView,isPlatformOperator,hasActiveCompany,canOpenAccountSettings,overviewRenderVersion:0,overviewPaintVersion:0,overviewLayoutController:null,overviewSnapshot:'',overviewSnapshotContext:null,overviewRefreshError:'',recentViews:new Map(),csrfToken:'session-one',navigationToken:1,
   state:{view:'overview',user:{id:3,name:'Ana',companyId:1,companySlug:'company1',role:'admin',companyRole:'owner',permissions:{}},dashboardRange:{start:'2026-11-01',end:'2026-11-30'},dashboardPeriod:'custom',trafficChart:'bars'},
   api:async(path,options)=>{reads.push({path,options});return load(path,options);},
   localStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,String(value))},

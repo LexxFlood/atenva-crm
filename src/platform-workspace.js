@@ -41,14 +41,14 @@ export function platformWorkspace(context,{accessUrl}={}){
  const companies=all(`SELECT ${companySummaryColumns} FROM company_profiles c WHERE c.deleted_at IS NULL ORDER BY c.name`,[now()])
   .filter(company=>visibleCompany(company,context.user))
   .map(company=>({...company,access_url:accessUrl?.(company),can_support:true,can_edit:true,can_delete:Number(company.id)!==Number(context.user.companyId)}));
- const users=platformUsers(context);
+ const users=platformUsers(context),isStaff=user=>user.is_platform_staff===true||Number(user.is_master)===1,staffUsers=users.filter(isStaff),clientUsers=users.filter(user=>!isStaff(user));
  const deleted_companies=all('SELECT id,name,slug,deleted_at FROM company_profiles WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC').filter(company=>visibleCompany(company,context.user));
  const count=status=>companies.filter(company=>company.status===status).length;
  const revision=String(process.env.VERCEL_GIT_COMMIT_SHA||'');
  return {platform:{title:'Administração Atenva',is_owner:isPlatformOwner(context),email:context.user.email||get('SELECT email FROM users WHERE id=?',[context.user.id])?.email,
    source_url:'https://github.com/atenvacrm/atenva-crm',deployment_url:'https://vercel.com/atenva1/atenva-crm',
    ...(/^[a-f0-9]{40}$/i.test(revision)?{version:revision.slice(0,12)}:{})},
-  metrics:{companies:companies.length,active_companies:count('active'),trial_companies:count('trial'),suspended_companies:count('suspended'),cancelled_companies:count('cancelled'),users:users.length,active_users:users.filter(user=>user.is_active).length,staff:users.filter(user=>user.is_master).length},
+  metrics:{companies:companies.length,active_companies:count('active'),trial_companies:count('trial'),suspended_companies:count('suspended'),cancelled_companies:count('cancelled'),users:clientUsers.length,active_users:clientUsers.filter(user=>user.is_active).length,staff:staffUsers.length},
   companies,deleted_companies,users,capabilities:{manage_companies:true,create_company:true,direct_access:true,manage_staff:isPlatformOwner(context)}};
 }
 

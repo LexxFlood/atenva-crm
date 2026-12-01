@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
+import {canAccessAgentKnowledge,isAgentKnowledgeView} from '../public/assets/agent-knowledge-access-policy.js';
 
 const source=readFileSync(new URL('../public/assets/administration-workspace.js',import.meta.url),'utf8');
 const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
@@ -33,7 +34,7 @@ function dom(){
 }
 
 function fixture({master=true,role='admin',allowView=role!=='agent',capabilities={}}={}){
- const view=dom(),reads=[],toasts=[],context={administrationRenderVersion:0,navigationToken:1,csrfToken:'session-one',scope:'company1:user3',state:{view:'administration',user:{id:3,companyId:1,companyName:'Empresa atual',isMaster:master,isGeneralAdmin:master,role,companyRole:role},users:[{id:999,name:'Outro contexto',is_active:1}]},
+ const view=dom(),reads=[],toasts=[],context={canAccessAgentKnowledge,isAgentKnowledgeView,administrationRenderVersion:0,navigationToken:1,csrfToken:'session-one',scope:'company1:user3',state:{view:'administration',user:{id:3,companyId:1,companyName:'Empresa atual',isMaster:master,isGeneralAdmin:master,role,companyRole:role},users:[{id:999,name:'Outro contexto',is_active:1}]},
   scopedPreference:()=>context.scope,companyRequestHeaders:()=>({'X-Atenva-Company':'1'}),document:view.document,escapeHtml,icon:()=>'<svg></svg>',location:{origin:'http://local'},canUse:(_user,key)=>key==='account.view'&&allowView,manageContactTypes:options=>{context.catalog=options;},manageLeadSources:options=>{context.catalog=options;},manageLossReasons:options=>{context.catalog=options;},manageCompanyTaskTypes:options=>{context.catalog=options;},applyCompanyBrand(){},initials:name=>name.slice(0,2),openTextSizeSettings(){context.readingOpens=(context.readingOpens||0)+1;},relativeTime:String,toast:(...args)=>toasts.push(args),
   api:(path,options={})=>{reads.push({path,options});if(path==='/api/users?scope=team'){const pending=deferred();reads.at(-1).pending=pending;return pending.promise;}if(options.method)return Promise.resolve({});if(path==='/api/administration/workspace')return Promise.resolve({company_id:1,company:{id:1,name:'Empresa atual'},capabilities:{view_settings:true,edit_profile:role==='admin',view_team:true,manage_team:role!=='agent',invite:role!=='agent',view_history:true,manage_permissions:role==='admin',manage_whatsapp:role!=='agent',invite_roles:role==='admin'?['admin','manager','agent']:['manager','agent'],...capabilities},companies:[{id:1,name:'Empresa atual',status:'active'}],profile:{id:1,name:'Empresa atual',theme_mode:'light'},email:{configured:true}});throw Error(`Unexpected Administration read: ${path}`);}};
  context.FormData=class{constructor(form){this.values=Object.entries(form.data||{});}[Symbol.iterator](){return this.values[Symbol.iterator]();}};

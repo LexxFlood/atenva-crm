@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {listContactTypes,editContactTypes,validContactType} from '../src/contact-types.js';
-import {contactType,contactAllowsPipeline,isProspect,setContactTypes,resetContactTypes,contactTypes} from '../public/assets/contact-type-policy.js';
+import {listContactTypes,editContactTypes,reorderContactTypes,validContactType} from '../src/contact-types.js';
+import {contactType,contactAllowsPipeline,isProspect,setContactTypes,resetContactTypes,contactTypes,contactTypeLabel,contactTypeOptions} from '../public/assets/contact-type-policy.js';
 import {contactTypeSql,commercialContactSql} from '../src/contact-lifecycle-policy.js';
 import {historicalSalesSql,financialEventSql} from '../src/contact-reporting-policy.js';
 import {applyContactClassificationSchema,reconcileContactLifecycleDatabase} from '../src/contact-classification-schema.js';
@@ -31,27 +31,34 @@ test('organization catalogs keep stable protected identities, isolated defaults,
   assert.equal(listContactTypes(db,1).length,6);assert.equal(listContactTypes(db,2).length,6);
   const created=editContactTypes(db,1,'POST',null,{label:'  Fornecedor   especial  '}),custom=created.find(item=>item.label==='Fornecedor especial');assert.match(custom.key,/^custom_[a-f0-9]+$/);assert.equal(validContactType(db,1,custom.key),true);assert.equal(validContactType(db,2,custom.key),false);
   editContactTypes(db,1,'PATCH',custom.key,{label:'Parceiro externo'});assert.equal(listContactTypes(db,1).find(item=>item.key===custom.key).label,'Parceiro externo');
-  editContactTypes(db,1,'PATCH','lead',{label:'Nova oportunidade'});assert.equal(listContactTypes(db,1).find(item=>item.key==='lead').protected,true);
+  const stored=JSON.parse(db.prepare("SELECT value FROM settings WHERE key='contact-types:1'").get().value);stored.find(item=>item.key==='lead').label='Nome permanente anterior';db.prepare("UPDATE settings SET value=? WHERE key='contact-types:1'").run(JSON.stringify(stored));assert.equal(listContactTypes(db,1).find(item=>item.key==='lead').label,'Nome permanente anterior');for(const key of ['lead','customer'])assert.throws(()=>editContactTypes(db,1,'PATCH',key,{label:'Renomear protegido'}),error=>error.statusCode===409);
   for(const key of ['lead','customer','client'])assert.throws(()=>editContactTypes(db,1,'DELETE',key,{replacement_key:'other'}),error=>error.statusCode===409);
   assert.throws(()=>editContactTypes(db,1,'POST',null,{label:'PARCEIRO EXTERNO'}),error=>error.statusCode===409);
   assert.throws(()=>editContactTypes(db,2,'PATCH',custom.key,{label:'Foreign'}),error=>error.statusCode===404);
   db.exec('INSERT INTO company_profiles VALUES(3)');assert.deepEqual(listContactTypes(db,3),listContactTypes(db,2));
  }finally{db.close();}
 });
-test('removing a type explicitly reassigns only its company contacts and preserves all deal/history records',()=>{
+test('retiring a used type preserves classifications, records and commercial exclusion and never resurrects its option',()=>{
  const {db,insert}=fixture();try{
-  insert(1,'prospect');insert(2,'prospect',2,2);insert(3,'lead');
-  db.exec("INSERT INTO workflow_stage_history VALUES(1,1,'Original visit');UPDATE deals SET status='won',historical_commercial_won=1 WHERE id=1");applyContactClassificationSchema(db);
-  const before=db.prepare('SELECT id,status,value_cents FROM deals WHERE id=1').get();
-  assert.throws(()=>editContactTypes(db,1,'DELETE','prospect',{}),error=>error.statusCode===400);
-  const catalog=editContactTypes(db,1,'DELETE','prospect',{replacement_key:'lead'},{actorId:7,reconcileContact:(company,id,options)=>reconcileContactLifecycleDatabase(db,company,id,options)});
-  assert.equal(catalog.some(item=>item.key==='prospect'),false);assert.equal(db.prepare('SELECT commercial_type FROM contacts WHERE id=1').get().commercial_type,'lead');assert.equal(db.prepare('SELECT commercial_type FROM contacts WHERE id=2').get().commercial_type,'prospect');assert.equal(db.prepare('SELECT commercial_type FROM contacts WHERE id=3').get().commercial_type,'lead');
-  assert.deepEqual(db.prepare('SELECT id,status,value_cents FROM deals WHERE id=1').get(),before);assert.equal(db.prepare('SELECT COUNT(*) AS n FROM workflow_stage_history').get().n,1);assert.equal(db.prepare('SELECT COUNT(*) AS n FROM approved_deals WHERE id=1').get().n,1);assert.equal(JSON.parse(db.prepare('SELECT metadata FROM activities').get().metadata).previous_type,'prospect');
-  assert.equal(listContactTypes(db,2).some(item=>item.key==='prospect'),true);
+  insert(1,'prospect');insert(2,'prospect',2,2);insert(3,'lead');db.exec("INSERT INTO workflow_stage_history VALUES(1,1,'Original visit');UPDATE deals SET status='won',historical_commercial_won=1 WHERE id=1");applyContactClassificationSchema(db);
+  const snapshot=()=>({contacts:db.prepare('SELECT * FROM contacts ORDER BY id').all(),deals:db.prepare('SELECT * FROM deals ORDER BY id').all(),history:db.prepare('SELECT * FROM workflow_stage_history').all(),activities:db.prepare('SELECT * FROM activities').all()});
+  const before=snapshot();let reconciled=0;
+  const result=editContactTypes(db,1,'DELETE','prospect',{replacement_key:'lead'},{reconcileContact(){reconciled++;}}),retired=result.find(item=>item.key==='prospect');assert.equal(retired.retired,true);assert.equal(retired.is_active,false);assert.equal(retired.label,'Prospect');assert.equal(retired.usage_count,1);assert.equal(reconciled,0);assert.deepEqual(snapshot(),before);
+  const changes=db.prepare('SELECT total_changes() n').get().n;for(let pass=0;pass<3;pass++){assert.equal(listContactTypes(db,1).some(item=>item.key==='prospect'),false);assert.equal(listContactTypes(db,1,{includeRetired:true}).find(item=>item.key==='prospect').retired,true);}assert.equal(db.prepare('SELECT total_changes() n').get().n,changes);
+  assert.equal(validContactType(db,1,'prospect'),false);assert.equal(validContactType(db,1,'prospect',{currentType:'prospect'}),true);assert.equal(validContactType(db,1,'prospect',{currentType:'lead'}),false);assert.equal(db.prepare('SELECT COUNT(*) n FROM approved_deals WHERE id=1').get().n,0);assert.equal(listContactTypes(db,2).some(item=>item.key==='prospect'),true);
+  setContactTypes(result);assert.equal(contactTypeLabel({commercial_type:'prospect'}),'Prospect');assert.ok(!contactTypes.some(([key])=>key==='prospect'));assert.ok(contactTypeOptions({commercial_type:'prospect'}).some(([key,label])=>key==='prospect'&&label==='Prospect'));assert.ok(!contactTypeOptions({commercial_type:'lead'}).some(([key])=>key==='prospect'));
+ }finally{resetContactTypes();db.close();}
+});
+test('catalog failures roll back atomically and never change contacts or attempt classification',()=>{
+ const {db,insert}=fixture();try{insert(1,'partner');editContactTypes(db,1,'POST',null,{label:'Extra'});const before=listContactTypes(db,1,{includeRetired:true}),saved=db.prepare("SELECT value FROM settings WHERE key='contact-types:1'").get().value;db.exec("CREATE TRIGGER fail_catalog BEFORE UPDATE ON settings WHEN NEW.key='contact-types:1' BEGIN SELECT RAISE(ABORT,'fixture catalog failure');END");
+  assert.throws(()=>editContactTypes(db,1,'DELETE','partner'),/fixture catalog failure/);assert.throws(()=>reorderContactTypes(db,1,before.filter(item=>item.is_active).map(item=>item.key).reverse()),/fixture catalog failure/);assert.deepEqual(listContactTypes(db,1,{includeRetired:true}),before);assert.equal(db.prepare("SELECT value FROM settings WHERE key='contact-types:1'").get().value,saved);assert.equal(db.prepare('SELECT commercial_type FROM contacts').get().commercial_type,'partner');assert.equal(db.prepare('SELECT COUNT(*) n FROM activities').get().n,0);
  }finally{db.close();}
 });
-test('classification reassignment rolls catalog, contacts and audit back together when reconciliation fails',()=>{
- const {db,insert}=fixture();try{insert(1,'partner');const before=listContactTypes(db,1);assert.throws(()=>editContactTypes(db,1,'DELETE','partner',{replacement_key:'lead'},{reconcileContact(){throw Error('fixture failure');}}),/fixture failure/);assert.deepEqual(listContactTypes(db,1),before);assert.equal(db.prepare('SELECT commercial_type FROM contacts').get().commercial_type,'partner');assert.equal(db.prepare('SELECT COUNT(*) AS n FROM activities').get().n,0);}finally{db.close();}
+test('every active type including permanent entries reorders per organization and stale, foreign, duplicate or retired keys reject atomically',()=>{
+ const {db,insert}=fixture();try{insert(1,'legacy_imported');const before=listContactTypes(db,1),foreign=listContactTypes(db,2),keys=before.map(item=>item.key).reverse();const result=reorderContactTypes(db,1,keys);assert.deepEqual(result.filter(item=>item.is_active).map(item=>item.key),keys);assert.deepEqual(listContactTypes(db,2),foreign);assert.equal(result.find(item=>item.key==='lead').protected,true);
+  const saved=db.prepare("SELECT value FROM settings WHERE key='contact-types:1'").get().value;for(const invalid of [keys.slice(1),[...keys.slice(1),'foreign_key']])assert.throws(()=>reorderContactTypes(db,1,invalid),error=>error.statusCode===409);assert.throws(()=>reorderContactTypes(db,1,[...keys,keys[0]]),error=>error.statusCode===400);assert.equal(db.prepare("SELECT value FROM settings WHERE key='contact-types:1'").get().value,saved);
+  editContactTypes(db,1,'DELETE','legacy_imported');assert.throws(()=>reorderContactTypes(db,1,keys),error=>error.statusCode===409);assert.equal(listContactTypes(db,1).some(item=>item.key==='legacy_imported'),false);assert.equal(listContactTypes(db,1,{includeRetired:true}).find(item=>item.key==='legacy_imported').label,'legacy_imported');
+ }finally{db.close();}
 });
 test('current selected Lead is the sole funnel and financial-report classification, with reversible preservation',()=>{
  const {db,insert}=fixture();try{

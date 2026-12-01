@@ -1,3 +1,4 @@
+import {canAccessAgentKnowledge,isAgentKnowledgeView} from '../public/assets/agent-knowledge-access-policy.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -10,7 +11,7 @@ const line=name=>source.split('\n').find(value=>value.startsWith(name));
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 function fixture(view='agent'){
- const calls=[],notices=[],data=deferred(),code=deferred(),host={innerHTML:''};const context={state:{user:{id:1,companyId:1,role:'admin',companyRole:'owner',permissions:{}},view,agentConfig:null,agentCommandSessionId:null},csrfToken:'session1',navigationToken:1,companySwitchInProgress:false,agentChannelChangeSequence:0,knowledgeFormContext:null,knowledgeRenderVersion:0,
+ const calls=[],notices=[],data=deferred(),code=deferred(),host={innerHTML:''};const context={canAccessAgentKnowledge,isAgentKnowledgeView,state:{user:{id:1,companyId:1,role:'admin',companyRole:'owner',permissions:{}},view,agentConfig:null,agentCommandSessionId:null},csrfToken:'session1',navigationToken:1,companySwitchInProgress:false,agentChannelChangeSequence:0,knowledgeFormContext:null,knowledgeRenderVersion:0,
  api:(path,options)=>{calls.push({path,options});return path==='/api/agent/channels'?Promise.resolve({channels:[]}):data.promise;},toast:(...args)=>notices.push(args),scopedPreference:()=>`${context.state.user?.companyId}:${context.state.user?.id}`,URLSearchParams,createAgentChannelSelection,localStorage:{getItem:()=>null,setItem(){},removeItem(){}}};
  const capture=runInNewContext('('+line('function lazyWorkspaceContext(')+')',context);context.lazyWorkspaceContext=capture;
  const document={querySelector:selector=>selector==='#view-agent'?host:null,querySelectorAll:()=>[]};
@@ -23,6 +24,13 @@ function fixture(view='agent'){
 test('the actual scope transport guards requests, results and notices across identity/session/permission changes',async()=>{
  for(const invalidate of [c=>c.state.user.companyId=2,c=>c.state.user.id=2,c=>c.csrfToken='session2',c=>c.navigationToken++,c=>c.state.user.role='agent',c=>c.state.user.permissions={read:false},c=>c.state.view='contacts']){
   const f=fixture(),scope=f.capture('agent'),pending=scope.api('/api/agent/workspace');invalidate(f.context);f.data.resolve({secret:'old'});await assert.rejects(pending,error=>error.staleRequest===true);assert.equal(scope.isCurrent(),false);scope.toast('Old');assert.equal(f.notices.length,0);await assert.rejects(scope.api('/api/agent/workspace'),error=>error.staleRequest===true);assert.equal(f.calls.length,1);
+ }
+});
+test('Agent and Knowledge lazy scopes reject current attendants before any read while managers retain access',async()=>{
+ for(const view of ['agent','knowledge']){
+  const denied=fixture(view);Object.assign(denied.context.state.user,{role:'admin',companyRole:'agent',isMaster:true,permissions:{'account.view':true}});
+  const forbidden=denied.capture(view);assert.equal(forbidden.isCurrent(),false);await assert.rejects(forbidden.api('/api/'+view+'/workspace'),error=>error.staleRequest===true);assert.equal(denied.calls.length,0);
+  const allowed=fixture(view);Object.assign(allowed.context.state.user,{role:'manager',companyRole:'manager'});const scope=allowed.capture(view),pending=scope.api('/api/'+view+'/workspace');allowed.data.resolve({current:true});assert.deepEqual(await pending,{current:true});assert.equal(allowed.calls.length,1);
  }
 });
 test('workspace wrappers overlap exact local reads with imports and never invoke a stale renderer',async()=>{

@@ -1,4 +1,5 @@
 import {requestAgentChannel} from './src/agent-workspace-api.js';
+import {isAgentKnowledgePath,requireAgentKnowledgeAccess} from './src/agent-knowledge-access.js';
 import {preparePadockQuoteReview,completePadockQuoteReview} from './src/padock-quote-assistant.js';
 import {padockCompany} from './src/padock-operations.js';
 import {agentChannelRowSql,resolveAgentChannel} from './src/agent-channel-scope.js';
@@ -205,6 +206,7 @@ async function handleConversationLearningRequest(request,response,url){
   const authorize=(companyId,requestedJobId,jobPhone)=>{
    const auth=authenticate(request);if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});
    if(request.headers['x-csrf-token']!==auth.csrfToken)throw Object.assign(new Error('Atualize a sessão para continuar.'),{statusCode:403});
+   requireAgentKnowledgeAccess(auth);
    const access=requireConversationLearningAccess(auth),phone=requestAgentChannel(access.companyId,url,body);
    if(actor&&(actor.userId!==access.userId||actor.companyId!==access.companyId||actor.csrfToken!==auth.csrfToken||actor.phoneNumberId!==phone)||companyId&&access.companyId!==companyId||requestedJobId&&requestedJobId!==jobId||jobPhone!==undefined&&jobPhone!==phone)throw Object.assign(new Error('A empresa, o número ou a sessão mudou durante a análise.'),{statusCode:403});
    conversationLearningJob(access.companyId,jobId,phone);actor={...access,csrfToken:auth.csrfToken,phoneNumberId:phone};return access;
@@ -574,6 +576,7 @@ async function handleAgentTranscriptionRequest(request,response,url){
   const authorize=()=>{
    const auth=authenticate(request);if(!auth)throw Object.assign(Error('Inicie sessão para continuar.'),{statusCode:401});requireRole(auth,['admin','manager']);
    if(request.headers['x-csrf-token']!==auth.csrfToken)throw Object.assign(Error('Atualize a sessão para continuar.'),{statusCode:403});
+   requireAgentKnowledgeAccess(auth);
    const phone=requestAgentChannel(auth.user.companyId,url,body);
    if(actor&&(actor.identity!==identity(auth)||actor.phone!==phone))throw Object.assign(Error('A empresa, o número ou a sessão mudou durante a transcrição.'),{statusCode:403});
    if(body.session_id&&!get(`SELECT s.id FROM agent_command_sessions s WHERE s.id=? AND s.company_id=? AND ${agentChannelRowSql(auth.user.companyId,phone,'s')}`,[Number(body.session_id),auth.user.companyId]))throw Object.assign(Error('Conversa do agente não encontrada neste número.'),{statusCode:404});
@@ -605,6 +608,7 @@ async function handleAgentModelRequest(request, response, url) {
       if (!auth) throw Object.assign(new Error('Inicie sessão para continuar.'), { statusCode:401 });
       if (!sameOrigin(request)) throw Object.assign(new Error('Origem da solicitação recusada.'), { statusCode:403 });
       if (request.headers['x-csrf-token'] !== auth.csrfToken) throw Object.assign(new Error('Proteção de sessão inválida. Atualize a página.'), { statusCode:403 });
+      requireAgentKnowledgeAccess(auth);
       if(!Number.isSafeInteger(Number(auth.user.companyId))||Number(auth.user.companyId)<1)throw Object.assign(Error('Selecione uma empresa para usar o agente.'),{statusCode:403});
       const state = isCommand
         ? beginAgentCommandMessage({sessionId:commandMatch[1],content:body.content,phoneNumberId:requestAgentChannel(auth.user.companyId,url,body),clientRequestId:body.client_request_id,context:auth})
@@ -626,6 +630,7 @@ async function handleAgentModelRequest(request, response, url) {
       if (!auth || authority(auth)!==prepared.authority) {
         throw Object.assign(new Error('Sessão alterada durante a solicitação.'), { statusCode:403 });
       }
+      requireAgentKnowledgeAccess(auth);
       if(!isCommand){if(agentBehaviorVersion(prepared.companyId,prepared.state.phoneNumberId)!==prepared.state.behaviorVersion)throw Object.assign(Error('As instruções do agente mudaram. A resposta anterior foi descartada.'),{statusCode:409,code:'AGENT_CONFIGURATION_CHANGED'});return generated;}
       const value = finishAgentCommandMessage({ task:prepared.state, plan:generated, context:auth });
       await persistDatabaseSnapshot(databasePath,db);
@@ -636,6 +641,7 @@ async function handleAgentModelRequest(request, response, url) {
       if(error.code!=='AGENT_CONFIGURATION_CHANGED'||attempt!==0)throw error;
       prepared=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{
         const auth=authenticate(request);if(!auth||authority(auth)!==prepared.authority)throw Object.assign(Error('Sessão alterada durante a solicitação.'),{statusCode:403});
+        requireAgentKnowledgeAccess(auth);
         return {...prepared,state:isCommand?refreshAgentCommandMessage({task:prepared.state,context:auth}):prepareAgentPreview({companyId:auth.user.companyId,question:body.question,phoneNumberId:requestAgentChannel(auth.user.companyId,url,body)})};
       });
     }
@@ -978,6 +984,17 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
   if (!url.pathname.startsWith('/api/')) return handleRequest(request, response);
   if (isUnknownWebhookPath(url.pathname)) {
     return sendJson(response,404,{error:'Webhook não encontrado.'});
+  }
+  if(isAgentKnowledgePath(url.pathname)){
+    try{
+      await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{
+        const auth=authenticate(request);
+        if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});
+        requireAgentKnowledgeAccess(auth);
+      });
+    }catch(error){
+      return sendJson(response,error.statusCode||503,{error:error.statusCode?error.message:'Dados temporariamente indisponíveis. Tente novamente.'});
+    }
   }
   if(request.method==='POST'&&url.pathname==='/api/auth/login')return handleLogin(request,response);
   if(request.method==='POST'&&['/api/auth/forgot-password','/api/auth/reset-password'].includes(url.pathname)){

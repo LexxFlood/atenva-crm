@@ -54,7 +54,7 @@ function contactLinks(company,contacts){
  return contacts.map(contact=>({...contact,deal_count:0,deal_id:null,deal_title:null,pipeline_id:null,stage_id:null,...byContact.get(contact.id)}));
 }
 
-export function searchRecords(companyId,value){
+export function searchRecords(companyId,value,{includeKnowledge=true}={}){
  const raw=String(value??'').trim().slice(0,160),query=fold(raw);
  if(query.length<2)return {results:[]};
  registerSearchFunctions();
@@ -91,6 +91,6 @@ export function searchRecords(companyId,value){
  const stages=read({type:'stage',projection:`s.id,s.id AS stage_id,s.pipeline_id,${stageName} AS title,p.name AS subtitle,p.name AS pipeline_name`,
   from:'pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=s.company_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=s.company_id',
   where:'s.company_id=? AND p.archived_at IS NULL AND COALESCE(ps.is_visible,1)=1',primary:stageName,secondary:'p.name',fields:[stageName,'p.name']});
- const simple=[['form','crm_forms','name','status','updated_at'],['knowledge','knowledge_documents','title','category','updated_at'],['campaign','campaigns','name','status','created_at'],['cadence','relationship_cadences','name','status','updated_at']].flatMap(([type,table,title,subtitle,recent])=>read({type,projection:`id,${title} AS title,${subtitle} AS subtitle${type==='form'?',is_template':''}`,from:table,where:`company_id=?${type==='knowledge'?" AND status='active'":type==='cadence'?" AND status<>'archived'":''}`,primary:title,fields:[title],recent}));
+ const simple=[['form','crm_forms','name','status','updated_at'],...(includeKnowledge?[['knowledge','knowledge_documents','title','category','updated_at']]:[]),['campaign','campaigns','name','status','created_at'],['cadence','relationship_cadences','name','status','updated_at']].flatMap(([type,table,title,subtitle,recent])=>read({type,projection:`id,${title} AS title,${subtitle} AS subtitle${type==='form'?',is_template':''}`,from:table,where:`company_id=?${type==='knowledge'?" AND status='active'":type==='cadence'?" AND status<>'archived'":''}`,primary:title,fields:[title],recent}));
  return {results:[...contacts,...companies,...deals,...tasks,...pipelines,...stages,...simple]};
 }

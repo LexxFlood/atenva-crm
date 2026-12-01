@@ -336,9 +336,14 @@ test('controle de energia valida booleanos, respeita permissão e preserva auton
   assert.throws(()=>validateAgentConfig({enabled:'false'}),/ligado ou desligado/);
   const url=new URL('http://local/api/agent/config');
   await assert.rejects(()=>routeApi({method:'PUT'},{},url,{enabled:false},{user:{...context.user,role:'sales'}}));
+  const membership=get('SELECT role FROM user_company_memberships WHERE company_id=1 AND user_id=1'),before=get('SELECT enabled,autonomy_level FROM company_agent_config WHERE company_id=1');
+  run("UPDATE user_company_memberships SET role='agent' WHERE company_id=1 AND user_id=1");
+  try{await assert.rejects(()=>routeApi({method:'PUT'},{},url,{enabled:false},context),{statusCode:403});assert.deepEqual(get('SELECT enabled,autonomy_level FROM company_agent_config WHERE company_id=1'),before);}finally{run('UPDATE user_company_memberships SET role=? WHERE company_id=1 AND user_id=1',[membership.role]);}
   const result=await routeApi({method:'PUT'},{},url,{enabled:false},context);
   assert.equal(result.enabled,0);assert.equal(result.autonomy_level,2);
   const other=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Outra empresa','power-test-tenant','active')").lastInsertRowid);
+  await assert.rejects(()=>routeApi({method:'GET'},{},url,{}, {user:{...context.user,companyId:other}}),{statusCode:403});
+  run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES(?,1,'manager',1)",[other]);
   const otherConfig=await routeApi({method:'GET'},{},url,{}, {user:{...context.user,companyId:other}});
   assert.equal(otherConfig.enabled,1);
   await routeApi({method:'PUT'},{},url,{enabled:true},context);

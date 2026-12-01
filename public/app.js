@@ -14,6 +14,7 @@ import {contactSortOptions,contactSortValue,sortContactRecords} from './assets/c
 import { CONTENT_APPROVAL_COMPANY_SLUG } from './assets/content-approval-scope.js';
 import {canUse} from './assets/role-permission-policy.js';
 import {isPlatformOperator,hasActiveCompany,canOpenAccountSettings} from './assets/account-access-policy.js';
+import {canAccessAgentKnowledge,isAgentKnowledgeView} from './assets/agent-knowledge-access-policy.js';
 import {applyPermissionControls,observePermissionControls} from './assets/permission-controls.js';
 import {lossReasonReport} from './assets/loss-reason-report.js';
 import {padockIcons,companyProductTour} from './assets/padock-tour.js';
@@ -817,6 +818,7 @@ function showApp(user) {
   document.querySelectorAll('.account-settings-only').forEach(element=>{element.hidden=!canOpenAccountSettings(user);});
   document.querySelectorAll('.platform-only').forEach(element=>{element.hidden=!platform;});
   document.querySelectorAll('.company-support-only').forEach(element=>{element.hidden=!hasCompany;});
+  document.querySelectorAll('.nav-item').forEach(button=>{if(isAgentKnowledgeView(button.dataset.view))button.hidden=button.hidden||!canAccessAgentKnowledge(user);});
   if(!hasCompany)document.querySelectorAll('.nav-item').forEach(button=>{button.hidden=button.dataset.view!=='platform-administration';});
   document.querySelectorAll('[data-nav-group]').forEach(group=>{
     group.hidden=!hasCompany;
@@ -831,7 +833,7 @@ function showApp(user) {
   document.querySelector('#eyebrow').textContent = new Intl.DateTimeFormat('pt-BR', { weekday: 'long', day: '2-digit', month: 'long' }).format(new Date());
   loadCompanySwitcher(()=>startup?startup.read('/api/companies'):api('/api/companies'));
   if(hasCompany){
-    startup.read('/api/agent/config').then(config=>{if(state.user!==user||appScope!==scopedPreference('app-session'))return;state.agentConfig=config;updateAgentNavigation(config);}).catch(()=>{});
+    if(canAccessAgentKnowledge(user))startup.read('/api/agent/config').then(config=>{if(state.user!==user||appScope!==scopedPreference('app-session'))return;state.agentConfig=config;updateAgentNavigation(config);}).catch(()=>{});
     refreshNotifications(false,()=>startup.read('/api/notifications/summary'));
     void loadHealth(()=>startup.read('/api/notifications/summary'));
   }
@@ -3167,7 +3169,7 @@ async function openAutomaticAdvancementSettings(options={}){
 }
 
 
-function lazyWorkspaceContext(view){const scope=scopedPreference('lazy-workspace'),session=csrfToken,navigation=navigationToken,permissionSignature=()=>JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),Boolean(state.user?.isPlatformAdmin),Boolean(state.user?.isPlatformOwner),state.user?.permissions]),permissions=permissionSignature();const isCurrent=()=>Boolean(state.user)&&state.view===view&&scope===scopedPreference('lazy-workspace')&&session===csrfToken&&navigation===navigationToken&&permissions===permissionSignature();const stale=()=>Object.assign(new Error('A visualização foi alterada.'),{staleRequest:true});return {isCurrent,api:async(...args)=>{if(!isCurrent())throw stale();const result=await api(...args);if(!isCurrent())throw stale();return result;},toast:(...args)=>{if(isCurrent())toast(...args);}};}
+function lazyWorkspaceContext(view){const scope=scopedPreference('lazy-workspace'),session=csrfToken,navigation=navigationToken,permissionSignature=()=>JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),Boolean(state.user?.isPlatformAdmin),Boolean(state.user?.isPlatformOwner),state.user?.permissions]),permissions=permissionSignature();const isCurrent=()=>Boolean(state.user)&&(!isAgentKnowledgeView(view)||canAccessAgentKnowledge(state.user))&&state.view===view&&scope===scopedPreference('lazy-workspace')&&session===csrfToken&&navigation===navigationToken&&permissions===permissionSignature();const stale=()=>Object.assign(new Error('A visualização foi alterada.'),{staleRequest:true});return {isCurrent,api:async(...args)=>{if(!isCurrent())throw stale();const result=await api(...args);if(!isCurrent())throw stale();return result;},toast:(...args)=>{if(isCurrent())toast(...args);}};}
 
 let supportWorkspace;
 async function renderSupport(){
@@ -3276,7 +3278,7 @@ async function renderAutomations(){
     const target=host.querySelector('#view-lead-distribution'),context=lazyWorkspaceContext('automations'),alive=()=>context.isCurrent()&&target.isConnected,current=()=>alive()&&state.automationTab==='distribution';
     if(!canUse(state.user,'pipelines.edit')){target.innerHTML='<section class="panel"><p>Solicite ao administrador acesso para configurar a distribuição de leads.</p></section>';return;}
     target.innerHTML='<section class="panel" role="status">Carregando distribuição…</section>';
-    try{const [data,{renderSalesAutomation}]=await Promise.all([context.api('/api/sales-automation'),import('./assets/sales-automation.js')]);if(alive())renderSalesAutomation(target,data,{api:async(...args)=>{if(!current())throw Object.assign(new Error('A visualização foi alterada.'),{staleRequest:true});return context.api(...args);},toast:context.toast,isCurrent:current});}
+    try{const [data,{renderSalesAutomation}]=await Promise.all([context.api('/api/sales-automation'),import('./assets/sales-automation.js')]);if(alive())renderSalesAutomation(target,data,{api:async(...args)=>{if(!current())throw Object.assign(new Error('A visualização foi alterada.'),{staleRequest:true});return context.api(...args);},toast:context.toast,isCurrent:current,isAlive:alive});}
     catch(error){if(alive()){target.innerHTML=`<section class="panel"><p role="alert">${escapeHtml(error.message)}</p><button type="button" class="secondary-button" data-retry-distribution>Tentar novamente</button></section>`;target.querySelector('[data-retry-distribution]').onclick=()=>{if(current())void renderDistribution();};}}
   };
   const tabRenderers={relationships:()=>renderRelationships({initial:true}),campaigns:renderCampaigns,distribution:renderDistribution,outcomes:renderOutcomeAutomations,chatbots:renderChatbots};
@@ -3327,7 +3329,8 @@ function rememberedWorkspaceView(){
  if(!hasActiveCompany(state.user)&&isPlatformOperator(state.user))return 'platform-administration';
  if(dealIdFromHash(location.hash))return 'deal';
  let saved='';try{saved=localStorage.getItem(scopedPreference('last-view'))||'';}catch{}
- return restoredWorkspaceView(location.hash,saved,canOpenAccountSettings(state.user),{canPlatform:isPlatformOperator(state.user),hasCompany:hasActiveCompany(state.user)});
+ const view=restoredWorkspaceView(location.hash,saved,canOpenAccountSettings(state.user),{canPlatform:isPlatformOperator(state.user),hasCompany:hasActiveCompany(state.user)});
+ return isAgentKnowledgeView(view)&&!canAccessAgentKnowledge(state.user)?'overview':view;
 }
 let navigationToken = 0,navigationIntent=0;
 
@@ -3338,6 +3341,7 @@ async function navigate(view, payload, {force=false,fromHistory=false}={}) {
   if(view==='platform-administration'&&!isPlatformOperator(state.user))view='overview';
   if(!hasActiveCompany(state.user)&&isPlatformOperator(state.user))view='platform-administration';
   if(view==='administration'&&!canOpenAccountSettings(state.user))view='overview';
+  if(isAgentKnowledgeView(view)&&!canAccessAgentKnowledge(state.user))view='overview';
   if (!renderers[view]) return;
   const loadKey = () => `${scopedPreference('view-load')}:${view}:${navigationToken}`;
   if(state.view===view&&!force&&!payload){const pending=viewLoads.get?.(loadKey());if(pending)return pending;}
@@ -3424,7 +3428,7 @@ function scheduleWorkspaceCodeWarmup(view,token){
  workspaceCodeWarmTimer=setTimeout(()=>{workspaceCodeWarmTimer=null;if(isCurrent())workspaceCodeWarmup.start({scope,currentView:view,isCurrent});},700);
 }
 function warmWorkspace(view){
- if(!state.user||state.view===view||document.hidden||navigator.connection?.saveData||workspaceWarmCount>=2)return;
+ if(!state.user||(isAgentKnowledgeView(view)&&!canAccessAgentKnowledge(state.user))||state.view===view||document.hidden||navigator.connection?.saveData||workspaceWarmCount>=2)return;
  const selected=['agent','knowledge'].includes(view)?createAgentChannelSelection({state,scopedPreference,storage:localStorage}).current():null;
  const key=JSON.stringify([scopedPreference('workspace-warm'),csrfToken,view,selected,state.user.role,state.user.companyRole,state.user.permissions]);if(workspaceWarmJobs.has(key))return workspaceWarmJobs.get(key);
  workspaceWarmCount++;
@@ -3710,7 +3714,7 @@ document.addEventListener('keydown', event => { if (event.key === 'Escape'&&!doc
 let searchModulePromise=null,globalSearchTicket=0;
 function globalSearchAuthority(){return JSON.stringify([scopedPreference('record-search'),csrfToken,globalSearchTicket,state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),Boolean(state.user?.isPlatformAdmin),Boolean(state.user?.isPlatformOwner),state.user?.permissions]);}
 function globalSearchScope(){return globalSearchAuthority()+':'+navigationToken;}
-function globalSearchVisibleViews(){return [...document.querySelectorAll('.nav-item:not([hidden])')].filter(button=>!button.closest('[hidden]')).map(button=>({view:button.dataset.view,label:button.querySelector('span')?.textContent||button.title}));}
+function globalSearchVisibleViews(){return [...document.querySelectorAll('.nav-item:not([hidden])')].filter(button=>!button.closest('[hidden]')&&(!isAgentKnowledgeView(button.dataset.view)||canAccessAgentKnowledge(state.user))).map(button=>({view:button.dataset.view,label:button.querySelector('span')?.textContent||button.title}));}
 async function openGlobalSearch() {
   const ticket=++globalSearchTicket,scope=globalSearchScope();
   try {
@@ -3829,7 +3833,7 @@ document.querySelector('#company-form').addEventListener('submit',async event=>{
 document.querySelector('#template-form').addEventListener('submit',async event=>{event.preventDefault();const button=event.currentTarget.querySelector('[type=submit]');button.disabled=true;try{await api('/api/message-templates',{method:'POST',body:Object.fromEntries(new FormData(event.currentTarget))});closeModals();toast('Modelo salvo','A mensagem já pode ser selecionada em uma campanha.');await renderCampaigns(state.selectedCampaignId);}catch(error){toast('Não foi possível salvar',error.message,'error');}finally{button.disabled=false;}});
 
 let systemTourIndex=0,systemTourPaint=0;let activeTourTarget=null;let activeTourClickHandler=null;
-const currentProductTour=()=>companyProductTour(state.user?.companySlug,{version:productTourVersion,steps:systemTourSteps});
+const currentProductTour=()=>{const tour=companyProductTour(state.user?.companySlug,{version:productTourVersion,steps:systemTourSteps});return {...tour,steps:tour.steps.filter(step=>!isAgentKnowledgeView(step.view)||canAccessAgentKnowledge(state.user))};};
 const tourPreference=key=>scopedPreference(`product-tour:${currentProductTour().version}:${key}`);
 function clearTourTarget(){if(activeTourTarget&&activeTourClickHandler)activeTourTarget.removeEventListener('click',activeTourClickHandler,true);activeTourTarget?.classList.remove('tour-target');activeTourTarget=null;activeTourClickHandler=null;}
 function stopSystemTour(completed=false){systemTourPaint++;const host=document.querySelector('#product-tour');host.hidden=true;clearTourTarget();if(completed){localStorage.setItem(tourPreference('complete'),'1');localStorage.setItem(tourPreference('index'),String(currentProductTour().steps.length));toast('Tour concluído','Você pode reabrir o tutorial quando quiser.');}}
