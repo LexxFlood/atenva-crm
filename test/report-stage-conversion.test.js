@@ -78,11 +78,11 @@ test('deletion and numeric ID reuse cannot resurrect the old business history',(
  const replacement=deal(f,{id:old.id,contactId:old.contact_id});assert.notEqual(replacement.workflow_uuid,old.workflow_uuid);event(f,replacement);const report=f.report();assert.equal(report.total,1);assert.equal(report.won,0);assert.deepEqual(counts(report).slice(0,3),[1,0,0]);
 });
 
-test('historical commercial wins survive exclusion and customer reclassification while service wins do not become sales',()=>{
+test('manual customer selection excludes historical commercial wins without losing history, and restoring Lead recovers conversion',()=>{
  const f=tenant(),sale=deal(f,{status:'won'}),excluded=deal(f);event(f,sale,{status:'won'});event(f,excluded);run('UPDATE deals SET commercial_excluded=1 WHERE id IN(?,?)',[sale.id,excluded.id]);run("UPDATE contacts SET commercial_type='customer',qualification='customer',lifecycle='customer' WHERE id=?",[sale.contact_id]);
- const report=f.report();assert.equal(report.total,1);assert.equal(report.won,1);assert.equal(report.win_rate,100);
+ const report=f.report();assert.equal(report.total,0);assert.equal(report.won,0);assert.ok(get('SELECT id FROM deals WHERE id=?',[sale.id]));run("UPDATE contacts SET commercial_type='lead' WHERE id=?",[sale.contact_id]);const restored=f.report();assert.equal(restored.total,1);assert.equal(restored.won,1);assert.equal(restored.win_rate,100);
  const customers=get("SELECT id FROM pipelines WHERE company_id=? AND kind='customers' ORDER BY id LIMIT 1",[f.company]),customerStage=get('SELECT id FROM pipeline_stages WHERE company_id=? AND pipeline_id=? ORDER BY local_position,id LIMIT 1',[f.company,customers.id]),contact=Number(run("INSERT INTO contacts(company_id,name,phone,commercial_type,lifecycle,qualification) VALUES(?,'Customer service',?,'customer','customer','customer')",[f.company,'service:'+ ++serial]).lastInsertRowid);
- run("INSERT INTO deals(contact_id,stage_id,title,status,created_at,closed_at,value_cents) VALUES(?,?,'Service task','won','2026-11-02','2026-11-03',999999)",[contact,customerStage.id]);assert.equal(f.report({pipelineId:customers.id}).total,0);
+ run("INSERT INTO deals(contact_id,stage_id,title,status,created_at,closed_at,value_cents,commercial_excluded) VALUES(?,?,'Service task','won','2026-11-02','2026-11-03',999999,1)",[contact,customerStage.id]);assert.equal(f.report({pipelineId:customers.id}).total,0);
 });
 
 test('no selected pipeline requests a real funnel and does not combine unrelated stage names',()=>{

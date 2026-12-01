@@ -115,7 +115,7 @@ test('inbound routing respects all contact classifications and revoked consent',
  for(const type of ['lead','prospect','customer','staff','partner','other']){
   const from=`551197${String(++messageSerial).padStart(7,'0')}`,id=Number(run("INSERT INTO contacts(company_id,name,phone,whatsapp_id,commercial_type,consent_status) VALUES(?,?,?,?,?,'granted')",[f.company,`Pessoa ${type}`,'+'+from,from,type]).lastInsertRowid);
   const payload=webhook(f,f.first,{from});await receive(payload);await receive(payload);const current=visible(id);
-  assert.equal(current.length,['lead','customer'].includes(type)?1:0,type);if(type==='lead')assert.equal(current[0].stage_id,f.customStages[1].id);if(type==='customer')assert.equal(current[0].kind,'customers');
+  assert.equal(current.length,type==='lead'?1:0,type);if(type==='lead')assert.equal(current[0].stage_id,f.customStages[1].id);else assert.equal(deals(id).length,0,'Incoming non-Lead messages must not create commercial cards');assert.equal(get('SELECT commercial_type FROM contacts WHERE id=?',[id]).commercial_type,type);
   assert.equal(get('SELECT COUNT(*) AS n FROM messages WHERE whatsapp_message_id=?',[change(payload).value.messages[0].id]).n,1);assert.ok(get('SELECT id FROM conversations WHERE contact_id=?',[id]));
  }
  const from='5511975559999',id=Number(run("INSERT INTO contacts(company_id,name,phone,commercial_type,consent_status) VALUES(?,?,?,'lead','revoked')",[f.company,'Sem consentimento','+'+from]).lastInsertRowid);await receive(webhook(f,f.first,{from}));assert.equal(deals(id).length,0);assert.ok(get('SELECT id FROM conversations WHERE contact_id=?',[id]));

@@ -21,6 +21,12 @@ function fixture(){
  run('INSERT INTO settings(key,value) VALUES(?,?)',[`integration:meta-whatsapp:${company}`,['v1',iv.toString('base64url'),cipher.getAuthTag().toString('base64url'),bytes.toString('base64url')].join('.')]);ensureAgentChannels(company);
  const context={user:{id:1,companyId:company,role:'admin',companyRole:'owner',isMaster:true}},api=(method,path,body={})=>routeApi({method},null,new URL('http://fixture/api/'+path),body,context);return {company,a,b,context,api};
 }
+test('multiple-number agent reads require an explicit owned selection while channel metadata stays available',async()=>{
+ const f=fixture();assert.equal((await f.api('GET','agent/channels')).channels.length,2);
+ for(const path of ['agent/config','agent/workspace','agent/command/sessions','knowledge','knowledge?include=channels'])await assert.rejects(()=>f.api('GET',path),error=>error.statusCode===409&&error.code==='AGENT_CHANNEL_REQUIRED');
+ assert.equal((await f.api('GET',`agent/config?phone_number_id=${f.a}`)).phone_number_id,f.a);
+ await assert.rejects(()=>f.api('PUT',`agent/config?phone_number_id=${f.a}`,{phone_number_id:f.b,tone:'formal'}),error=>error.statusCode===400);
+});
 test('channel commands persist original instructions and formatting together, without enabling other agents or operating settings',async()=>{
  const f=fixture(),session=await f.api('POST',`agent/command/sessions?phone_number_id=${f.a}`),client_request_id=randomUUID(),path=`agent/command/sessions/${session.id}/messages?phone_number_id=${f.a}`,content='Use múltiplas perguntas e não use emojis.';
  const result=await f.api('POST',path,{content,client_request_id});assert.ok(result.actions.length>=1);assert.ok(result.actions.every(a=>a.status==='applied'));

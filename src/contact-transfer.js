@@ -1,9 +1,9 @@
-import {all,get,run,transaction,now,asJson} from './db.js';
+import {db,all,get,run,transaction,now,asJson} from './db.js';
 import {requireRole} from './auth.js';
 import {requirePermission} from './role-permissions.js';
 import {leadSources} from './lead-sources.js';
 import {contactType,contactTypes} from '../public/assets/contact-type-policy.js';
-import {reconcileContactLifecycle} from './contact-classification.js';
+import {listContactTypes} from './contact-types.js';
 import {importError,importText,importKey,importHash,importPhone,readImportSheet,mapImportSheet,mappedImportRow,publicImportFields} from './import-sheet.js';
 
 export const contactImportFields=[
@@ -26,11 +26,11 @@ export function resolveImportSource(raw,sources){
  if(!raw)return {source:null};const key=importKey(raw),matches=sources.filter(item=>String(item.id)===raw||importKey(item.name)===key||importKey(item.code)===key);
  return matches.length===1?{source:matches[0]}:{source:null,error:'Origem não encontrada. Crie a origem nas Preferências da empresa ou use o nome exato de uma origem ativa.'};
 }
-export function prepareImportContact(data,index,sources,{requiredName=true,defaultType='lead'}={}){
+export function prepareImportContact(data,index,sources,{requiredName=true,defaultType='lead',typeCatalog=contactTypes.map(([key,label])=>({key,label}))}={}){
  const errors=[],name=importText(data.name).slice(0,120),rawPhone=importText(data.phone),phone=importPhone(rawPhone),email=importText(data.email).toLowerCase();
  if(requiredName&&!name)errors.push('Informe o nome do contato.');if(rawPhone&&!phone)errors.push('Telefone inválido. Informe DDD e número; para outros países, inclua o código do país.');if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))errors.push('E-mail inválido.');if(!phone&&!email)errors.push('Informe pelo menos telefone ou e-mail para identificar o contato.');
  if(email.length>254)errors.push('O e-mail deve ter até 254 caracteres.');
- const suppliedType=importText(data.commercial_type),type=suppliedType?typeAliases[importKey(suppliedType)]:defaultType;if(!type)errors.push('Tipo inválido. Use Lead, Prospect, Cliente, Colaborador, Parceiro ou Outros.');
+ const suppliedType=importText(data.commercial_type),typeKey=importKey(suppliedType),matchedType=suppliedType&&(typeCatalog.find(item=>item.key===suppliedType)||typeCatalog.find(item=>importKey(item.key)===typeKey)||typeCatalog.find(item=>importKey(item.label)===typeKey)||typeCatalog.find(item=>item.key===typeAliases[typeKey])),type=suppliedType?matchedType?.key:defaultType;if(!type||!typeCatalog.some(item=>item.key===type))errors.push('Tipo inválido. Use um tipo cadastrado nas Preferências desta empresa.');
  const phoneMatches=phone?index.byPhone.get(phone)||[]:[],emailMatches=email?index.byEmail.get(email)||[]:[];
  if(phoneMatches.length>1||emailMatches.length>1)errors.push('Identificação ambígua: há mais de um contato com este telefone ou e-mail. Corrija os cadastros antes de importar.');
  const phoneMatch=phoneMatches[0],emailMatch=emailMatches[0];if(phoneMatch&&emailMatch&&phoneMatch.id!==emailMatch.id)errors.push('Telefone e e-mail pertencem a contatos diferentes. Corrija esta linha.');
@@ -42,7 +42,6 @@ export function createImportedContact(companyId,userId,row,{reconcile=true}={}){
  const phone=row.phone||`import:${companyId}:${importHash(row.email).slice(0,32)}`,type=row.commercial_type,lifecycle=type==='customer'?'customer':'lead',qualification=type==='customer'?'customer':'lead';
  const id=Number(run(`INSERT INTO contacts(company_id,phone,name,email,company,segment,notes,source,commercial_type,lifecycle,qualification,consent_status,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'unknown',?)`,[companyId,phone,row.name,row.email,row.company,row.segment,row.notes,row.source?.code||'manual',type,lifecycle,qualification,now()]).lastInsertRowid);
  run("INSERT INTO activities(contact_id,actor_type,actor_id,action,description) VALUES(?,'human',?,'contact_imported','Contato criado por importação de planilha.')",[id,userId]);
- if(reconcile&&type==='customer'){const result=reconcileContactLifecycle(companyId,id,{actorId:userId,createCustomer:true});if(result.customer_deal_id&&row.source)run('UPDATE deals SET lead_source_id=?,lead_source_manual=1 WHERE id=? AND contact_id=?',[row.source.id,result.customer_deal_id,id]);}
  return get('SELECT * FROM contacts WHERE id=? AND company_id=?',[id,companyId]);
 }
 function summary(rows){return {total:rows.length,...Object.fromEntries(['create','existing','skip','error'].map(status=>[status,rows.filter(row=>row.status===status).length]))};}
@@ -54,9 +53,9 @@ export function importReceipt(companyId,userId,kind,key,hash){
 }
 export function saveImportReceipt(key,hash,result){run('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?)',[key,JSON.stringify({hash,result}),now()]);}
 export async function contactImportPreview(companyId,input){
- const defaultType=input?.options?.default_type||'prospect';if(!contactTypes.some(([type])=>type===defaultType))throw importError('Selecione um tipo padrão de contato válido.');
+ const typeCatalog=listContactTypes(db,companyId),defaultType=input?.options?.default_type||(typeCatalog.some(type=>type.key==='prospect')?'prospect':'lead');if(!typeCatalog.some(type=>type.key===defaultType))throw importError('Selecione um tipo padrão de contato válido.');
  const sheet=await readImportSheet(input),mapping=mapImportSheet(sheet,contactImportFields,input.mapping),sources=leadSources(companyId),index=importContactIndex(companyId),seenPhone=new Set(),seenEmail=new Set();
- const internal=sheet.rows.map(row=>{const data=mappedImportRow(row,mapping),prepared=prepareImportContact(data,index,sources,{defaultType});let status=prepared.errors.length?'error':prepared.contact?'existing':'create';if(!prepared.errors.length&&((prepared.phone&&seenPhone.has(prepared.phone))||(prepared.email&&seenEmail.has(prepared.email))))status='skip';if(prepared.phone)seenPhone.add(prepared.phone);if(prepared.email)seenEmail.add(prepared.email);return {...prepared,row_number:row.row_number,status};});
+ const internal=sheet.rows.map(row=>{const data=mappedImportRow(row,mapping),prepared=prepareImportContact(data,index,sources,{defaultType,typeCatalog});let status=prepared.errors.length?'error':prepared.contact?'existing':'create';if(!prepared.errors.length&&((prepared.phone&&seenPhone.has(prepared.phone))||(prepared.email&&seenEmail.has(prepared.email))))status='skip';if(prepared.phone)seenPhone.add(prepared.phone);if(prepared.email)seenEmail.add(prepared.email);return {...prepared,row_number:row.row_number,status};});
  const rows=internal.map(row=>({row_number:row.row_number,status:row.status,name:row.name,phone:row.phone,email:row.email,errors:row.errors,reason:row.status==='existing'?'Contato já cadastrado; os dados existentes serão preservados.':row.status==='skip'?'Contato repetido no arquivo.':null}));
  return {...sheet,rows,fields:publicImportFields(contactImportFields),mapping,options:{default_type:defaultType},summary:summary(rows),preview_hash:importHash({kind:'contacts',headers:sheet.headers,rows:sheet.rows,mapping,default_type:defaultType}),_internal:internal};
 }
@@ -78,7 +77,7 @@ export function exportContacts(companyId,input={}){
  }
  const projection=`SELECT ct.id,ct.name,ct.phone,ct.email,ct.commercial_type,ct.qualification,ct.lifecycle,ct.notes,ct.created_at,ct.updated_at,ct.custom_fields,COALESCE(o.name,ct.company) AS company,o.id AS organization_id,COALESCE(ls.name,CASE ct.source WHEN 'whatsapp' THEN 'WhatsApp' WHEN 'instagram' THEN 'Instagram' WHEN 'meta_ads' THEN 'Meta Ads' WHEN 'google_ads' THEN 'Google Ads' WHEN 'manual' THEN 'Cadastro manual' ELSE ct.source END) AS source,ct.source AS source_code,CASE ct.source WHEN 'whatsapp' THEN 'WhatsApp' WHEN 'instagram' THEN 'Instagram' WHEN 'facebook' THEN 'Facebook' WHEN 'meta_ads' THEN 'Meta Ads' WHEN 'google_ads' THEN 'Google Ads' WHEN 'indicacao' THEN 'Indicação' WHEN 'organico' THEN 'Orgânico' WHEN 'outro' THEN 'Outro' ELSE 'Cadastro manual' END AS acquisition_channel,p.id AS pipeline_id,p.name AS pipeline_name,COALESCE(ps.display_name,s.display_name,s.name) AS stage_name,d.value_cents,d.status AS deal_status,u.name AS owner_name,d.lead_temperature FROM contacts ct LEFT JOIN organizations o ON o.id=ct.organization_id LEFT JOIN approved_deals d ON d.id=(SELECT ad.id FROM approved_deals ad WHERE ad.contact_id=ct.id ORDER BY ad.id DESC LIMIT 1) LEFT JOIN pipeline_stages s ON s.id=d.stage_id LEFT JOIN pipelines p ON p.id=s.pipeline_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=ct.company_id LEFT JOIN users u ON u.id=d.owner_id LEFT JOIN company_lead_sources ls ON ls.id=d.lead_source_id AND ls.company_id=ct.company_id WHERE ct.company_id=?`;
  const records=all(`WITH records AS(${projection}) SELECT * FROM records${where.length?' WHERE '+where.join(' AND '):''} ORDER BY id LIMIT 10001`,params);if(records.length>10000)throw importError('A exportação aceita até 10.000 contatos. Aplique filtros para reduzir a seleção.',413);
- const typeLabels=Object.fromEntries(contactTypes),rows=records.map(row=>Object.fromEntries(chosen.map(key=>[key,key==='commercial_type'?typeLabels[contactType(row)]:key==='lead_temperature'?({hot:'Alta',warm:'Média',cold:'Baixa'}[row[key]]||''):key==='deal_status'?({open:'Em aberto',won:'Ganho',lost:'Perdido'}[row[key]]||''):key==='phone'&&/^(manual|import|instagram):/.test(row.phone)?importPhone(asJson(row.custom_fields,{}).manual_phone)||'':row[key]??''])));
+ const typeLabels=Object.fromEntries(listContactTypes(db,companyId).map(({key,label})=>[key,label])),rows=records.map(row=>Object.fromEntries(chosen.map(key=>[key,key==='commercial_type'?typeLabels[contactType(row)]||contactType(row):key==='lead_temperature'?({hot:'Alta',warm:'Média',cold:'Baixa'}[row[key]]||''):key==='deal_status'?({open:'Em aberto',won:'Ganho',lost:'Perdido'}[row[key]]||''):key==='phone'&&/^(manual|import|instagram):/.test(row.phone)?importPhone(asJson(row.custom_fields,{}).manual_phone)||'':row[key]??''])));
  return {fields:chosen.map(key=>contactExportFields.find(field=>field.key===key)),rows,total:rows.length};
 }
 export async function contactTransferApi(method,path,body,context){

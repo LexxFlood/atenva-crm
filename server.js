@@ -1,4 +1,6 @@
 import {requestAgentChannel} from './src/agent-workspace-api.js';
+import {preparePadockQuoteReview,completePadockQuoteReview} from './src/padock-quote-assistant.js';
+import {padockCompany} from './src/padock-operations.js';
 import {agentChannelRowSql,resolveAgentChannel} from './src/agent-channel-scope.js';
 import {prepareAgentTranscription,agentTranscriptResult,MAX_AGENT_AUDIO_REQUEST_BYTES} from './src/agent-transcription.js';
 import {conversationLearningJob} from './src/conversation-learning.js';
@@ -212,7 +214,30 @@ async function handleConversationLearningRequest(request,response,url){
   await read(()=>authorize());
   const result=await processConversationLearningJobs({read,write,companyId:actor.companyId,jobId,phoneNumberId:actor.phoneNumberId,authorize,deadline:Date.now()+65000,maxBatches:1});
   await read(()=>authorize(actor.companyId,jobId,actor.phoneNumberId));return sendJson(response,200,result);
- }catch(error){console.error('[conversation-learning]',error.code||'LEARNING_PROCESSING_FAILED');return sendJson(response,error.statusCode||503,{error:error.statusCode?error.message:'Não foi possível continuar a análise. O progresso anterior foi preservado.'});}
+ }catch(error){console.error('[conversation-learning]',error.code||'LEARNING_PROCESSING_FAILED');return sendJson(response,error.statusCode||503,{error:error.statusCode?error.message:'Não foi possível continuar a análise. O progresso anterior foi preservado.',...(error.code==='AGENT_CHANNEL_REQUIRED'?{code:error.code}:{})});}
+}
+
+async function handlePadockQuoteReviewRequest(request,response){
+ try{
+  if(!sameOrigin(request))return sendJson(response,403,{error:'Origem da solicitação recusada.'});
+  if(!allowRate(`padock-quote-review:${clientIp(request)}`,20,60000))return sendJson(response,429,{error:'Aguarde antes de revisar outro orçamento.'});
+  const raw=await readBody(request,{maxBytes:128*1024});let body;try{body=raw.length?JSON.parse(raw.toString('utf8')):{};}catch{throw Object.assign(Error('JSON inválido.'),{statusCode:400});}
+  let actor;
+  const authorize=()=>{
+   const auth=authenticate(request);if(!auth)throw Object.assign(Error('Inicie sessão para continuar.'),{statusCode:401});
+   if(request.headers['x-csrf-token']!==auth.csrfToken)throw Object.assign(Error('Atualize a sessão para continuar.'),{statusCode:403});
+   const companyId=padockCompany(auth),u=auth.user,identity=JSON.stringify([auth.sessionId,auth.csrfToken,u.id,u.email,companyId,u.companySlug,u.companyRole,u.role,u.isMaster,u.isGeneralAdmin,u.isOnboardingManager,u.isPlatformAdmin,u.isPlatformOwner,u.platformRole,u.permissions]);
+   if(actor&&actor!==identity)throw Object.assign(Error('O acesso ao orçamento mudou durante a revisão.'),{statusCode:403});
+   actor=identity;return auth;
+  };
+  const prepared=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>preparePadockQuoteReview({body,context:authorize()}));
+  const result=await completePadockQuoteReview(prepared);
+  await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{const auth=authorize();if(auth.user.companyId!==prepared.companyId||auth.user.id!==prepared.userId)throw Object.assign(Error('O acesso ao orçamento mudou durante a revisão.'),{statusCode:403});});
+  return sendJson(response,200,result);
+ }catch(error){
+  if(!error.statusCode||error.statusCode>=500)console.error('[padock-quote-review]',error.code||'QUOTE_REVIEW_UNAVAILABLE');
+  return sendJson(response,error.statusCode||503,{error:error.statusCode?error.message:'Não foi possível revisar o orçamento agora.'});
+ }
 }
 
 async function handleSupportRequest(request,response,url){
@@ -535,7 +560,7 @@ async function handleRequest(request, response, deferWebhookResponse) {
     console.error(error);
     sendJson(response, error.statusCode || 500, { error: error.message || 'Erro interno',
       ...(error.code === 'WHATSAPP_REAUTHORIZATION_REQUIRED' ? {code:error.code,requires_reauthorization:true} : {}),
-      ...(['PLATFORM_STAFF_EXISTS','LEARNING_MODEL_UNAVAILABLE'].includes(error.code)?{code:error.code}:{}) });
+      ...(['PLATFORM_STAFF_EXISTS','LEARNING_MODEL_UNAVAILABLE','AGENT_CHANNEL_REQUIRED'].includes(error.code)?{code:error.code}:{}) });
   }
 }
 
@@ -558,7 +583,7 @@ async function handleAgentTranscriptionRequest(request,response,url){
   const text=agentTranscriptResult(await prepared.transcribe());
   await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},authorize);
   return sendJson(response,200,{text,phone_number_id:actor.phone});
- }catch(error){if(!error.statusCode||error.statusCode>=500)console.error('[agent-transcription]',error.code||'TRANSCRIPTION_FAILED');return sendJson(response,error.statusCode||502,{error:error.statusCode?error.message:'Não foi possível transcrever o áudio. Tente novamente ou escreva sua mensagem.'});}
+ }catch(error){if(!error.statusCode||error.statusCode>=500)console.error('[agent-transcription]',error.code||'TRANSCRIPTION_FAILED');return sendJson(response,error.statusCode||502,{error:error.statusCode?error.message:'Não foi possível transcrever o áudio. Tente novamente ou escreva sua mensagem.',...(error.code==='AGENT_CHANNEL_REQUIRED'?{code:error.code}:{})});}
 }
 
 // O modelo pode levar vários segundos para responder. Mantemos o banco
@@ -620,7 +645,7 @@ async function handleAgentModelRequest(request, response, url) {
     if (!response.headersSent) {
       const restricted = error.code === 'SNAPSHOT_QUOTA';
       const busy = error.code === 'SNAPSHOT_BUSY';
-      return sendJson(response,restricted||busy?503:error.statusCode||500,{error:restricted?'O serviço de dados atingiu o limite configurado.':'Não foi possível concluir a solicitação do agente: '+(error.message||'Erro interno.'),code:restricted?'DATA_SERVICE_RESTRICTED':busy?'SERVICE_UNAVAILABLE':undefined,retryable:busy});
+      return sendJson(response,restricted||busy?503:error.statusCode||500,{error:restricted?'O serviço de dados atingiu o limite configurado.':'Não foi possível concluir a solicitação do agente: '+(error.message||'Erro interno.'),code:restricted?'DATA_SERVICE_RESTRICTED':busy?'SERVICE_UNAVAILABLE':error.code==='AGENT_CHANNEL_REQUIRED'?error.code:undefined,retryable:busy});
     }
   }
 }
@@ -1027,6 +1052,7 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
   if(request.method==='GET'&&metaReadPaths.has(url.pathname))return handleMetaReadRequest(request,response,url);
   if(request.method==='GET'&&(googleReadPaths.has(url.pathname)||/^\/api\/email\/messages\/[A-Za-z0-9_-]+$/.test(url.pathname)))return handleGoogleReadRequest(request,response,url);
   if(request.method==='POST'&&url.pathname==='/api/agent/transcriptions')return handleAgentTranscriptionRequest(request,response,url);
+  if(request.method==='POST'&&url.pathname==='/api/padock/quotes/review')return handlePadockQuoteReviewRequest(request,response);
   if (request.method === 'POST' && (url.pathname === '/api/agent/preview' || /^\/api\/agent\/command\/sessions\/\d+\/messages$/.test(url.pathname))) {
     return handleAgentModelRequest(request,response,url);
   }

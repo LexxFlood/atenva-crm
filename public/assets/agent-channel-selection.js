@@ -12,7 +12,7 @@ export function createAgentChannelSelection({state,scopedPreference,storage=null
  function value(){
   const key=scope();
   if(state.agentChannelState?.scope!==key){let saved=null;try{saved=phone(storage?.getItem(key));}catch{}
-   state.agentChannelState={scope:key,selected:saved,revision:0,channels:[],sessions:{},drafts:{},requests:{}};
+   state.agentChannelState={scope:key,selected:saved,revision:0,catalogRevision:0,channels:[],sessions:{},drafts:{},requests:{}};
    state.agentPhoneNumberId=saved;state.agentChannelScope=key;
   }
   return state.agentChannelState;
@@ -24,14 +24,17 @@ export function createAgentChannelSelection({state,scopedPreference,storage=null
  }
  function catalog(result){
   const list=result?.channels||result?.numbers;if(!Array.isArray(list))return value().channels;
-  const current=value();current.channels=[...new Map(list.filter(item=>phone(item.phone_number_id)).map(item=>[String(item.phone_number_id),{...item,phone_number_id:String(item.phone_number_id)}])).values()];
+  const current=value(),signature=items=>items.map(item=>item.phone_number_id).sort().join(',');
+  const channels=[...new Map(list.filter(item=>phone(item.phone_number_id)).map(item=>[String(item.phone_number_id),{...item,phone_number_id:String(item.phone_number_id)}])).values()];
+  if(signature(current.channels)!==signature(channels))current.catalogRevision=(current.catalogRevision||0)+1;
+  current.channels=channels;
   const owned=new Set(current.channels.map(item=>item.phone_number_id)),server=phone(result.selected_phone_number_id);
   if(!owned.has(current.selected))select(owned.has(server)?server:current.channels[0]?.phone_number_id||null);
   return current.channels;
  }
  return {current:()=>value().selected,scope,select,catalog,channels:()=>value().channels,
-  snapshot:()=>{const current=value();return {scope:current.scope,phone:current.selected,revision:current.revision};},
-  matches:snapshot=>{const current=value();return Boolean(snapshot)&&current.scope===snapshot.scope&&current.selected===snapshot.phone&&current.revision===snapshot.revision;},
+  snapshot:()=>{const current=value();return {scope:current.scope,phone:current.selected,revision:current.revision,catalogRevision:current.catalogRevision||0};},
+  matches:snapshot=>{const current=value();return Boolean(snapshot)&&current.scope===snapshot.scope&&current.selected===snapshot.phone&&current.revision===snapshot.revision&&(current.catalogRevision||0)===(snapshot.catalogRevision||0);},
   session(id){const current=value(),key=current.selected||'legacy';if(arguments.length){current.sessions[key]=id||null;state.agentCommandSessionId=id||null;}return current.sessions[key]||null;},
   draft(text){const current=value(),key=current.selected||'legacy';if(arguments.length)current.drafts[key]=String(text||'');return current.drafts[key]||'';},
   request(record){const current=value(),key=current.selected||'legacy';if(arguments.length)current.requests[key]=record;return current.requests[key]||null;},

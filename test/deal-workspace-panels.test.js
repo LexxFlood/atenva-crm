@@ -21,9 +21,9 @@ function fixture(api){
  const root={isConnected:true,querySelector:selector=>panes[selector.match(/="(\w+)"/)?.[1]]};const panels=createDealActivityPanels({root,api,isCurrent:()=>current,getRecord:()=>record,taskPermissions:{create:false,edit:false,delete:false},loadTaskTypes:async()=>[]});
  return {panels,panes,setCurrent:value=>current=value,setRecord:value=>record=value};
 }
-test('task panel reads the live linked relation, hides unauthorized controls and escapes contact activity titles',async()=>{
- const calls=[],f=fixture(async(path,options)=>{calls.push({path,options});return [{id:3,deal_id:41,title:'Tarefa <privada>',status:'pending',assigned_name:'Ana'},{id:4,deal_id:null,title:'Atividade do contato',status:'pending'}];});
- await f.panels.refreshTasks();assert.match(calls[0].path,/deal_id=41/);assert.match(calls[0].path,/all_dates=1/);assert.match(calls[0].path,/internal_only=1/);assert.match(f.panes.tasks.innerHTML,/Tarefa &lt;privada&gt;/);assert.match(f.panes.tasks.innerHTML,/Atividade compartilhada do contato/);assert.doesNotMatch(f.panes.tasks.innerHTML,/data-deal-task-(?:new|edit|delete|complete)=/);
+test('task panel loads this exact business inline, hides unauthorized controls and deduplicates escaped titles',async()=>{
+ const task={id:3,deal_id:41,title:'Tarefa <privada>',status:'pending',assigned_name:'Ana'},calls=[],f=fixture(async(path,options)=>{calls.push({path,options});return [task,task];});
+ await f.panels.refreshTasks();assert.match(calls[0].path,/deal_id=41/);assert.match(calls[0].path,/all_dates=1/);assert.match(calls[0].path,/internal_only=1/);assert.equal(f.panes.tasks.innerHTML.match(/Tarefa &lt;privada&gt;/g).length,1);assert.match(f.panes.tasks.innerHTML,/Tarefa do negócio/);assert.doesNotMatch(f.panes.tasks.innerHTML,/data-deal-task-(?:new|edit|delete|complete)=/);
 });
 test('late task and history responses cannot populate another business or a disposed workspace',async()=>{
  let resolve;const f=fixture(()=>new Promise(done=>resolve=done)),pending=f.panels.refreshTasks();f.setRecord({id:41,contact_id:7,workflow_uuid:'new-business-same-pk'});resolve([{id:3,deal_id:41,title:'SEGREDO ANTIGO',status:'pending'}]);await pending;assert.doesNotMatch(f.panes.tasks.innerHTML,/SEGREDO ANTIGO/);
@@ -31,5 +31,6 @@ test('late task and history responses cannot populate another business or a disp
 });
 test('a malformed or foreign entity response is rejected rather than rendering private facts',async()=>{
  const f=fixture(async()=>[{id:3,deal_id:999,title:'OUTRO NEGÓCIO',status:'pending'}]);await f.panels.refreshTasks();assert.doesNotMatch(f.panes.tasks.innerHTML,/OUTRO NEGÓCIO/);assert.match(f.panes.tasks.innerHTML,/confirmar as tarefas/);
+ const contact=fixture(async()=>[{id:4,deal_id:null,title:'TAREFA SEM NEGÓCIO',status:'pending'}]);await contact.panels.refreshTasks();assert.doesNotMatch(contact.panes.tasks.innerHTML,/TAREFA SEM NEGÓCIO/);assert.match(contact.panes.tasks.innerHTML,/confirmar as tarefas/);
  const h=fixture(async()=>({deal_id:41,deal_uuid:'foreign-business',entries:[{id:'foreign',title:'DADO EXTERNO'}]}));await h.panels.refreshHistory();assert.doesNotMatch(h.panes.history.innerHTML,/DADO EXTERNO/);assert.match(h.panes.history.innerHTML,/confirmar o histórico/);
 });

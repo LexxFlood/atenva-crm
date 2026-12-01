@@ -6,7 +6,7 @@ const foregroundReads=new Set([
  '/api/administration/workspace','/api/administration/whatsapp',
  '/api/platform/workspace','/api/platform/users','/api/platform/invitations','/api/platform/support/tickets',
  '/api/company/profile','/api/company/intelligence','/api/company/role-permissions',
- '/api/users','/api/organizations','/api/contacts','/api/contacts/page','/api/search',
+ '/api/users','/api/organizations','/api/contacts','/api/contacts/page','/api/contact-types','/api/search',
  '/api/pipelines','/api/pipeline','/api/pipeline-stages','/api/pipeline-automations',
  '/api/automations/overview','/api/cadences','/api/chatbots','/api/campaigns','/api/message-templates','/api/sales-automation','/api/relationships',
  '/api/tasks','/api/task-types','/api/loss-reasons','/api/lead-sources','/api/qualification/config',

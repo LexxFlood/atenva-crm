@@ -73,7 +73,7 @@ test('team aggregates preserve totals without disclosing users from another orga
  assert.equal(report(f.company).team.find(row=>row.assigned_to===foreign).name,'Foreign private name');
 });
 
-test('a genuine sale retains its original acquisition conversation after customer conversion without importing service conversations',()=>{
+test('a genuine sale retains acquisition evidence while manual Customer selection excludes metrics until Lead is restored',()=>{
  const f=fixture(),p=person(f,{conversation:true}),other=person(f,{conversation:true});
  p.event('qualified_lead',3,f.stages[0]);p.event('proposal',4);
  const event=p.event('sale',5,f.stages[1],{valueCents:12345,currency:'BRL',transactionId:randomUUID()});
@@ -83,28 +83,17 @@ test('a genuine sale retains its original acquisition conversation after custome
  const financialBefore=get('SELECT * FROM revenue_journey_events WHERE id=?',[event.id]);
  run("UPDATE contacts SET commercial_type='customer' WHERE id=?",[p.contact]);
  const customerStage=get("SELECT s.id,s.pipeline_id FROM pipeline_stages s JOIN pipelines pipeline ON pipeline.id=s.pipeline_id WHERE s.company_id=? AND pipeline.company_id=? AND pipeline.kind='customers' ORDER BY s.id LIMIT 1",[f.company,f.company]);
- const serviceDeal=Number(run("INSERT INTO deals(contact_id,stage_id,title,status,created_at) VALUES(?,?,'Customer service','open',?)",[p.contact,customerStage.id,time(6)]).lastInsertRowid);
+ const serviceDeal=Number(run("INSERT INTO deals(contact_id,stage_id,title,status,created_at,commercial_excluded) VALUES(?,?,'Customer service','open',?,1)",[p.contact,customerStage.id,time(6)]).lastInsertRowid);
  const serviceConversation=Number(run('INSERT INTO conversations(contact_id,created_at) VALUES(?,?)',[p.contact,time(6)]).lastInsertRowid);
  for(const conversation of [p.cv,serviceConversation])run('INSERT INTO workflow_conversation_deals(company_id,conversation_id,deal_id,is_primary) VALUES(?,?,?,1)',[f.company,conversation,serviceDeal]);
  const link=saveTrackingLink(f.company,{name:'Cohort evidence',source_id:sourceByCode(f.company,'site').id,phone:'5511999999999'});
  for(const [contact,conversation] of [[p.contact,p.cv],[other.contact,other.cv],[p.contact,serviceConversation]])run('INSERT INTO attribution_sessions(token,company_id,link_token,identifiers,created_at,expires_at,contact_id,conversation_id) VALUES(?,?,?,?,?,?,?,?)',[randomUUID(),f.company,link.token,'{}',time(2),'2027-01-01',contact,conversation]);
- const result=selected(f.pipeline);
- assert.equal(result.overview.conversations,2);assert.equal(result.overview.conversion_rate,50);
- assert.equal(result.overview.qualified_leads,1);assert.equal(result.overview.proposals,1);
- assert.equal(result.sources.reduce((sum,row)=>sum+row.qualified_leads,0),1);
- assert.deepEqual(result.stage_history.map(stage=>stage.id).sort((a,b)=>a-b),[...f.stages].sort((a,b)=>a-b));
- assert.equal(result.sources.reduce((sum,row)=>sum+(row.conversations||0),0),2);
- assert.equal(result.dimensions.campaign.reduce((sum,row)=>sum+(row.conversations||0),0),2);
- assert.equal(result.team.reduce((sum,row)=>sum+row.conversations,0),2);
- assert.equal(result.quality.sessions,2);assert.equal(report(f.company).quality.sessions,2);
- assert.deepEqual(result.untracked.map(row=>row.id).sort((a,b)=>a-b),[p.cv,other.cv].sort((a,b)=>a-b));
- assert.equal(report(f.company).overview.conversations,2);
- assert.equal(selected(customerStage.pipeline_id).overview.conversations,0);
- // A sale occurring after the selected cohort day must not rewrite that
- // denominator or count as a conversion before the report's end.
- const acquisitionDay=revenueAnalytics(f.company,new URL('http://fixture?start=2026-11-02&end=2026-11-02'));
- assert.equal(acquisitionDay.overview.conversations,2);assert.equal(acquisitionDay.overview.conversion_rate,0);
+ const excluded=selected(f.pipeline);assert.equal(excluded.overview.conversations,1);assert.equal(excluded.overview.sales,0);assert.equal(excluded.overview.revenue_cents,0);assert.equal(excluded.overview.qualified_leads,0);assert.equal(excluded.overview.proposals,0);assert.equal(excluded.quality.sessions,1);assert.deepEqual(excluded.untracked.map(row=>row.id),[other.cv]);assert.equal(selected(customerStage.pipeline_id).overview.conversations,0);
  assert.deepEqual(get('SELECT * FROM revenue_journey_events WHERE id=?',[event.id]),financialBefore);
+ run("UPDATE contacts SET commercial_type='lead' WHERE id=?",[p.contact]);
+ const restored=selected(f.pipeline);assert.equal(restored.overview.sales,1);assert.equal(restored.overview.revenue_cents,12345);assert.equal(restored.overview.qualified_leads,1);assert.equal(restored.overview.proposals,1);assert.equal(selected(customerStage.pipeline_id).overview.sales,0);
+ assert.deepEqual(get('SELECT * FROM revenue_journey_events WHERE id=?',[event.id]),financialBefore);
+
 });
 
 test('message edits and other protocol events cannot start or complete a response wait',()=>{

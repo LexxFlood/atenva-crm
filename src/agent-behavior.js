@@ -1,6 +1,7 @@
 import {get,run,asJson,now} from './db.js';
 import {createHash} from 'node:crypto';
 import {resolveAgentChannel,channelSettingKey,isLegacyAgentChannel,readChannelAgentConfig} from './agent-channel-scope.js';
+import {readAgentInstructionLayers,resolveAgentDirectiveBehavior,explicitCommunicationBehavior,explicitOperatingAgentBehavior} from './agent-instruction-hierarchy.js';
 
 export const agentBehaviorChoices={tone:['formal','informal','consultative','welcoming','relaxed'],humanization:['objective','natural','expressive'],message_length:['short','moderate','detailed'],message_splitting:['single','split'],emojis:['off','moderate','frequent'],proactivity:['reactive','balanced','proactive'],questions:['one','multiple'],audio:['off','requested','context'],identity:['explicit','when_asked','no_spontaneous']};
 const fail=message=>Object.assign(new Error(message),{statusCode:400});
@@ -42,17 +43,25 @@ function behaviorStorage(companyId,phoneNumberId){
 }
 const communicationKeys=['tone','humanization','message_length','message_splitting','emojis','formatting','personalization','proactivity','questions','identity'];
 function communicationStorage(companyId,channel){const key=channelSettingKey('agent-communication',companyId,channel);return {key,saved:asJson(get('SELECT value FROM settings WHERE key=?',[key])?.value,{})};}
-export function agentOperatingBehaviorConfigured(companyId,phoneNumberId=undefined){return Boolean(behaviorStorage(companyId,phoneNumberId).saved);}
-export function agentBehaviorConfigured(companyId,phoneNumberId=undefined){const storage=behaviorStorage(companyId,phoneNumberId);return Boolean(storage.saved||get('SELECT 1 FROM settings WHERE key=?',[channelSettingKey('agent-communication',companyId,storage.channel)]));}
-export function agentTimingSignature(companyId,phoneNumberId=undefined){const value=behaviorStorage(companyId,phoneNumberId).saved?.value;return value?createHash('sha256').update(value).digest('hex'):null;}
+export function agentSettingsBehaviorConfigured(companyId,phoneNumberId=undefined){return Boolean(behaviorStorage(companyId,phoneNumberId).saved);}
+export function agentOperatingBehaviorConfigured(companyId,phoneNumberId=undefined){const storage=behaviorStorage(companyId,phoneNumberId);if(storage.saved)return true;const layers=readAgentInstructionLayers(companyId,storage.channel);return layers.documents.some(document=>Object.keys(explicitOperatingAgentBehavior(document.content)).length)||layers.rules.some(rule=>Object.keys(explicitOperatingAgentBehavior(rule.instruction)).length);}
+export function agentBehaviorConfigured(companyId,phoneNumberId=undefined){const storage=behaviorStorage(companyId,phoneNumberId);if(storage.saved||get('SELECT 1 FROM settings WHERE key=?',[channelSettingKey('agent-communication',companyId,storage.channel)]))return true;const layers=readAgentInstructionLayers(companyId,storage.channel);return layers.documents.some(document=>Object.keys(explicitCommunicationBehavior(document.content)).length)||layers.rules.some(rule=>Object.keys(explicitCommunicationBehavior(rule.instruction)).length);}
+export function agentTimingSignature(companyId,phoneNumberId=undefined){if(!agentOperatingBehaviorConfigured(companyId,phoneNumberId))return null;const storage=behaviorStorage(companyId,phoneNumberId),b=readAgentBehavior(companyId,storage.channel);return createHash('sha256').update(JSON.stringify([storage.saved?.value,b.response_time,b.grouping_seconds,b.operating_hours,b.human_intervention])).digest('hex');}
+export function readAgentSettingsBehavior(companyId,phoneNumberId=undefined){
+ const storage=behaviorStorage(companyId,phoneNumberId),defaults=defaultAgentBehavior(readChannelAgentConfig(companyId,storage.channel)||{}),saved=asJson(storage.saved?.value,null);
+ try{return saved?validateAgentBehavior(saved,defaults):defaults;}catch{return defaults;}
+}
 export function readAgentBehavior(companyId,phoneNumberId=undefined){
- const storage=behaviorStorage(companyId,phoneNumberId),legacy=readChannelAgentConfig(companyId,storage.channel)||{},defaults=defaultAgentBehavior(legacy),saved=asJson(storage.saved?.value,null),overlay=communicationStorage(companyId,storage.channel).saved;
- // A chat style edit must not silently activate batching, operating windows or
- // a new opening identity. Only Configurações do Agente enables those controls.
- const base=!saved&&Object.keys(overlay).length?{...defaults,identity:'when_asked',operating_hours:{...defaults.operating_hours,mode:'always'}}:defaults;
+ const storage=behaviorStorage(companyId,phoneNumberId),legacy=readChannelAgentConfig(companyId,storage.channel)||{},defaults=defaultAgentBehavior(legacy),saved=asJson(storage.saved?.value,null),overlay=communicationStorage(companyId,storage.channel).saved,layers=readAgentInstructionLayers(companyId,storage.channel);
+ // General wording alone must not silently activate batching or opening
+ // identity. Operational controls require Settings or an explicit directive.
+ const base=!saved&&(Object.keys(overlay).length||layers.documents.length||layers.rules.length)?{...defaults,identity:'when_asked',grouping_seconds:0,operating_hours:{...defaults.operating_hours,mode:'always'}}:defaults;
  let behavior;try{behavior=saved?validateAgentBehavior(saved,base):base;}catch{behavior=base;}
  const safeOverlay=Object.fromEntries(Object.entries(overlay).filter(([key])=>communicationKeys.includes(key)));
- try{return validateAgentBehavior(safeOverlay,behavior);}catch{return behavior;}
+ try{behavior=validateAgentBehavior(safeOverlay,behavior);}catch{}
+ // Adding a general rule must not activate the Settings-only opening prefix.
+ if(!saved&&!Object.hasOwn(safeOverlay,'identity')&&(layers.documents.length||layers.rules.length))behavior={...behavior,identity:'when_asked'};
+ return resolveAgentDirectiveBehavior(behavior,layers);
 }
 export function saveAgentCommunicationBehavior(companyId,input,phoneNumberId=undefined){
  object(input,'Ajuste de comunicação');keys(input,communicationKeys,'Ajuste de comunicação');
@@ -63,14 +72,16 @@ export function saveAgentCommunicationBehavior(companyId,input,phoneNumberId=und
 }
 export function saveAgentBehavior(companyId,input,phoneNumberId=undefined,{communicationOnly=false}={}){
  if(communicationOnly)return saveAgentCommunicationBehavior(companyId,input,phoneNumberId);
- const storage=behaviorStorage(companyId,phoneNumberId),value=validateAgentBehavior(input,readAgentBehavior(companyId,storage.channel));
+ const storage=behaviorStorage(companyId,phoneNumberId),value=validateAgentBehavior(input,readAgentSettingsBehavior(companyId,storage.channel));
  run('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[storage.key,JSON.stringify(value),now()]);
- run('DELETE FROM settings WHERE key=?',[channelSettingKey('agent-communication',companyId,storage.channel)]);return value;
+ // Daily commands are a stronger, durable layer. Saving weaker preferences
+ // must neither erase their overlay nor bake it into the underlying settings.
+ return readAgentBehavior(companyId,storage.channel);
 }
 
 const names={tone:{formal:'formal',informal:'informal',consultative:'consultivo',welcoming:'acolhedor',relaxed:'descontraído'},humanization:{objective:'objetivo',natural:'natural',expressive:'expressivo'},message_length:{short:'curtas, até cerca de 300 caracteres',moderate:'moderadas, até cerca de 700 caracteres',detailed:'detalhadas quando necessário, até cerca de 1600 caracteres'},proactivity:{reactive:'responda ao que foi perguntado, sem conduzir novas etapas por iniciativa própria',balanced:'sugira um próximo passo pertinente sem pressionar',proactive:'conduza a conversa e sugira próximos passos relevantes, sem inventar compromissos ou ações'},identity:{explicit:'Apresente-se na abertura como assistente de inteligência artificial.',when_asked:'Informe claramente que é inteligência artificial quando perguntarem; não precisa mencionar isso na abertura.',no_spontaneous:'Não mencione espontaneamente que é inteligência artificial; se perguntarem, responda com honestidade.'}};
 export function agentBehaviorPrompt(behavior){
- const b=behavior;return `Configuração explícita de atendimento da organização:
+ const b=behavior;return `Preferências de atendimento efetivas após aplicar Conhecimento > comandos diários > Configurações do Agente. Use-as somente quando compatíveis com as diretrizes completas das camadas superiores:
 Tom de voz: ${names.tone[b.tone]}. Nível de humanização: ${names.humanization[b.humanization]}; naturalidade não significa fingir ser uma pessoa.
 Tamanho das mensagens: ${names.message_length[b.message_length]}. ${b.message_splitting==='split'?'Escreva pequenos parágrafos independentes, que serão enviados como mensagens separadas.':'Produza uma única mensagem.'}
 Emojis: ${b.emojis==='off'?'não use emojis':b.emojis==='moderate'?'use com moderação, no máximo um por resposta':'pode usar com frequência, sem prejudicar a clareza'}.

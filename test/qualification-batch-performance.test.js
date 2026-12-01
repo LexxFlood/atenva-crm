@@ -31,32 +31,31 @@ function tenant({configure=true}={}){
 }
 function person(scope,{type='lead',qualification='lead',lifecycle='lead',company='Empresa real',commercial=completeCommercial,score=null,stage=scope.stages[0],status='open',excluded=0}={}){
  const id=Number(run('INSERT INTO contacts(company_id,name,phone,company,commercial_type,qualification,lifecycle,custom_fields,updated_at) VALUES(?,?,?,?,?,?,?,?,?)',[scope.company,'Pessoa '+ ++serial,'+55119'+String(serial).padStart(8,'0'),company,type,qualification,lifecycle,JSON.stringify(commercial),stamp]).lastInsertRowid);
- let deal=null;if(score!==null)deal=Number(run("INSERT INTO deals(contact_id,stage_id,title,score,status,commercial_excluded) VALUES(?,?,'Qualification deal',?,?,?)",[id,stage,score,status,excluded]).lastInsertRowid);
+ let deal=null;if(score!==null)deal=Number(run("INSERT INTO deals(contact_id,stage_id,title,score,status,commercial_excluded) VALUES(?,?,'Qualification deal',?,?,?)",[id,stage,score,status,type&&type!=='lead'?1:excluded]).lastInsertRowid);
  return {id,deal};
 }
 
-test('bulk keyset recalculation covers more than two batches, only lead/prospect/customer cohort, with bounded reads and zero no-op updates',()=>{
+test('bulk keyset recalculation covers more than two batches, only selected Lead cohort, with bounded reads and zero no-op updates',()=>{
  const scope=tenant(),foreign=tenant(),people=[];
  transaction(()=>{for(let index=0;index<600;index++){
   const bucket=index%4,expected=['lead','mql','sql','customer'][bucket];
   people.push({...person(scope,{type:bucket===3?'customer':'lead',qualification:expected,lifecycle:bucket===3?'customer':'lead',score:bucket===3?null:[10,60,90][bucket],commercial:bucket===1?{}:completeCommercial}),expected});
  }});
- // Legacy null types use the same customer/lead fallback as the bulk cohort.
- // Prospects participate too; staff, partners and other contacts stay excluded.
+ // Legacy null types retain the customer/lead fallback; selected Prospect and other types stay outside the Lead cohort.
  people.push({...person(scope,{type:null,qualification:'customer',lifecycle:'customer'}),expected:'customer'});
  people.push({...person(scope,{type:null}),expected:'lead'});
- const prospect=person(scope,{type:'prospect',qualification:'sql',score:90});people.push({...prospect,expected:'sql'});
+ const prospect=person(scope,{type:'prospect',qualification:'lead',score:90});people.push({...prospect,expected:'lead'});
  const ignored=['staff','partner','other'].map(type=>person(scope,{type,qualification:'mql'}));
  const hidden=person(foreign,{score:90}),before=all('SELECT id,qualification,updated_at FROM contacts WHERE company_id=? ORDER BY id',[scope.company]);
  operations.length=0;const totals=recalculateQualifications(scope.company),measured=[...operations];
- assert.deepEqual(totals,{lead:151,mql:150,sql:151,customer:151});
+ assert.deepEqual(totals,{lead:151,mql:150,sql:150,customer:0});
  assert.ok(measured.length<20,`Expected bounded SQL, saw ${measured.length} statements`);
  assert.equal(measured.filter(item=>/^\s*UPDATE\b/i.test(item.sql)).length,0);
  assert.deepEqual(all('SELECT id,qualification,updated_at FROM contacts WHERE company_id=? ORDER BY id',[scope.company]),before);
  for(const item of [people[0],people[255],people[256],people[511],people[512],people[599],people[600],people[601],people[602]])assert.equal(get('SELECT qualification FROM contacts WHERE id=?',[item.id]).qualification,item.expected);
  for(const item of ignored)assert.deepEqual({...get('SELECT qualification,updated_at FROM contacts WHERE id=?',[item.id])},{qualification:'mql',updated_at:stamp});
  assert.deepEqual({...get('SELECT qualification,updated_at FROM contacts WHERE id=?',[hidden.id])},{qualification:'lead',updated_at:stamp});
- assert.equal(recalculateContactQualification(prospect.id),'sql');
+ assert.equal(recalculateContactQualification(prospect.id),'lead');
  assert.equal(get('SELECT qualification FROM contacts WHERE id=?',[hidden.id]).qualification,'lead');
 });
 
@@ -87,12 +86,12 @@ test('scores, required fields and same-pipeline visible configured stages preser
 
 test('configuration edits take effect immediately without a cached result or changes in another tenant',()=>{
  const scope=tenant(),foreign=tenant(),item=person(scope,{score:90}),prospect=person(scope,{type:'prospect',score:90}),other=person(foreign,{score:90});
- assert.equal(recalculateContactQualification(item.id),'sql');assert.equal(recalculateContactQualification(prospect.id),'sql');
+ assert.equal(recalculateContactQualification(item.id),'sql');assert.equal(recalculateContactQualification(prospect.id),'lead');
  saveQualificationConfig({...scope.config,mql_stage_id:null,sql_stage_id:null,mql_min_score:95,sql_min_score:100},scope.company);
  assert.equal(get('SELECT qualification FROM contacts WHERE id=?',[item.id]).qualification,'lead');assert.equal(recalculateContactQualification(prospect.id),'lead');
  assert.equal(get('SELECT qualification FROM contacts WHERE id=?',[other.id]).qualification,'lead');assert.equal(qualificationConfig(foreign.company).mql_min_score,50);
  saveQualificationConfig({...scope.config,mql_stage_id:null,sql_stage_id:null,mql_min_score:50,sql_min_score:80},scope.company);
- assert.equal(get('SELECT qualification FROM contacts WHERE id=?',[item.id]).qualification,'sql');assert.equal(recalculateContactQualification(prospect.id),'sql');
+ assert.equal(get('SELECT qualification FROM contacts WHERE id=?',[item.id]).qualification,'sql');assert.equal(recalculateContactQualification(prospect.id),'lead');
  assert.throws(()=>saveQualificationConfig({...scope.config,mql_stage_id:foreign.stages[1]},scope.company),error=>error.statusCode===400);assert.equal(qualificationConfig(scope.company).mql_stage_id,null);
  const timestamp=get('SELECT updated_at FROM contacts WHERE id=?',[item.id]).updated_at;operations.length=0;assert.equal(recalculateContactQualification(item.id),'sql');assert.equal(operations.filter(operation=>/^\s*UPDATE\b/i.test(operation.sql)).length,0);assert.equal(get('SELECT updated_at FROM contacts WHERE id=?',[item.id]).updated_at,timestamp);
 });

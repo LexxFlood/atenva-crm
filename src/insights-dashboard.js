@@ -71,7 +71,7 @@ export function insightsDashboard(companyId,url){
  const originDeals=decorateDealSources(companyId,all(`SELECT d.id,d.title,d.lead_source_id,d.lead_source_manual,d.created_at,ct.name AS contact_name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS contact_display_name
  FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE ${businessScope} AND ${createdDate('d.created_at')} BETWEEN ? AND ? ORDER BY d.updated_at DESC,d.id DESC LIMIT 50`,range));
  const tracking={...originSummary,untracked:Number(originSummary.total)-Number(originSummary.tracked||0),deals:originDeals,limit:50};
- const stages=pipelineId!==null?null:all(`SELECT s.id,s.pipeline_id,p.name||' · '||COALESCE(ps.display_name,s.display_name,s.name) AS name,COUNT(*) AS count,
+ const stages=pipelineId!==null?null:all(`SELECT s.id,s.pipeline_id,COALESCE(ps.display_name,s.display_name,s.name) AS name,COUNT(*) AS count,
  COALESCE(SUM(${staleBusinessSql}),0) AS stale,COALESCE(SUM(CASE WHEN d.currency='BRL' THEN d.value_cents ELSE 0 END),0) AS value
  FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=ct.company_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=ct.company_id
  WHERE ${scope} AND d.status='open' AND ${createdDate('d.created_at')} BETWEEN ? AND ? GROUP BY s.id ORDER BY count DESC,s.pipeline_id,s.id`,range);
@@ -128,7 +128,7 @@ function currentBusinessStages(companyId,{start,end,owner,pipelineId}){
  const byStage=new Map(rows.map(row=>[row.stage_id,row]));
  const stages=raw.filter(stage=>stage.is_visible||byStage.has(stage.id)).map(stage=>{
   const row=byStage.get(stage.id);
-  return {...stage,label:pipelineId===null?`${stage.pipeline_name} · ${stage.label}`:stage.label,value:row?.total??0,current_value:row?.open_count??0,stale:row?.stale??0,amount:row?.amount??0};
+  return {...stage,label:stage.label,value:row?.total??0,current_value:row?.open_count??0,stale:row?.stale??0,amount:row?.amount??0};
  });
  const won=rows.reduce((sum,row)=>sum+row.won,0),total=rows.reduce((sum,row)=>sum+row.total,0);
  return {stages,win_rate:{won,total,percentage:total?won/total*100:0},stage_basis:'current_business_stage'};

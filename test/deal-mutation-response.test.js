@@ -45,9 +45,9 @@ test('PATCH projection is taken after synchronous workflow flushing and includes
  assert.equal(saved.stage_id,f.stages[2].id);assert.equal(saved.stage_name,f.stages[2].name);assert.equal(saved.workflow_version,workflowDeal(1,f.deal.id).workflow_version);assert.equal(saved.task_activity.pending,1);assert.deepEqual(plain(saved),plain(await api('GET',`/api/deals/${f.deal.id}`)));assert.equal(workflowDetail(1,f.deal.id).history.length,f.historyCount+2);
 });
 
-test('terminal PATCH includes the customer classification and exclusion of the historical won sale',async()=>{
+test('terminal PATCH records the historical sale and customer qualification while preserving the selected Lead type',async()=>{
  const f=await fixture(),won=await api('PATCH',`/api/deals/${f.deal.id}`,{stage_id:f.stages[3].id},guarded(f));
- assert.equal(won.status,'won');assert.equal(won.stage_id,f.stages[3].id);assert.equal(won.commercial_type,'customer');assert.equal(won.lifecycle,'customer');assert.equal(won.commercial_excluded,1);assert.equal(won.historical_commercial_won,1);assert.deepEqual(plain(won),plain(await api('GET',`/api/deals/${f.deal.id}`)));
+ assert.equal(won.status,'won');assert.equal(won.stage_id,f.stages[3].id);assert.equal(won.commercial_type,'lead');assert.equal(won.lifecycle,'lead');assert.equal(won.qualification,'customer');assert.equal(won.commercial_excluded,0);assert.equal(won.historical_commercial_won,1);assert.deepEqual(plain(won),plain(await api('GET',`/api/deals/${f.deal.id}`)));
 });
 
 test('move and reopen keep their legacy envelope and return the final workflow detail without a follow-up read',async()=>{

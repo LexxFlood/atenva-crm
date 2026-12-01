@@ -27,16 +27,13 @@ const taskAction=title=>({action:'CREATE_TASK',title,type:'followup',due_in_minu
 const taskCount=deal=>get('SELECT COUNT(*) AS n FROM tasks WHERE deal_id=?',[deal]).n;
 after(()=>{db.close();rmSync(folder,{recursive:true,force:true});});
 
-test('SLA ignores staff/partner/other and original customer sale while customer portfolio stays eligible',async()=>{
+test('SLA ignores every selected non-Lead type without creating portfolio cards and resumes only after Lead restoration',async()=>{
  for(const type of ['staff','partner','other','customer']){
   const f=await fixture();run("UPDATE deals SET stage_entered_at=datetime('now','-20 minutes') WHERE id=?",[f.deal.id]);run("UPDATE workflow_pipeline_policies SET enabled_at=datetime('now','-20 minutes') WHERE pipeline_id=?",[f.pipeline.id]);
   const classified=classifyContact(1,1,f.contact,type);assert.equal(get('SELECT commercial_excluded FROM deals WHERE id=?',[f.deal.id]).commercial_excluded,1);
   checkWorkflowSlas({companyId:1});assert.equal(taskCount(f.deal.id),0);assert.equal(get('SELECT COUNT(*) AS n FROM workflow_alerts WHERE deal_id=?',[f.deal.id]).n,0);
-  if(type==='customer'){
-   const portfolio=workflowDeal(1,classified.lifecycle.customer_deal_id),policy=workflowPipeline(1,portfolio.pipeline_id);saveWorkflowPolicy(1,portfolio.pipeline_id,1,{revision:policy.revision,enabled:true,config:{manual_policy:'none'},stages:{[portfolio.stage_id]:{sla_minutes:10,sla_warning_ratio:.8}},rules:[]});
-   run("UPDATE deals SET stage_entered_at=datetime('now','-20 minutes') WHERE id=?",[portfolio.id]);run("UPDATE workflow_pipeline_policies SET enabled_at=datetime('now','-20 minutes') WHERE pipeline_id=?",[portfolio.pipeline_id]);
-   assert.equal(checkWorkflowSlas({companyId:1}).breaches,1);assert.equal(taskCount(portfolio.id),1);
-  }
+  assert.equal(classified.lifecycle.customer_deal_id,null);assert.equal(get('SELECT COUNT(*) AS n FROM deals WHERE contact_id=?',[f.contact]).n,1);
+  classifyContact(1,1,f.contact,'lead');assert.equal(checkWorkflowSlas({companyId:1}).breaches,1);assert.equal(taskCount(f.deal.id),1);
  }
 });
 
@@ -83,13 +80,13 @@ test('eligible workflow schedules still dispatch; stale UUID and a different con
  assert.equal(get("SELECT COUNT(*) AS n FROM messages WHERE conversation_id=? AND direction='outbound'",[f.conversation]).n,2);assert.equal(get("SELECT COUNT(*) AS n FROM messages WHERE conversation_id=? AND direction='outbound'",[other.conversation]).n,0);
 });
 
-test('genuine winning sale keeps native financial ledger but excluded terminal entry tasks/messages/intermediate conversions skip',async()=>{
+test('genuine winning Lead keeps its financial ledger and configured terminal actions without automatic contact reclassification',async()=>{
  const template=Number(run("INSERT INTO message_templates(company_id,meta_name,provider_name,display_name,category,body,status,source) VALUES(1,'background_won_fixture','background_won_fixture','Won fixture','utility','Terminal message fixture','approved','meta')").lastInsertRowid);
- const f=await fixture({wonActions:[taskAction('Excluded won task'),{action:'SEND_MESSAGE',template_id:template,delay_minutes:10},{action:'RECORD_CONVERSION',event_name:'proposal'}]});
+ const f=await fixture({wonActions:[taskAction('Configured won task'),{action:'SEND_MESSAGE',template_id:template,delay_minutes:10},{action:'RECORD_CONVERSION',event_name:'proposal'}]});
  moveWorkflowDeal(1,f.deal.id,1,{to_stage_id:f.stages[2].id,expected_version:workflowEtag(f.deal),reason:'Venda confirmada pela equipe.'},{override:true});flushRevenueDomainEvents({companyId:1});
- const deal=workflowDeal(1,f.deal.id);assert.equal(deal.status,'won');assert.equal(deal.historical_commercial_won,1);assert.equal(deal.commercial_excluded,1);assert.equal(taskCount(f.deal.id),0);
+ const deal=workflowDeal(1,f.deal.id);assert.equal(deal.status,'won');assert.equal(deal.historical_commercial_won,1);assert.equal(deal.commercial_excluded,0);assert.equal(get('SELECT commercial_type FROM contacts WHERE id=?',[f.contact]).commercial_type,'lead');assert.equal(taskCount(f.deal.id),1);
  assert.equal(get("SELECT COUNT(*) AS n FROM scheduled_messages WHERE json_extract(payload,'$.deal_id')=?",[f.deal.id]).n,0);
- assert.equal(get("SELECT COUNT(*) AS n FROM revenue_journey_events WHERE deal_id=? AND event_name='proposal'",[f.deal.id]).n,0);
+ assert.equal(get("SELECT COUNT(*) AS n FROM revenue_journey_events WHERE deal_id=? AND event_name='proposal'",[f.deal.id]).n,1);
  const sales=all("SELECT * FROM revenue_journey_events WHERE deal_id=? AND event_name='sale'",[f.deal.id]);assert.equal(sales.length,1);assert.equal(sales[0].financial_eligible,1);assert.equal(sales[0].event_value_cents,990000);enqueueRevenueExport(1,sales[0].id,{destination:'meta',validateOnly:true});enqueueRevenueExport(1,sales[0].id,{destination:'meta',validateOnly:true});assert.equal(get('SELECT COUNT(*) AS n FROM revenue_conversion_exports WHERE journey_event_id=?',[sales[0].id]).n,1);
  flushWorkflowEvents({companyId:1});flushRevenueDomainEvents({companyId:1});assert.equal(get("SELECT COUNT(*) AS n FROM revenue_journey_events WHERE deal_id=? AND event_name='sale'",[f.deal.id]).n,1);
 });

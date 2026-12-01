@@ -41,10 +41,11 @@ export function createAgentWorkspace(runtime){
 function workspaceStyles(){if(!document.head||document.getElementById?.('agent-workspace-style'))return;const link=document.createElement('link');link.id='agent-workspace-style';link.rel='stylesheet';link.href='/assets/agent-workspace.css?v=20261201.1';document.head.append(link);}
 const selection=createAgentChannelSelection({state,scopedPreference,storage:document.defaultView?.localStorage});
 let agentRenderVersion=0,composerBinding=null;
-function channelContext(base,snapshot=selection.snapshot()){const isCurrent=()=>base.isCurrent()&&selection.matches(snapshot);const stale=()=>Object.assign(new Error('O número ou a visualização foi alterado.'),{staleRequest:true});return {...base,phoneNumberId:snapshot.phone,channelSnapshot:snapshot,isCurrent,sendCommand:async(path,options)=>{if(!isCurrent())throw stale();return base.api(agentChannelPath(path,snapshot.phone),options);},api:async(path,options)=>{if(!isCurrent())throw stale();const result=await base.api(agentChannelPath(path,snapshot.phone),options);if(!isCurrent())throw stale();return result;}};}
+function channelContext(base,snapshot=selection.snapshot()){const authorization=runtime.channelConfirmation?.context('agent');const isCurrent=()=>base.isCurrent()&&selection.matches(snapshot)&&(!runtime.channelConfirmation||runtime.channelConfirmation.matches(authorization));const stale=()=>Object.assign(new Error('O número ou a visualização foi alterado.'),{staleRequest:true});return {...base,phoneNumberId:snapshot.phone,channelSnapshot:snapshot,isCurrent,sendCommand:async(path,options)=>{if(!isCurrent())throw stale();return base.api(agentChannelPath(path,snapshot.phone),options);},api:async(path,options)=>{if(!isCurrent())throw stale();const result=await base.api(agentChannelPath(path,snapshot.phone),options);if(!isCurrent())throw stale();return result;}};}
 let settingsDraft=null,settingsDraftScope=null;const settingsDrafts=new Map();
 async function renderAgent({initialRead,initialPhoneNumberId=null}={}) {
   const baseContext=runtime.captureContext('agent');if(!baseContext.isCurrent())return;
+  if(runtime.channelConfirmation&&!runtime.channelConfirmation.context('agent')){composerBinding?.dispose();composerBinding=null;if(!await runtime.confirmChannel?.()||!baseContext.isCurrent())return;initialRead=null;}
   composerBinding?.dispose();composerBinding=null;workspaceStyles();ensureAgentChannelStyles(document);
   const requestedPhone=selection.current(),requestSnapshot=selection.snapshot();
   let context=channelContext(baseContext,requestSnapshot),{api,toast}=context;
@@ -60,6 +61,7 @@ async function renderAgent({initialRead,initialPhoneNumberId=null}={}) {
   const workspace=result.value;
   if(version!==agentRenderVersion||scope!==scopedPreference('agent-load')||!context.isCurrent())return;
   selection.catalog(workspace);context=channelContext(baseContext);({api,toast}=context);
+  if(runtime.channelConfirmation&&!runtime.channelConfirmation.context('agent'))return renderAgent();
   if(workspace.config?.phone_number_id!=null&&String(workspace.config.phone_number_id)!==selection.current())throw new Error('A configuração recebida pertence a outro número. Atualize a página.');
   if(version!==agentRenderVersion||scope!==scopedPreference('agent-load')||state.view!=='agent'||!context.isCurrent())return;
   state.agentConfig = workspace.config;
@@ -89,7 +91,7 @@ function agentCommandActionCard(action){const labels={update_agent_config:'Compo
 
 function bindAgentCommand(context){
   const {api,toast}=context;
-  document.querySelector('[data-agent-channel]')?.addEventListener('change',async event=>{if(!context.isCurrent())return;selection.draft(document.querySelector('#agent-command-form')?.elements?.content?.value||'');selection.session(state.agentCommandSessionId);selection.select(event.currentTarget.value);settingsDraft=null;settingsDraftScope=null;try{await renderAgent();}catch(error){if(runtime.captureContext('agent').isCurrent())runtime.toast('Não foi possível abrir o agente',error.message,'error');}});
+  document.querySelector('[data-agent-channel]')?.addEventListener('change',async event=>{if(!context.isCurrent())return;const requestedPhone=event.currentTarget.value;selection.draft(document.querySelector('#agent-command-form')?.elements?.content?.value||'');selection.session(state.agentCommandSessionId);settingsDraft=null;settingsDraftScope=null;try{if(runtime.channelConfirmation){composerBinding?.dispose();composerBinding=null;document.querySelectorAll('.agent-settings-dialog').forEach(dialog=>dialog.close());if(!await runtime.confirmChannel?.(requestedPhone))return;}else selection.select(requestedPhone);await renderAgent();}catch(error){if(runtime.captureContext('agent').isCurrent())runtime.toast('Não foi possível abrir o agente',error.message,'error');}});
   document.querySelector('#toggle-agent-power')?.addEventListener('click',async event=>{
     if(!context.isCurrent())return;const button=event.currentTarget;button.disabled=true;
     const enabled=!agentIsActive(state.agentConfig);

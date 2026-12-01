@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
-import {contactType,contactTypes} from '../public/assets/contact-type-policy.js';
+import {contactType,contactTypes,contactTypeLabel} from '../public/assets/contact-type-policy.js';
 const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 test('Contacts heading has no selector and preserves the selected lower view while navigating',()=>{
  const title={innerHTML:''},state={user:{},contactView:'companies'};
@@ -35,7 +35,7 @@ test('contact export stays available with no selection while bulk actions reflec
 });
 
 test('current business fields distinguish a missing eligible deal from genuine zero values',()=>{
- const state={selectedContacts:new Set(),contacts:[],organizations:[]};const host={innerHTML:''};const context={state,contactType,contactTypes,contactAvatar:()=>'',escapeHtml:String,money:value=>`R$ ${Number(value||0)}`,parseJson:()=>({lead_temperature:'hot'}),document:{querySelector:query=>query==='#detail-modal-content'?host:{addEventListener:()=>{}}},openModal:()=>{}};
+ const state={selectedContacts:new Set(),contacts:[],organizations:[]};const host={innerHTML:''};const context={state,contactType,contactTypes,contactTypeLabel,contactAvatar:()=>'',escapeHtml:String,money:value=>`R$ ${Number(value||0)}`,parseJson:()=>({lead_temperature:'hot'}),document:{querySelector:query=>query==='#detail-modal-content'?host:{addEventListener:()=>{}}},openModal:()=>{}};
  runInNewContext(app.slice(app.indexOf('function contactRows('),app.indexOf('function bindContactRows('))+';this.rows=contactRows;',context);
  const absent={id:1,name:'Colaborador sem negócio',deal_id:null,pipeline_name:'Histórico excluído',stage_name:'Etapa antiga',value_cents:90000,score:80,created_at:'2026-01-01'};
  const zero={id:2,name:'Lead com zero',deal_id:9,pipeline_name:'Comercial',stage_name:'Entrada',value_cents:0,score:0,lead_temperature:'cold',created_at:'2026-01-01'};
@@ -44,9 +44,9 @@ test('current business fields distinguish a missing eligible deal from genuine z
 });
 
 test('contact type appears before company with canonical labels and preserves selected rows',()=>{
- const state={selectedContacts:new Set([3])},context={state,contactType,contactTypes,contactAvatar:()=>'',escapeHtml:String,money:value=>`R$ ${Number(value||0)}`};
+ const state={selectedContacts:new Set([3])},context={state,contactType,contactTypes,contactTypeLabel,contactAvatar:()=>'',escapeHtml:String,money:value=>`R$ ${Number(value||0)}`};
  runInNewContext(app.slice(app.indexOf('function contactRows('),app.indexOf('function bindContactRows('))+';this.rows=contactRows;',context);
- const types=[['lead','Lead'],['prospect','Prospect'],['customer','Cliente'],['employee','Colaborador'],['partner','Parceiro'],['other','Outros']];
+ const types=[['lead','Lead'],['prospect','Prospect'],['customer','Cliente'],['employee','Colaborador'],['partner','Parceiro'],['other','Outros'],['new_type_before_catalog_refresh','new_type_before_catalog_refresh']];
  const records=types.map(([commercial_type],index)=>({id:index+1,name:'Person '+index,commercial_type,company:'Company '+index})),markup=context.rows(records),rows=[...markup.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/g)];
  assert.equal(rows.length,types.length);
  for(const [index,row] of rows.entries()){const cells=[...row[1].matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/g)];assert.equal(cells.length,9);assert.equal(cells[2][1],types[index][1]);assert.equal(cells[3][1],records[index].company);assert.equal(/data-select-contact="3" checked/.test(row[1]),index===2);}

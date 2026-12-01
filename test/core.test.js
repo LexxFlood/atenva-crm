@@ -253,15 +253,15 @@ test('personaliza etapas do pipeline por empresa e adiciona coluna', async () =>
   assert.equal(after.stages.at(-1).name, 'Negociação final');
 });
 
-test('negócio ganho preserva a venda e cria atendimento independente no pipeline de clientes', async () => {
+test('negócio ganho preserva a venda e o tipo Lead sem criar atendimento não configurado', async () => {
   const source=get("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.kind='sales' AND p.company_id=1 ORDER BY s.local_position LIMIT 1"),contact=Number(run("INSERT INTO contacts(company_id,phone,name) VALUES(1,'core-won-independent','Venda independente')").lastInsertRowid),deal={id:Number(run("INSERT INTO deals(contact_id,stage_id,title,value_cents) VALUES(?,?,'Venda preservada',12345)",[contact,source.id]).lastInsertRowid),contact_id:contact};
   await routeApi({ method: 'PATCH' }, null, new URL(`http://local/api/deals/${deal.id}`), { status: 'won' }, { user: { id: 1, role: 'manager', companyId: 1 } });
-  const moved = get(`SELECT d.status, p.kind, c.lifecycle FROM deals d JOIN pipeline_stages s ON s.id=d.stage_id
+  const moved = get(`SELECT d.status, p.kind, c.lifecycle, c.commercial_type,c.qualification FROM deals d JOIN pipeline_stages s ON s.id=d.stage_id
     JOIN pipelines p ON p.id=s.pipeline_id JOIN contacts c ON c.id=d.contact_id WHERE d.id=?`, [deal.id]);
   assert.equal(moved.status, 'won');
   assert.equal(moved.kind, 'sales');
-  assert.equal(moved.lifecycle, 'customer');
-  assert.equal(get('SELECT historical_commercial_won FROM deals WHERE id=?',[deal.id]).historical_commercial_won,1);const customers=db.prepare("SELECT d.* FROM approved_deals d JOIN pipeline_stages s ON s.id=d.stage_id JOIN pipelines p ON p.id=s.pipeline_id WHERE d.contact_id=? AND p.kind='customers'").all(contact);assert.equal(customers.length,1);assert.equal(customers[0].value_cents,0);
+  assert.equal(moved.lifecycle, 'lead');assert.equal(moved.commercial_type,'lead');assert.equal(moved.qualification,'customer');
+  assert.equal(get('SELECT historical_commercial_won FROM deals WHERE id=?',[deal.id]).historical_commercial_won,1);const customers=db.prepare("SELECT d.* FROM approved_deals d JOIN pipeline_stages s ON s.id=d.stage_id JOIN pipelines p ON p.id=s.pipeline_id WHERE d.contact_id=? AND p.kind='customers'").all(contact);assert.equal(customers.length,0);assert.ok(get('SELECT id FROM approved_deals WHERE id=?',[deal.id]));
 });
 
 test('negócio perdido usa arquivo por padrão e preserva a retomada escolhida explicitamente', async () => {
@@ -855,7 +855,8 @@ test('pipeline oferece ação principal para criar negócio sem card na coluna',
   assert.match(html, /name="company_website"/);
   assert.match(app, /id="new-deal"/);
   assert.doesNotMatch(app, /class="new-deal-card"/);
-  assert.match(app, /api\('\/api\/deals', \{ method: 'POST'/);
+  assert.match(app, /api\('\/api\/deals',\s*\{\s*method:\s*'POST'/);
+  assert.match(app,/headers:\{'Idempotency-Key':requestKey\}/);
   assert.match(app, /Criar um novo lead agora/);
   assert.match(app, /data-create-deal-task/);
   assert.match(app, /class="deal-task-button(?: |")/);
@@ -1418,13 +1419,17 @@ test('executor envia follow-up vencido uma única vez e registra no histórico',
 
 test('interface oferece agendamento em sequência e lista lembretes da conversa',()=>{
   const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+  const scheduler=readFileSync(new URL('../public/assets/conversation-scheduler.js',import.meta.url),'utf8');
   const css=readFileSync(new URL('../public/styles.css',import.meta.url),'utf8');
   const server=readFileSync(new URL('../server.js',import.meta.url),'utf8');
   assert.match(app,/id="schedule-conversation"/);
-  assert.match(app,/Mensagem de follow-up/);
-  assert.match(app,/Lembrete interno/);
-  assert.match(app,/Compromisso no Google Agenda/);
-  assert.match(app,/Adicionar outra etapa ou outro dia/);
+  assert.match(app,/openConversationScheduleDialog/);
+  assert.match(scheduler,/Mensagem no WhatsApp/);
+  assert.match(scheduler,/Lembrete interno/);
+  assert.match(scheduler,/Compromisso/);
+  assert.match(scheduler,/sincronizado se o Google Agenda estiver conectado/);
+  assert.match(scheduler,/Adicionar outra mensagem/);
+  assert.match(scheduler,/Adicionar outra etapa/);
   assert.match(app,/data-cancel-schedule/);
   assert.doesNotMatch(app,/api\/scheduled-messages\/process/);
   assert.match(css,/\.conversation-schedule-row/);

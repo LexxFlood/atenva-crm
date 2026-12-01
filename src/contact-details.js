@@ -1,5 +1,5 @@
 import {randomBytes,createHash} from 'node:crypto';
-import {get,run,transaction,asJson,now} from './db.js';
+import {all,get,run,transaction,asJson,now} from './db.js';
 import {contactName} from '../public/assets/contact-name.js';
 import {contactCompanyRecord,saveOrganizationRecord} from './company-records.js';
 import {refreshContactLeadScores} from './lead-scoring.js';
@@ -28,6 +28,10 @@ export function updateContactDetails(companyId,contactId,input,{allowCustomField
  if(!current)throw fail('Contato não encontrado.',404);
  if(!input||typeof input!=='object'||Array.isArray(input))throw fail('Dados de contato inválidos.');
  if(input.expected_updated_at!==undefined&&input.expected_updated_at!==current.updated_at)throw fail('O cadastro da pessoa mudou. Atualize os dados antes de salvar.',409);
+ const businesses=all(`SELECT id,workflow_version FROM deals WHERE contact_id=? UNION
+ SELECT d.id,d.workflow_version FROM deal_people person JOIN deals d ON d.id=person.deal_id
+ JOIN contacts primary_person ON primary_person.id=d.contact_id AND primary_person.company_id=person.company_id
+ WHERE person.company_id=? AND person.contact_id=?`,[contactId,companyId,contactId]);
  const values={},custom=fieldsOf(current.custom_fields);let customChanged=false;
  if(input.name!==undefined){const name=text(input.name,120)|| (emptyName==='fallback'?'Contato sem nome':'');if(!name)throw fail('Informe o nome do contato.');values.name=name;if(name!==current.name){custom.contact_name_manual=true;customChanged=true;}}
  if(input.email!==undefined){const email=text(input.email,160).toLowerCase();if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw fail('Informe um e-mail válido.');values.email=email||null;}
@@ -44,14 +48,22 @@ export function updateContactDetails(companyId,contactId,input,{allowCustomField
  if(Object.hasOwn(input,'company_record')){if(input.company_record===null){values.company=null;values.organization_id=null;}else{organization=saveOrganizationRecord(companyId,input.company_record,{currentId:current.organization_id,skipDealId:sourceDealId});values.company=organization.name;values.organization_id=organization.id;}}
  if(customChanged)values.custom_fields=JSON.stringify(custom);
  const entries=Object.entries(values);if(!entries.length)return withContactName(current);
- run(`UPDATE contacts SET ${entries.map(([name])=>`${name}=?`).join(',')},updated_at=? WHERE id=? AND company_id=?`,[...entries.map(([,value])=>value),now(),contactId,companyId]);
+ const latest=get('SELECT updated_at FROM contacts WHERE id=? AND company_id=?',[contactId,companyId]),previous=String(latest.updated_at||'').replace(' ','T'),previousTime=Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/i.test(previous)?previous:previous+'Z')||0,stamp=new Date(Math.max(Date.now(),previousTime+1)).toISOString();
+ run(`UPDATE contacts SET ${entries.map(([name])=>`${name}=?`).join(',')},updated_at=? WHERE id=? AND company_id=?`,[...entries.map(([,value])=>value),stamp,contactId,companyId]);
  if(Object.hasOwn(values,'organization_id')&&(values.organization_id??null)!==(current.organization_id??null)){
   // An explicit company selected for a different business remains independent;
   // current open businesses following this person's old company follow the edit.
-  run("UPDATE deals SET organization_id=?,updated_at=?,workflow_version=workflow_version+1 WHERE contact_id=? AND status='open' AND id<>? AND(organization_id IS NULL OR organization_id IS ?)",[values.organization_id,now(),contactId,sourceDealId||0,current.organization_id]);
+  run("UPDATE deals SET organization_id=?,updated_at=? WHERE contact_id=? AND status='open' AND id<>? AND(organization_id IS NULL OR organization_id IS ?)",[values.organization_id,stamp,contactId,sourceDealId||0,current.organization_id]);
   if(sourceDealId)run("UPDATE deals SET organization_id=?,updated_at=? WHERE id=? AND contact_id=? AND status='open' AND(organization_id IS NULL OR organization_id IS ?)",[values.organization_id,now(),sourceDealId,contactId,current.organization_id]);
  }
- run('UPDATE deals SET updated_at=?,workflow_version=workflow_version+1 WHERE id<>? AND contact_id<>? AND id IN(SELECT deal_id FROM deal_people WHERE company_id=? AND contact_id=?) AND contact_id IN(SELECT id FROM contacts WHERE company_id=?)',[now(),sourceDealId||0,contactId,companyId,contactId,companyId]);
+ // Every business projects the same person. Touch each affected version once,
+ // including primary links, so live cards refresh and older forms reject stale
+ // identities. Company edits may already have touched a version in this save.
+ // The calling business owns its own version increment when sourceDealId is set.
+ for(const business of businesses)if(business.id!==Number(sourceDealId))run('UPDATE deals SET updated_at=?,workflow_version=workflow_version+1 WHERE id=? AND workflow_version=? AND contact_id IN(SELECT id FROM contacts WHERE company_id=?)',[stamp,business.id,business.workflow_version,companyId]);
  if(entries.some(([field,value])=>['name','phone','email','company','segment','location','organization_id','custom_fields'].includes(field)&&(current[field]??null)!==(value??null))){refreshContactLeadScores(contactId,{companyId});recalculateContactQualification(contactId);}
+ // Qualification also touches this person; retain the edit's monotonic token
+ // when its timestamp is ahead of a fast follow-up calculation's wall clock.
+ run('UPDATE contacts SET updated_at=? WHERE id=? AND company_id=? AND julianday(updated_at)<julianday(?)',[stamp,contactId,companyId,stamp]);
  const saved=withContactName(get('SELECT * FROM contacts WHERE id=? AND company_id=?',[contactId,companyId]));return {...saved,company_record:contactCompanyRecord(companyId,contactId)};
 });}

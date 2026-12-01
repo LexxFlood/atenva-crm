@@ -77,26 +77,27 @@ test('an explicit manual business name and independent existing businesses ignor
  assert.equal(businesses(person).length,2);
 });
 
-test('customer creation prefers the saved name over unselected history but preserves an explicitly selected source exactly',()=>{
+test('customer classification preserves saved future names and exact historical sources without creating a portfolio',()=>{
  const unselected=contact({preferred:'Carteira com nome escolhido'}),past=business(unselected,'Histórico sem seleção');
  const first=classifyContact(1,1,unselected.id,'customer');
- assert.equal(get('SELECT title FROM deals WHERE id=?',[first.lifecycle.customer_deal_id]).title,'Carteira com nome escolhido');
- assert.equal(get('SELECT title FROM deals WHERE id=?',[past]).title,'Histórico sem seleção');
+ assert.equal(first.lifecycle.customer_deal_id,null);assert.equal(businesses(unselected).length,1);assert.equal(JSON.parse(get('SELECT custom_fields FROM contacts WHERE id=?',[unselected.id]).custom_fields).preferred_deal_title,'Carteira com nome escolhido');
+ assert.equal(get('SELECT title,commercial_excluded FROM deals WHERE id=?',[past]).title,'Histórico sem seleção');assert.equal(get('SELECT commercial_excluded FROM deals WHERE id=?',[past]).commercial_excluded,1);
  const selected=contact({preferred:'Não substituir o negócio escolhido'}),source=business(selected,'Venda exata selecionada'),latest=business(selected,'Outro negócio mais recente');
- const result=classifyContact(1,1,selected.id,'customer',{sourceDealId:source});
- const portfolio=get('SELECT * FROM deals WHERE id=?',[result.lifecycle.customer_deal_id]);
- assert.equal(portfolio.title,'Venda exata selecionada');assert.equal(portfolio.source_deal_id,source);assert.equal(portfolio.value_cents,0);
+ const before=all('SELECT id,title,value_cents,owner_id,source_deal_id FROM deals WHERE contact_id=? ORDER BY id',[selected.id]),result=classifyContact(1,1,selected.id,'customer',{sourceDealId:source});
+ assert.equal(result.lifecycle.customer_deal_id,null);assert.deepEqual(all('SELECT id,title,value_cents,owner_id,source_deal_id FROM deals WHERE contact_id=? ORDER BY id',[selected.id]),before);assert.equal(get('SELECT COUNT(*) n FROM approved_deals WHERE contact_id=?',[selected.id]).n,0);assert.equal(get('SELECT COUNT(*) n FROM contact_customer_portfolio WHERE contact_id=?',[selected.id]).n,0);
  assert.equal(get('SELECT title FROM deals WHERE id=?',[latest]).title,'Outro negócio mais recente');
  assert.equal(get('SELECT title FROM deals WHERE id=?',[source]).title,'Venda exata selecionada');
+ classifyContact(1,1,selected.id,'customer',{sourceDealId:source});assert.equal(businesses(selected).length,2);assert.equal(JSON.parse(get('SELECT custom_fields FROM contacts WHERE id=?',[selected.id]).custom_fields).preferred_deal_title,'Não substituir o negócio escolhido');
 });
 
-test('customer creation without a preference retains prior titles or uses the WhatsApp default for a new portfolio',()=>{
+test('customers without a name preference retain history and create a WhatsApp-named business only after later Lead selection',async()=>{
  const prior=contact(),old=business(prior,'Título histórico preservado');
  const result=classifyContact(1,1,prior.id,'customer');
- assert.equal(get('SELECT title FROM deals WHERE id=?',[result.lifecycle.customer_deal_id]).title,'Título histórico preservado');
+ assert.equal(result.lifecycle.customer_deal_id,null);assert.equal(businesses(prior).length,1);assert.equal(get('SELECT commercial_excluded FROM deals WHERE id=?',[old]).commercial_excluded,1);
  assert.equal(get('SELECT title FROM deals WHERE id=?',[old]).title,'Título histórico preservado');
  const fresh=contact({name:'CRM secundário',profile:'Pessoa no WhatsApp'}),created=classifyContact(1,1,fresh.id,'customer');
- assert.equal(get('SELECT title FROM deals WHERE id=?',[created.lifecycle.customer_deal_id]).title,'Pessoa no WhatsApp');
+ assert.equal(created.lifecycle.customer_deal_id,null);assert.equal(businesses(fresh).length,0);await receive(fresh,'Perfil atualizado do cliente');assert.equal(businesses(fresh).length,0);assert.equal(get('SELECT whatsapp_profile_name FROM contacts WHERE id=?',[fresh.id]).whatsapp_profile_name,'Perfil atualizado do cliente');
+ classifyContact(1,1,fresh.id,'lead');assert.equal(businesses(fresh).length,0);await receive(fresh,'Pessoa no WhatsApp');assert.equal(businesses(fresh).length,1);assert.equal(businesses(fresh)[0].title,'Pessoa no WhatsApp');await receive(fresh,'Outro perfil depois da criação');assert.equal(businesses(fresh).length,1);assert.equal(businesses(fresh)[0].title,'Pessoa no WhatsApp');
 });
 
 test('automatic names remain tenant scoped even when companies share a phone number',async()=>{

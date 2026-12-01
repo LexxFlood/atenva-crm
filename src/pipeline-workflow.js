@@ -13,7 +13,7 @@ import {recordRevenueJourney,flushRevenueDomainEvents} from './revenue-ledger.js
 import {sealRevenue,openRevenue} from './revenue-privacy.js';
 import {revenueConfig} from './revenue-config.js';
 import {runStageAutomations} from './pipeline-automation.js';
-import {classifyContact,assertContactPipeline} from './contact-classification.js';
+import {recordContactSale,assertContactPipeline} from './contact-classification.js';
 import {commercialContactSql} from './contact-lifecycle-policy.js';
 import {commercialDealSql} from './contact-reporting-policy.js';
 import {companyOwnerCandidate,companyOwnerCandidates} from './company-owners.js';
@@ -55,7 +55,7 @@ export function workflowIdempotent(companyId,route,key,input,contactId,action){
 }
 export function bindWorkflowDeal(companyId,conversationId,dealId,actorId=null){return transaction(()=>{
  const conversation=get('SELECT c.id,c.contact_id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.company_id=?',[conversationId,companyId]);if(!conversation)throw fail('Conversa não encontrada.',404);
- const deal=workflowDeal(companyId,dealId);if(!get('SELECT 1 FROM approved_deals WHERE id=?',[dealId]))throw fail('Este negócio foi retirado do funil pela classificação do contato.',409);if(deal.contact_id!==conversation.contact_id)throw fail('O negócio deve pertencer ao contato desta conversa.');
+ const deal=workflowDeal(companyId,dealId);if(!get(`SELECT 1 FROM approved_deals d JOIN pipeline_stages s ON s.id=d.stage_id AND s.company_id=? JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=s.company_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=s.company_id WHERE d.id=? AND d.status='open' AND d.admission_status='approved' AND p.archived_at IS NULL AND COALESCE(ps.is_visible,1)=1`,[companyId,dealId]))throw fail('Este negócio não está disponível no funil ativo.',409);if(deal.contact_id!==conversation.contact_id)throw fail('O negócio deve pertencer ao contato desta conversa.');
  run('UPDATE workflow_conversation_deals SET is_primary=0 WHERE company_id=? AND conversation_id=?',[companyId,conversationId]);
  run('INSERT INTO workflow_conversation_deals(company_id,conversation_id,deal_id,is_primary,selected_by) VALUES(?,?,?,1,?) ON CONFLICT(company_id,conversation_id,deal_id) DO UPDATE SET is_primary=1,selected_by=excluded.selected_by',[companyId,conversationId,dealId,actorId]);
  if(actorId)run("INSERT INTO activities(contact_id,deal_id,actor_type,actor_id,action,description) VALUES(?,?,'human',?,'workflow_binding','Negócio selecionado para os próximos eventos desta conversa.')",[deal.contact_id,deal.id,actorId]);
@@ -66,13 +66,13 @@ export function resolveWorkflowDeal(companyId,contactId,conversationId=null){
  let entryPipeline=null;
  if(conversationId){
   if(!get('SELECT 1 FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.id=? AND ct.company_id=?',[conversationId,contactId,companyId]))return null;
-  const binding=get('SELECT d.id FROM workflow_conversation_deals b JOIN approved_deals d ON d.id=b.deal_id JOIN contacts c ON c.id=d.contact_id WHERE b.company_id=? AND b.conversation_id=? AND b.is_primary=1 AND c.company_id=? AND c.id=?',[companyId,conversationId,companyId,contactId]);if(binding)return workflowDeal(companyId,binding.id);
+  const binding=get(`SELECT d.id FROM workflow_conversation_deals b JOIN approved_deals d ON d.id=b.deal_id JOIN contacts c ON c.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id AND s.company_id=c.company_id JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=c.company_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=c.company_id WHERE b.company_id=? AND b.conversation_id=? AND b.is_primary=1 AND c.company_id=? AND c.id=? AND d.status='open' AND d.admission_status='approved' AND p.archived_at IS NULL AND COALESCE(ps.is_visible,1)=1`,[companyId,conversationId,companyId,contactId]);if(binding)return workflowDeal(companyId,binding.id);
   if(get(`SELECT 1 FROM contacts ct WHERE ct.id=? AND ct.company_id=? AND ${commercialContactSql('ct')}`,[contactId,companyId])){
    let phone;try{phone=conversationAgentChannel(companyId,conversationId);}catch{return null;}
    if(phone!==null){const route=inboundWhatsAppStage(companyId,phone);if(!route)return null;entryPipeline=route.pipeline_id;}
   }
  }
- const candidates=all("SELECT d.id FROM approved_deals d JOIN contacts c ON c.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id AND s.company_id=c.company_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=c.company_id WHERE c.company_id=? AND c.id=? AND (? IS NULL OR s.pipeline_id=?) AND d.status='open' AND d.admission_status='approved' AND COALESCE(ps.is_visible,1)=1 ORDER BY d.id LIMIT 2",[companyId,contactId,entryPipeline,entryPipeline]);
+ const candidates=all("SELECT d.id FROM approved_deals d JOIN contacts c ON c.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id AND s.company_id=c.company_id JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=c.company_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=c.company_id WHERE c.company_id=? AND c.id=? AND p.archived_at IS NULL AND (? IS NULL OR s.pipeline_id=?) AND d.status='open' AND d.admission_status='approved' AND COALESCE(ps.is_visible,1)=1 ORDER BY d.id LIMIT 2",[companyId,contactId,entryPipeline,entryPipeline]);
  return candidates.length===1?workflowDeal(companyId,candidates[0].id):null;
 }
 function dealConversation(deal){
@@ -225,7 +225,7 @@ export function moveWorkflowDeal(companyId,id,actorId,input,{event=null,rule=nul
  run('UPDATE deals SET stage_id=?,status=?,lost_reason=?,loss_reason_id=?,recovery_strategy=?,closed_at=?,transition_context=?,updated_at=? WHERE id=? AND workflow_version=?',[to.id,targetStatus,loss?.name||null,loss?.id||null,recovery,targetStatus==='open'?null:targetStatus===deal.status?deal.closed_at||now():now(),JSON.stringify(context),now(),id,deal.workflow_version]);
  if(targetStatus==='lost'&&deal.status!=='lost')recordLossNote(companyId,deal,loss,actorId,{actorType:human?'human':'system'});
  const moved=workflowDeal(companyId,id),history=get('SELECT * FROM workflow_stage_history WHERE company_id=? AND deal_uuid=? ORDER BY id DESC LIMIT 1',[companyId,moved.workflow_uuid]);
- if(targetStatus==='won')classifyContact(companyId,actorId,deal.contact_id,'customer',{sourceDealId:id});
+ if(targetStatus==='won')recordContactSale(companyId,actorId,deal.contact_id,{sourceDealId:id});
  else if(targetStatus==='lost'&&!get("SELECT 1 FROM deals WHERE contact_id=? AND status='won' AND id!=?",[deal.contact_id,id]))run("UPDATE contacts SET lifecycle='inactive',updated_at=? WHERE id=?",[now(),deal.contact_id]);
  if(targetStatus!=='open')stopCadencesForContact(companyId,deal.contact_id,`deal_${targetStatus}`,false,deal.id);
  if(targetStatus!=='open'&&targetStatus!==deal.status&&outcomeHandler)outcomeHandler({companyId,deal:moved,outcome:targetStatus,actorId});

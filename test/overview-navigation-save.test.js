@@ -12,11 +12,11 @@ assert.ok(begin>=0&&end>begin,'The real navigate function must be available to t
 const navigateSource=app.slice(begin,end);
 function deferred(){let resolve;const promise=new Promise(done=>resolve=done);return {promise,resolve};}
 function subject({dirty=true,viewLoads={run:(_key,load)=>load()}}={}){
- let scope='company-a:user-a';const flushes=[],rendered=[],headings=[],loads=[],historyChanges=[],cleanups=[],reportSchedules=[];
+ let scope='company-a:user-a';const flushes=[],rendered=[],headings=[],loads=[],historyChanges=[],cleanups=[],reportSchedules=[],channelInvalidations=[];
  const controller={isDirty:()=>dirty,flush:()=>{const pending=deferred();flushes.push(pending);return pending.promise;}};
  const state={view:'overview',user:{id:3,companyId:1,companySlug:'company-a',role:'admin',companyRole:'owner',isMaster:false,isGeneralAdmin:false,isPlatformAdmin:false,isPlatformOwner:false,permissions:{'account.view':true}},activeDealId:null};
  const classList=()=>{const values=new Set();return {toggle(name,on){if(on)values.add(name);else values.delete(name);},add:name=>values.add(name),remove:name=>values.delete(name),contains:name=>values.has(name)};},viewNames=['overview','pipeline','contacts','tasks','qualification'],nodes=Object.fromEntries(viewNames.map(view=>[view,{children:[],classList:classList(),querySelector:()=>null}]));
- const context={state,companySwitchInProgress:false,isPlatformOperator,hasActiveCompany,canOpenAccountSettings,reportsSync:createReportSync({isVisible:()=>false,refresh:async()=>{}}),overviewLayoutController:controller,dealWorkspaceController:null,formsWorkspace:null,padockWorkspace:null,CONTENT_APPROVAL_COMPANY_SLUG:'approval-company',
+ const context={state,companySwitchInProgress:false,agentChannelConfirmation:{invalidate:()=>channelInvalidations.push(state.view)},knowledgeFormContext:{old:true},knowledgeRenderVersion:0,isPlatformOperator,hasActiveCompany,canOpenAccountSettings,reportsSync:createReportSync({isVisible:()=>false,refresh:async()=>{}}),overviewLayoutController:controller,dealWorkspaceController:null,formsWorkspace:null,padockWorkspace:null,CONTENT_APPROVAL_COMPANY_SLUG:'approval-company',
   scopedPreference:key=>scope+':'+key,renderers:Object.fromEntries(viewNames.map(view=>[view,async()=>{rendered.push({view,scope});}])),
   workspaceRoutes:{overview:'visao-geral',pipeline:'funis',contacts:'contatos',tasks:'tarefas',qualification:'relatorios'},dealIdFromHash:()=>null,dealHash:id=>'#negocio/'+id,
   location:{pathname:'/crm',search:'?workspace=fixture',hash:'#visao-geral'},history:{replaceState:(_state,_title,url)=>historyChanges.push({kind:'replace',url}),pushState:(_state,_title,url)=>historyChanges.push({kind:'push',url})},localStorage:{setItem(){}},
@@ -25,8 +25,8 @@ function subject({dirty=true,viewLoads={run:(_key,load)=>load()}}={}){
   conversationPreviewCleanup:null,messageActionsCleanup:null,chatToolsCleanup:null,chatMediaCleanup:null,voiceRecorderCleanup:null,voicePlayersCleanup:null
  };
  const schedule=context.reportsSync.schedule;context.reportsSync.schedule=wait=>{reportSchedules.push(wait);return schedule(wait);};
- runInNewContext('let navigationToken=0,navigationIntent=0;\n'+navigateSource+'\nthis.go=navigate;',context);
- return {state,nodes,controller,flushes,rendered,headings,loads,historyChanges,cleanups,reportSchedules,go:context.go,reuse:view=>{nodes[view].children=[{}];context.recentViews.set(view,Date.now());},setRenderer:(view,render)=>context.renderers[view]=render,setScope:value=>scope=value,setController:value=>context.overviewLayoutController=value};
+ runInNewContext('let navigationToken=0,navigationIntent=0;\n'+app.split('\n').find(line=>line.startsWith('function invalidateAgentChannelVisit('))+'\n'+navigateSource+'\nthis.go=navigate;',context);
+ return {state,nodes,controller,flushes,rendered,headings,loads,historyChanges,cleanups,reportSchedules,channelInvalidations,context,go:context.go,reuse:view=>{nodes[view].children=[{}];context.recentViews.set(view,Date.now());},setRenderer:(view,render)=>context.renderers[view]=render,setScope:value=>scope=value,setController:value=>context.overviewLayoutController=value};
 }
 
 test('leaving Overview waits for its pending layout save before switching the active view or painting its destination',async()=>{
@@ -88,4 +88,9 @@ test('reopening committed menus clears an abandoned background loading indicator
   assert.equal(page.nodes[view].classList.contains('is-loading'),false,view);
   assert.equal(page.state.view,view);assert.deepEqual(page.rendered,[]);assert.deepEqual(page.loads,[]);
  }
+});
+
+test('real navigation invalidates protected visits and old knowledge forms before painting a destination',async()=>{
+ const page=subject({dirty:false});page.setRenderer('contacts',()=>{assert.deepEqual(page.channelInvalidations,['overview']);assert.equal(page.context.knowledgeFormContext,null);assert.equal(page.context.knowledgeRenderVersion,1);});await page.go('contacts');
+ assert.deepEqual(page.channelInvalidations,['overview']);
 });

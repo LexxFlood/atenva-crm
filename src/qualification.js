@@ -1,4 +1,5 @@
 import {contactType} from '../public/assets/contact-type-policy.js';
+import {commercialContactSql} from './contact-lifecycle-policy.js';
 import { all, asJson, get, now, run, transaction } from './db.js';
 import { contactProfile, profileLabels } from './lead-profile.js';
 import {createHash} from 'node:crypto';
@@ -31,7 +32,7 @@ export function qualificationConfig(companyId = 1) {
 export function qualificationConfigVersion(config){return createHash('sha256').update(JSON.stringify(config)).digest('base64url');}
 export function qualificationTotals(companyId=1){
  const totals={lead:0,mql:0,sql:0,customer:0};
- for(const row of all("SELECT qualification,COUNT(*) AS total FROM contacts WHERE company_id=? AND COALESCE(commercial_type,CASE WHEN lifecycle='customer' OR qualification='customer' THEN 'customer' ELSE 'lead' END) IN('lead','prospect','customer') GROUP BY qualification",[companyId]))if(Object.hasOwn(totals,row.qualification))totals[row.qualification]=row.total;
+ for(const row of all(`SELECT qualification,COUNT(*) AS total FROM contacts ct WHERE company_id=? AND ${commercialContactSql('ct')} GROUP BY qualification`,[companyId]))if(Object.hasOwn(totals,row.qualification))totals[row.qualification]=row.total;
  return totals;
 }
 
@@ -79,7 +80,7 @@ function qualificationStages(companyId,config){
 function qualificationFor(contact,config,stages){
   const type=contactType(contact);
   if(type==='customer'||contact.lifecycle==='customer'||contact.deal_status==='won')return 'customer';
-  if(type!=='lead'&&type!=='prospect')return 'lead';
+  if(type!=='lead')return 'lead';
 
   const reachedStage=stageId=>{const stage=stages.get(stageId);return Boolean(stage&&contact.pipeline_id&&stage.pipeline_id===contact.pipeline_id&&contact.local_position>=stage.position);};
   const score=Number(contact.score||0);
@@ -105,19 +106,19 @@ export function recalculateContactQualification(contactId) {
 export function recalculateSelectedQualifications(companyId,contactIds){return transaction(()=>{
  const ids=[...new Set(contactIds.map(Number).filter(id=>Number.isSafeInteger(id)&&id>0))],totals={lead:0,mql:0,sql:0,customer:0};if(!ids.length)return totals;
  const config=qualificationConfig(companyId),stages=qualificationStages(companyId,config);
- for(let offset=0;offset<ids.length;offset+=256){const selected=ids.slice(offset,offset+256),contacts=all(`${contactProjection} WHERE ct.company_id=? AND ct.id IN(${selected.map(()=>'?').join(',')}) AND COALESCE(ct.commercial_type,CASE WHEN ct.lifecycle='customer' OR ct.qualification='customer' THEN 'customer' ELSE 'lead' END) IN ('lead','prospect','customer')`,[companyId,...selected]);for(const contact of contacts)totals[saveQualification(contact,qualificationFor(contact,config,stages))]+=1;evaluated(companyId,contacts,config);}
+ for(let offset=0;offset<ids.length;offset+=256){const selected=ids.slice(offset,offset+256),contacts=all(`${contactProjection} WHERE ct.company_id=? AND ct.id IN(${selected.map(()=>'?').join(',')}) AND ${commercialContactSql('ct')}`,[companyId,...selected]);for(const contact of contacts)totals[saveQualification(contact,qualificationFor(contact,config,stages))]+=1;evaluated(companyId,contacts,config);}
  return totals;
 });}
 export function recalculateQualifications(companyId = 1) {return transaction(()=>{
   const config=qualificationConfig(companyId),stages=qualificationStages(companyId,config),totals={lead:0,mql:0,sql:0,customer:0};let cursor=0;
   // Bound memory while sharing the same current configuration and stage lookup.
-  for(;;){const contacts=all(`${contactProjection} WHERE ct.company_id=? AND ct.id>? AND COALESCE(ct.commercial_type,CASE WHEN ct.lifecycle='customer' OR ct.qualification='customer' THEN 'customer' ELSE 'lead' END) IN ('lead','prospect','customer') ORDER BY ct.id LIMIT 256`,[companyId,cursor]);if(!contacts.length)break;for(const contact of contacts)totals[saveQualification(contact,qualificationFor(contact,config,stages))]+=1;evaluated(companyId,contacts,config);cursor=contacts.at(-1).id;}
+  for(;;){const contacts=all(`${contactProjection} WHERE ct.company_id=? AND ct.id>? AND ${commercialContactSql('ct')} ORDER BY ct.id LIMIT 256`,[companyId,cursor]);if(!contacts.length)break;for(const contact of contacts)totals[saveQualification(contact,qualificationFor(contact,config,stages))]+=1;evaluated(companyId,contacts,config);cursor=contacts.at(-1).id;}
   return totals;
 });
 }
 
 function advancementCandidate(contact,deal,config,stages){
- if(!config.auto_move||!['lead','prospect'].includes(contactType(contact))||contact.lifecycle==='customer'||deal.status!=='open')return null;
+ if(!config.auto_move||contactType(contact)!=='lead'||contact.lifecycle==='customer'||deal.status!=='open')return null;
  const profile=contactProfile(contact),matched_fields=[...allowedFields].filter(field=>validScoreValue(field,profile[field])),has=field=>matched_fields.includes(field),score=leadScore(contact,config);
  if(!config.required_fields.every(has)||score<config.mql_min_score)return null;
  const targets=[['mql',config.mql_stage_id,config.required_fields]];

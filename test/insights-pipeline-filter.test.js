@@ -72,16 +72,17 @@ test('canonical conversation binding and exact task deal win over an overlapping
  const global=await scope.report();assert.equal(global.service.active,4);assert.equal(global.tasks.pending_in_period,5);
 });
 
-test('owner/date filters compose with selected pipeline and historical wins remain financial after customer conversion',async()=>{
+test('owner/date filters compose with selected pipeline and manual customer selection excludes preserved sale and service history',async()=>{
  const scope=tenant(),a=pipeline(scope,'A'),b=pipeline(scope,'B'),person=contact(scope);
  const sale=deal(scope,a,person,{status:'won',value:75000});deal(scope,a,contact(scope),{owner:null,value:5000});deal(scope,b,contact(scope),{status:'won',value:999999});
+ const customerPipeline=pipeline(scope,'Service','customers'),customer=Number(run("INSERT INTO deals(contact_id,stage_id,owner_id,title,status,value_cents,created_at,closed_at,commercial_excluded) VALUES(?,?,1,'Preserved service','won',999000,?,?,1)",[person,customerPipeline.stages[0],instant,instant]).lastInsertRowid);
+ conversation(scope,person,customer);task(scope,{contactId:person,dealId:customer});
  await routeApi({method:'PATCH',headers:{}},null,new URL(`http://fixture/api/contacts/${person}/commercial-type`),{commercial_type:'customer'},scope.context);
- const customer=get("SELECT d.id,s.pipeline_id FROM approved_deals d JOIN pipeline_stages s ON s.id=d.stage_id JOIN pipelines p ON p.id=s.pipeline_id WHERE d.contact_id=? AND p.kind='customers'",[person]);assert.ok(customer);
- run("UPDATE deals SET created_at=?,status='won',closed_at=?,value_cents=999000 WHERE id=?",[instant,instant,customer.id]);
- conversation(scope,person,customer.id);task(scope,{contactId:person,dealId:customer.id});
- const sales=await scope.report(a.id,'&owner=1');assert.equal(sales.closed.won,1);assert.equal(sales.closed.revenue,75000);assert.equal(sales.monthly_revenue[0].value,75000);assert.equal(sales.team[0].revenue,75000);assert.equal(sales.portfolio.count,0);assert.equal(sales.overview.win_rate.won,1);assert.equal(sales.overview.stages[0].value,1);assert.equal(sales.service.active,0);assert.equal(Number(sales.tasks.pending_in_period||0),0);
- const service=await scope.report(customer.pipeline_id);assert.equal(service.service.active,1);assert.equal(service.tasks.pending_in_period,1);assert.equal(service.closed.revenue,0);assert.equal(service.closed.won,null);assert.equal(service.overview.win_rate.won,0);assert.equal(service.overview.stages.reduce((sum,row)=>sum+row.value,0),1);
- assert.equal(get('SELECT historical_commercial_won FROM deals WHERE id=?',[sale]).historical_commercial_won,1);
+ const sales=await scope.report(a.id,'&owner=1');assert.equal(Number(sales.closed.won||0),0);assert.equal(sales.closed.revenue,0);assert.equal(sales.portfolio.count,0);assert.equal(sales.overview.win_rate.won,0);assert.equal(sales.overview.stages[0].value,0);assert.equal(sales.service.active,0);assert.equal(Number(sales.tasks.pending_in_period||0),0);
+ const service=await scope.report(customerPipeline.id);assert.equal(service.service.active,0);assert.equal(Number(service.tasks.pending_in_period||0),0);assert.equal(service.closed.revenue,0);assert.equal(service.overview.win_rate.won,0);assert.equal(service.overview.stages.reduce((sum,row)=>sum+row.value,0),0);
+ assert.equal(get('SELECT historical_commercial_won FROM deals WHERE id=?',[sale]).historical_commercial_won,1);assert.ok(get('SELECT id FROM deals WHERE id=?',[customer]));
+ await routeApi({method:'PATCH',headers:{}},null,new URL(`http://fixture/api/contacts/${person}/commercial-type`),{commercial_type:'lead'},scope.context);
+ const restored=await scope.report(a.id,'&owner=1');assert.equal(restored.closed.won,1);assert.equal(restored.closed.revenue,75000);assert.equal(restored.overview.stages[0].value,1);assert.equal((await scope.report(customerPipeline.id)).closed.revenue,0);
 });
 
 test('workflow history, SLA and dead events respect selected pipeline, owner and event period without leaking previous stages',async()=>{

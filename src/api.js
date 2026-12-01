@@ -42,10 +42,11 @@ import {rememberInvitationUrl,invitationUrl,beginInvitationEmail,finishInvitatio
 import {padockApi} from './padock-operations.js';
 import {guardPrivateRoute,privateCompanyAllowed,isPrivateCompany,isPrivateOwner} from './private-company.js';
 import {internalTaskSql,taskSourceSql} from './task-origin.js';
-import {taskRelationFilter,relatedTasks,attachDealTaskActivity} from './task-relations.js';
+import {taskRelationFilter,relatedTasks,attachDealTaskActivity,taskDealContact} from './task-relations.js';
+import {listContactTypes,editContactTypes,validContactType} from './contact-types.js';
 import {refreshConversationSummary,contactSummaryFields} from './conversation-summary.js';
 import {taskTypes,validTaskType,editTaskType} from './task-types.js';
-import {canProspectContact,canCreateInboundDeal,classifyContact,reconcileContactLifecycle,assertContactPipeline,contactType} from './contact-classification.js';
+import {canProspectContact,canCreateInboundDeal,classifyContact,reconcileContactLifecycle,assertContactPipeline,contactType,recordContactSale} from './contact-classification.js';
 import {defaultDealTitle} from './deal-title.js';
 import {updateContactDetails,contactNameSql,dealRecordVersionSql,withDealRecordVersion} from './contact-details.js';
 import {intelligenceSettings,saveIntelligenceSettings} from './platform-intelligence.js';
@@ -62,7 +63,7 @@ import {inboxNotifications,notificationSummary} from './notification-summary.js'
 import {normalizeSidebarOrder} from '../public/assets/sidebar-order-policy.js';
 import {inboxFunnelStages,withInboxFunnelPositions,withStageType} from './inbox-funnel.js';
 import {saveConversationSchedules} from './conversation-schedules.js';
-import {decorateInbox,inboxPreference,conversationListAction,inboxTagColors,inboxTags,editInboxTags,setInboxContactTags,toggleInboxContactTag} from './inbox-actions.js';
+import {decorateInbox,inboxPreference,conversationListAction,inboxTagColors,inboxTags,editInboxTags,setInboxContactTags,toggleInboxContactTag,inboxBlocked} from './inbox-actions.js';
 import {prepareConversationAudioInput,deliverConversationAudio} from './outbound-audio.js';
 import {bufferAudioReceipt} from './audio-receipts.js';
 import {bufferTextReceipt,takeTextReceipt} from './text-receipts.js';
@@ -698,8 +699,10 @@ export async function processScheduledMessages(companyId = null, { inboundResult
     try{
       prepared=await phase(()=>{
         const current=get('SELECT status,claimed_at FROM scheduled_messages WHERE id=?',[item.id]);if(current?.status!=='scheduled'||current.claimed_at)return null;
+        if(payload.company_id!==undefined&&Number(payload.company_id)!==item.company_id){cancel('A empresa desta conversa mudou.');return null;}
+        if(payload.recipient&&payload.recipient!==whatsappRecipient(item)){cancel('O telefone de destino do contato mudou. Agende novamente.');return null;}
         const phone=conversationAgentChannel(item.company_id,item.conversation_id);
-        if(payload.phone_number_id&&String(payload.phone_number_id)!==String(phone||'')){cancel('O número de origem da conversa mudou.');return null;}
+        if(Object.hasOwn(payload,'phone_number_id')&&String(payload.phone_number_id||'')!==String(phone||'')){cancel('O número de origem da conversa mudou.');return null;}
         if(!workflowEligible()){cancel('O negócio foi retirado do funil, alterado ou não permite mais esta automação.','workflow_ineligible');return null;}
         const config=companyAgentConfig(item.company_id,phone);
         if(payload.automatic&&(config.enabled===0||Number(config.autonomy_level)<2||get('SELECT mode FROM conversations WHERE id=?',[item.conversation_id])?.mode!=='autopilot'||!workflowReplyAllowed(item.company_id,item.conversation_id))){cancel('O agente não está disponível neste número ou nesta conversa.');return null;}
@@ -708,7 +711,7 @@ export async function processScheduledMessages(companyId = null, { inboundResult
         const template=item.template_id?get("SELECT * FROM message_templates WHERE id=? AND company_id=? AND source='meta' AND status='approved'",[item.template_id,item.company_id]):null;
         if(item.template_id&&!template)throw Object.assign(Error('Modelo aprovado não encontrado para esta empresa.'),{retryable:false});
         const followup=payload.automatic&&!template&&phone!==null?prepareAgentFollowup({companyId:item.company_id,conversationId:item.conversation_id,content,phoneNumberId:phone}):null;
-        return {phone,template,followup,signedContent:appendHumanSignature(item.company_id,payload.created_by,content,item.conversation_id),version:agentBehaviorVersion(item.company_id,phone)};
+        return {phone,template,followup,signedContent:template?content:appendHumanSignature(item.company_id,payload.created_by,content,item.conversation_id),version:agentBehaviorVersion(item.company_id,phone)};
       });
       if(!prepared)continue;
       let generated=null;
@@ -717,6 +720,9 @@ export async function processScheduledMessages(companyId = null, { inboundResult
       for(let index=0;index<parts.length;index++){
         const delivery=await phase(()=>{
           const row=get('SELECT status FROM scheduled_messages WHERE id=?',[item.id]);if(row?.status!=='scheduled')return null;
+          const contact=get('SELECT ct.* FROM contacts ct JOIN conversations c ON c.contact_id=ct.id WHERE c.id=? AND ct.company_id=?',[item.conversation_id,item.company_id]);
+          if(!contact||whatsappRecipient(contact)!==whatsappRecipient(item)){cancel('A empresa ou o telefone de destino do contato mudou antes do envio.');return null;}
+          if(contact.consent_status==='revoked'||inboxBlocked(item.company_id,contact.id))throw Object.assign(Error('O contato recusou ou bloqueou o recebimento de mensagens.'),{retryable:false});
           if(conversationAgentChannel(item.company_id,item.conversation_id)!==prepared.phone){cancel('O número de origem da conversa mudou antes do envio.');return null;}
           if(!workflowEligible()){cancel('O negócio mudou antes do envio.','workflow_ineligible');return null;}
           if(payload.automatic){
@@ -726,7 +732,15 @@ export async function processScheduledMessages(companyId = null, { inboundResult
             if(blocked||changed){cancel('As orientações ou a conversa mudaram antes do envio. A resposta anterior foi descartada.');return null;}
           }
           const options={conversationId:item.conversation_id,...(prepared.phone?{phoneNumberId:prepared.phone}:{})};
-          return prepared.template?prepareWhatsAppTemplateDelivery(whatsappRecipient(item),{name:prepared.template.provider_name||prepared.template.meta_name,language:prepared.template.language,variables:payload.variables||[]},item.company_id,options):prepareWhatsAppTextDelivery(whatsappRecipient(item),parts[index],item.company_id,options);
+          if(prepared.template){
+            const template=get("SELECT * FROM message_templates WHERE id=? AND company_id=? AND source='meta' AND status='approved'",[item.template_id,item.company_id]);
+            if(!template||['body','provider_name','meta_name','language'].some(key=>template[key]!==prepared.template[key]))throw Object.assign(Error('O modelo aprovado foi alterado. Agende novamente com a versão atual.'),{retryable:false});
+            const variables=payload.variables||[],count=Math.max(0,...[...String(template.body||'').matchAll(/\{\{\s*(\d+)\s*\}\}/g)].map(match=>Number(match[1])));
+            if(!Array.isArray(variables)||variables.length!==count||variables.length>20||variables.some(value=>typeof value!=='string'||!value.trim()||value.length>1024))throw Object.assign(Error('Os valores do modelo agendado são inválidos. Agende novamente com o modelo atual.'),{retryable:false});
+            if(String(template.body||'').replace(/\{\{\s*(\d+)\s*\}\}/g,(_,number)=>variables[Number(number)-1]).trim()!==content)throw Object.assign(Error('O texto do modelo foi alterado. Agende novamente com a versão atual.'),{retryable:false});
+            return prepareWhatsAppTemplateDelivery(whatsappRecipient(item),{name:template.provider_name||template.meta_name,language:template.language,variables},item.company_id,options);
+          }
+          return prepareWhatsAppTextDelivery(whatsappRecipient(item),parts[index],item.company_id,options);
         });
         if(!delivery)break;
         const sent=await delivery();accepted++;simulated=simulated&&sent.simulated===true;
@@ -1215,9 +1229,9 @@ function mutateDealTransaction(method,id,body,context){
       const deal = get('SELECT d.*,s.pipeline_id FROM deals d JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.id=?', [id]);
       const configuredTarget=configuredOutcomeTarget(context.user.companyId,deal.pipeline_id,'won');
       run("UPDATE deals SET status='won',lost_reason=NULL,loss_reason_id=NULL,closed_at=?,updated_at=? WHERE id=?", [now(), now(), id]);
-      classifyContact(context.user.companyId,context.user.id,deal.contact_id,'customer',{sourceDealId:id});
+      recordContactSale(context.user.companyId,context.user.id,deal.contact_id,{sourceDealId:id});
       const followupDealId=configuredTarget?createOutcomeFollowup(deal,configuredTarget,'won',context.user.id):null;
-      run(`INSERT INTO activities (contact_id,deal_id,actor_type,actor_id,action,description) VALUES (?,?,'human',?,'deal_won','Venda original preservada como ganha; atendimento incluído no funil de clientes.')`, [deal.contact_id, id, context.user.id]);
+      run(`INSERT INTO activities (contact_id,deal_id,actor_type,actor_id,action,description) VALUES (?,?,'human',?,'deal_won','Venda concluída; o tipo de contato selecionado foi preservado.')`, [deal.contact_id, id, context.user.id]);
       recordAttribution({companyId:context.user.companyId,contactId:deal.contact_id,dealId:id,eventType:'outcome',medium:'crm',destination:'Ganho · Base de clientes',metadata:{status:'won',value_cents:deal.value_cents}});
       stopCadencesForContact(context.user.companyId,deal.contact_id,'deal_won',false,id);
     }
@@ -1428,8 +1442,9 @@ async function routeApiHandler(request, response, url, body, context) {
       clearAgentHumanIntervention(context.user.companyId,item.conversation_id);
       run("UPDATE conversations SET mode='autopilot',updated_at=? WHERE id=?",[now(),item.conversation_id]);
     }else{
-      const item=get(`SELECT sm.id FROM scheduled_messages sm JOIN conversations c ON c.id=sm.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE sm.id=? AND ct.company_id=? AND sm.status='failed'`,[id,context.user.companyId]);
+      const item=get(`SELECT sm.id,sm.conversation_id,sm.payload FROM scheduled_messages sm JOIN conversations c ON c.id=sm.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE sm.id=? AND ct.company_id=? AND sm.status='failed'`,[id,context.user.companyId]);
       if(!item)throw Object.assign(new Error('Falha não encontrada nesta empresa.'),{statusCode:404});
+      if(Number(asJson(item.payload,{}).accepted_parts)>0||get("SELECT 1 FROM messages WHERE conversation_id=? AND json_valid(metadata) AND json_extract(metadata,'$.scheduled_message_id')=? LIMIT 1",[item.conversation_id,id]))throw Object.assign(new Error('Este agendamento já tem uma parte enviada. Agende uma nova mensagem apenas com o conteúdo que falta.'),{statusCode:409});
       run("UPDATE scheduled_messages SET status='scheduled',attempts=0,claimed_at=NULL,last_error=NULL,send_at=? WHERE id=?",[now(),id]);
     }
     run("INSERT INTO security_events(user_id,event_type,details) VALUES (?,'automation_retry_reviewed',?)",[context.user.id,JSON.stringify({kind:retryAutomation[1],id,company_id:context.user.companyId})]);
@@ -1554,8 +1569,8 @@ async function routeApiHandler(request, response, url, body, context) {
   if(method==='POST'&&match){requirePermission(context,'conversations.edit');if(body?.items?.some(item=>['reminder','calendar'].includes(item.kind)))requirePermission(context,'tasks.create');return saveConversationSchedules(context.user.companyId,context.user.id,parseId(match[1]),body);}
 
   match = path.match(/^\/api\/scheduled-messages\/(\d+)$/);
-  if(method==='DELETE'&&match){requirePermission(context,'conversations.edit');const id=parseId(match[1]);const item=get(`SELECT sm.id FROM scheduled_messages sm JOIN conversations c ON c.id=sm.conversation_id JOIN contacts ct ON ct.id=c.contact_id
-    WHERE sm.id=? AND ct.company_id=? AND sm.status='scheduled'`,[id,context.user.companyId]);if(!item)throw Object.assign(new Error('Agendamento não encontrado ou já processado.'),{statusCode:404});run("UPDATE scheduled_messages SET status='cancelled' WHERE id=?",[id]);return {cancelled:true};}
+  if(method==='DELETE'&&match){requirePermission(context,'conversations.edit');const id=parseId(match[1]);const item=get(`SELECT sm.id,sm.claimed_at FROM scheduled_messages sm JOIN conversations c ON c.id=sm.conversation_id JOIN contacts ct ON ct.id=c.contact_id
+    WHERE sm.id=? AND ct.company_id=? AND sm.status='scheduled'`,[id,context.user.companyId]);if(!item)throw Object.assign(new Error('Agendamento não encontrado ou já processado.'),{statusCode:404});if(item.claimed_at)throw Object.assign(new Error('Este envio já está em andamento. Atualize o histórico para acompanhar o resultado.'),{statusCode:409});const result=run("UPDATE scheduled_messages SET status='cancelled' WHERE id=? AND status='scheduled' AND claimed_at IS NULL",[id]);if(!result.changes)throw Object.assign(new Error('O agendamento já começou a ser processado. Atualize o histórico.'),{statusCode:409});return {cancelled:true};}
 
   match = path.match(/^\/api\/conversations\/(\d+)\/messages$/);
   if(method==='POST'&&match){
@@ -1715,6 +1730,7 @@ async function routeApiHandler(request, response, url, body, context) {
   }
 
   if (method === 'POST' && path === '/api/deals') {
+    const createDeal=()=>transaction(()=>{
     validateDealLeadFields(context.user.companyId,{lead_source_id:body.lead_source_id,lead_temperature:Object.hasOwn(body,'lead_temperature')?body.lead_temperature:body.contact?.temperature});
     const selectedSource=body.lead_source_id?leadSources(context.user.companyId).find(source=>source.id===Number(body.lead_source_id)):null;
     const stageId = parseId(body?.stage_id);
@@ -1774,6 +1790,9 @@ async function routeApiHandler(request, response, url, body, context) {
       COALESCE(s.display_name,s.name) AS stage_name,s.pipeline_id
       FROM deals d JOIN contacts ct ON ct.id=d.contact_id LEFT JOIN organizations o ON o.id=ct.organization_id
       JOIN pipeline_stages s ON s.id=d.stage_id WHERE d.id=?`, [dealId]);
+      });
+    const requestKey=request.headers?.['idempotency-key']||request.headers?.['Idempotency-Key'];
+    return requestKey?workflowIdempotent(context.user.companyId,'POST:/api/deals',requestKey,body,Number(body.contact_id)||null,createDeal):createDeal();
   }
 
   if(method==='POST'&&path==='/api/deals/bulk'){
@@ -1864,7 +1883,8 @@ async function routeApiHandler(request, response, url, body, context) {
     const id=parseId(match[1]),allowed=['name','phone','email','social','address','job_title','company_record','company','segment','location','organization_id','notes','consent_status','profile_picture_url'];
     requirePermission(context,'deals.edit');
     if(!Object.keys(body||{}).some(name=>allowed.includes(name)))throw Object.assign(new Error('Nenhum campo permitido foi informado.'),{statusCode:400});
-    return updateContactDetails(context.user.companyId,id,body,{allowPicture:true,allowConsent:true,allowOrganization:true});
+    updateContactDetails(context.user.companyId,id,body,{allowPicture:true,allowConsent:true,allowOrganization:true});
+    return contactRecord(context.user.companyId,id);
   }
 
   if(path==='/api/preferences/message-signature'){
@@ -2003,6 +2023,16 @@ async function routeApiHandler(request, response, url, body, context) {
       WHERE ct.company_id=? ORDER BY r.id DESC LIMIT 30`, [context.user.companyId]);
   }
 
+  const contactTypeRoute=path.match(/^\/api\/contact-types(?:\/([^/]+))?$/);
+  if(contactTypeRoute){
+    requireScopedCompany(context);
+    if(method==='GET'&&!contactTypeRoute[1]){const catalog=listContactTypes(db,context.user.companyId);return accountCapabilities(context).view_settings?catalog:catalog.map(({usage_count,...item})=>item);}
+    if((method==='POST'&&!contactTypeRoute[1])||(['PATCH','DELETE'].includes(method)&&contactTypeRoute[1])){
+      requireAccountCapability(context,'edit_profile');
+      return editContactTypes(db,context.user.companyId,method,contactTypeRoute[1]?decodeURIComponent(contactTypeRoute[1]):null,body,{actorId:context.user.id,reconcileContact:(company,id,options)=>reconcileContactLifecycle(company,id,options)});
+    }
+    throw Object.assign(new Error('Método não permitido.'),{statusCode:405});
+  }
   if(path==='/api/task-types'){if(method==='GET')return taskTypes(context.user.companyId,{includeInactive:url.searchParams.get('include_inactive')==='1'});if(['POST','PATCH','DELETE','PUT'].includes(method))return editTaskType(context.user.companyId,method,body);}
   if (method === 'GET' && path === '/api/tasks') {
     const where = ['t.company_id=?']; const params = [context.user.companyId];
@@ -2065,12 +2095,9 @@ async function routeApiHandler(request, response, url, body, context) {
       WHERE d.id=? AND ct.company_id=?`, [dealId, context.user.companyId]) : null;
     if (dealId && !deal) throw Object.assign(new Error('Negócio não encontrado nesta empresa.'), { statusCode: 404 });
     let contactId = body.contact_id ? parseId(body.contact_id) : null;
-    if (deal) {
-      if (contactId && contactId !== deal.contact_id) throw Object.assign(new Error('O contato informado não pertence a este negócio.'), { statusCode: 400 });
-      contactId = deal.contact_id;
-    }
     const conversationId = body.conversation_id ? parseId(body.conversation_id) : null;
     if(conversationId){const conversation=get('SELECT c.contact_id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.company_id=?',[conversationId,context.user.companyId]);if(!conversation)throw Object.assign(new Error('Conversa não encontrada nesta empresa.'),{statusCode:404});if(contactId&&contactId!==conversation.contact_id)throw Object.assign(new Error('A conversa não pertence a este contato.'),{statusCode:400});contactId=conversation.contact_id;}
+    if(deal)contactId=taskDealContact(context.user.companyId,dealId,contactId);
     const assignedTo = body.assigned_to ? assertCompanyOwner(context.user.companyId,body.assigned_to).id : companyOwnerCandidate(context.user.companyId,context.user.id)?.id||null;
     if(body.due_at&&Number.isNaN(new Date(body.due_at).getTime()))throw Object.assign(new Error('Informe uma data válida.'),{statusCode:400});
     const priority=['urgent','high','normal','low'].includes(body.priority)?body.priority:'normal';
@@ -2172,8 +2199,8 @@ async function routeApiHandler(request, response, url, body, context) {
     if(change.due_at!==undefined){if(change.due_at){if(Number.isNaN(new Date(change.due_at).getTime()))fail('Informe uma data válida.');change.due_at=new Date(change.due_at).toISOString();}else change.due_at=null;}
     if(change.assigned_to!==undefined){change.assigned_to=change.assigned_to?parseId(change.assigned_to):null;if(change.assigned_to&&change.assigned_to!==existing.assigned_to)assertCompanyOwner(context.user.companyId,change.assigned_to);}
     if(change.contact_id!==undefined){change.contact_id=change.contact_id?parseId(change.contact_id):null;if(change.contact_id&&!get('SELECT 1 FROM contacts WHERE id=? AND company_id=?',[change.contact_id,context.user.companyId]))fail('Contato não encontrado nesta empresa.');}
-    if(change.deal_id!==undefined){change.deal_id=change.deal_id?parseId(change.deal_id):null;if(change.deal_id){const deal=get('SELECT d.id,d.contact_id FROM deals d JOIN contacts c ON c.id=d.contact_id WHERE d.id=? AND c.company_id=?',[change.deal_id,context.user.companyId]);if(!deal)fail('Negócio não encontrado nesta empresa.');if(change.contact_id!=null&&change.contact_id!==deal.contact_id)fail('O contato informado não pertence a este negócio.');change.contact_id=deal.contact_id;}}
-    else if(change.contact_id!==undefined&&change.contact_id!==existing.contact_id&&existing.deal_id){const deal=get('SELECT contact_id FROM deals WHERE id=?',[existing.deal_id]);if(deal?.contact_id!==change.contact_id)change.deal_id=null;}
+    if(change.deal_id!==undefined){change.deal_id=change.deal_id?parseId(change.deal_id):null;if(change.deal_id){const deal=get('SELECT d.id,d.contact_id FROM deals d JOIN contacts c ON c.id=d.contact_id WHERE d.id=? AND c.company_id=?',[change.deal_id,context.user.companyId]);if(!deal)fail('Negócio não encontrado nesta empresa.');if(change.contact_id!==undefined)change.contact_id=taskDealContact(context.user.companyId,change.deal_id,change.contact_id);else{try{change.contact_id=taskDealContact(context.user.companyId,change.deal_id,existing.contact_id);}catch(error){if(error.statusCode!==400)throw error;change.contact_id=taskDealContact(context.user.companyId,change.deal_id);}}}}
+    else if(change.contact_id!==undefined&&change.contact_id!==existing.contact_id&&existing.deal_id){if(!change.contact_id)change.deal_id=null;else try{taskDealContact(context.user.companyId,existing.deal_id,change.contact_id);}catch(error){if(![400,404].includes(error.statusCode))throw error;change.deal_id=null;}}
     if(change.contact_id!==undefined&&change.contact_id!==existing.contact_id)change.conversation_id=null;
     if(change.status!==undefined)change.completed_at=change.status==='pending'?null:(existing.status===change.status?existing.completed_at||now():now());
     const entries=Object.entries(change);

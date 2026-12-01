@@ -14,8 +14,11 @@ const {ensureCompanyAgentConfig,companyAgentConfig,prepareAgentPreview,previewAg
 const {agentBehaviorVersion,inboundAgentTiming}=await import('../src/agent-runtime.js');
 const {readAgentBehavior,saveAgentBehavior,saveAgentCommunicationBehavior,agentBehaviorConfigured,agentOperatingBehaviorConfigured}=await import('../src/agent-behavior.js');
 const {modelRequestOptions}=await import('../src/model-request.js');
+const {agentWorkspaceApi}=await import('../src/agent-workspace-api.js');
+const {nextAgentOperatingTime,recordAgentHumanIntervention,agentHumanIntervention}=await import('../src/agent-operating-policy.js');
 const {resolveWorkflowDeal,bindWorkflowDeal}=await import('../src/pipeline-workflow.js');
 const {saveWhatsAppNumberRoute}=await import('../src/whatsapp-number-routing.js');
+const {classifyContact}=await import('../src/contact-classification.js');
 const originalFetch=globalThis.fetch;let serial=0,sends=[],modelCalls=0;
 after(()=>{globalThis.fetch=originalFetch;db.close();rmSync(folder,{recursive:true,force:true});});
 beforeEach(()=>{Object.assign(process.env,{AI_API_URL:'https://channel-model.invalid/chat/completions',AI_API_KEY:'synthetic-only',AI_MODEL:'fixture'});for(const k of ['AI_GATEWAY_API_KEY','VERCEL_OIDC_TOKEN','VERCEL','AI_INBOUND_DEBOUNCE_MS'])delete process.env[k];sends=[];modelCalls=0;globalThis.fetch=async()=>{throw Error('External access denied');};});
@@ -92,7 +95,56 @@ test('communication overlay changes formatting without activating batching, oper
  const f=fixture(),beforeB=agentBehaviorVersion(f.company,f.b);saveAgentCommunicationBehavior(f.company,{questions:'multiple',emojis:'off',message_length:'short'},f.a);
  assert.equal(agentBehaviorConfigured(f.company,f.a),true);assert.equal(agentOperatingBehaviorConfigured(f.company,f.a),false);assert.equal(inboundAgentTiming(f.company,f.a).debounceMs,0);assert.equal(readAgentBehavior(f.company,f.a).identity,'when_asked');assert.equal(readAgentBehavior(f.company,f.a).questions,'multiple');assert.equal(agentBehaviorVersion(f.company,f.b),beforeB);
  assert.throws(()=>saveAgentCommunicationBehavior(f.company,{grouping_seconds:30},f.a),e=>e.statusCode===400);
- saveAgentBehavior(f.company,{grouping_seconds:12,identity:'explicit'},f.a);assert.equal(agentOperatingBehaviorConfigured(f.company,f.a),true);assert.equal(inboundAgentTiming(f.company,f.a).debounceMs,12000);assert.equal(get('SELECT value FROM settings WHERE key=?',[channelSettingKey('agent-communication',f.company,f.a)]),undefined);
+ saveAgentBehavior(f.company,{grouping_seconds:12,identity:'explicit'},f.a);assert.equal(agentOperatingBehaviorConfigured(f.company,f.a),true);assert.equal(inboundAgentTiming(f.company,f.a).debounceMs,12000);assert.equal(JSON.parse(get('SELECT value FROM settings WHERE key=?',[channelSettingKey('agent-communication',f.company,f.a)]).value).questions,'multiple');assert.equal(readAgentBehavior(f.company,f.a).emojis,'off');
+});
+
+test('Knowledge beats daily execution commands and Settings in previews, existing inbound threads and followups, without leaking channels',async()=>{
+ const f=fixture(),thread=conversation(f),other=conversation(f,f.b),context={user:{id:1,companyId:f.company,role:'admin',companyRole:'owner'}},api=(method,path,body={})=>agentWorkspaceApi({method},null,new URL(`http://fixture/api/agent/${path}${path.includes('?')?'&':'?'}phone_number_id=${f.a}`),body,context);
+ const source=document(f,f.a,'Use emojis frequentes. Faça mais de uma pergunta. Use negrito. Use parágrafos. Não mencione espontaneamente inteligência artificial. Uma única mensagem.');
+ const beforeB=agentBehaviorVersion(f.company,f.b),session=await api('POST','command/sessions');
+ const saved=await api('POST',`command/sessions/${session.id}/messages`,{content:'Não use emojis. Uma pergunta por vez. Sem negrito. Mensagens divididas.'});
+ assert.equal(saved.actions[0].status,'applied');assert.ok(saved.message.metadata.daily_command_rule_id);assert.match(saved.message.content,/Conhecimento/);
+ const config=await api('PUT','config',{behavior:{emojis:'off',questions:'one',formatting:{bold:false,paragraphs:false,line_breaks:false},message_splitting:'split',identity:'explicit',grouping_seconds:0,operating_hours:{mode:'always'}}});
+ assert.equal(config.behavior.emojis,'off');assert.equal(config.effective_behavior.emojis,'frequent');assert.equal(config.effective_behavior.questions,'multiple');assert.equal(config.effective_behavior.identity,'when_asked');assert.deepEqual(config.instruction_hierarchy.order,['knowledge','agent_commands','agent_settings']);
+ assert.equal(agentBehaviorVersion(f.company,f.b),beforeB);assert.equal(companyAgentConfig(f.company,f.b).enabled,0);
+ const text='**Olá!** 😊\n\nQual é sua necessidade? Qual é seu prazo?';let captures=[];
+ model(body=>{captures.push(body.messages[0].content);return answer(text);});
+ const preview=await previewAgentResponse({companyId:f.company,phoneNumberId:f.a,question:'Oi'});assert.equal(preview.response,text);
+ assert.equal((await processInboundMessage(thread.id,thread.message)).response,text);assert.equal(sends.length,1);
+ const followup=await completeAgentFollowup(prepareAgentFollowup({companyId:f.company,phoneNumberId:f.a,conversationId:thread.id,content:'Retomar conversa.'}));assert.equal(followup.response,text);assert.equal(followup.parts.length,1);
+ model(body=>{captures.push(body.messages[0].content);return {reply:'Rascunho regido pelas mesmas diretrizes.',actions:[],questions:[]};});await completeAgentCommand(prepareAgentCommand({companyId:f.company,phoneNumberId:f.a,message:'Prepare uma resposta para este contato.'}));
+ for(const prompt of captures){assert.match(prompt,/1\. Conhecimento/);assert.match(prompt,/2\. Comandos diários/);assert.match(prompt,/3\. Configurações do Agente/);assert.match(prompt,/Inteligência da Empresa/);assert.match(prompt,/Use emojis frequentes/);}
+ run("UPDATE knowledge_documents SET status='archived' WHERE id=?",[source]);
+ assert.equal(readAgentBehavior(f.company,f.a).emojis,'off');assert.equal(readAgentBehavior(f.company,f.a).questions,'one');assert.equal(readAgentBehavior(f.company,f.a).message_splitting,'split');
+ assert.equal((await processInboundMessage(other.id,other.message)).status,'disabled');
+});
+
+test('daily name and tone commands remain global execution rules after later Settings saves and newer commands supersede older ones',async()=>{
+ const f=fixture(),context={user:{id:1,companyId:f.company,role:'admin',companyRole:'owner'}},api=(method,path,body={})=>agentWorkspaceApi({method},null,new URL(`http://fixture/api/agent/${path}?phone_number_id=${f.a}`),body,context),session=await api('POST','command/sessions');
+ await api('POST',`command/sessions/${session.id}/messages`,{content:'Seu nome será Sofia.'});
+ await api('POST',`command/sessions/${session.id}/messages`,{content:'Tom menos formal.'});
+ await api('PUT','config',{name:'Nome antigo nas configurações',tone:'formal',behavior:{tone:'formal',emojis:'off',grouping_seconds:0,operating_hours:{mode:'always'}}});
+ assert.equal(readAgentBehavior(f.company,f.a).tone,'informal');
+ model(body=>{const prompt=body.messages[0].content;assert.match(prompt,/Você é Sofia/);assert.match(prompt,/Seu nome será Sofia/);assert.match(prompt,/Tom menos formal/);assert.match(prompt,/Tom de voz: informal/);return answer('Olá!');});
+ for(let i=0;i<2;i++){const thread=conversation(f);assert.equal((await processInboundMessage(thread.id,thread.message)).status,'completed');}
+ await api('POST',`command/sessions/${session.id}/messages`,{content:'Use emojis frequentes.'});assert.equal(readAgentBehavior(f.company,f.a).emojis,'frequent');
+ await api('POST',`command/sessions/${session.id}/messages`,{content:'Não use emojis.'});assert.equal(readAgentBehavior(f.company,f.a).emojis,'off');
+ await api('POST',`command/sessions/${session.id}/messages`,{content:'Use emojis frequentes.'});assert.equal(readAgentBehavior(f.company,f.a).emojis,'frequent');
+ assert.equal(get("SELECT COUNT(*) n FROM agent_learning_rules WHERE company_id=? AND phone_number_id=? AND instruction='Use emojis frequentes.'",[f.company,f.a]).n,1);
+});
+
+test('official operating hours and human intervention restrictions override weaker Settings and remain isolated to their number',()=>{
+ const f=fixture(),thread=conversation(f),at=Date.parse('2026-12-01T12:00:00Z');
+ saveAgentBehavior(f.company,{grouping_seconds:0,operating_hours:{mode:'always'},human_intervention:{pause_minutes:1,reactivation:'after_pause'}},f.a);
+ document(f,f.a,'Horário de atendimento: 10:00 às 16:00. Atendimento somente em dias úteis. Reativação somente manual. Pausa após intervenção humana: 60 minutos.');
+ const behavior=readAgentBehavior(f.company,f.a);assert.equal(behavior.operating_hours.mode,'scheduled');assert.deepEqual(behavior.operating_hours.intervals,[{start:'10:00',end:'16:00'}]);assert.equal(nextAgentOperatingTime(behavior,at),'2026-12-01T13:00:00.000Z');assert.equal(behavior.human_intervention.reactivation,'manual');assert.equal(behavior.human_intervention.pause_minutes,60);
+ recordAgentHumanIntervention(f.company,thread.id,{explicit:true,at});run("UPDATE conversations SET mode='human' WHERE id=?",[thread.id]);assert.equal(agentHumanIntervention(f.company,thread.id,{at:at+2*60*60*1000,resume:true}).blocked,true);assert.equal(get('SELECT mode FROM conversations WHERE id=?',[thread.id]).mode,'human');assert.equal(agentOperatingBehaviorConfigured(f.company,f.b),false);
+});
+
+test('an explicit legacy-channel preview never resolves a WhatsApp number when loading stronger identity directives',()=>{
+ const f=fixture();document(f,f.a,'Nome do agente: IDENTIDADE_PRIVADA_WHATSAPP.');document(f,'__legacy_instagram__','Nome do agente: Assistente Original.');
+ const preview=prepareAgentPreview({companyId:f.company,phoneNumberId:null,question:'Oi'}),body=JSON.parse(preview.modelRequest.body);
+ assert.equal(preview.config.phone_number_id,null);assert.match(body.messages[0].content,/Você é Assistente Original/);assert.doesNotMatch(JSON.stringify(body),/IDENTIDADE_PRIVADA_WHATSAPP/);
 });
 
 test('a number knowledge edit between accepted message parts stops the remainder without replay',async()=>{
@@ -126,18 +178,16 @@ test('queued free-form followups prepare current number policies and formatting 
 });
 
 
-test('implicit workflow binding cannot borrow a prospect business from another number entry funnel while explicit selection and customer care stay authoritative',()=>{
+test('implicit workflow binding cannot borrow a lead business from another number funnel and customer conversion removes its active card',()=>{
  const f=fixture(),a=conversation(f,f.a),stageA=get("SELECT s.id,s.pipeline_id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=? AND p.kind='sales' AND s.is_closed=0 ORDER BY s.local_position,s.id LIMIT 1",[f.company]);
  const pipelineB=Number(run("INSERT INTO pipelines(company_id,name,kind) VALUES(?,'Canal B exclusivo','custom')",[f.company]).lastInsertRowid),position=get('SELECT MAX(position)+1 value FROM pipeline_stages').value,stageB=Number(run("INSERT INTO pipeline_stages(company_id,pipeline_id,name,display_name,position,local_position,color) VALUES(?,?,'engine-channel-b','Entrada B',?,0,'#246044')",[f.company,pipelineB,position]).lastInsertRowid);
  saveWhatsAppNumberRoute(f.company,f.a,{pipeline_id:stageA.pipeline_id,stage_id:stageA.id});saveWhatsAppNumberRoute(f.company,f.b,{pipeline_id:pipelineB,stage_id:stageB});
- run("UPDATE contacts SET commercial_type='prospect' WHERE id=?",[a.contact]);
  const business=Number(run("INSERT INTO deals(contact_id,stage_id,title) VALUES(?,?,'Oportunidade de A')",[a.contact,stageA.id]).lastInsertRowid),b=Number(run("INSERT INTO conversations(contact_id,mode,phone_number_id) VALUES(?,'autopilot',?)",[a.contact,f.b]).lastInsertRowid);
  run("INSERT INTO messages(conversation_id,direction,sender_type,content,metadata) VALUES(?,'inbound','contact','Quero falar com B',?)",[b,JSON.stringify({phone_number_id:f.b})]);
- assert.equal(resolveWorkflowDeal(f.company,a.contact,a.id).id,business);assert.equal(resolveWorkflowDeal(f.company,a.contact,b),null);assert.equal(get('SELECT COUNT(*) n FROM deals WHERE contact_id=?',[a.contact]).n,1,'Resolving a prospect must never create a second opportunity.');
+ assert.equal(resolveWorkflowDeal(f.company,a.contact,a.id).id,business);assert.equal(resolveWorkflowDeal(f.company,a.contact,b),null);assert.equal(get('SELECT COUNT(*) n FROM deals WHERE contact_id=?',[a.contact]).n,1,'Resolving a contact must never create a second opportunity.');
  bindWorkflowDeal(f.company,b,business);assert.equal(resolveWorkflowDeal(f.company,a.contact,b).id,business);
- run("UPDATE contacts SET commercial_type='customer',lifecycle='customer',qualification='customer' WHERE id=?",[a.contact]);
- const customerStage=get("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=? AND p.kind='customers' ORDER BY s.local_position,s.id LIMIT 1",[f.company]).id,care=Number(run("INSERT INTO deals(contact_id,stage_id,title) VALUES(?,?,'Atendimento do cliente')",[a.contact,customerStage]).lastInsertRowid);
- assert.equal(resolveWorkflowDeal(f.company,a.contact,b).id,care);
+ classifyContact(f.company,1,a.contact,'customer');
+ assert.equal(resolveWorkflowDeal(f.company,a.contact,b),null);assert.equal(get('SELECT commercial_excluded FROM deals WHERE id=?',[business]).commercial_excluded,1);assert.equal(get('SELECT COUNT(*) n FROM deals WHERE contact_id=?',[a.contact]).n,1);
 });
 
 test('operator chat context contains only its channel conversations and linked tasks, never another number message excerpts or mixed history',async()=>{

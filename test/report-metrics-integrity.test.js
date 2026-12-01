@@ -58,8 +58,8 @@ test('all-funnel distribution uses current businesses, business creation and eve
  assert.ok(second.id);
 });
 
-test('successful customer conversion keeps the created-business cohort and source conversion while staff stay excluded',async()=>{
- const scope=await tenant(),business=await deal(scope,{value:25000});
+test('successful Lead sale keeps its cohort and configured service history while all manually selected non-Lead types stay excluded',async()=>{
+ const scope=await tenant(),entry=get("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=? AND p.kind='customers' ORDER BY s.local_position,s.id LIMIT 1",[scope.company]);await scope.api('PUT','pipeline-outcome-rules',{pipeline_id:scope.pipeline.id,won_stage_id:entry.id});const business=await deal(scope,{value:25000});
  await patch(scope,business,{stage_id:scope.stages[2].id});
  const selected=await scope.report(`&pipeline=${scope.pipeline.id}`),global=await scope.report();
  for(const report of [selected,global]){
@@ -73,7 +73,7 @@ test('successful customer conversion keeps the created-business cohort and sourc
  const service=await scope.report(`&pipeline=${customer.pipeline_id}`);
  assert.equal(sum(service.monthly_started,'total'),1);assert.equal(sum(service.monthly_started,'won'),1);assert.equal(service.closed.revenue,0);
  await scope.api('PATCH',`contacts/${business.contact_id}/commercial-type`,{commercial_type:'staff'});
- for(const after of [await scope.report(),await scope.report(`&pipeline=${scope.pipeline.id}`)]){assert.equal(sum(after.monthly_started,'total'),0);assert.equal(after.sources.length,0);assert.equal(after.tracking.total,0);assert.equal(after.overview.win_rate.total,0);assert.equal(after.closed.revenue,25000);}
+ for(const after of [await scope.report(),await scope.report(`&pipeline=${scope.pipeline.id}`)]){assert.equal(sum(after.monthly_started,'total'),0);assert.equal(after.sources.length,0);assert.equal(after.tracking.total,0);assert.equal(after.overview.win_rate.total,0);assert.equal(after.closed.revenue,0);assert.ok(get('SELECT id FROM deals WHERE id=?',[business.id]));}
 });
 
 test('forecast buckets use São Paulo civil days for timestamps and preserve all-day close dates',async()=>{
@@ -137,7 +137,7 @@ test('qualification retains genuinely converted acquisition customers once per p
  assert.equal((await scope.report(selected)).overview.totals.customer,1);
  assert.equal((await scope.report(selected)).overview.win_rate.won,2);
  const manual=person(scope,{type:'customer'}),customerStage=get("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=? AND p.kind='customers' ORDER BY s.id LIMIT 1",[scope.company]).id;
- run("INSERT INTO deals(contact_id,stage_id,owner_id,title,status,value_cents,created_at,closed_at) VALUES(?,?,1,'Atendimento concluído','won',900000,?,?)",[manual,customerStage,instant,instant]);
+ run("INSERT INTO deals(contact_id,stage_id,owner_id,title,status,value_cents,created_at,closed_at,commercial_excluded) VALUES(?,?,1,'Atendimento concluído','won',900000,?,?,1)",[manual,customerStage,instant,instant]);
  assert.equal((await scope.report()).overview.totals.customer,1,'A customer service result cannot create an acquisition conversion.');
  const other=await scope.api('POST','pipelines',{name:'Outra qualificação',stages:['Entrada','Ganho']}),otherStages=(await scope.api('GET',`pipeline?pipeline_id=${other.id}`)).stages,otherContact=person(scope),otherBusiness=await deal(scope,{contact:otherContact,stage:otherStages[0].id,owner:2});
  await patch(scope,otherBusiness,{stage_id:otherStages[1].id,owner_id:2});
@@ -148,7 +148,7 @@ test('qualification retains genuinely converted acquisition customers once per p
  assert.equal((await scope.report(selected)).overview.totals.customer,1,'A new sale does not change the contact creation date cohort.');
  const foreign=await tenant(),foreignBusiness=await deal(foreign);await patch(foreign,foreignBusiness,{stage_id:foreign.stages[2].id});
  assert.equal((await scope.report()).overview.totals.customer,2);
- for(const type of ['staff','partner','other']){
+ for(const type of ['customer','prospect','staff','partner','other']){
   await scope.api('PATCH',`contacts/${contact}/commercial-type`,{commercial_type:type});
   assert.equal((await scope.report(selected)).overview.totals.customer,0);assert.equal((await scope.report('&owner=1')).overview.totals.customer,0);
  }

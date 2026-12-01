@@ -19,7 +19,7 @@ test('paginated overview keeps contact, deal and first campaign details for the 
  ensureCompanyPipelines(1);const pipeline=get("SELECT id FROM pipelines WHERE company_id=1 AND kind='customers' LIMIT 1");
  const stage=Number(run("INSERT INTO pipeline_stages(name,position,color,company_id,pipeline_id) VALUES('Fixture stage',1,'#123456',1,?)",[pipeline.id]).lastInsertRowid);
  const contact=Number(run("INSERT INTO contacts(company_id,name,phone,email,source,commercial_type) VALUES(1,'Campaign contact','fixture-campaign','campaign@example.invalid','meta_ads','customer')").lastInsertRowid);
- const deal=Number(run("INSERT INTO deals(contact_id,stage_id,title,status,value_cents,admission_status) VALUES(?,?,'Fixture deal','open',12345,'approved')",[contact,stage]).lastInsertRowid);
+ const deal=Number(run("INSERT INTO deals(contact_id,stage_id,title,status,value_cents,admission_status,commercial_excluded) VALUES(?,?,'Fixture deal','open',12345,'approved',1)",[contact,stage]).lastInsertRowid);
  for(const [campaign,date] of [[null,'2026-01-01'],['Later','2026-01-03'],['First','2026-01-02']]){
   run("INSERT INTO contact_attribution_events(company_id,contact_id,event_type,campaign,occurred_at) VALUES(1,?,'touch',?,?)",[contact,campaign,date]);
  }

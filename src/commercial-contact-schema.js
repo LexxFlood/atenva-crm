@@ -13,6 +13,6 @@ export function applyCommercialContactSchema(db){
  UPDATE deals SET is_manual=1 WHERE EXISTS(SELECT 1 FROM activities a WHERE a.deal_id=deals.id AND a.action='deal_created');
  DROP VIEW IF EXISTS approved_deals;
  CREATE VIEW approved_deals AS SELECT d.* FROM deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id JOIN pipelines p ON p.id=s.pipeline_id
- WHERE d.admission_status='approved' AND (d.is_manual=1 OR d.status<>'open' OR p.kind='customers' OR COALESCE(ct.commercial_type,CASE WHEN ct.lifecycle='customer' OR ct.qualification='customer' THEN 'customer' ELSE 'lead' END)='lead');
+ WHERE d.admission_status='approved' AND COALESCE(ct.commercial_type,CASE WHEN ct.lifecycle='customer' OR ct.qualification='customer' THEN 'customer' ELSE 'lead' END)='lead';
  INSERT INTO settings(key,value) VALUES('migration:commercial-contacts-v1','1') ON CONFLICT(key) DO UPDATE SET value='1';`);applyContactClassificationSchema(db);installCommercialDealsView(db);db.exec('RELEASE SAVEPOINT commercial_contacts');}catch(error){db.exec('ROLLBACK TO SAVEPOINT commercial_contacts;RELEASE SAVEPOINT commercial_contacts');throw error;}
 }

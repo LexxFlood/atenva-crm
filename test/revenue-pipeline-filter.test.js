@@ -54,10 +54,10 @@ test('revenue scopes acquisition, origins, sales, stages, team, losses and expor
  const csv=revenueCsv(f.company,new URL(`http://fixture?start=${start}&end=${end}&pipeline=${f.a.id}`));assert.equal(csv.rows.length,1);assert.equal(csv.rows[0][4],100);assert.equal(csv.rows[0][6],'');assert.equal(csv.rows[0][7],'');
 });
 
-test('original financial stage and durable pipeline snapshot outrank moved deals and later contact classification',()=>{
+test('financial facts retain their original pipeline snapshot while manual non-Lead selection excludes them until Lead is restored',()=>{
  const f=fixture(),p=person(f,f.a),event=sale(p,12345,f.a.stages[1],{pipeline_id:f.b.id});
- run('UPDATE deals SET stage_id=? WHERE id=?',[f.b.stages[1],p.deal]);run("UPDATE contacts SET commercial_type='customer' WHERE id=?",[p.contact]);
- assert.equal(report(f.company,f.a.id).overview.revenue_cents,12345);assert.equal(report(f.company,f.b.id).overview.sales,0);assert.equal(report(f.company,f.a.id).overview.conversations,1);assert.equal(report(f.company,f.a.id).overview.conversion_rate,100);assert.equal(report(f.company,f.b.id).overview.conversations,0);
+ run('UPDATE deals SET stage_id=? WHERE id=?',[f.b.stages[1],p.deal]);run("UPDATE contacts SET commercial_type='customer' WHERE id=?",[p.contact]);assert.equal(report(f.company,f.a.id).overview.revenue_cents,0);assert.equal(report(f.company).overview.sales,0);assert.ok(get('SELECT id FROM revenue_journey_events WHERE id=?',[event.id]));run("UPDATE contacts SET commercial_type='lead' WHERE id=?",[p.contact]);
+ assert.equal(report(f.company,f.a.id).overview.revenue_cents,12345);assert.equal(report(f.company,f.b.id).overview.sales,0);assert.equal(report(f.company,f.a.id).overview.conversations,1);assert.equal(report(f.company,f.a.id).overview.conversion_rate,100);assert.equal(report(f.company,f.b.id).overview.conversations,1,'Restoring Lead exposes its actual current funnel without moving the financial fact.');
  run('UPDATE revenue_journey_events SET stage_id=NULL,metadata=? WHERE id=?',[JSON.stringify({pipeline_id:f.a.id}),event.id]);assert.equal(report(f.company,f.a.id).overview.sales,1);assert.equal(report(f.company,f.b.id).overview.sales,0);
  run('UPDATE revenue_journey_events SET deal_id=NULL WHERE id=?',[event.id]);assert.equal(report(f.company,f.a.id).overview.sales,1);
  run("UPDATE revenue_journey_events SET metadata='{}' WHERE id=?",[event.id]);assert.equal(report(f.company,f.a.id).overview.sales,0);assert.equal(report(f.company,f.b.id).overview.sales,0);assert.equal(report(f.company).overview.sales,1);

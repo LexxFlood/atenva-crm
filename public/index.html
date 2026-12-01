@@ -265,12 +265,12 @@
         <form id="task-form">
           <input type="hidden" name="task_id" /><input type="hidden" name="contact_id" /><input type="hidden" name="conversation_id" /><input type="hidden" name="deal_id" />
           <label>Título<input name="title" placeholder="Ex.: Retornar proposta" required /></label>
+          <label>Descrição<textarea name="description" rows="3"></textarea></label>
           <div id="task-link-fields" class="task-link-fields"></div>
           <div class="form-grid-two task-schedule-fields"><label>Data<input name="due_date" type="date" required /></label><label>Horário<input name="due_time" type="time" required /></label></div>
           <label>Responsável<select name="assigned_to" id="task-assignee" required></select></label>
           <label>Prioridade<select name="priority"><option value="urgent">Urgente</option><option value="high">Alta</option><option value="normal" selected>Média</option><option value="low">Baixa</option></select></label>
           <label>Tipo de tarefa<span class="task-type-field"><select name="type"><option value="followup">Follow-up</option><option value="meeting">Reunião</option><option value="call">Ligação</option><option value="other">Outro</option></select><span id="task-type-preview" aria-hidden="true"></span></span></label>
-          <label>Descrição<textarea name="description" rows="3"></textarea></label>
           <div class="modal-actions"><button type="button" class="danger-outline" id="delete-task" hidden>Excluir</button><button type="button" class="ghost-button" data-close-modal>Cancelar</button><button type="submit" class="primary-button" id="task-submit">Criar tarefa</button></div>
         </form>
       </div>

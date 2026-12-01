@@ -10,7 +10,7 @@ const catalog=source.split('\n').find(line=>line.startsWith('async function ensu
 const action=source.slice(source.indexOf('async function openContextTasks('),source.indexOf('\nasync function openTaskModal(',source.indexOf('async function openContextTasks(')));
 const deferred=()=>{let resolve,reject;const promise=new Promise((done,fail)=>{resolve=done;reject=fail;});return {promise,resolve,reject};};
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-const task={id:41,title:'Atividade vinculada',type:'custom',source:'internal',status:'pending',assigned_name:'Atendente',deal_title:'Negócio exato',due_at:null};
+const task={id:41,deal_id:17,title:'Atividade vinculada',type:'custom',source:'internal',status:'pending',assigned_name:'Atendente',deal_title:'Negócio exato',due_at:null};
 const types=[{id:'custom',name:'Ligação personalizada',icon:'phone',color:'#112233'}];
 
 function host(){

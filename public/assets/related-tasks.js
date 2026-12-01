@@ -16,7 +16,8 @@ export async function openRelatedTaskPanel({host,title,query,api,types,loadTypes
    Promise.resolve().then(()=>loadTypes?loadTypes():types)
   ]);
   if(!valid())return;
-  tasks=nextTasks;types=nextTypes;render();
+  if(!Array.isArray(nextTasks)||query.deal_id&&nextTasks.some(task=>Number(task.deal_id)!==Number(query.deal_id)))throw new Error('Não foi possível confirmar as tarefas deste negócio.');
+  tasks=[...new Map(nextTasks.map(task=>[task.id,task])).values()];types=nextTypes;render();
  };
  host.innerHTML=`<h2 data-related-owner="${token}">Tarefas</h2><p role="status">Carregando atividades…</p>`;
  try{await load();}catch(error){if(valid()){host.innerHTML=`<h2 data-related-owner="${token}">Tarefas</h2><p role="alert">${esc(error.message)}</p><button type="button" data-related-retry>Tentar novamente</button>`;host.querySelector('[data-related-retry]')?.addEventListener('click',()=>void openRelatedTaskPanel({host,title,query,api,types,loadTypes,isCurrent,onNew,onEdit,onMutation}));}}

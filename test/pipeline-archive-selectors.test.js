@@ -36,9 +36,9 @@ async function fixture({kind='custom',contextRule=false}={}){
  f.pipeline=await api(f,'POST','/api/pipelines',{name:`Funil exclusivo arquivo ${n}`,stages:[`Entrada exclusiva ${n}`,`Próxima exclusiva ${n}`]});
  if(kind!=='custom')run('UPDATE pipelines SET kind=? WHERE id=?',[kind,f.pipeline.id]);
  f.stages=(await api(f,'GET',`/api/pipeline?pipeline_id=${f.pipeline.id}`)).stages;
- f.contactId=Number(run('INSERT INTO contacts(company_id,name,phone,commercial_type,consent_status) VALUES(?,?,?,?,?)',[companyId,`Pessoa arquivo ${n}`,`+551198800${String(n).padStart(4,'0')}`,kind==='customers'?'customer':'lead','granted']).lastInsertRowid);
+ f.contactId=Number(run('INSERT INTO contacts(company_id,name,phone,commercial_type,consent_status) VALUES(?,?,?,?,?)',[companyId,`Pessoa arquivo ${n}`,`+551198800${String(n).padStart(4,'0')}`,'lead','granted']).lastInsertRowid);
  f.conversationId=Number(run("INSERT INTO conversations(contact_id,status,mode) VALUES(?,'open','human')",[f.contactId]).lastInsertRowid);
- f.deal=await api(f,'POST','/api/deals',{contact_id:f.contactId,stage_id:f.stages[0].id,title:`Negócio preservado ${n}`,value_cents:123450});bindWorkflowDeal(companyId,f.conversationId,f.deal.id,1);
+ f.deal=await api(f,'POST','/api/deals',{contact_id:f.contactId,stage_id:f.stages[0].id,title:`Negócio preservado ${n}`,value_cents:123450});bindWorkflowDeal(companyId,f.conversationId,f.deal.id,1);if(kind==='customers')classifyContact(companyId,1,f.contactId,'customer');
  if(contextRule){const previous=workflowPipeline(companyId,f.pipeline.id);f.policy=saveWorkflowPolicy(companyId,f.pipeline.id,1,{revision:previous.revision,enabled:true,config:{manual_policy:'none',context_analysis_enabled:true},stages:{[f.stages[1].id]:{on_enter:[{action:'CREATE_TASK',type:'followup',title:'Somente funil ativo',due_in_minutes:5}]}},rules:[{from_stage_id:f.stages[0].id,to_stage_id:f.stages[1].id,event_type:'CONTEXT_MATCHED',mode:'automatic',natural_context:'O cliente recebeu a proposta e pediu os próximos passos.',context_managed:true,conditions:[],required_evidence:[]}]});}
  return f;
 }
@@ -54,8 +54,8 @@ test('archived funnels disappear from operational catalogs while the exact deal 
  assert.ok(!inboxFunnelStages(f.companyId).some(stage=>stage.pipeline_id===f.pipeline.id));assert.ok(!availableOutcomeStages(f.companyId).some(stage=>stage.pipeline_id===f.pipeline.id));assert.ok(!whatsappNumberRouting(f.companyId).pipelines.some(p=>p.id===f.pipeline.id));
  const browser=contactBrowser(f.companyId,new URL('http://fixture/api/contacts'));assert.ok(!browser.options.pipelines.some(p=>p.id===f.pipeline.id));assert.ok(!browser.options.stages.includes(f.stages[0].name));
  const search=searchRecords(f.companyId,f.pipeline.name);assert.ok(!search.results.some(row=>['pipeline','stage'].includes(row.type)&&row.pipeline_id===f.pipeline.id));assert.ok(search.results.some(row=>row.type==='deal'&&row.id===f.deal.id),'the historical business remains searchable');
- const business=conversationBusinessContext(f.companyId,f.conversationId);assert.equal(business.deals.find(deal=>deal.id===f.deal.id).pipeline_name,f.pipeline.name);assert.ok(!business.stages.some(stage=>stage.pipeline_id===f.pipeline.id));
- const edited=updateConversationBusiness(f.context,f.conversationId,{deal_id:f.deal.id,expected_deal_uuid:f.deal.workflow_uuid,deal_title:'Nome alterado com histórico preservado'});assert.equal(edited.business.title,'Nome alterado com histórico preservado');assert.equal(workflowDeal(f.companyId,f.deal.id).stage_id,f.stages[0].id);
+ const business=conversationBusinessContext(f.companyId,f.conversationId);assert.ok(!business.deals.some(deal=>deal.id===f.deal.id));assert.ok(!business.stages.some(stage=>stage.pipeline_id===f.pipeline.id));
+ assert.throws(()=>updateConversationBusiness(f.context,f.conversationId,{deal_id:f.deal.id,expected_deal_uuid:f.deal.workflow_uuid,deal_title:'Atualização por seletor obsoleto'}),error=>error.statusCode===409);assert.equal(workflowDeal(f.companyId,f.deal.id).stage_id,f.stages[0].id);assert.equal((await api(f,'GET',`/api/deals/${f.deal.id}`)).title,before.title);
 });
 
 test('stale destinations cannot create or move into an archived funnel, while a historical business may move out to an active funnel',async()=>{
@@ -79,7 +79,7 @@ test('archiving during contextual inference retires the claim and cannot move or
 
 test('archived customer funnels leave the active base filter without removing the customer or relationship history',async()=>{
  const f=await fixture({kind:'customers'});assert.ok(activationPipelines(f.companyId).some(p=>p.id===f.pipeline.id));remove(f);assert.ok(!activationPipelines(f.companyId).some(p=>p.id===f.pipeline.id));
- const overview=relationshipOverview(f.companyId);assert.ok(overview.contacts.some(contact=>contact.id===f.contactId));assert.ok(get('SELECT id FROM approved_deals WHERE id=?',[f.deal.id]));
+ const overview=relationshipOverview(f.companyId);assert.ok(overview.contacts.some(contact=>contact.id===f.contactId));assert.equal(get('SELECT id FROM approved_deals WHERE id=?',[f.deal.id]),undefined);assert.ok(get('SELECT id FROM deals WHERE id=?',[f.deal.id]));
 });
 
 test('removing every funnel never recreates them for the existing organization; new organizations receive clean active defaults',async()=>{

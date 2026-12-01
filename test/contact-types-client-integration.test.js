@@ -1,0 +1,61 @@
+import test,{afterEach} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+import {contactTypes,contactType,contactTypeLabel,contactTypeOptions,setContactTypes,resetContactTypes,defaultContactTypes} from '../public/assets/contact-type-policy.js';
+import {hasActiveCompany,isPlatformOperator} from '../public/assets/account-access-policy.js';
+import {inboxBusinessPayload,inboxBusinessPill} from '../public/assets/inbox-business.js';
+
+const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+const between=(start,end)=>{const first=app.indexOf(start);assert.ok(first>=0,start);const last=app.indexOf(end,first);assert.ok(last>first,end);return app.slice(first,last);};
+const helpers=between('let companyContactTypes=','\nlet taskCatalog=').replace("await import('./assets/contact-types-editor.js')",'await loadContactTypesEditor()');
+const lazy=app.split('\n').find(line=>line.startsWith('function lazyWorkspaceContext('));
+const renderGuard=app.split('\n').find(line=>line.startsWith("for(const view of ['inbox','pipeline','contacts','deal','administration'])"));
+const warm=between('function warmWorkspace(view){',"\ndocument.querySelectorAll('.nav-item').forEach(button=>{");
+const controls=between('function dealContactTypeControl(deal){','\nfunction bindDealClassificationControls(');
+const rows=between('function contactRows(items) {','\nfunction bindContactRows(');
+const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};};
+const escape=value=>String(value??'').replace(/[&<>"']/g,character=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[character]));
+const catalog=(label='Lead',custom='custom_one')=>[{key:'lead',label},{key:'customer',label:'Cliente'},{key:custom,label:'Tipo '+custom}];
+afterEach(()=>resetContactTypes());
+function fixture(){
+ resetContactTypes();const reads=[],renders=[],editors=[],invalidations=[],state={user:{id:7,companyId:1,role:'admin',companyRole:'admin',isPlatformAdmin:false,permissions:{}},view:'administration',selectedContacts:new Set()};let moduleRead=null;
+ const runtime={state,csrfToken:'session-one',navigationToken:1,contactTypes,contactType,contactTypeLabel,contactTypeOptions,setContactTypes,resetContactTypes,hasActiveCompany,isPlatformOperator,escapeHtml:escape,
+  scopedPreference:key=>`${key}:${state.user?.companyId}:${state.user?.id}`,canUse:()=>true,contactAvatar:()=>'',money:String,
+  api:(path,options={})=>{if(path!=='/api/contact-types')return Promise.resolve({});const pending=deferred();reads.push({path,options,pending});return pending.promise;},toast(){},invalidateViewData:path=>invalidations.push(path),
+  loadContactTypesEditor:()=>moduleRead?.promise||Promise.resolve({openContactTypes:options=>{editors.push(options);return options;}}),
+  renderers:Object.fromEntries(['inbox','pipeline','contacts','deal','administration'].map(view=>[view,async options=>renders.push({view,options,types:contactTypes.map(item=>[...item])})])),
+  document:{hidden:false},navigator:{},workspaceWarmCount:0,workspaceWarmJobs:new Map(),workspaceWarmReads:{},padockWarmReads:{},workspaceWarmReadOptions:()=>({}),warmWorkspaceCode:()=>Promise.resolve(),
+  contactReadQuery:()=>({initialQuery:'page=1',contactScope:'contacts',browserPrefs:{view:'people'},activeFilters:{}}),URLSearchParams};
+ const api=runInNewContext(helpers+'\n'+lazy+'\n'+renderGuard+'\n'+warm+'\n'+controls+'\n'+rows+'\n({ensureContactTypes,resetCompanyContactTypes,manageContactTypes,warmWorkspace,dealContactTypeControl,contactRows,cache:()=>companyContactTypes,expire:()=>{companyContactTypes.at=0;}})',runtime);
+ return {runtime,state,reads,renders,editors,invalidations,...api,blockModule(){moduleRead=deferred();return moduleRead;}};
+}
+
+test('warm reads and real guarded renderers share the catalog and render only after organization labels arrive',async()=>{
+ const f=fixture(),warming=f.warmWorkspace('contacts');assert.equal(f.reads.length,1);f.state.view='contacts';const render=f.runtime.renderers.contacts({page:2});assert.equal(f.renders.length,0);assert.equal(f.reads.length,1);
+ f.reads[0].pending.resolve(catalog('Oportunidade atual'));await Promise.all([warming,render]);assert.equal(f.renders.length,1);assert.equal(f.renders[0].types[0][1],'Oportunidade atual');assert.equal(f.reads[0].options.fresh,true);await f.ensureContactTypes();assert.equal(f.reads.length,1);
+});
+test('an organization switch immediately restores defaults and ignores late catalog results from the prior organization',async()=>{
+ const f=fixture(),first=f.ensureContactTypes();f.reads[0].pending.resolve(catalog('Empresa um','custom_company_one'));await first;
+ f.expire();const old=f.ensureContactTypes();f.state.user={...f.state.user,companyId:2};f.runtime.navigationToken++;f.resetCompanyContactTypes();assert.deepEqual(contactTypes,defaultContactTypes.map(item=>[...item]));const next=f.ensureContactTypes();f.reads.at(-1).pending.resolve(catalog('Empresa dois','custom_company_two'));await next;
+ f.reads[1].pending.resolve(catalog('Resposta antiga','custom_company_one'));await assert.rejects(old,error=>error.staleRequest===true);assert.equal(contactTypes.some(([key])=>key==='custom_company_one'),false);assert.equal(contactTypes[0][1],'Empresa dois');
+});
+test('session, user, permission and authority changes invalidate an in-flight catalog before it can update shared options',async()=>{
+ const changes=[f=>f.runtime.csrfToken='session-two',f=>f.state.user={...f.state.user,id:8},f=>f.state.user.permissions={...f.state.user.permissions,'deals.edit':false},f=>f.state.user.role='agent',f=>f.state.user.companyRole='agent',...['isMaster','isGeneralAdmin','isPlatformAdmin','isPlatformOwner'].map(key=>f=>{f.state.user[key]=true;})];
+ for(const change of changes){const f=fixture(),pending=f.ensureContactTypes();change(f);f.reads[0].pending.resolve(catalog('Obsolete','custom_obsolete'));await assert.rejects(pending,error=>error.staleRequest===true);assert.equal(contactTypes.some(([key])=>key==='custom_obsolete'),false);}
+});
+test('invalid catalog data never replaces protected defaults, and a failed read can be retried',async()=>{
+ const f=fixture(),bad=f.ensureContactTypes();f.reads[0].pending.resolve([{key:'custom_bad',label:'Incomplete'}]);await assert.rejects(bad,/Catálogo/);assert.deepEqual(contactTypes,defaultContactTypes.map(item=>[...item]));const retry=f.ensureContactTypes();assert.equal(f.reads.length,2);f.reads[1].pending.resolve(catalog());await retry;assert.equal(contactTypes[0][0],'lead');
+});
+test('the real editor entry uses tenant capability, read-only mode, and current context for saved catalog changes',async()=>{
+ for(const [role,platform,readOnly,allowed] of [['admin',false,false,true],['owner',false,false,true],['manager',false,false,false],['agent',false,false,false],['agent',true,false,true],['admin',true,true,false]]){
+  const f=fixture();Object.assign(f.state.user,{role,companyRole:role,isPlatformAdmin:platform});await f.manageContactTypes({readOnly});assert.equal(f.editors.length,1);const editor=f.editors[0];assert.deepEqual({...editor.permissions},{create:allowed,edit:allowed,delete:allowed});editor.onChange(catalog('Nome salvo','custom_saved'));assert.equal(contactTypes[0][1],'Nome salvo');assert.equal(f.cache().items[0].label,'Nome salvo');assert.deepEqual(f.invalidations,['/api/contact-types']);f.state.user={...f.state.user,companyId:2};editor.onChange(catalog('Resposta antiga','custom_stale'));assert.equal(contactTypes.some(([key])=>key==='custom_stale'),false);
+ }
+ const f=fixture(),module=f.blockModule(),opening=f.manageContactTypes();f.state.user.companyRole='agent';module.resolve({openContactTypes:options=>f.editors.push(options)});await opening;assert.equal(f.editors.length,0);
+});
+test('the real selectors escape organization labels and preserve an unknown current type instead of presenting Lead',()=>{
+ const f=fixture();setContactTypes([{key:'lead',label:'Lead <script>'},{key:'customer',label:'Cliente'},{key:'custom_known',label:'<img src=x onerror=alert(1)>'}]);
+ const known=f.dealContactTypeControl({id:1,contact_id:3,title:'Name',commercial_type:'custom_known',status:'open'});assert.match(known,/&lt;img src=x onerror=alert\(1\)&gt;/);assert.doesNotMatch(known,/<img/);assert.match(known,/value="custom_known" selected/);
+ const contact={id:9,name:'Person',commercial_type:'custom_new"<value>',phone:'123'},unknown=f.dealContactTypeControl({...contact,contact_id:9,title:'Name',status:'open'});assert.match(unknown,/value="custom_new&quot;&lt;value&gt;" selected/);assert.equal(contactTypeLabel(contact),contact.commercial_type);assert.equal(contactTypes.some(([key])=>key===contact.commercial_type),false,'a contact-specific option cannot contaminate the company catalog');
+ const row=f.contactRows([contact]);assert.match(row,/data-contact-type="custom_new&quot;&lt;value&gt;">custom_new&quot;&lt;value&gt;/);const pill=inboxBusinessPill(contact);assert.match(pill,/custom_new&quot;&lt;value&gt;/);const payload=inboxBusinessPayload({contact,deals:[]},{commercial_type:contact.commercial_type});assert.equal(payload.commercial_type,contact.commercial_type);assert.equal(payload.expected_contact_type,contact.commercial_type);
+});

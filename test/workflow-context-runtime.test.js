@@ -245,19 +245,14 @@ test('a restored provider recovers exhausted transient jobs after cooldown while
  }finally{for(const key of keys){if(prior[key]===undefined)delete process.env[key];else process.env[key]=prior[key];}}
 });
 
-test('custom funnels and customer portfolios advance the same persisted business shown by the API and reports',async()=>{
+test('selected Lead businesses in custom and customer funnels advance the same persisted business shown by the API and reports',async()=>{
  for(const kind of ['custom','customers']){
-  const f=await fixture();let originalDeal=null;
-  if(kind==='customers'){
-   originalDeal=f.deal;const classification=classifyContact(f.companyId,1,f.contactId,'customer');f.deal=workflowDeal(f.companyId,classification.lifecycle.customer_deal_id);assert.notEqual(f.deal.id,originalDeal.id);
-   f.pipeline=get('SELECT * FROM pipelines WHERE id=? AND company_id=?',[f.deal.pipeline_id,f.companyId]);f.stages=(await api(f,'GET',`/api/pipeline?pipeline_id=${f.pipeline.id}`)).stages;
-   const p=workflowPipeline(f.companyId,f.pipeline.id);f.policy=saveWorkflowPolicy(f.companyId,f.pipeline.id,1,{revision:p.revision,enabled:true,config:{manual_policy:'none',context_analysis_enabled:true},stages:{},rules:[{from_stage_id:f.deal.stage_id,to_stage_id:f.stages[1].id,event_type:'CONTEXT_MATCHED',mode:'automatic',natural_context:naturalContext,context_managed:true,conditions:[],required_evidence:[]}]});f.rule=f.policy.rules[0];bindWorkflowDeal(f.companyId,f.conversationId,f.deal.id,1);
-  }
+  const f=await fixture();if(kind==='customers'){run("UPDATE pipelines SET kind='customers' WHERE id=?",[f.pipeline.id]);f.pipeline=get('SELECT * FROM pipelines WHERE id=? AND company_id=?',[f.pipeline.id,f.companyId]);}
   assert.equal(f.pipeline.kind,kind);const id=trigger(f),{result}=await work(f,()=>decision(f,id));assert.equal(result.applied,1,kind);
   const current=await api(f,'GET',`/api/deals/${f.deal.id}`),board=await api(f,'GET',`/api/pipeline?pipeline_id=${f.pipeline.id}&status=all`);assert.equal(current.id,f.deal.id);assert.equal(current.workflow_uuid,f.deal.workflow_uuid);assert.equal(current.stage_id,f.rule.to_stage_id);assert.equal(board.deals.filter(row=>row.id===f.deal.id).length,1);assert.equal(board.deals.find(row=>row.id===f.deal.id).stage_id,f.rule.to_stage_id);
   const day=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo'}).format(new Date()),report=await api(f,'GET',`/api/insights/dashboard?start=${day}&end=${day}&pipeline=${f.pipeline.id}`);
   assert.equal(report.overview.stage_basis,'current_business_stage');assert.equal(report.overview.stages.find(stage=>stage.id===f.rule.to_stage_id).current_value,1);assert.equal(report.overview.stages.reduce((sum,stage)=>sum+stage.current_value,0),1);assert.equal(transitionCount(f),1);assert.equal(outboundCount(f),0);
-  if(originalDeal){assert.equal(workflowDeal(f.companyId,originalDeal.id).stage_id,originalDeal.stage_id);assert.equal(get('SELECT commercial_excluded FROM deals WHERE id=?',[originalDeal.id]).commercial_excluded,1);assert.equal(get("SELECT COUNT(*) AS n FROM revenue_journey_events WHERE company_id=? AND contact_id=? AND event_name='sale'",[f.companyId,f.contactId]).n,0);}
+
  }
 });
 
@@ -276,11 +271,11 @@ test('a context suggestion can be approved explicitly by a human once, preservin
  assert.equal(transitionCount(f),1);assert.equal(get('SELECT COUNT(*) AS n FROM tasks WHERE deal_id=?',[f.deal.id]).n,1);assert.equal(get('SELECT status FROM workflow_suggestions WHERE id=?',[suggestion.id]).status,'approved');assert.equal(outboundCount(f),0);
 });
 
-test('a critical context suggestion closes a sale only after human approval and records one sale and customer portfolio',async()=>{
- const f=await fixture({target:3}),value=990000;run('UPDATE deals SET value_cents=? WHERE id=?',[value,f.deal.id]);const id=trigger(f),analysis=await work(f,()=>decision(f,id));
+test('a critical context suggestion closes a Lead sale only after human approval and creates one explicitly configured service follow-up',async()=>{
+ const f=await fixture({target:3}),value=990000,customerEntry=get("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=? AND p.kind='customers' ORDER BY s.local_position,s.id LIMIT 1",[f.companyId]);await api(f,'PUT','/api/pipeline-outcome-rules',{pipeline_id:f.pipeline.id,won_stage_id:customerEntry.id});run('UPDATE deals SET value_cents=? WHERE id=?',[value,f.deal.id]);const id=trigger(f),analysis=await work(f,()=>decision(f,id));
  assert.equal(analysis.result.applied,0);assert.equal(analysis.result.suggested,1);noMove(f);assert.equal(get('SELECT commercial_type FROM contacts WHERE id=?',[f.contactId]).commercial_type,'lead');assert.equal(get("SELECT COUNT(*) AS n FROM revenue_journey_events WHERE company_id=? AND deal_id=? AND event_name='sale'",[f.companyId,f.deal.id]).n,0);
  const suggestion=workflowDetail(f.companyId,f.deal.id).suggestions[0],path=`/api/pipeline-workflow/suggestions/${suggestion.id}`,body={action:'approve'},headers={'idempotency-key':randomUUID(),'if-match':workflowEtag(workflowDeal(f.companyId,f.deal.id))};
- const approved=await api(f,'POST',path,body,headers);assert.equal(approved.deal.status,'won');assert.equal(approved.deal.stage_id,f.rule.to_stage_id);assert.equal(approved.deal.workflow_uuid,f.deal.workflow_uuid);assert.equal(get('SELECT commercial_type FROM contacts WHERE id=?',[f.contactId]).commercial_type,'customer');
+ const approved=await api(f,'POST',path,body,headers);assert.equal(approved.deal.status,'won');assert.equal(approved.deal.stage_id,f.rule.to_stage_id);assert.equal(approved.deal.workflow_uuid,f.deal.workflow_uuid);assert.equal(get('SELECT commercial_type FROM contacts WHERE id=?',[f.contactId]).commercial_type,'lead');
  const sales=all("SELECT event_value_cents,financial_eligible FROM revenue_journey_events WHERE company_id=? AND deal_id=? AND event_name='sale'",[f.companyId,f.deal.id]);assert.equal(sales.length,1);assert.equal(sales[0].event_value_cents,value);assert.equal(sales[0].financial_eligible,1);
  const portfolio=all("SELECT d.id,d.value_cents,d.status FROM approved_deals d JOIN pipeline_stages s ON s.id=d.stage_id JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=? AND p.kind='customers' AND d.contact_id=?",[f.companyId,f.contactId]);assert.equal(portfolio.length,1);assert.notEqual(portfolio[0].id,f.deal.id);assert.equal(portfolio[0].value_cents,0);assert.equal(portfolio[0].status,'open');
  await api(f,'POST',path,body,headers);await assert.rejects(()=>api(f,'POST',path,body,{'idempotency-key':randomUUID(),'if-match':workflowEtag(workflowDeal(f.companyId,f.deal.id))}),error=>error.statusCode===409);

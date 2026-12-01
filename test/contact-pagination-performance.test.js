@@ -8,9 +8,10 @@ const organization=Number(run('INSERT INTO organizations(company_id,name) VALUES
 for(let i=0;i<126;i++){
  const id=Number(run('INSERT INTO contacts(company_id,name,phone,company,organization_id,source,lifecycle,qualification,updated_at,notes) VALUES(?,?,?,?,?,?,?,?,?,?)',[tenant,`Contact ${i}`,`+550044${i}`,'Legacy company',i%3===0?organization:null,['whatsapp','google_ads','unknown'][i%3],i%4?'lead':'customer',i%2?'mql':'lead',`2026-11-${String(i%9+1).padStart(2,'0')} 10:00:00`,'Large notes '.repeat(40)]).lastInsertRowid);ids.push(id);
  for(const tag of ['One','Two'])run('INSERT INTO contact_tags(contact_id,tag) VALUES(?,?)',[id,tag]);
- if(i%2===0){const eligible=all("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE s.company_id=? AND p.kind "+(i%4?"<>'customers'":"='customers'")+" ORDER BY s.id LIMIT ?",[tenant,i%4?2:1]);for(const stage of eligible)run('INSERT INTO deals(contact_id,stage_id,title,status) VALUES(?,?,?,?)',[id,stage.id,'Historical deal','open']);}
+ if(i%2===0){const eligible=all("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE s.company_id=? AND p.kind "+(i%4?"<>'customers'":"='customers'")+" ORDER BY s.id LIMIT ?",[tenant,i%4?2:1]);for(const stage of eligible)run('INSERT INTO deals(contact_id,stage_id,title,status,commercial_excluded) VALUES(?,?,?,?,?)',[id,stage.id,'Historical deal','open',i%4?0:1]);}
 }
 run('INSERT INTO contacts(company_id,name,phone) VALUES(?,?,?)',[foreign,'Contact hidden','+550044foreign']);
+assert.equal(get("SELECT COUNT(*) AS n FROM approved_deals d JOIN contacts c ON c.id=d.contact_id WHERE c.company_id=? AND COALESCE(c.commercial_type,c.lifecycle)='customer'",[tenant]).n,0);
 const records=ids.map(id=>JSON.parse(JSON.stringify(contactRecord(tenant,id)))).sort((a,b)=>b.updated_at.localeCompare(a.updated_at)||b.id-a.id);
 test('id-first pagination preserves complete records, latest-deal filters, linked organizations and ordering',()=>{
  const cases=[{}, {page:2},{page:999},{q:'contact 1'},{q:'needle%_',scope:'company'},{company:organization},{pipeline:stages[1].pipeline_id},{stage:stages[1].name},{stage:'No stage'},{acquisition:'WhatsApp'},{qualification:'mql',lifecycle:'lead'},{q:'contact',pipeline:stages[1].pipeline_id,page:2}];

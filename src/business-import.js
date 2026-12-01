@@ -1,9 +1,10 @@
-import {all,get,run,transaction,now} from './db.js';
+import {db,all,get,run,transaction,now} from './db.js';
 import {requireRole} from './auth.js';
 import {requirePermission} from './role-permissions.js';
 import {leadSources,sourceByCode} from './lead-sources.js';
-import {contactType,contactTypes,contactAllowsPipeline} from '../public/assets/contact-type-policy.js';
-import {assertContactPipeline,reconcileContactLifecycle} from './contact-classification.js';
+import {contactType,contactAllowsPipeline} from '../public/assets/contact-type-policy.js';
+import {assertContactPipeline} from './contact-classification.js';
+import {listContactTypes} from './contact-types.js';
 import {contactImportFields,importContactIndex,prepareImportContact,createImportedContact,importReceipt,saveImportReceipt} from './contact-transfer.js';
 import {importError,importText,importKey,importHash,readImportSheet,mapImportSheet,mappedImportRow,publicImportFields} from './import-sheet.js';
 
@@ -19,15 +20,15 @@ function selectedStage(companyId,options={}){
  if(!stage)throw importError('Funil ou etapa indisponível nesta empresa. Selecione uma etapa aberta e visível.',404);return stage;
 }
 export async function businessImportPreview(companyId,input){
- const defaultType=input?.options?.default_type||'lead';if(!contactTypes.some(([type])=>type===defaultType))throw importError('Selecione um tipo padrão de contato válido.');
+ const typeCatalog=listContactTypes(db,companyId),defaultType=input?.options?.default_type||'lead';if(!typeCatalog.some(type=>type.key===defaultType))throw importError('Selecione um tipo padrão de contato válido.');
  const stage=selectedStage(companyId,input.options),sheet=await readImportSheet(input),mapping=mapImportSheet(sheet,businessImportFields,input.mapping),index=importContactIndex(companyId),sources=leadSources(companyId),seenPhone=new Set(),seenEmail=new Set();
  const existing=all(`SELECT d.id,d.contact_id,d.title FROM approved_deals d JOIN contacts c ON c.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id JOIN pipelines p ON p.id=s.pipeline_id WHERE c.company_id=? AND (s.pipeline_id=? AND d.status='open' OR p.kind='customers' AND c.commercial_type='customer')`,[companyId,stage.pipeline_id]),existingByContact=new Map(existing.map(row=>[row.contact_id,row]));
  const internal=sheet.rows.map(row=>{
-  const data=mappedImportRow(row,mapping),title=importText(data.title),prepared=prepareImportContact({...data,name:data.name||title},index,sources,{requiredName:false,defaultType}),errors=[...prepared.errors];
+  const data=mappedImportRow(row,mapping),title=importText(data.title),prepared=prepareImportContact({...data,name:data.name||title},index,sources,{requiredName:false,defaultType,typeCatalog}),errors=[...prepared.errors];
   if(!title||title.length>160)errors.push('Informe um nome de negócio com até 160 caracteres.');const cents=valueCents(data.value);if(cents===null)errors.push('Valor inválido. Use um número positivo, por exemplo 1250,00.');
   const intentionRaw=importKey(data.intention),intention=intentionRaw?({alto:'hot',alta:'hot',quente:'hot',hot:'hot',medio:'warm',media:'warm',morno:'warm',warm:'warm',baixo:'cold',baixa:'cold',frio:'cold',cold:'cold'}[intentionRaw]):null;if(intentionRaw&&!intention)errors.push('Intenção inválida. Use Alta, Média ou Baixa.');
   const classified=prepared.contact||{commercial_type:prepared.commercial_type};if(prepared.contact&&prepared.type_supplied&&contactType(prepared.contact)!==prepared.commercial_type)errors.push('O contato já existe com outro tipo. Altere a classificação no cadastro antes de importar o negócio.');
-  if(!contactAllowsPipeline(classified,stage.kind))errors.push(contactType(classified)==='customer'?'Clientes só podem entrar em um funil de clientes.':['staff','partner','other'].includes(contactType(classified))?'Colaboradores, parceiros e outros contatos não podem entrar em funis comerciais.':'Lead e Prospect só podem entrar em funis de vendas ou personalizados.');
+  if(!contactAllowsPipeline(classified,stage.kind))errors.push('Somente contatos classificados como Lead podem entrar em funis comerciais.');
   let status=errors.length?'error':prepared.contact&&existingByContact.has(prepared.contact.id)?'existing':'create';if(!errors.length&&((prepared.phone&&seenPhone.has(prepared.phone))||(prepared.email&&seenEmail.has(prepared.email))))status='skip';if(prepared.phone)seenPhone.add(prepared.phone);if(prepared.email)seenEmail.add(prepared.email);
   return {...prepared,errors,row_number:row.row_number,title,value_cents:cents,lead_temperature:intention,status,existing_deal_id:prepared.contact&&existingByContact.get(prepared.contact.id)?.id||null};
  });
@@ -42,11 +43,7 @@ export async function commitBusinessImport(companyId,userId,input){
   for(const row of preview._internal){
    if(row.status!=='create'){rows.push({row_number:row.row_number,status:row.status,contact_id:row.contact?.id||null,deal_id:row.existing_deal_id});continue;}
    const contact=createImportedContact(companyId,userId,row,{reconcile:false});assertContactPipeline(companyId,contact.id,stage.id,{creating:false});
-   let dealId;if(contactType(contact)==='customer'){
-    const reconciled=reconcileContactLifecycle(companyId,contact.id,{actorId:userId,createCustomer:true});dealId=reconciled.customer_deal_id;
-    if(!dealId)throw importError(`Linha ${row.row_number}: não foi possível criar a carteira do cliente.`,409);assertContactPipeline(companyId,contact.id,stage.id,{existingDealId:dealId});
-    run('UPDATE deals SET stage_id=?,title=?,value_cents=?,lead_source_id=?,lead_source_manual=?,lead_temperature=?,is_manual=1,updated_at=? WHERE id=? AND contact_id=?',[stage.id,row.title,row.value_cents,row.source?.id||sourceByCode(companyId,contact.source||'manual')?.id||null,row.source?1:0,row.lead_temperature,now(),dealId,contact.id]);
-   }else dealId=Number(run(`INSERT INTO deals(contact_id,stage_id,owner_id,title,value_cents,currency,status,is_manual,lead_source_id,lead_source_manual,lead_temperature) VALUES(?,?,NULL,?,?,'BRL','open',1,?,?,?)`,[contact.id,stage.id,row.title,row.value_cents,row.source?.id||sourceByCode(companyId,contact.source||'manual')?.id||null,row.source?1:0,row.lead_temperature]).lastInsertRowid);
+   const dealId=Number(run(`INSERT INTO deals(contact_id,stage_id,owner_id,title,value_cents,currency,status,is_manual,lead_source_id,lead_source_manual,lead_temperature) VALUES(?,?,NULL,?,?,'BRL','open',1,?,?,?)`,[contact.id,stage.id,row.title,row.value_cents,row.source?.id||sourceByCode(companyId,contact.source||'manual')?.id||null,row.source?1:0,row.lead_temperature]).lastInsertRowid);
    run("INSERT INTO activities(contact_id,deal_id,actor_type,actor_id,action,description,metadata) VALUES(?,?,'human',?,'business_imported',?,?)",[contact.id,dealId,userId,`Negócio importado: ${row.title}.`,JSON.stringify({source_row:row.row_number,pipeline_id:stage.pipeline_id,stage_id:stage.id})]);created++;rows.push({row_number:row.row_number,status:'created',contact_id:contact.id,deal_id:dealId});
   }
   const result={total:rows.length,created,existing:preview.summary.existing,skipped:preview.summary.skip,rows};saveImportReceipt(receipt.key,preview.preview_hash,result);return result;

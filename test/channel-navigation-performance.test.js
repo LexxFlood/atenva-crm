@@ -3,65 +3,80 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {agentChannelPath,createAgentChannelSelection} from '../public/assets/agent-channel-selection.js';
+import {createAgentChannelConfirmation} from '../public/assets/agent-channel-confirmation.js';
 import {workspaceWarmReads,workspaceWarmReadOptions} from '../public/assets/workspace-performance.js';
 
 const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const extract=name=>app.match(new RegExp('function '+name+'\\([^]*?\\n}'))[0];
+const line=name=>app.split('\n').find(value=>value.startsWith(name));
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const scopedPreference=key=>'company:2:user:8:'+key;
 function fixture(phone='941002'){
  const saved=new Map([[scopedPreference('agent-channel'),phone]]),state={user:{id:8,companyId:2,role:'admin',companyRole:'owner',permissions:{}},view:'contacts',agentCommandSessionId:999};
  const storage={getItem:key=>saved.get(key)||null,setItem:(key,value)=>saved.set(key,value),removeItem:key=>saved.delete(key)};
  return {state,storage};
 }
-test('the actual agent first read restores persisted phone before loading and does not borrow a session from another phone',async()=>{
+function bindGate(context){
+ context.navigationToken=1;context.companySwitchInProgress=false;context.agentChannelChangeSequence=0;context.knowledgeFormContext=null;context.knowledgeRenderVersion=0;
+ context.agentChannelConfirmation=createAgentChannelConfirmation({state:context.state,scopedPreference:context.scopedPreference,storage:context.localStorage,document:context.document});
+ context.confirmAgentChannel=runInNewContext('('+line('async function confirmAgentChannel(')+')',context);
+ context.invalidateAgentChannelVisit=runInNewContext('('+line('function invalidateAgentChannelVisit(')+')',context);
+}
+
+test('a single-number agent entry validates metadata then overlaps its selected phone read with code',async()=>{
  const f=fixture(),calls=[],renders=[],selection=createAgentChannelSelection({state:f.state,scopedPreference,storage:f.storage});selection.current();f.state.agentChannelState.sessions['941002']=23;
- const context={state:f.state,scopedPreference,localStorage:f.storage,createAgentChannelSelection,URLSearchParams,
-  lazyWorkspaceContext:()=>({isCurrent:()=>true,api:async(path,options)=>{calls.push({path,options});return {name:'Current selected agent'};}}),
+ const host={isConnected:true,classList:{remove(){}},innerHTML:''};
+ const context={state:f.state,scopedPreference,localStorage:f.storage,createAgentChannelSelection,URLSearchParams,document:{querySelector:selector=>selector==='#view-agent'?host:null},
+  lazyWorkspaceContext:()=>({isCurrent:()=>true,api:async(path,options)=>{calls.push({path,options});return path==='/api/agent/channels'?{channels:[{phone_number_id:'941002'}]}:{name:'Current selected agent'};}}),
   getAgentWorkspace:async()=>({render:async options=>{renders.push(options);return options.initialRead;}})};
- const render=runInNewContext('('+app.split('\n').find(line=>line.startsWith('async function renderAgent('))+')',context);await render();
- assert.equal(calls.length,1);assert.equal(calls[0].path,'/api/agent/workspace?phone_number_id=941002&session_id=23');assert.equal(calls[0].options.fresh,true);assert.equal(renders[0].initialPhoneNumberId,'941002');
+ bindGate(context);const render=runInNewContext('('+line('async function renderAgent(')+')',context);await render();
+ assert.deepEqual(calls.map(call=>call.path),['/api/agent/channels','/api/agent/workspace?phone_number_id=941002&session_id=23']);assert.ok(calls.every(call=>call.options.fresh===true));assert.equal(renders[0].initialPhoneNumberId,'941002');
 });
 
-function knowledgeFixture(){
- const f=fixture('941001'),calls=[],catalog=Promise.withResolvers(),fallback=Promise.withResolvers();
- let current=true;
- const host={isConnected:true,classList:{remove(){}},innerHTML:''};
- const api=async(path,options)=>{calls.push({path,options});if(path==='/api/knowledge?include=channels&phone_number_id=941001')return catalog.promise;if(path==='/api/knowledge?include=channels')return fallback.promise;assert.fail('Unexpected channel read: '+path);};
- const context={state:f.state,scopedPreference,localStorage:f.storage,createAgentChannelSelection,agentChannelPath,knowledgeRenderVersion:0,setLoading(){},ensureAgentChannelStyles(){},document:{querySelector:()=>host},
-  lazyWorkspaceContext:()=>({isCurrent:()=>current,api})};
- const render=runInNewContext('(async '+extract('renderKnowledge')+')',context);
- return {...f,calls,catalog,fallback,host,render,leave:()=>{current=false;}};
-}
-test('channel catalog and documents share one atomic read, while leaving prevents every old paint',async()=>{
- const f=knowledgeFixture(),pending=f.render();
- assert.deepEqual(f.calls.map(call=>call.path),['/api/knowledge?include=channels&phone_number_id=941001']);
- assert.ok(f.calls.every(call=>call.options.fresh===true));
- f.leave();f.catalog.resolve({selected_phone_number_id:'941001',channels:[{phone_number_id:'941001'}],documents:[{title:'Old channel A'}]});await pending;
- assert.equal(f.host.innerHTML,'');assert.equal(f.state.knowledge,undefined);
+test('the actual Agent deep-link renderer cannot fetch a multi-number workspace before confirmation or after cancel',async()=>{
+ const f=fixture(),calls=[],renders=[];let form,select,cancel;
+ const control=()=>({handlers:{},addEventListener(type,fn){this.handlers[type]=fn;}});
+ const host={isConnected:true,classList:{remove(){}},set innerHTML(html){this.markup=html;form=control();cancel=control();select={value:html.match(/<option value="(\d+)" selected/)?.[1]||'941001',focus(){}};},querySelector:selector=>({'[data-agent-channel-confirm-form]':form,'[data-agent-channel-confirm-select]':select,'[data-agent-channel-confirm-cancel]':cancel})[selector]};
+ f.state.view='agent';const context={state:f.state,scopedPreference,localStorage:f.storage,createAgentChannelSelection,URLSearchParams,document:{querySelector:selector=>selector==='#view-agent'?host:null},
+  lazyWorkspaceContext:()=>({isCurrent:()=>f.state.view==='agent',api:async(path,options)=>{calls.push({path,options});return path==='/api/agent/channels'?{channels:['941001','941002'].map(phone_number_id=>({phone_number_id}))}:{name:'Private agent'};}}),
+  navigate:view=>{f.state.view=view;context.agentChannelConfirmation.invalidate();},getAgentWorkspace:async()=>({render:async options=>{renders.push(options);return options.initialRead;}})};
+ bindGate(context);const render=runInNewContext('('+line('async function renderAgent(')+')',context),canceled=render();await tick();assert.deepEqual(calls.map(call=>call.path),['/api/agent/channels']);assert.equal(select.value,'941002');assert.equal(renders.length,0);cancel.handlers.click();await canceled;assert.equal(calls.length,1);assert.equal(host.markup,'');
+ f.state.view='agent';context.navigationToken++;context.invalidateAgentChannelVisit();const pending=render();await tick();assert.equal(calls.length,2);assert.equal(renders.length,0);form.handlers.submit({preventDefault(){}});await pending;assert.equal(calls.at(-1).path,'/api/agent/workspace?phone_number_id=941002');assert.equal(renders.length,1);
 });
-test('a removed saved phone retries one combined read and never paints after the user leaves',async()=>{
- const f=knowledgeFixture(),pending=f.render();
- f.catalog.reject(Object.assign(Error('Removed number'),{status:404}));
- await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(f.calls.map(call=>call.path),['/api/knowledge?include=channels&phone_number_id=941001','/api/knowledge?include=channels']);
- assert.equal(f.state.knowledge,undefined);f.leave();f.fallback.resolve({selected_phone_number_id:'941002',channels:[{phone_number_id:'941002'}],documents:[{title:'Current number B'}]});await pending;assert.equal(f.host.innerHTML,'');
+
+function knowledgeFixture({removed=false}={}){
+ const f=fixture('941001'),calls=[],documents=Promise.withResolvers();let current=true,metadataReads=0,form,select;
+ const control=()=>({handlers:{},addEventListener(type,fn){this.handlers[type]=fn;}});
+ const host={isConnected:true,classList:{remove(){}},markup:'',set innerHTML(html){this.markup=html;form=control();select={value:html.match(/<option value="(\d+)" selected/)?.[1]||'941002',focus(){}};},get innerHTML(){return this.markup;},querySelector:selector=>selector==='[data-agent-channel-confirm-form]'?form:selector==='[data-agent-channel-confirm-select]'?select:control()};
+ const api=async(path,options)=>{calls.push({path,options});if(path==='/api/agent/channels'){metadataReads++;return {channels:(removed&&metadataReads>1?['941002','941003']:['941001']).map(phone_number_id=>({phone_number_id}))};}if(path==='/api/knowledge?include=channels&phone_number_id=941001')return documents.promise;assert.fail('Unexpected protected read: '+path);};
+ const context={state:f.state,scopedPreference,localStorage:f.storage,createAgentChannelSelection,agentChannelPath,setLoading(){},ensureAgentChannelStyles(){},document:{querySelector:selector=>selector==='#view-knowledge'?host:null},lazyWorkspaceContext:()=>({isCurrent:()=>current,api})};
+ bindGate(context);const render=runInNewContext('(async '+extract('renderKnowledge')+')',context);
+ return {...f,calls,documents,host,render,context,leave:()=>{current=false;context.agentChannelConfirmation.invalidate();},confirm:()=>form.handlers.submit({preventDefault(){}})};
+}
+
+test('after automatic single-number entry, catalog and documents still share one atomic protected read',async()=>{
+ const f=knowledgeFixture(),pending=f.render();await tick();
+ assert.deepEqual(f.calls.map(call=>call.path),['/api/agent/channels','/api/knowledge?include=channels&phone_number_id=941001']);assert.ok(f.calls.every(call=>call.options.fresh===true));
+ f.leave();f.documents.resolve({selected_phone_number_id:'941001',channels:[{phone_number_id:'941001'}],documents:[{title:'Old channel A'}]});await pending;assert.equal(f.host.innerHTML,'');assert.deepEqual(f.state.knowledge,[]);
+});
+
+test('a removed phone refreshes metadata and requires confirmation before reading any replacement',async()=>{
+ const f=knowledgeFixture({removed:true}),pending=f.render();await tick();f.documents.reject(Object.assign(Error('Removed number'),{status:404}));await tick();
+ assert.deepEqual(f.calls.map(call=>call.path),['/api/agent/channels','/api/knowledge?include=channels&phone_number_id=941001','/api/agent/channels']);assert.match(f.host.innerHTML,/Confirmar número/);assert.deepEqual(f.state.knowledge,[]);
+ f.leave();await pending;assert.equal(f.host.innerHTML,'');assert.equal(f.calls.length,3);
 });
 
 function warmFixture(){
- const f=fixture('941001'),calls=[];let company=2;
+ const f=fixture('941001'),calls=[];let company=2,codeWarms=0;
  const scope=key=>'company:'+company+':user:8:'+key;
  const context={state:f.state,scopedPreference:scope,localStorage:{...f.storage,getItem:key=>key===scope('agent-channel')?'941001':null},createAgentChannelSelection,agentChannelPath,csrfToken:'session-one',
-  document:{hidden:false},navigator:{connection:{}},workspaceWarmCount:0,workspaceWarmJobs:new Map(),workspaceWarmReads,workspaceWarmReadOptions,warmWorkspaceCode:async()=>{},
-  api:async(path,options)=>{calls.push({path,options});return {selected_phone_number_id:'941001',channels:[{phone_number_id:'941001'}]};}};
+  document:{hidden:false},navigator:{connection:{}},workspaceWarmCount:0,workspaceWarmJobs:new Map(),workspaceWarmReads,workspaceWarmReadOptions,warmWorkspaceCode:async()=>{codeWarms++;},api:async(path,options)=>{calls.push({path,options});return {};}};
  const warm=runInNewContext('('+extract('warmWorkspace')+')',context);
- return {...f,context,calls,warm,switchCompany:()=>{company=3;}};
+ return {...f,context,calls,warm,codeWarms:()=>codeWarms,switchCompany:()=>{company=3;}};
 }
-test('knowledge pointer warming fetches the selected owned number and its documents in one scoped read',async()=>{
- const f=warmFixture();await f.warm('knowledge');
- assert.deepEqual(f.calls.map(call=>call.path),['/api/knowledge?include=channels&phone_number_id=941001']);
- assert.ok(f.calls.every(call=>call.options.warmIntent===true));assert.equal(f.context.workspaceWarmCount,0);
+test('pointer warming imports Agent and Knowledge code without fetching protected data',async()=>{
+ const f=warmFixture();await f.warm('knowledge');await f.warm('agent');assert.deepEqual(f.calls,[]);assert.equal(f.codeWarms(),2);assert.equal(f.context.workspaceWarmCount,0);
 });
-test('an old tenant combined warm response cannot update selection or documents after switching organization',async()=>{
- const f=warmFixture(),pending=Promise.withResolvers();f.context.api=async(path,options)=>{f.calls.push({path,options});return pending.promise;};
- const warming=f.warm('knowledge');f.switchCompany();pending.resolve({selected_phone_number_id:'941001'});await warming;
- assert.equal(f.calls.length,1);assert.equal(f.calls[0].path,'/api/knowledge?include=channels&phone_number_id=941001');assert.equal(f.state.knowledge,undefined);assert.equal(f.state.agentPhoneNumberId,'941001');
+test('tenant changes during code warming cannot populate another company’s knowledge',async()=>{
+ const f=warmFixture(),pending=Promise.withResolvers();f.context.warmWorkspaceCode=()=>pending.promise;const warming=f.warm('knowledge');f.switchCompany();pending.resolve();await warming;assert.deepEqual(f.calls,[]);assert.equal(f.state.knowledge,undefined);
 });

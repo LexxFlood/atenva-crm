@@ -45,7 +45,7 @@ test('explicit human outcomes work without a configured terminal stage or a fabr
  for(const status of ['lost','won']){
   const f=await fixture({terminal:false});await patch(f,{status,...(status==='lost'?{lost_reason_id:get('SELECT id FROM company_loss_reasons WHERE company_id=1 AND is_active=1 ORDER BY id LIMIT 1').id}:{})});const closed=workflowDeal(1,f.deal.id);assert.equal(closed.status,status);assert.equal(closed.stage_id,f.deal.stage_id);assert.ok(closed.closed_at);assert.equal(closed.value_cents,f.deal.value_cents);
   if(status==='lost'){await patch(f,{status:'open'});assert.equal(workflowDeal(1,f.deal.id).status,'open');}
-  else{assert.equal(get('SELECT commercial_type FROM contacts WHERE id=?',[f.contact]).commercial_type,'customer');assert.equal(closed.historical_commercial_won,1);assert.equal(get('SELECT 1 FROM approved_deals WHERE id=?',[f.deal.id]),undefined);await assert.rejects(()=>patch(f,{stage_id:f.stages[1].id}),error=>error.statusCode===409);}
+  else{assert.equal(get('SELECT commercial_type FROM contacts WHERE id=?',[f.contact]).commercial_type,'lead');assert.equal(closed.historical_commercial_won,1);assert.ok(get('SELECT 1 FROM approved_deals WHERE id=?',[f.deal.id]));await patch(f,{stage_id:f.stages[1].id});assert.equal(workflowDeal(1,f.deal.id).status,'open');}
  }
 });
 

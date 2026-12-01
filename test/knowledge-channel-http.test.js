@@ -15,13 +15,13 @@ globalThis.fetch=async(url,options)=>{assert.equal(String(url),process.env.AI_AP
 const {default:handler}=await import('../server.js');
 const {run,get,closeDatabase}=await import('../src/db.js');
 const {hashPassword}=await import('../src/auth.js');
-const {ensureAgentChannels}=await import('../src/agent-channel-scope.js');
+const {ensureAgentChannels,writeChannelAgentConfig}=await import('../src/agent-channel-scope.js');
 const server=createServer(handler);await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 const base=`http://127.0.0.1:${server.address().port}`;process.env.PUBLIC_URL=base;
 after(async()=>{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));globalThis.fetch=nativeFetch;closeDatabase();rmSync(folder,{recursive:true,force:true});});
 let serial=0;const password='KnowledgeChannel!2026';
-function credentials(f,active=f.a){
- const config={activePhoneNumberId:active,phoneNumberId:active,numbers:[f.a,f.b].map(phone=>({phoneNumberId:phone,displayPhoneNumber:`+551190000${phone}`,accessToken:'synthetic-meta-token',appSecret:'synthetic-app-secret',verifyToken:'synthetic-verify',businessAccountId:'111222',connectedAt:'2026-11-01',webhooksSubscribed:true}))};
+function credentials(f,active=f.a,{phones=[f.a,f.b]}={}){
+ const config={activePhoneNumberId:active,phoneNumberId:active,numbers:phones.map(phone=>({phoneNumberId:phone,displayPhoneNumber:`+551190000${phone}`,accessToken:'synthetic-meta-token',appSecret:'synthetic-app-secret',verifyToken:'synthetic-verify',businessAccountId:'111222',connectedAt:'2026-11-01',webhooksSubscribed:true}))};
  const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',createHash('sha256').update(process.env.INTEGRATION_ENCRYPTION_KEY).digest(),iv),bytes=Buffer.concat([cipher.update(JSON.stringify(config)),cipher.final()]);
  run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',[`integration:meta-whatsapp:${f.company}`,['v1',iv.toString('base64url'),cipher.getAuthTag().toString('base64url'),bytes.toString('base64url')].join('.')]);
 }
@@ -59,8 +59,36 @@ test('authenticated knowledge routes enforce selected-number CRUD, conflicts and
  await call(actor,'POST',path('knowledge',actor.a),{phone_number_id:actor.b,title:'Ambíguo',content:'Não pode gravar.'},400);await call(actor,'GET',path('knowledge',foreign.a),undefined,404);
  const body={title:'Playbook B',category:'Playbook',content:'Nome do agente: Outro nome\nTom de voz: Formal\nObjetivo principal: Outro objetivo\nMQL: 88\nSQL: 99',is_authoritative:true};
  const official=await call(actor,'POST',path('knowledge',actor.b),body);assert.equal(official.phone_number_id,actor.b);assert.deepEqual({...get('SELECT * FROM company_agent_config WHERE company_id=?',[actor.company])},original);
- credentials(actor,actor.b);ensureAgentChannels(actor.company);assert.ok((await call(actor,'GET','/api/knowledge')).some(row=>row.id===a.id));assert.ok(!(await call(actor,'GET','/api/knowledge')).some(row=>row.id===b.id));
+ credentials(actor,actor.b);ensureAgentChannels(actor.company);await call(actor,'GET','/api/knowledge',undefined,409);assert.ok((await call(actor,'GET',path('knowledge',actor.a))).some(row=>row.id===a.id));assert.ok(!(await call(actor,'GET',path('knowledge',actor.a))).some(row=>row.id===b.id));
  await call(actor,'DELETE',path(`knowledge/${b.id}`,actor.b));assert.equal(get('SELECT status FROM knowledge_documents WHERE id=?',[b.id]).status,'archived');assert.equal(get('SELECT status FROM knowledge_documents WHERE id=?',[a.id]).status,'active');
+});
+
+test('HTTP multi-number workspaces withhold profiles, knowledge and commands until selection, including the global bootstrap config slot',async()=>{
+ const actor=await signed(fixture()),marker='PRIVATE_AGENT_SELECTION_SENTINEL';
+ writeChannelAgentConfig(actor.company,actor.a,{name:marker+'_A'});writeChannelAgentConfig(actor.company,actor.b,{name:marker+'_B'});
+ const document=await call(actor,'POST',path('knowledge',actor.a),{title:marker+'_DOCUMENT',content:marker+'_CONTENT'}),session=await call(actor,'POST',path('agent/command/sessions',actor.a),{title:marker+'_CHAT'});
+ const counts=()=>['knowledge_documents','agent_command_sessions','agent_action_proposals','agent_learning_rules','conversation_learning_jobs'].map(table=>get(`SELECT COUNT(*) n FROM ${table} WHERE company_id=?`,[actor.company]).n),before=counts(),beforeRequests=requests.length;
+ const blocked=[['GET','/api/agent/config'],['PUT','/api/agent/config',{name:'Unselected change'}],['GET','/api/agent/workspace'],['GET','/api/agent/command/sessions'],['POST','/api/agent/command/sessions',{title:'Unselected session'}],['GET',`/api/agent/command/sessions/${session.id}`],['POST',`/api/agent/command/sessions/${session.id}/messages`,{content:'Use linguagem simples.'}],['GET','/api/agent/learning'],['POST','/api/agent/preview',{question:'Oi'}],['GET','/api/knowledge'],['GET','/api/knowledge?include=channels'],['POST','/api/knowledge',{title:'Unselected source',content:'Should not save.'}],['PUT',`/api/knowledge/${document.id}`,{title:'Unselected change',content:'Should not save.'}],['DELETE',`/api/knowledge/${document.id}`],['GET','/api/knowledge/conversation-learning'],['POST','/api/knowledge/conversation-learning',{}]];
+ blocked.push(['POST','/api/agent/transcriptions',{}],['POST','/api/knowledge/conversation-learning/999999/process',{}]);
+ for(const [method,endpoint,body]of blocked){const result=await request(actor,method,endpoint,body);assert.equal(result.status,409,`${method} ${endpoint}: ${JSON.stringify(result.data)}`);assert.equal(result.data.code,'AGENT_CHANNEL_REQUIRED');assert.match(result.data.error,/Selecione e confirme o número de WhatsApp/);assert.doesNotMatch(JSON.stringify(result.data),new RegExp(marker));assert.equal(Object.hasOwn(result.data,'data'),false);}
+ assert.deepEqual(counts(),before);assert.equal(requests.length,beforeRequests);assert.equal(get('SELECT COUNT(*) n FROM agent_command_messages WHERE session_id=?',[session.id]).n,0);
+ const bootstrap=await call(actor,'GET','/api/workspace/bootstrap'),slot=bootstrap.reads.find(item=>item.path==='/api/agent/config');assert.equal(slot.status,409);assert.equal(Object.hasOwn(slot,'data'),false);assert.doesNotMatch(JSON.stringify(bootstrap),new RegExp(marker));
+ const metadata=await call(actor,'GET','/api/agent/channels');assert.equal(metadata.channels.length,2);assert.doesNotMatch(JSON.stringify(metadata),new RegExp(marker));
+ const config=await call(actor,'GET',path('agent/config',actor.a));assert.equal(config.name,marker+'_A');assert.doesNotMatch(JSON.stringify(config),new RegExp(marker+'_B'));
+ assert.equal((await call(actor,'GET',path('agent/workspace',actor.a))).session.id,session.id);assert.equal((await call(actor,'GET',path('knowledge',actor.a)))[0].id,document.id);
+ const bodySelected=await call(actor,'PUT','/api/agent/config',{phone_number_id:actor.b,name:marker+'_BODY'});assert.equal(bodySelected.phone_number_id,actor.b);assert.equal(bodySelected.name,marker+'_BODY');
+ await call(actor,'PUT',path('agent/config',actor.a),{phone_number_id:actor.b,name:'Conflicting selection'},400);assert.equal((await call(actor,'GET',path('agent/config',actor.a))).name,marker+'_A');
+});
+
+test('HTTP zero-number and single-number workspaces retain automatic channel selection',async()=>{
+ for(const amount of [0,1]){
+  const actor=await signed(fixture());credentials(actor,amount?actor.a:null,{phones:amount?[actor.a]:[]});ensureAgentChannels(actor.company);
+  const metadata=await call(actor,'GET','/api/agent/channels');assert.equal(metadata.channels.length,amount);
+  const config=await call(actor,'GET','/api/agent/config');assert.equal(config.phone_number_id,amount?actor.a:null);
+  const document=await call(actor,'POST','/api/knowledge',{title:'Automatically scoped source',content:'Compatible automatic channel selection.'});assert.equal(document.phone_number_id,amount?actor.a:'__legacy_instagram__');
+  const session=await call(actor,'POST','/api/agent/command/sessions',{title:'Automatically scoped chat'});assert.equal((await call(actor,'GET','/api/agent/workspace')).session.id,session.id);
+  assert.equal((await call(actor,'GET','/api/workspace/bootstrap')).reads.find(item=>item.path==='/api/agent/config').status,200);
+ }
 });
 
 test('actual learning HTTP routes keep simultaneous jobs and delayed generated documents in their selected channels',async()=>{
