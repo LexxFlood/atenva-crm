@@ -1,3 +1,4 @@
+import {conversationAgentChannel} from './agent-channel-scope.js';
 import {inboxBlocked} from './inbox-actions.js';
 import {validateMediaRange,mediaError} from './media-stream.js';
 import {assertVoiceNoteFormat} from './voice-note-format.js';
@@ -6,9 +7,9 @@ import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { acceptsMetaVerifyToken, companyForMetaIdentifiers, companyForMetaWebhook, metaConfig, metaIsConfigured } from './integrations.js';
 import { get } from './db.js';
 
-export function whatsappDeliveryStatus(companyId=1) {
-  const cfg=config(companyId);
-  const official=metaIsConfigured(companyId);
+export function whatsappDeliveryStatus(companyId=1,phoneNumberId=undefined) {
+  const cfg=config(companyId,{phoneNumberId});
+  const official=metaIsConfigured(companyId,phoneNumberId||'');
   const simulated=process.env.WHATSAPP_SIMULATE==='true' && process.env.NODE_ENV!=='production';
   return {configured:official,provider:official?'meta':simulated?'simulation':null,simulated,
     credentials_present:Boolean(cfg.token&&cfg.phoneNumberId)};
@@ -26,12 +27,12 @@ export function customerWindowIsOpen(value,at=Date.now()) {
   return Number.isFinite(milliseconds)&&milliseconds>at;
 }
 
-function validateRecipient(to,companyId,{template=false,conversationId}={}) {
+function validateRecipient(to,companyId,{template=false,conversationId,phoneNumberId}={}) {
   if(!/^\d{10,15}$/.test(String(to)))throw Object.assign(new Error('Telefone de destino inválido.'),{statusCode:400,retryable:false});
   const contact=get(`SELECT * FROM contacts WHERE company_id=? AND (whatsapp_id=? OR replace(replace(replace(replace(replace(phone,'+',''),' ',''),'-',''),'(',''),')','')=?)`,[companyId,String(to),String(to)]);
   if(contact&&inboxBlocked(companyId,contact.id))throw Object.assign(new Error('Envios para este contato estão bloqueados no Atenva.'),{statusCode:409,retryable:false});
   if(contact?.consent_status==='revoked')throw Object.assign(new Error('Contato recusou o recebimento de mensagens.'),{statusCode:400,retryable:false});
-  if(!template && metaIsConfigured(companyId)){
+  if(!template && config(companyId,{conversationId,phoneNumberId}).connected){
     const conversation=contact && (conversationId ? get('SELECT customer_window_until FROM conversations WHERE id=? AND contact_id=?',[conversationId,contact.id]) : get('SELECT customer_window_until FROM conversations WHERE contact_id=? ORDER BY id DESC LIMIT 1',[contact.id]));
     if(!customerWindowIsOpen(conversation?.customer_window_until))
       throw Object.assign(new Error('Janela de atendimento encerrada. Use um modelo aprovado pela Meta para retomar o contato.'),{statusCode:400,code:'WHATSAPP_WINDOW_CLOSED',retryable:false});
@@ -72,12 +73,10 @@ export function metaTestRecipient(to, cfg) {
 
 function config(companyId=1, {conversationId,phoneNumberId} = {}) {
   let replyPhone=phoneNumberId||'';
-  if(conversationId&&!replyPhone){
-    const message=get(`SELECT json_extract(m.metadata,'$.phone_number_id') AS phone FROM messages m
-      JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id
-      WHERE m.conversation_id=? AND ct.company_id=? AND m.direction='inbound'
-      AND json_extract(m.metadata,'$.phone_number_id') IS NOT NULL ORDER BY m.id DESC LIMIT 1`,[conversationId,companyId]);
-    replyPhone=message?.phone||'';
+  if(conversationId){
+    const actual=conversationAgentChannel(companyId,conversationId);
+    if(actual&&replyPhone&&String(actual)!==String(replyPhone))throw Object.assign(new Error('O número de origem desta conversa mudou. Atualize antes de enviar.'),{statusCode:409,code:'WHATSAPP_CHANNEL_CHANGED',retryable:false});
+    replyPhone=actual||replyPhone;
   }
   const saved = metaConfig(companyId,replyPhone);
   return {
@@ -214,14 +213,14 @@ export function prepareWhatsAppAudioDelivery(to,companyId=1,options={}){
 }
 export async function sendWhatsAppAudio(to,audioBase64,companyId=1,mimeType='audio/ogg',options={}){return prepareWhatsAppAudioDelivery(to,companyId,options)(audioBase64,mimeType);}
 
-export async function sendWhatsAppTemplate(to, template, companyId = 1, options = {}) {
+export function prepareWhatsAppTemplateDelivery(to, template, companyId = 1, options = {}) {
   if(String(to||'').startsWith('instagram:'))throw Object.assign(new Error('Este destinatário pertence ao Instagram; use a conversa do Direct.'),{statusCode:409});
-  validateRecipient(to,companyId,{template:true});
+  validateRecipient(to,companyId,{...options,template:true});
   const cfg = config(companyId,options);
   if (!cfg.token || !cfg.phoneNumberId) {
-    return simulationOrThrow(companyId);
+    {const simulated=simulationOrThrow(companyId);return async()=>simulated;}
   }
-  if(!cfg.connected)return simulationOrThrow(companyId);
+  if(!cfg.connected){const simulated=simulationOrThrow(companyId);return async()=>simulated;}
   const variables = Array.isArray(template.variables) ? template.variables.filter(value => value !== undefined && value !== null).map(value => String(value)) : [];
   const payload = {
     messaging_product: 'whatsapp',
@@ -231,12 +230,14 @@ export async function sendWhatsAppTemplate(to, template, companyId = 1, options 
     template: { name: template.name, language: { code: template.language || 'pt_BR' } }
   };
   if (variables.length) payload.template.components = [{ type: 'body', parameters: variables.map(text => ({ type: 'text', text })) }];
-  return providerRequest(`https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/messages`, {
+  return ()=>providerRequest(`https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/messages`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${cfg.token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
   });
 }
+
+export async function sendWhatsAppTemplate(to,template,companyId=1,options={}){return prepareWhatsAppTemplateDelivery(to,template,companyId,options)();}
 
 export async function downloadWhatsAppMedia(mediaId, companyId=1, phoneNumberId='') {
   return prepareMetaMedia(mediaId,companyId,phoneNumberId)();

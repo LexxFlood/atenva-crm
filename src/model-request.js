@@ -22,7 +22,11 @@ export function modelRequestOptions(endpoint,model,{structuredLead=false}={}) {
     max_completion_tokens:maxTokens,reasoning_effort:'low',
     response_format:structuredLead?{type:'json_schema',json_schema:{name:'crm_lead_response',strict:true,schema:responseSchema}}:{type:'json_object'}
   };
-  return {max_tokens:maxTokens,response_format:{type:'json_object'}};
+  // The verified GPT-5.4 Gateway models support disabling reasoning. Routine
+  // structured CRM replies must spend the small output budget on the answer,
+  // rather than exhausting it on hidden reasoning and returning empty JSON.
+  const gateway=new URL(endpoint).hostname==='ai-gateway.vercel.sh';
+  return {max_tokens:maxTokens,...(gateway&&/^openai\/gpt-5\.4(?:-|$)/.test(model)?{reasoning_effort:'none'}:{}),response_format:{type:'json_object'}};
 }
 
 const intents = new Set(['saudacao','produto','preco','agendamento','duvida_geral','pedido_humano','reclamacao','desconto']);

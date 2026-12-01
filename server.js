@@ -1,3 +1,7 @@
+import {requestAgentChannel} from './src/agent-workspace-api.js';
+import {agentChannelRowSql,resolveAgentChannel} from './src/agent-channel-scope.js';
+import {prepareAgentTranscription,agentTranscriptResult,MAX_AGENT_AUDIO_REQUEST_BYTES} from './src/agent-transcription.js';
+import {conversationLearningJob} from './src/conversation-learning.js';
 import {createIntelligenceDispatcher} from './src/intelligence-dispatch.js';
 import {flushIntelligenceEvidence} from './src/intelligence-evidence.js';
 import {setConversationSummaryJobListener,pendingConversationSummaryJobs,processPendingConversationSummaries,seedPendingConversationSummaries} from './src/conversation-summary-jobs.js';
@@ -47,7 +51,7 @@ import { fileURLToPath } from 'node:url';
 import { beginAgentCommandMessage, refreshAgentCommandMessage, finishAgentCommandMessage, prepareConversationTextDelivery, finishConversationTextDelivery, prepareConversationAttachmentDelivery, finishConversationAttachmentDelivery, processScheduledMessages, prepareConversationMedia, prepareConversationTranscription, saveConversationTranscription, readConversationPage, routeApi } from './src/api.js';
 import { seed } from './src/seed.js';
 import { verifyChallenge, verifySignature, whatsappDeliveryStatus } from './src/whatsapp.js';
-import { authenticate, clearCookie, ensureAdminCredentials, prepareLogin, finishLogin, logout, promoteConfiguredMasters, refreshCookie } from './src/auth.js';
+import { authenticate, clearCookie, ensureAdminCredentials, prepareLogin, finishLogin, logout, promoteConfiguredMasters, refreshCookie, requireRole } from './src/auth.js';
 import { completeMetaAuthorization, metaIsConfigured, metaOauthStatus, verifyMetaLeadChallenge, verifyMetaLeadSignature } from './src/integrations.js';
 import { recalculateQualifications } from './src/qualification.js';
 import { db, databasePath, get, run, now, reloadDatabaseFromSnapshot, withChatDatabaseRead } from './src/db.js';
@@ -108,7 +112,7 @@ function scheduleConversationLearning(companyId,jobId){
   conversationLearningRuns.set(key,true);
   const read=callback=>withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},callback);
   const write=callback=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{const result=callback();await persistDatabaseSnapshot(databasePath,db);return result;});
-  try{await processConversationLearningJobs({read,write,companyId,jobId,deadline:Date.now()+70000,maxBatches:2});}
+  try{const phoneNumberId=await read(()=>{const job=get('SELECT phone_number_id FROM conversation_learning_jobs WHERE company_id=? AND id=?',[companyId,jobId]);if(!job)throw Object.assign(Error('Análise não encontrada.'),{statusCode:404});return job.phone_number_id==='__legacy_instagram__'?null:job.phone_number_id||null;});await processConversationLearningJobs({read,write,companyId,jobId,phoneNumberId,deadline:Date.now()+70000,maxBatches:2});}
   catch(error){console.error('[conversation-learning]',error.code||'LEARNING_PROCESSING_FAILED');}
   finally{conversationLearningRuns.delete(key);}
  };
@@ -194,21 +198,20 @@ async function handleConversationLearningRequest(request,response,url){
  try{
   if(!sameOrigin(request))return sendJson(response,403,{error:'Origem da solicitação recusada.'});
   if(!allowRate(`learning-process:${clientIp(request)}`,30,60000))return sendJson(response,429,{error:'Aguarde antes de retomar a análise.'});
-  const raw=await readBody(request,{maxBytes:4096});if(raw.length){try{JSON.parse(raw.toString());}catch{return sendJson(response,400,{error:'JSON inválido.'});}}
+  const raw=await readBody(request,{maxBytes:4096});let body;try{body=raw.length?JSON.parse(raw.toString()):{};}catch{return sendJson(response,400,{error:'JSON inválido.'});}
   const jobId=Number(url.pathname.match(/\/(\d+)\/process$/)[1]);let actor;
-  const authorize=companyId=>{
+  const authorize=(companyId,requestedJobId,jobPhone)=>{
    const auth=authenticate(request);if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});
    if(request.headers['x-csrf-token']!==auth.csrfToken)throw Object.assign(new Error('Atualize a sessão para continuar.'),{statusCode:403});
-   const access=requireConversationLearningAccess(auth);
-   if(actor&&(actor.userId!==access.userId||actor.companyId!==access.companyId||actor.csrfToken!==auth.csrfToken)||companyId&&access.companyId!==companyId)throw Object.assign(new Error('A empresa ou sessão mudou durante a análise.'),{statusCode:403});
-   actor={...access,csrfToken:auth.csrfToken};return access;
+   const access=requireConversationLearningAccess(auth),phone=requestAgentChannel(access.companyId,url,body);
+   if(actor&&(actor.userId!==access.userId||actor.companyId!==access.companyId||actor.csrfToken!==auth.csrfToken||actor.phoneNumberId!==phone)||companyId&&access.companyId!==companyId||requestedJobId&&requestedJobId!==jobId||jobPhone!==undefined&&jobPhone!==phone)throw Object.assign(new Error('A empresa, o número ou a sessão mudou durante a análise.'),{statusCode:403});
+   conversationLearningJob(access.companyId,jobId,phone);actor={...access,csrfToken:auth.csrfToken,phoneNumberId:phone};return access;
   };
   const read=callback=>withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},callback);
   const write=callback=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{const result=callback();await persistDatabaseSnapshot(databasePath,db);return result;});
   await read(()=>authorize());
-  const result=await processConversationLearningJobs({read,write,companyId:actor.companyId,jobId,authorize,deadline:Date.now()+65000,maxBatches:1});
-  await read(()=>authorize(actor.companyId));
-  return sendJson(response,200,result);
+  const result=await processConversationLearningJobs({read,write,companyId:actor.companyId,jobId,phoneNumberId:actor.phoneNumberId,authorize,deadline:Date.now()+65000,maxBatches:1});
+  await read(()=>authorize(actor.companyId,jobId,actor.phoneNumberId));return sendJson(response,200,result);
  }catch(error){console.error('[conversation-learning]',error.code||'LEARNING_PROCESSING_FAILED');return sendJson(response,error.statusCode||503,{error:error.statusCode?error.message:'Não foi possível continuar a análise. O progresso anterior foi preservado.'});}
 }
 
@@ -536,6 +539,28 @@ async function handleRequest(request, response, deferWebhookResponse) {
   }
 }
 
+async function handleAgentTranscriptionRequest(request,response,url){
+ try{
+  if(!sameOrigin(request))return sendJson(response,403,{error:'Origem da solicitação recusada.'});
+  if(!allowRate(`agent-transcription:${clientIp(request)}`,16,60000))return sendJson(response,429,{error:'Aguarde um momento antes de transcrever outro áudio.'},{'Retry-After':'60'});
+  const raw=await readBody(request,{maxBytes:MAX_AGENT_AUDIO_REQUEST_BYTES});let body;try{body=JSON.parse(raw.toString('utf8'));}catch{throw Object.assign(Error('Áudio inválido.'),{statusCode:400});}
+  const identity=auth=>JSON.stringify([auth.sessionId,auth.csrfToken,auth.user.id,auth.user.companyId,auth.user.role,auth.user.companyRole,auth.user.permissions]);
+  let actor;
+  const authorize=()=>{
+   const auth=authenticate(request);if(!auth)throw Object.assign(Error('Inicie sessão para continuar.'),{statusCode:401});requireRole(auth,['admin','manager']);
+   if(request.headers['x-csrf-token']!==auth.csrfToken)throw Object.assign(Error('Atualize a sessão para continuar.'),{statusCode:403});
+   const phone=requestAgentChannel(auth.user.companyId,url,body);
+   if(actor&&(actor.identity!==identity(auth)||actor.phone!==phone))throw Object.assign(Error('A empresa, o número ou a sessão mudou durante a transcrição.'),{statusCode:403});
+   if(body.session_id&&!get(`SELECT s.id FROM agent_command_sessions s WHERE s.id=? AND s.company_id=? AND ${agentChannelRowSql(auth.user.companyId,phone,'s')}`,[Number(body.session_id),auth.user.companyId]))throw Object.assign(Error('Conversa do agente não encontrada neste número.'),{statusCode:404});
+   actor={identity:identity(auth),phone};return auth;
+  };
+  const prepared=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{authorize();return prepareAgentTranscription(body);});
+  const text=agentTranscriptResult(await prepared.transcribe());
+  await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},authorize);
+  return sendJson(response,200,{text,phone_number_id:actor.phone});
+ }catch(error){if(!error.statusCode||error.statusCode>=500)console.error('[agent-transcription]',error.code||'TRANSCRIPTION_FAILED');return sendJson(response,error.statusCode||502,{error:error.statusCode?error.message:'Não foi possível transcrever o áudio. Tente novamente ou escreva sua mensagem.'});}
+}
+
 // O modelo pode levar vários segundos para responder. Mantemos o banco
 // sincronizado somente durante a leitura e a gravação, liberando a fila do
 // CRM e a reserva distribuída enquanto aguardamos a resposta externa.
@@ -557,14 +582,15 @@ async function handleAgentModelRequest(request, response, url) {
       if (request.headers['x-csrf-token'] !== auth.csrfToken) throw Object.assign(new Error('Proteção de sessão inválida. Atualize a página.'), { statusCode:403 });
       if(!Number.isSafeInteger(Number(auth.user.companyId))||Number(auth.user.companyId)<1)throw Object.assign(Error('Selecione uma empresa para usar o agente.'),{statusCode:403});
       const state = isCommand
-        ? beginAgentCommandMessage({ sessionId:commandMatch[1], content:body.content, context:auth })
-        : prepareAgentPreview({ companyId:auth.user.companyId, question:body.question });
+        ? beginAgentCommandMessage({sessionId:commandMatch[1],content:body.content,phoneNumberId:requestAgentChannel(auth.user.companyId,url,body),clientRequestId:body.client_request_id,context:auth})
+        : prepareAgentPreview({companyId:auth.user.companyId,question:body.question,phoneNumberId:requestAgentChannel(auth.user.companyId,url,body)});
       await persistDatabaseSnapshot(databasePath,db);
       return { state, userId:auth.user.id, companyId:auth.user.companyId,authority:authority(auth) };
     });
 
     // Somente dados já copiados para a requisição: nenhuma leitura SQLite
     // durante a chamada de rede, mesmo que outra requisição recarregue o DB.
+    if(isCommand&&prepared.state.completed)return sendJson(response,200,prepared.state.completed);
     for(let attempt=0;attempt<2;attempt++){
     const generated = isCommand
       ? await completeAgentCommand(prepared.state.prepared)
@@ -575,7 +601,7 @@ async function handleAgentModelRequest(request, response, url) {
       if (!auth || authority(auth)!==prepared.authority) {
         throw Object.assign(new Error('Sessão alterada durante a solicitação.'), { statusCode:403 });
       }
-      if(!isCommand){if(agentBehaviorVersion(prepared.companyId)!==prepared.state.behaviorVersion)throw Object.assign(Error('As instruções do agente mudaram. A resposta anterior foi descartada.'),{statusCode:409,code:'AGENT_CONFIGURATION_CHANGED'});return generated;}
+      if(!isCommand){if(agentBehaviorVersion(prepared.companyId,prepared.state.phoneNumberId)!==prepared.state.behaviorVersion)throw Object.assign(Error('As instruções do agente mudaram. A resposta anterior foi descartada.'),{statusCode:409,code:'AGENT_CONFIGURATION_CHANGED'});return generated;}
       const value = finishAgentCommandMessage({ task:prepared.state, plan:generated, context:auth });
       await persistDatabaseSnapshot(databasePath,db);
       return value;
@@ -585,7 +611,7 @@ async function handleAgentModelRequest(request, response, url) {
       if(error.code!=='AGENT_CONFIGURATION_CHANGED'||attempt!==0)throw error;
       prepared=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{
         const auth=authenticate(request);if(!auth||authority(auth)!==prepared.authority)throw Object.assign(Error('Sessão alterada durante a solicitação.'),{statusCode:403});
-        return {...prepared,state:isCommand?refreshAgentCommandMessage({task:prepared.state,context:auth}):prepareAgentPreview({companyId:auth.user.companyId,question:body.question})};
+        return {...prepared,state:isCommand?refreshAgentCommandMessage({task:prepared.state,context:auth}):prepareAgentPreview({companyId:auth.user.companyId,question:body.question,phoneNumberId:requestAgentChannel(auth.user.companyId,url,body)})};
       });
     }
     }
@@ -998,6 +1024,7 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
   if(['GET','HEAD'].includes(request.method)&&/^\/api\/conversations\/\d+\/messages\/\d+\/media$/.test(url.pathname))return handleConversationMediaRequest(request,response,url);
   if(request.method==='GET'&&metaReadPaths.has(url.pathname))return handleMetaReadRequest(request,response,url);
   if(request.method==='GET'&&(googleReadPaths.has(url.pathname)||/^\/api\/email\/messages\/[A-Za-z0-9_-]+$/.test(url.pathname)))return handleGoogleReadRequest(request,response,url);
+  if(request.method==='POST'&&url.pathname==='/api/agent/transcriptions')return handleAgentTranscriptionRequest(request,response,url);
   if (request.method === 'POST' && (url.pathname === '/api/agent/preview' || /^\/api\/agent\/command\/sessions\/\d+\/messages$/.test(url.pathname))) {
     return handleAgentModelRequest(request,response,url);
   }

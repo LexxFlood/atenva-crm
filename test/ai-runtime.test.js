@@ -2,6 +2,7 @@ import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
+import {createCipheriv,createHash,randomBytes} from 'node:crypto';
 
 process.env.DATABASE_PATH=join(process.cwd(),'data','ai-runtime.test.db');
 process.env.WHATSAPP_SIMULATE='true';
@@ -14,6 +15,7 @@ const {processWebhook}=await import('../src/api.js');
 const {inboundAgentTiming}=await import('../src/agent-runtime.js');
 const {registerBackgroundTask}=await import('../src/background-task.js');
 const {validateLeadResponse}=await import('../src/model-request.js');
+const {ensureAgentChannels,writeChannelAgentConfig}=await import('../src/agent-channel-scope.js');
 const originalFetch=globalThis.fetch;
 let serial=0;
 
@@ -37,6 +39,10 @@ test('o webhook pode registrar o atendimento no ciclo de vida da Function da Ver
 beforeEach(()=>{
   for (const key of ['AI_API_URL','AI_API_KEY','AI_MODEL','AI_GATEWAY_API_KEY','VERCEL_OIDC_TOKEN','AI_INBOUND_DEBOUNCE_MS','AI_INBOUND_MAX_WAIT_MS']) delete process.env[key];
   run("DELETE FROM settings WHERE key LIKE 'agent-runtime:%'");
+  // Each test starts with a fresh number catalog and its corresponding profiles.
+  run("DELETE FROM settings WHERE key LIKE 'integration:meta-whatsapp%'");
+  run('DELETE FROM agent_channel_configs WHERE company_id=1');
+  run('DELETE FROM agent_channel_defaults WHERE company_id=1');
   run('UPDATE company_agent_config SET enabled=1,autonomy_level=1 WHERE company_id=1');
   globalThis.fetch=async()=>{throw new Error('Unexpected network');};
 });
@@ -120,8 +126,14 @@ test('debounce configurado persiste, agrupa a conversa e ignora webhook duplicad
 
 test('áudio do webhook não faz chamadas de rede sob o lock e chega transcrito ao histórico agrupado',async()=>{
   let networkCalls=0;
+  const phoneNumberId='910121',businessAccountId='810121';
+  const value={accessToken:'synthetic-only',phoneNumberId,businessAccountId,apiVersion:'v26.0'};
+  const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',createHash('sha256').update(process.env.INTEGRATION_ENCRYPTION_KEY||process.env.SESSION_SECRET||'verde-local-integration-key').digest(),iv);
+  const encrypted=Buffer.concat([cipher.update(JSON.stringify(value)),cipher.final()]);
+  run('INSERT INTO settings(key,value) VALUES(?,?)',['integration:meta-whatsapp:1',['v1',iv.toString('base64url'),cipher.getAuthTag().toString('base64url'),encrypted.toString('base64url')].join('.')]);
+  ensureAgentChannels(1);writeChannelAgentConfig(1,phoneNumberId,{enabled:1,autonomy_level:1});
   const phone=`5511800${String(++serial).padStart(6,'0')}`;
-  const metaEvent=(message)=>({entry:[{id:'wa-business-test',changes:[{value:{metadata:{phone_number_id:'wa-number-test'},
+  const metaEvent=(message)=>({entry:[{id:businessAccountId,changes:[{value:{metadata:{phone_number_id:phoneNumberId},
     contacts:[{profile:{name:'Cliente voz'}}],messages:[{from:phone,timestamp:String(Math.floor(Date.now()/1000)),...message}]}}]}]});
   const queued=[];
   const audio=metaEvent({id:`wamid.audio-test-${serial}`,type:'audio',audio:{id:'media-audio-id',mime_type:'audio/ogg'}});
@@ -172,7 +184,8 @@ test('áudio do webhook não faz chamadas de rede sob o lock e chega transcrito 
 
 test('janela do lote tem teto de 60 segundos e configuração pertence à empresa',()=>{
   run('INSERT INTO settings(key,value) VALUES (?,?)',['agent-runtime:1',JSON.stringify({debounce_ms:7000,max_wait_ms:60000})]);
-  assert.equal(inboundAgentTiming(1).debounceMs,7000);assert.equal(inboundAgentTiming(999).debounceMs,0);
+  const otherCompany=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Timing tenant','runtime-timing-tenant','active')").lastInsertRowid);
+  assert.equal(inboundAgentTiming(1).debounceMs,7000);assert.equal(inboundAgentTiming(otherCompany).debounceMs,0);
   const f=fixture();const first=inbound(f,'Olá',new Date(Date.now()-65_000).toISOString());queueInboundMessage(f.conversationId,first);
   const second=inbound(f,'Mais uma informação');queueInboundMessage(f.conversationId,second);
   assert.ok(Date.parse(get('SELECT next_attempt_at FROM inbound_agent_jobs WHERE message_id=?',[second]).next_attempt_at)<=Date.now());

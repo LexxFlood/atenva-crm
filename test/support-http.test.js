@@ -76,7 +76,7 @@ async function call(actor,method,path,body,status=200,headers={}){const result=a
 function inspectSnapshot(callback){const path=join(directory,`verified-${++inspectionSerial}.sqlite`);writeFileSync(path,remote.bytes);const copy=new DatabaseSync(path,{readOnly:true});try{return callback(copy);}finally{copy.close();rmSync(path,{force:true});}}
 function startOldSchemaRemote(){
  database.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();const oldPath=join(directory,'old-authoritative.sqlite');copyFileSync(database.databasePath,oldPath);
- const old=new DatabaseSync(oldPath);old.exec('PRAGMA foreign_keys=ON;DROP TABLE IF EXISTS support_attachments;DROP TABLE IF EXISTS support_tickets;DROP TABLE IF EXISTS conversation_learning_jobs;');old.prepare("DELETE FROM settings WHERE key IN('support-schema:v1','conversation-learning:v1')").run();old.close();
+ const old=new DatabaseSync(oldPath);old.exec('PRAGMA foreign_keys=ON;DROP TABLE IF EXISTS support_attachments;DROP TABLE IF EXISTS support_tickets;DROP TABLE IF EXISTS conversation_learning_jobs;');old.prepare("DELETE FROM settings WHERE key IN('support-schema:v1','conversation-learning:v1','conversation-learning:v2')").run();old.close();
  let bytes=readFileSync(oldPath),version=1,etag='"support-fixture-1"';
  const value={events:[],gate:null,entered:null,get bytes(){return bytes;},fetch:async(url,options)=>{
   const action=url.searchParams.get('action');
@@ -98,7 +98,7 @@ after(async()=>{remote?.gate?.resolve();storage.gate?.resolve();server.closeAllC
 test('an old schema hydrates, Storage uploads release the CRM queue, and durable references precede HTTP success',async()=>{
  const store=startOldSchemaRemote();
  assert.deepEqual((await call(agent,'GET','/api/support/tickets')).data,[]);
- for(const name of ['support_tickets','support_attachments','conversation_learning_jobs'])assert.ok(get("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",[name]));
+ for(const name of ['support_tickets','support_attachments','conversation_learning_jobs'])assert.ok(get("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",[name]),`Missing hydrated table: ${name}`);
  const uploadGate=Promise.withResolvers(),uploadEntered=Promise.withResolvers(),gate=Promise.withResolvers(),entered=Promise.withResolvers();storage.gate=uploadGate;storage.entered=uploadEntered;
  let settled=false;const pending=call(agent,'POST','/api/support/tickets',input);pending.then(()=>{settled=true;},()=>{settled=true;});
  try{
@@ -113,7 +113,7 @@ test('an old schema hydrates, Storage uploads release the CRM queue, and durable
   assert.match(result.headers.get('cache-control'),/no-store/);assert.equal(JSON.stringify(ticket).includes(input.attachments[0].data_base64),false);
   inspectSnapshot(copy=>{
    for(const name of ['support_tickets','support_attachments','conversation_learning_jobs'])assert.ok(copy.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
-   for(const key of ['support-schema:v1','conversation-learning:v1'])assert.ok(copy.prepare('SELECT 1 FROM settings WHERE key=?').get(key));
+   for(const key of ['support-schema:v1','conversation-learning:v2'])assert.ok(copy.prepare('SELECT 1 FROM settings WHERE key=?').get(key));
    assert.equal(copy.prepare('SELECT count(*) n FROM support_tickets').get().n,1);
    const attachments=copy.prepare('SELECT * FROM support_attachments ORDER BY position').all();
    assert.equal('content' in attachments[0],false);assert.equal(attachments[0].storage_provider,'supabase');

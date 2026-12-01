@@ -1,9 +1,10 @@
 import { downloadWhatsAppMedia } from './whatsapp.js';
+import {currentVercelOidcToken} from './request-context.js';
 
 export async function transcribeAudio(dataBase64, mimeType) {
   const audio = Buffer.from(dataBase64, 'base64');
   const key = process.env.TRANSCRIPTION_API_KEY || process.env.OPENAI_API_KEY || (process.env.AI_API_URL ? process.env.AI_API_KEY : null);
-  const gatewayKey=process.env.AI_GATEWAY_API_KEY||process.env.VERCEL_OIDC_TOKEN;
+  const gatewayKey=process.env.AI_GATEWAY_API_KEY||process.env.VERCEL_OIDC_TOKEN||currentVercelOidcToken();
   if(!key&&gatewayKey){
     const response=await fetch('https://ai-gateway.vercel.sh/v4/ai/transcription-model',{
       method:'POST',headers:{Authorization:`Bearer ${gatewayKey}`,'Content-Type':'application/json',

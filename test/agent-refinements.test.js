@@ -22,9 +22,10 @@ after(()=>{globalThis.fetch=originalFetch;db.close();rmSync(directory,{recursive
 
 test('safe chat refinements apply immediately for the company without enabling AI or operational actions',async()=>{
  noModel();run('UPDATE company_agent_config SET enabled=0,autonomy_level=0 WHERE company_id=1');const session=await api('POST','/api/agent/command/sessions');
- for(const content of ['Mensagens em parágrafos curtos.','Não fale assim.','Quero mudar o tom de voz para consultivo e simples.']){
+ for(const content of ['Mensagens em parágrafos curtos.','Quero mudar o tom de voz para consultivo e simples.']){
   const result=await api('POST',`/api/agent/command/sessions/${session.id}/messages`,{content});assert.equal(result.actions[0].status,'applied');assert.match(result.message.content,/salv[oa]/i);
  }
+ const unclear=await api('POST',`/api/agent/command/sessions/${session.id}/messages`,{content:'Não fale assim.'});assert.equal(unclear.actions.length,0);assert.match(unclear.message.content,/Como você prefere/);assert.equal(approvedLearningRules(1).some(rule=>rule.instruction==='Não fale assim.'),false);
  const config=companyAgentConfig(1);assert.equal(config.enabled,0);assert.equal(config.autonomy_level,0);assert.match(config.tone,/consultivo/);
  assert.ok(approvedLearningRules(1).some(rule=>rule.instruction==='Mensagens em parágrafos curtos.'));assert.equal(approvedLearningRules(other).length,0);
  const autonomy=await api('POST',`/api/agent/command/sessions/${session.id}/messages`,{content:'Altere autonomia para 3'});assert.equal(autonomy.actions[0].status,'pending');assert.equal(companyAgentConfig(1).autonomy_level,0);
@@ -56,7 +57,12 @@ test('CRM questions and operational instructions cannot authorize model-invented
  const deterministic=finishAgentCommandMessage({task:explicit,context:admin,plan:{reply:'Interpretação inventada',actions:[{type:'update_agent_config',label:'Outro tom',arguments:{tone:'Tom arbitrário do modelo'}}]}});
  assert.equal(deterministic.actions.length,1);assert.equal(deterministic.actions[0].status,'applied');assert.equal(companyAgentConfig(1).tone,'menos formal');
  model(()=>assert.fail('Explicit style adjustments must not wait for a provider'));
- for(const content of ['Use parágrafos curtos.','Não fale dessa forma.','Tom menos formal']){const saved=await api('POST',`/api/agent/command/sessions/${session.id}/messages`,{content});assert.equal(saved.actions[0].status,'applied');}
+ for(const content of ['Use parágrafos curtos.','Tom menos formal']){const saved=await api('POST',`/api/agent/command/sessions/${session.id}/messages`,{content});assert.equal(saved.actions[0].status,'applied');}
+});
+
+test('vague corrections clarify without consulting a model or authorizing invented preferences',async()=>{
+ model(()=>assert.fail('A vague correction cannot invent a desired preference'));const session=await api('POST','/api/agent/command/sessions');for(const content of ['Não fale assim.','Não fale dessa forma.']){const result=await api('POST',`/api/agent/command/sessions/${session.id}/messages`,{content});assert.equal(result.actions.length,0);assert.match(result.message.content,/Como você prefere/);assert.equal(explicitAgentRefinement(content),null);}
+ const clear=explicitAgentRefinement('Não fale assim, use parágrafos curtos.');assert.equal(clear.arguments.instruction,'use parágrafos curtos.');
 });
 
 test('CRM content is isolated in a non-executable data message, never interpolated into the command system prompt',async()=>{

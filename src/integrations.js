@@ -4,6 +4,7 @@ import {clientMetaApp,clientMetaAppStatus,storeClientMetaApp,removeClientMetaApp
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { all, get, now, run, transaction } from './db.js';
 import { managedWhatsAppVerifyToken, managedWhatsAppChallenge } from './whatsapp-verification.js';
+import {ensureAgentChannels} from './agent-channel-scope.js';
 
 const integrationKey = companyId => `integration:meta-whatsapp:${Number(companyId) || 1}`;
 const marketingKey = companyId => `integration:meta-marketing:${Number(companyId) || 1}`;
@@ -36,11 +37,13 @@ function storedMetaConfig(companyId = 1) {
 }
 
 function persistMetaConfig(companyId, payload) {
+  ensureAgentChannels(companyId);
   const encrypted = encrypt(payload);
   run(`INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)
     ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, [integrationKey(companyId), encrypted, now()]);
   if (Number(companyId) === 1) run(`INSERT INTO settings (key,value,updated_at) VALUES ('integration:meta-whatsapp',?,?)
     ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, [encrypted, now()]);
+  ensureAgentChannels(companyId);
 }
 
 function storedMetaMarketingConfig(companyId = 1) {

@@ -1052,7 +1052,7 @@ test('Agente Atenva consulta o CRM, sugere perguntas e cria tarefa vinculada com
   try{
     const session=await routeApi({method:'POST'},null,new URL('http://local/api/agent/command/sessions'),{title:'Copiloto comercial'},admin);
     const summary=await routeApi({method:'POST'},null,new URL(`http://local/api/agent/command/sessions/${session.id}/messages`),{content:'Quantos contatos, negócios e tarefas temos no CRM?'},admin);
-    assert.match(summary.message.content,/No CRM há/);
+    assert.match(summary.message.content,/No CRM da organização há/);
     assert.ok(summary.message.metadata.questions.length>=1);
     const contact=get('SELECT id,name FROM contacts WHERE company_id=? ORDER BY id LIMIT 1',[company.id]);
     const proposed=await routeApi({method:'POST'},null,new URL(`http://local/api/agent/command/sessions/${session.id}/messages`),{content:`Crie uma tarefa para retornar para ${contact.name} amanhã às 10h`},admin);
@@ -1080,7 +1080,7 @@ test('quando a Groq falha, o agente ainda consulta métricas e prepara tarefas s
   try {
     const session=await routeApi({method:'POST'},null,new URL('http://local/api/agent/command/sessions'),{},context);
     const metrics=await routeApi({method:'POST'},null,new URL(`http://local/api/agent/command/sessions/${session.id}/messages`),{content:'Quantos contatos e tarefas temos no CRM?'},context);
-    assert.match(metrics.message.content,/No CRM há/);
+    assert.match(metrics.message.content,/No CRM da organização há/);
     assert.match(metrics.message.content,/modo local foi usado/);
     assert.match(metrics.message.metadata.model.error,/modelo de IA não respondeu/);assert.equal(metrics.message.metadata.model.error_code,'AGENT_MODEL_UNAVAILABLE');
     const contact=get('SELECT id,name FROM contacts WHERE company_id=? LIMIT 1',[company.id]);

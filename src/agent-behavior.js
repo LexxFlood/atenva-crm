@@ -1,5 +1,6 @@
 import {get,run,asJson,now} from './db.js';
 import {createHash} from 'node:crypto';
+import {resolveAgentChannel,channelSettingKey,isLegacyAgentChannel,readChannelAgentConfig} from './agent-channel-scope.js';
 
 export const agentBehaviorChoices={tone:['formal','informal','consultative','welcoming','relaxed'],humanization:['objective','natural','expressive'],message_length:['short','moderate','detailed'],message_splitting:['single','split'],emojis:['off','moderate','frequent'],proactivity:['reactive','balanced','proactive'],questions:['one','multiple'],audio:['off','requested','context'],identity:['explicit','when_asked','no_spontaneous']};
 const fail=message=>Object.assign(new Error(message),{statusCode:400});
@@ -12,7 +13,7 @@ const clock=value=>typeof value==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(val
 
 export function defaultAgentBehavior(legacy={}){
  const hours=typeof legacy.business_hours==='string'?asJson(legacy.business_hours,{}):legacy.business_hours||{},tone=String(legacy.tone||'').toLowerCase();
- return {version:1,tone:/informal/.test(tone)?'informal':/formal/.test(tone)?'formal':/consultiv/.test(tone)?'consultative':/descontra/.test(tone)?'relaxed':'welcoming',humanization:'natural',message_length:'moderate',message_splitting:'single',response_time:{mode:'immediate',fixed_seconds:0,min_seconds:2,max_seconds:5},grouping_seconds:7,emojis:'moderate',formatting:{bold:true,lists:true,paragraphs:true,line_breaks:true},personalization:{name_frequency:'opening',adapt_language:true},proactivity:'balanced',questions:'one',audio:'off',identity:'explicit',operating_hours:{mode:hours.weekdays?.length&&clock(hours.start)&&clock(hours.end)?'scheduled':'always',timezone:hours.timezone||'America/Sao_Paulo',weekdays:hours.weekdays||[1,2,3,4,5],intervals:[{start:hours.start||'09:00',end:hours.end||'18:00'}]},human_intervention:{auto_pause:true,pause_minutes:30,reactivation:'manual'}};
+ return {version:1,tone:/menos formal|mais informal/.test(tone)?'informal':/menos informal|mais formal/.test(tone)?'formal':/informal/.test(tone)?'informal':/formal/.test(tone)?'formal':/consultiv/.test(tone)?'consultative':/descontra/.test(tone)?'relaxed':'welcoming',humanization:'natural',message_length:'moderate',message_splitting:'single',response_time:{mode:'immediate',fixed_seconds:0,min_seconds:2,max_seconds:5},grouping_seconds:7,emojis:'moderate',formatting:{bold:true,lists:true,paragraphs:true,line_breaks:true},personalization:{name_frequency:'opening',adapt_language:true},proactivity:'balanced',questions:'one',audio:'off',identity:'explicit',operating_hours:{mode:hours.weekdays?.length&&clock(hours.start)&&clock(hours.end)?'scheduled':'always',timezone:hours.timezone||'America/Sao_Paulo',weekdays:hours.weekdays||[1,2,3,4,5],intervals:[{start:hours.start||'09:00',end:hours.end||'18:00'}]},human_intervention:{auto_pause:true,pause_minutes:30,reactivation:'manual'}};
 }
 export function validateAgentBehavior(input,existing=defaultAgentBehavior()){
  object(input,'Configuração do atendimento');keys(input,['version',...Object.keys(agentBehaviorChoices),'response_time','grouping_seconds','formatting','personalization','operating_hours','human_intervention'],'Configuração do atendimento');
@@ -31,10 +32,41 @@ export function validateAgentBehavior(input,existing=defaultAgentBehavior()){
  boolean(result.human_intervention.auto_pause,'Pausa quando houver atendimento humano');integer(result.human_intervention.pause_minutes,0,10080,'Tempo de pausa em minutos');choice(result.human_intervention.reactivation,['manual','after_pause','new_message'],'Reativação do agente');
  return result;
 }
-export function agentBehaviorConfigured(companyId){return Boolean(get('SELECT 1 FROM settings WHERE key=?',[`agent-behavior:${companyId}`]));}
-export function agentTimingSignature(companyId){const value=get('SELECT value FROM settings WHERE key=?',[`agent-behavior:${companyId}`])?.value;return value?createHash('sha256').update(value).digest('hex'):null;}
-export function readAgentBehavior(companyId){const legacy=get('SELECT tone,business_hours FROM company_agent_config WHERE company_id=?',[companyId])||{},defaults=defaultAgentBehavior(legacy),saved=asJson(get('SELECT value FROM settings WHERE key=?',[`agent-behavior:${companyId}`])?.value,null);try{return saved?validateAgentBehavior(saved,defaults):defaults;}catch{return defaults;}}
-export function saveAgentBehavior(companyId,input){const value=validateAgentBehavior(input,readAgentBehavior(companyId));run('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[`agent-behavior:${companyId}`,JSON.stringify(value),now()]);return value;}
+function behaviorStorage(companyId,phoneNumberId){
+ const channel=phoneNumberId===null?null:resolveAgentChannel(companyId,phoneNumberId),key=channelSettingKey('agent-behavior',companyId,channel);
+ let saved=get('SELECT value FROM settings WHERE key=?',[key]);
+ // Migration snapshots the original number. Later legacy/Instagram edits must
+ // not leak into an already initialized WhatsApp channel's default behavior.
+ if(!saved&&channel&&isLegacyAgentChannel(companyId,channel)&&!get('SELECT 1 FROM agent_channel_configs WHERE company_id=? AND phone_number_id=?',[companyId,channel]))saved=get('SELECT value FROM settings WHERE key=?',[channelSettingKey('agent-behavior',companyId,null)]);
+ return {channel,key,saved};
+}
+const communicationKeys=['tone','humanization','message_length','message_splitting','emojis','formatting','personalization','proactivity','questions','identity'];
+function communicationStorage(companyId,channel){const key=channelSettingKey('agent-communication',companyId,channel);return {key,saved:asJson(get('SELECT value FROM settings WHERE key=?',[key])?.value,{})};}
+export function agentOperatingBehaviorConfigured(companyId,phoneNumberId=undefined){return Boolean(behaviorStorage(companyId,phoneNumberId).saved);}
+export function agentBehaviorConfigured(companyId,phoneNumberId=undefined){const storage=behaviorStorage(companyId,phoneNumberId);return Boolean(storage.saved||get('SELECT 1 FROM settings WHERE key=?',[channelSettingKey('agent-communication',companyId,storage.channel)]));}
+export function agentTimingSignature(companyId,phoneNumberId=undefined){const value=behaviorStorage(companyId,phoneNumberId).saved?.value;return value?createHash('sha256').update(value).digest('hex'):null;}
+export function readAgentBehavior(companyId,phoneNumberId=undefined){
+ const storage=behaviorStorage(companyId,phoneNumberId),legacy=readChannelAgentConfig(companyId,storage.channel)||{},defaults=defaultAgentBehavior(legacy),saved=asJson(storage.saved?.value,null),overlay=communicationStorage(companyId,storage.channel).saved;
+ // A chat style edit must not silently activate batching, operating windows or
+ // a new opening identity. Only Configurações do Agente enables those controls.
+ const base=!saved&&Object.keys(overlay).length?{...defaults,identity:'when_asked',operating_hours:{...defaults.operating_hours,mode:'always'}}:defaults;
+ let behavior;try{behavior=saved?validateAgentBehavior(saved,base):base;}catch{behavior=base;}
+ const safeOverlay=Object.fromEntries(Object.entries(overlay).filter(([key])=>communicationKeys.includes(key)));
+ try{return validateAgentBehavior(safeOverlay,behavior);}catch{return behavior;}
+}
+export function saveAgentCommunicationBehavior(companyId,input,phoneNumberId=undefined){
+ object(input,'Ajuste de comunicação');keys(input,communicationKeys,'Ajuste de comunicação');
+ const storage=behaviorStorage(companyId,phoneNumberId),current=communicationStorage(companyId,storage.channel),merged={...current.saved};delete merged.version;
+ for(const [key,value]of Object.entries(input))merged[key]=value&&typeof value==='object'&&!Array.isArray(value)?{...(merged[key]||{}),...value}:value;
+ validateAgentBehavior(merged,readAgentBehavior(companyId,storage.channel));
+ run('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[current.key,JSON.stringify({version:1,...merged}),now()]);return readAgentBehavior(companyId,storage.channel);
+}
+export function saveAgentBehavior(companyId,input,phoneNumberId=undefined,{communicationOnly=false}={}){
+ if(communicationOnly)return saveAgentCommunicationBehavior(companyId,input,phoneNumberId);
+ const storage=behaviorStorage(companyId,phoneNumberId),value=validateAgentBehavior(input,readAgentBehavior(companyId,storage.channel));
+ run('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[storage.key,JSON.stringify(value),now()]);
+ run('DELETE FROM settings WHERE key=?',[channelSettingKey('agent-communication',companyId,storage.channel)]);return value;
+}
 
 const names={tone:{formal:'formal',informal:'informal',consultative:'consultivo',welcoming:'acolhedor',relaxed:'descontraído'},humanization:{objective:'objetivo',natural:'natural',expressive:'expressivo'},message_length:{short:'curtas, até cerca de 300 caracteres',moderate:'moderadas, até cerca de 700 caracteres',detailed:'detalhadas quando necessário, até cerca de 1600 caracteres'},proactivity:{reactive:'responda ao que foi perguntado, sem conduzir novas etapas por iniciativa própria',balanced:'sugira um próximo passo pertinente sem pressionar',proactive:'conduza a conversa e sugira próximos passos relevantes, sem inventar compromissos ou ações'},identity:{explicit:'Apresente-se na abertura como assistente de inteligência artificial.',when_asked:'Informe claramente que é inteligência artificial quando perguntarem; não precisa mencionar isso na abertura.',no_spontaneous:'Não mencione espontaneamente que é inteligência artificial; se perguntarem, responda com honestidade.'}};
 export function agentBehaviorPrompt(behavior){

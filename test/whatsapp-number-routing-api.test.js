@@ -88,16 +88,19 @@ test('each number admits a new eligible lead to its configured stage and that ex
  assert.equal(insights.overview.stages.reduce((sum,stage)=>sum+stage.value,0),1,'the routed business is one measurable current-stage fact in its own funnel');
 });
 
-test('a contact arriving through two numbers retains one business and conversation; duplicates do not recreate, move or reopen anything',async()=>{
+test('one contact arriving through two numbers keeps independent conversations and routed businesses; duplicates do not recreate, move or reopen either channel',async()=>{
  const f=await fixture(),from='5511985550001';await setRoute(f,f.first,f.sales.id,f.stages[1].id);await setRoute(f,f.second,f.custom.id,f.customStages[1].id);
  const first=webhook(f,f.first,{from}),second=webhook(f,f.second,{from});await receive(first);const contact=contactByPhone(f.company,from),initial=deals(contact.id)[0];await receive(second);
- assert.equal(deals(contact.id).length,1);assert.equal(deals(contact.id)[0].id,initial.id);assert.equal(deals(contact.id)[0].stage_id,initial.stage_id);assert.equal(get('SELECT COUNT(*) AS n FROM conversations WHERE contact_id=?',[contact.id]).n,1);
- const count=counts(f.company),conversation=get('SELECT * FROM conversations WHERE contact_id=?',[contact.id]);await receive(second);assert.deepEqual(counts(f.company),count);assert.equal(get('SELECT unread_count FROM conversations WHERE id=?',[conversation.id]).unread_count,conversation.unread_count);
+ const conversations=all('SELECT * FROM conversations WHERE contact_id=? ORDER BY id',[contact.id]),firstConversation=conversations.find(row=>row.phone_number_id===f.first),secondConversation=conversations.find(row=>row.phone_number_id===f.second),secondDeal=deals(contact.id).find(row=>row.id!==initial.id);
+ assert.equal(get('SELECT COUNT(*) AS n FROM contacts WHERE company_id=? AND phone=?',[f.company,'+'+from]).n,1);
+ assert.equal(deals(contact.id).length,2);assert.equal(deals(contact.id)[0].id,initial.id);assert.equal(deals(contact.id)[0].stage_id,initial.stage_id);assert.equal(initial.stage_id,f.stages[1].id);assert.equal(secondDeal.stage_id,f.customStages[1].id);assert.equal(conversations.length,2);assert.ok(firstConversation);assert.ok(secondConversation);assert.notEqual(firstConversation.id,secondConversation.id);
+ for(const [conversation,business]of[[firstConversation,initial],[secondConversation,secondDeal]])assert.equal(get('SELECT deal_id FROM workflow_conversation_deals WHERE company_id=? AND conversation_id=? AND is_primary=1',[f.company,conversation.id]).deal_id,business.id);
+ const count=counts(f.company);await receive(second);assert.deepEqual(counts(f.company),count);assert.deepEqual(all('SELECT id,unread_count FROM conversations WHERE contact_id=? ORDER BY id',[contact.id]).map(({id,unread_count})=>[id,unread_count]),conversations.map(({id,unread_count})=>[id,unread_count]));
  const mismatched=structuredClone(first);change(mismatched).value.metadata.phone_number_id=f.second;await assert.rejects(()=>receive(mismatched),error=>error.statusCode===409);assert.deepEqual(counts(f.company),count);
  const other=await fixture(),foreignBefore=counts(other.company),foreignReplay=webhook(other,other.first,{from,id:change(first).value.messages[0].id});await assert.rejects(()=>receive(foreignReplay),error=>error.statusCode===409);assert.deepEqual(counts(other.company),foreignBefore);assert.deepEqual(counts(f.company),count);
- run("UPDATE deals SET status='lost',closed_at=? WHERE id=?",[new Date().toISOString(),initial.id]);run("UPDATE conversations SET status='closed' WHERE id=?",[conversation.id]);
+ run("UPDATE deals SET status='lost',closed_at=? WHERE id=?",[new Date().toISOString(),initial.id]);run("UPDATE conversations SET status='closed' WHERE id=?",[firstConversation.id]);
  await receive(first);assert.deepEqual(counts(f.company),count,'a replay after closing must not create an empty conversation');
- await receive(webhook(f,f.second,{from}));assert.equal(deals(contact.id).length,1);assert.equal(deals(contact.id)[0].status,'lost');assert.equal(deals(contact.id)[0].stage_id,initial.stage_id);assert.equal(get('SELECT COUNT(*) AS n FROM conversations WHERE contact_id=?',[contact.id]).n,2);
+ await receive(webhook(f,f.second,{from}));assert.equal(deals(contact.id).length,2);assert.equal(deals(contact.id)[0].status,'lost');assert.equal(deals(contact.id)[0].stage_id,initial.stage_id);assert.equal(get('SELECT status FROM conversations WHERE id=?',[firstConversation.id]).status,'closed');assert.equal(get('SELECT stage_id FROM deals WHERE id=?',[secondDeal.id]).stage_id,f.customStages[1].id);assert.equal(get('SELECT status FROM deals WHERE id=?',[secondDeal.id]).status,'open');assert.equal(get('SELECT COUNT(*) AS n FROM conversations WHERE contact_id=?',[contact.id]).n,2);
 });
 
 test('unconfigured and subsequently invalid destinations use the first visible default sales stage without losing the incoming message',async()=>{
@@ -118,18 +121,24 @@ test('inbound routing respects all contact classifications and revoked consent',
  const from='5511975559999',id=Number(run("INSERT INTO contacts(company_id,name,phone,commercial_type,consent_status) VALUES(?,?,?,'lead','revoked')",[f.company,'Sem consentimento','+'+from]).lastInsertRowid);await receive(webhook(f,f.first,{from}));assert.equal(deals(id).length,0);assert.ok(get('SELECT id FROM conversations WHERE contact_id=?',[id]));
 });
 
-test('the latest inbound number remains the reply sender independently of routing and the globally active number',async()=>{
+test('each explicit conversation sends through its pinned number even when another number received the latest message or is globally active',async()=>{
  const f=await fixture(),from='5511965550001';await setRoute(f,f.first,f.sales.id,f.stages[1].id);await setRoute(f,f.second,f.custom.id,f.customStages[1].id);
- await receive(webhook(f,f.second,{from}));await receive(webhook(f,f.first,{from}));const contact=contactByPhone(f.company,from),conversation=get('SELECT * FROM conversations WHERE contact_id=?',[contact.id]);
- assert.equal(deals(contact.id)[0].stage_id,f.customStages[1].id);assert.equal(metaConfig(f.company).phoneNumberId,f.second);
- const calls=[];globalThis.fetch=async(input,options={})=>{const url=new URL(input);assert.equal(url.hostname,'graph.facebook.com');
+ await receive(webhook(f,f.second,{from}));await receive(webhook(f,f.first,{from}));const contact=contactByPhone(f.company,from),conversationA=get('SELECT * FROM conversations WHERE contact_id=? AND phone_number_id=?',[contact.id,f.first]),conversationB=get('SELECT * FROM conversations WHERE contact_id=? AND phone_number_id=?',[contact.id,f.second]);
+ assert.equal(deals(contact.id).length,2);assert.equal(deals(contact.id)[0].stage_id,f.customStages[1].id);assert.equal(metaConfig(f.company).phoneNumberId,f.second);assert.notEqual(conversationA.id,conversationB.id);
+ const calls=[],expected=[f.first,f.second,f.second];globalThis.fetch=async(input,options={})=>{const url=new URL(input);assert.equal(url.hostname,'graph.facebook.com');
   const path=url.pathname.replace(/^\/v\d+\.\d+/,'');
   if([`/${f.first}`,`/${f.second}`].includes(path))return Response.json({display_phone_number:'+5511965550000',verified_name:'Empresa fixture',quality_rating:'GREEN'});
   if(path===`/${f.waba}/subscribed_apps`)return Response.json({success:true});
   if(path===`/${f.waba}`&&url.searchParams.get('fields')?.startsWith('analytics.'))return Response.json({analytics:{data:[]}});
-  calls.push({url,options});assert.equal(url.pathname,`/v25.0/${f.first}/messages`);assert.equal(options.headers.Authorization,`Bearer fixture-routing-token-${f.first}`);return Response.json({messages:[{id:'wamid.routing.outbound.'+randomUUID()}]});};
- try{await testMetaConnection(f.company);selectWhatsAppNumber(f.company,f.first);await testMetaConnection(f.company);selectWhatsAppNumber(f.company,f.second);await api(f.company,'POST',`/api/conversations/${conversation.id}/messages`,{content:'Resposta no número recebido'});}finally{globalThis.fetch=async input=>assert.fail(`Unexpected provider request: ${new URL(input).hostname}`);}
- assert.equal(calls.length,1);assert.equal(JSON.parse(calls[0].options.body).to,from);assert.equal(metaConfig(f.company).phoneNumberId,f.second);
+  const sender=expected[calls.length];calls.push({url,options});assert.ok(sender,'No unexpected provider delivery is allowed');assert.equal(url.pathname,`/${sender===f.first?'v25.0':'v26.0'}/${sender}/messages`);assert.equal(options.headers.Authorization,`Bearer fixture-routing-token-${sender}`);return Response.json({messages:[{id:'wamid.routing.outbound.'+randomUUID()}]});};
+ try{
+  await testMetaConnection(f.company);selectWhatsAppNumber(f.company,f.first);await testMetaConnection(f.company);selectWhatsAppNumber(f.company,f.second);
+  await receive(webhook(f,f.second,{from}));
+  await api(f.company,'POST',`/api/conversations/${conversationA.id}/messages`,{content:'Resposta pelo canal A, apesar da última entrada no B'});assert.equal(metaConfig(f.company).phoneNumberId,f.second);
+  await api(f.company,'POST',`/api/conversations/${conversationB.id}/messages`,{content:'Resposta pelo canal B'});assert.equal(metaConfig(f.company).phoneNumberId,f.second);
+  selectWhatsAppNumber(f.company,f.first);await api(f.company,'POST',`/api/conversations/${conversationB.id}/messages`,{content:'Resposta pelo B, apesar do número ativo A'});assert.equal(metaConfig(f.company).phoneNumberId,f.first);
+ }finally{globalThis.fetch=async input=>assert.fail(`Unexpected provider request: ${new URL(input).hostname}`);}
+ assert.equal(calls.length,3);for(const call of calls)assert.equal(JSON.parse(call.options.body).to,from);
 });
 
 test('signed private webhooks reject foreign-number batches before any write and invalid signatures never ingest messages',async()=>{

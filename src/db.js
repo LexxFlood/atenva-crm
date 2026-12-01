@@ -10,6 +10,7 @@ import {applyCommercialContactSchema} from './commercial-contact-schema.js';
 import {applyLossReasonSchema} from './loss-reason-schema.js';
 import {applySupportSchema} from './support-schema.js';
 import {applyConversationLearningSchema} from './conversation-learning-schema.js';
+import {applyAgentChannelSchema} from './agent-channel-schema.js';
 import {applyChatbotSchema} from './chatbot-schema.js';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
@@ -423,6 +424,7 @@ db.prepare("UPDATE agent_config SET name='Atenva' WHERE name IN ('Nia','Nina')")
 db.prepare("UPDATE company_agent_config SET company_name=(SELECT name FROM company_profiles WHERE id=company_id) WHERE company_name IN ('Verde CRM','Green CRM')").run();
 db.prepare("UPDATE company_agent_config SET name='Atenva' WHERE name IN ('Nia','Nina')").run();
 db.prepare("UPDATE knowledge_documents SET content=replace(content, 'Verde CRM', 'Atenva') WHERE content LIKE '%Verde CRM%'").run();
+applyAgentChannelSchema(db);
 
 function ensurePerformanceIndexes() {
   // The inbox uses latest-message/deal subqueries per contact. Indexing only
@@ -540,6 +542,7 @@ export async function reloadDatabaseFromSnapshot(leaseToken = '') {
     applyCommercialContactSchema(db);
     applySupportSchema(db);
     applyConversationLearningSchema(db);
+    applyAgentChannelSchema(db);
     applyChatbotSchema(db);
     applyDealPeopleSchema(db);
     applyIntelligenceEvidenceSchema(db);

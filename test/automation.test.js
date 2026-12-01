@@ -17,6 +17,7 @@ const {sendWhatsAppText,sendWhatsAppTemplate}=await import('../src/whatsapp.js')
 const {nextBusinessTime,validateAgentConfig}=await import('../src/automation-policy.js');
 const {routeApi,processScheduledMessages,processWebhook}=await import('../src/api.js');
 const {processCadences}=await import('../src/relationships.js');
+const {writeChannelAgentConfig}=await import('../src/agent-channel-scope.js');
 const context={user:{id:1,role:'manager',companyId:1}};
 const supportContext={user:{...context.user,isMaster:true}};
 const stages=all("SELECT s.id,s.local_position FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=1 AND p.kind='sales' ORDER BY s.local_position");
@@ -28,6 +29,9 @@ beforeEach(()=>{
   process.env.NODE_ENV='test';process.env.WHATSAPP_SIMULATE='true';
   for(const key of ['AI_API_URL','AI_API_KEY','AI_MODEL','AI_GATEWAY_API_KEY','VERCEL_OIDC_TOKEN'])delete process.env[key];
   run("DELETE FROM settings WHERE key LIKE 'integration:meta-whatsapp%'");
+  // Removing a synthetic integration also resets its durable channel identity.
+  run('DELETE FROM agent_channel_configs WHERE company_id=1');
+  run('DELETE FROM agent_channel_defaults WHERE company_id=1');
   run("UPDATE company_agent_config SET enabled=1,autonomy_level=2,confidence_threshold=.72,followup_rules=? WHERE company_id=1",[JSON.stringify({enabled:false,delays_hours:[24,72],max_attempts:2})]);
   run('DELETE FROM conversation_stage_rules WHERE company_id=1');
   run('DELETE FROM pipeline_automations WHERE company_id=1');
@@ -100,7 +104,7 @@ test('modelo coleta dados, qualifica SQL e avança card com histórico e motivo 
 
 test('IA interpreta resposta curta usando histórico antes de encaminhar por baixa confiança',async()=>{
   const f=fixture();inbound(f,'Quero conhecer o serviço');
-  run("INSERT INTO messages(conversation_id,direction,sender_type,content) VALUES (?,'outbound','ai','Qual é o seu prazo?')",[f.conversationId]);
+  run("INSERT INTO messages(conversation_id,direction,sender_type,content,status) VALUES (?,'outbound','ai','Qual é o seu prazo?','sent')",[f.conversationId]);
   let usedHistory=false;
   modelResponse(answer([{field:'timeframe',value:'Este mês',evidence:'Este mês'}]),request=>{usedHistory=request.messages.some(item=>item.content==='Qual é o seu prazo?');});
   await processInboundMessage(f.conversationId,inbound(f,'Este mês').id);
@@ -268,7 +272,7 @@ test('resposta ambígua do provedor não recebe status enviado',async()=>{
 test('erro temporário confirmado agenda nova tentativa e envia uma única resposta',async()=>{
   const f=fixture();await connectOfficial();
   // Reativação explícita após conectar, necessária para testar a repetição do agente.
-  run('UPDATE company_agent_config SET autonomy_level=2 WHERE company_id=1');
+  writeChannelAgentConfig(1,'123123123',{enabled:1,autonomy_level:2});
   run("UPDATE conversations SET mode='autopilot' WHERE id=?",[f.conversationId]);
   let count=0;
   globalThis.fetch=async()=>{count++;return count===1?{ok:false,status:429,json:async()=>({error:{message:'Rate limit'}})}:{ok:true,json:async()=>({messages:[{id:'wamid.retry'}]})};};

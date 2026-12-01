@@ -23,6 +23,13 @@ import {enqueueWorkflowContextEvent,validateWorkflowContextSnapshot,readWorkflow
 import {validateWorkflowContextDecision} from './workflow-context-model.js';
 import {validTaskType} from './task-types.js';
 import {summaryIntelligence} from './platform-intelligence.js';
+import {conversationAgentChannel,readChannelAgentConfig} from './agent-channel-scope.js';
+import {inboundWhatsAppStage} from './whatsapp-number-routing.js';
+
+function workflowConversationAgent(companyId,conversationId){
+ if(!conversationId)return null;
+ try{const phoneNumberId=conversationAgentChannel(companyId,conversationId),config=readChannelAgentConfig(companyId,phoneNumberId);return config?{...config,phone_number_id:phoneNumberId}:null;}catch{return null;}
+}
 
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const fail=workflowFail;
@@ -56,8 +63,16 @@ export function bindWorkflowDeal(companyId,conversationId,dealId,actorId=null){r
 });}
 export function resolveWorkflowDeal(companyId,contactId,conversationId=null){
  if(!Number.isSafeInteger(companyId)||!Number.isSafeInteger(contactId))return null;
- if(conversationId){const binding=get('SELECT d.id FROM workflow_conversation_deals b JOIN approved_deals d ON d.id=b.deal_id JOIN contacts c ON c.id=d.contact_id WHERE b.company_id=? AND b.conversation_id=? AND b.is_primary=1 AND c.company_id=? AND c.id=?',[companyId,conversationId,companyId,contactId]);if(binding)return workflowDeal(companyId,binding.id);}
- const candidates=all("SELECT d.id FROM approved_deals d JOIN contacts c ON c.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id AND s.company_id=c.company_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=c.company_id WHERE c.company_id=? AND c.id=? AND d.status='open' AND d.admission_status='approved' AND COALESCE(ps.is_visible,1)=1 ORDER BY d.id LIMIT 2",[companyId,contactId]);
+ let entryPipeline=null;
+ if(conversationId){
+  if(!get('SELECT 1 FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.id=? AND ct.company_id=?',[conversationId,contactId,companyId]))return null;
+  const binding=get('SELECT d.id FROM workflow_conversation_deals b JOIN approved_deals d ON d.id=b.deal_id JOIN contacts c ON c.id=d.contact_id WHERE b.company_id=? AND b.conversation_id=? AND b.is_primary=1 AND c.company_id=? AND c.id=?',[companyId,conversationId,companyId,contactId]);if(binding)return workflowDeal(companyId,binding.id);
+  if(get(`SELECT 1 FROM contacts ct WHERE ct.id=? AND ct.company_id=? AND ${commercialContactSql('ct')}`,[contactId,companyId])){
+   let phone;try{phone=conversationAgentChannel(companyId,conversationId);}catch{return null;}
+   if(phone!==null){const route=inboundWhatsAppStage(companyId,phone);if(!route)return null;entryPipeline=route.pipeline_id;}
+  }
+ }
+ const candidates=all("SELECT d.id FROM approved_deals d JOIN contacts c ON c.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id AND s.company_id=c.company_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=c.company_id WHERE c.company_id=? AND c.id=? AND (? IS NULL OR s.pipeline_id=?) AND d.status='open' AND d.admission_status='approved' AND COALESCE(ps.is_visible,1)=1 ORDER BY d.id LIMIT 2",[companyId,contactId,entryPipeline,entryPipeline]);
  return candidates.length===1?workflowDeal(companyId,candidates[0].id):null;
 }
 function dealConversation(deal){
@@ -133,7 +148,7 @@ function ruleFailure(companyId,deal,from,to,rule,event,{human=false,override=fal
  if(!human&&activeHold(deal,event.source)&&!rule.allow_hold_override)return 'A automação deste negócio está pausada por uma pessoa.';
  if(event.source==='INTEGRATION'&&event.event_type==='PAYMENT_CONFIRMED'&&(evidence.currency!==deal.currency||!Number.isSafeInteger(evidence.value_cents)||evidence.value_cents<deal.value_cents))return 'O pagamento confirmado não cobre o valor do negócio na mesma moeda.';
  if(event.source==='AI'&&!contextual){
-  const agent=get('SELECT enabled,autonomy_level FROM company_agent_config WHERE company_id=?',[companyId]);
+  const agent=workflowConversationAgent(companyId,event.conversation_id);
   if(!agent||agent.enabled===0||agent.autonomy_level===0||!from.policy.ai_enabled||!from.policy.ai_can_classify)return 'A análise por IA está desativada.';
   const conversation=get('SELECT status FROM conversations WHERE id=?',[event.conversation_id]);if(!conversation||conversation.status==='closed')return 'Conversa encerrada.';
   if(event.confidence<from.policy.suggestion_threshold)return 'Confiança insuficiente para sugerir uma mudança.';
@@ -157,7 +172,7 @@ function runAction(companyId,deal,stage,history,action){
  case 'CREATE_TASK':{if(!validTaskType(companyId,action.type))return {skipped:'O tipo de tarefa não está mais disponível nesta empresa.'};const inheritedOwner=get('SELECT owner_id FROM deals WHERE id=?',[deal.id]).owner_id,owner=inheritedOwner&&companyOwnerCandidate(companyId,inheritedOwner)?inheritedOwner:null;return {task_id:Number(run("INSERT INTO tasks(company_id,contact_id,deal_id,conversation_id,assigned_to,title,description,due_at,type,created_by) VALUES(?,?,?,?,?,?,?,?,?,'system')",[companyId,deal.contact_id,deal.id,conversationId,owner,action.title,`Etapa ${stage.name}; histórico ${history.id}.`,new Date(Date.now()+action.due_in_minutes*60000).toISOString(),action.type]).lastInsertRowid)};}
  case 'SEND_NOTIFICATION':addAlert(companyId,deal,history.id,'stage_action',action.title);return {notified:true};
  case 'DISABLE_AI_REPLIES':if(conversationId)run("UPDATE conversations SET mode='human',updated_at=? WHERE id=?",[now(),conversationId]);return {conversation_id:conversationId};
- case 'ENABLE_AI_REPLIES':{const control=get('SELECT * FROM workflow_deal_controls WHERE deal_id=?',[deal.id]);if(conversationId&&stage.policy.ai_enabled&&stage.policy.ai_can_reply&&!activeHold(deal,'AI')&&!control?.updated_by&&get('SELECT enabled,autonomy_level FROM company_agent_config WHERE company_id=?',[companyId])?.enabled===1)run("UPDATE conversations SET mode='autopilot',updated_at=? WHERE id=? AND mode!='human'",[now(),conversationId]);return {human_handoff_preserved:true};}
+ case 'ENABLE_AI_REPLIES':{const control=get('SELECT * FROM workflow_deal_controls WHERE deal_id=?',[deal.id]);if(conversationId&&stage.policy.ai_enabled&&stage.policy.ai_can_reply&&!activeHold(deal,'AI')&&!control?.updated_by&&workflowConversationAgent(companyId,conversationId)?.enabled===1)run("UPDATE conversations SET mode='autopilot',updated_at=? WHERE id=? AND mode!='human'",[now(),conversationId]);return {human_handoff_preserved:true};}
  case 'GENERATE_CONVERSATION_SUMMARY':{
   if(!conversationId)return {skipped:'Não há uma conversa vinculada para resumir.'};
   if(!summaryIntelligence(companyId).enabled)return {skipped:'O Resumo do Atenva está desativado nas Configurações de Inteligência.'};
@@ -167,7 +182,7 @@ function runAction(companyId,deal,stage,history,action){
   return queued?{queued:true,conversation_id:conversationId}:{skipped:'Não foi possível enfileirar uma análise desta conversa.'};
  }
  case 'UPDATE_SCORE':run('UPDATE deals SET score=?,updated_at=? WHERE id=?',[leadScore(get('SELECT * FROM contacts WHERE id=?',[deal.contact_id])),now(),deal.id]);return {updated:true};
- case 'SEND_MESSAGE':{const contact=get('SELECT consent_status FROM contacts WHERE id=?',[deal.contact_id]),agent=get('SELECT enabled FROM company_agent_config WHERE company_id=?',[companyId]),conversation=get('SELECT mode FROM conversations WHERE id=?',[conversationId]);if(!conversationId||contact.consent_status!=='granted'||agent?.enabled!==1||conversation?.mode!=='autopilot'||!stage.policy.ai_enabled||!stage.policy.ai_can_reply)return {skipped:'Consentimento, agente e atendimento automático são necessários.'};const template=get("SELECT * FROM message_templates WHERE id=? AND company_id=? AND status='approved' AND source='meta'",[action.template_id,companyId]);if(!template)throw fail('Modelo aprovado indisponível.');return {scheduled_message_id:Number(run('INSERT INTO scheduled_messages(conversation_id,template_id,send_at,payload) VALUES(?,?,?,?)',[conversationId,template.id,new Date(Date.now()+action.delay_minutes*60000).toISOString(),JSON.stringify({content:template.body,automatic:true,kind:'workflow',workflow_history_id:history.id,deal_id:deal.id,deal_uuid:deal.workflow_uuid,deal_version:deal.workflow_version})]).lastInsertRowid)};}
+ case 'SEND_MESSAGE':{const contact=get('SELECT consent_status FROM contacts WHERE id=?',[deal.contact_id]),agent=workflowConversationAgent(companyId,conversationId),conversation=get('SELECT mode FROM conversations WHERE id=?',[conversationId]);if(!conversationId||contact.consent_status!=='granted'||agent?.enabled!==1||conversation?.mode!=='autopilot'||!stage.policy.ai_enabled||!stage.policy.ai_can_reply)return {skipped:'Consentimento, agente e atendimento automático são necessários.'};const template=get("SELECT * FROM message_templates WHERE id=? AND company_id=? AND status='approved' AND source='meta'",[action.template_id,companyId]);if(!template)throw fail('Modelo aprovado indisponível.');return {scheduled_message_id:Number(run('INSERT INTO scheduled_messages(conversation_id,template_id,send_at,payload) VALUES(?,?,?,?)',[conversationId,template.id,new Date(Date.now()+action.delay_minutes*60000).toISOString(),JSON.stringify({content:template.body,phone_number_id:agent.phone_number_id,automatic:true,kind:'workflow',workflow_history_id:history.id,deal_id:deal.id,deal_uuid:deal.workflow_uuid,deal_version:deal.workflow_version})]).lastInsertRowid)};}
  case 'RECORD_CONVERSION':{if(revenueConfig(companyId).stage_events[stage.id]===action.event_name)return {handled_by_journey:true};const already=get('SELECT id FROM revenue_journey_events WHERE company_id=? AND deal_id=? AND stage_id=? AND event_name=? AND cancelled_at IS NULL',[companyId,deal.id,stage.id,action.event_name]);if(already)return {journey_event_id:already.id};const event=recordRevenueJourney({companyId,contactId:deal.contact_id,dealId:deal.id,conversationId,stageId:stage.id,eventName:action.event_name,dedupKey:`workflow:${history.id}:${action.event_name}`,source:'workflow'});return {journey_event_id:event.id};}
  default:throw fail('Ação indisponível.');
  }

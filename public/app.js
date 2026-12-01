@@ -1,3 +1,4 @@
+import {agentChannelPath,createAgentChannelSelection,agentChannelPicker,ensureAgentChannelStyles} from './assets/agent-channel-selection.js';
 import {inboxBusinessPill,openInboxBusiness,contactBusinessFields,originFilterOptions,createOriginCatalog} from './assets/inbox-business.js';
 import {dealOriginDetails} from './assets/deal-origin.js';
 import {dealPersonName,dealBusinessName,dealLeadFields,leadSourceOptions,temperatureOptions,bindDealLeadControls} from './assets/deal-lead-fields.js';
@@ -167,6 +168,9 @@ const state = {
   agentLearning: [],
   agentCommandSessions: [],
   agentCommandSessionId: null,
+  agentChannelState: null,
+  agentPhoneNumberId: null,
+  agentChannelScope: null,
   companies: [],
   invitations: [],
   selectedCampaignId: null,
@@ -391,6 +395,7 @@ function resetCompanyScopedState() {
   state.agentLearning = [];
   state.agentCommandSessions = [];
   state.agentCommandSessionId = null;
+  state.agentChannelState = null;state.agentPhoneNumberId=null;state.agentChannelScope=null;
   state.invitations = [];
   state.companies = [];
   state.companyProfile = null;
@@ -1087,7 +1092,7 @@ function robustBarHeight(value, maximum) {
   const normalized = Math.log1p(amount) / Math.log1p(Math.max(1, maximum));
   return Math.min(52, Math.max(10, 10 + normalized * 42));
 }
-function agentLabel(){ return state.agentConfig?.name || 'Atenva'; }
+function agentLabel(conversation=state.selectedConversation){ return String(conversation?.agent_name||'').trim() || 'Atenva'; }
 
 function escapeHtml(value = '') {
   return String(value).replace(/[&<>'"]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[char]));
@@ -1316,7 +1321,7 @@ function inboxLoadingRows() {
   return Array.from({ length: 7 }, () => '<div class="conversation-row-skeleton"><i></i><span><b></b><small></small></span></div>').join('');
 }
 
-function conversationViewSignature(conversation){return JSON.stringify([contactDisplayName(conversation),contactAvatar(conversation),conversation.channel,conversation.mode,conversation.agent_available,conversation.rich_media_enabled,conversation.messages,conversation.message_filter,conversation.filtered_messages,conversation.message_preferences,conversation.inbox_preferences?.clear_before,conversation.message_page,pendingTextByConversation.get(draftKey(conversation.id))||[],agentLabel(),contactDetailsAreOpen()]);}
+function conversationViewSignature(conversation){return JSON.stringify([contactDisplayName(conversation),contactAvatar(conversation),conversation.channel,conversation.mode,conversation.agent_available,conversation.agent_name,conversation.rich_media_enabled,conversation.messages,conversation.message_filter,conversation.filtered_messages,conversation.message_preferences,conversation.inbox_preferences?.clear_before,conversation.message_page,pendingTextByConversation.get(draftKey(conversation.id))||[],agentLabel(conversation),contactDetailsAreOpen()]);}
 function markRenderedConversation(){if(mountedConversationRecord===state.selectedConversation&&mountedConversationRecord)mountedConversationSignature=conversationViewSignature(mountedConversationRecord);}
 function ensureConversationViewportStyles(){
  if(!document.head)return;
@@ -1542,7 +1547,7 @@ async function previewInboxConversation(item){
 
 function bindInboxList(list){if(!list)return;bindInboxMessageHover(list,loadInboxHoveredMessage);if(!list.dataset.businessBound){list.dataset.businessBound='1';list.addEventListener('click',event=>{const more=event.target.closest('[data-load-inbox]');if(more){event.preventDefault();loadMoreInboxRows(list);return;}const business=event.target.closest('[data-edit-business]');if(business){event.preventDefault();event.stopPropagation();const item=state.conversations.find(c=>c.id===Number(business.dataset.editBusiness));if(item)void editInboxBusiness(item);return;}const button=event.target.closest('[data-conversation]');if(button)selectInboxConversation(Number(button.dataset.conversation));});const prefetch=event=>{const button=event.target.closest('[data-conversation]');if(button&&!button.contains(event.relatedTarget))prefetchConversation(Number(button.dataset.conversation));};list.addEventListener('pointerover',prefetch,{passive:true});list.addEventListener('pointerdown',prefetch,{passive:true});list.addEventListener('focusin',prefetch);let scheduled=false;list.addEventListener('scroll',()=>{preloadVisibleConversations(list,state.selectedConversation?.id);if(scheduled||!Number(list.dataset.inboxRemaining)||list.scrollHeight-list.clientHeight-list.scrollTop>240)return;scheduled=true;requestAnimationFrame(()=>{scheduled=false;if(list.scrollHeight-list.clientHeight-list.scrollTop<=240)loadMoreInboxRows(list);});},{passive:true});}const scope=scopedPreference('inbox-tags');bindInboxActions({can:permission=>canUse(state.user,permission),list,onBusiness:editInboxBusiness,onPreview:previewInboxConversation,api:inboxTagApi(),scope,getItems:()=>state.conversations,onError:message=>toast('Não foi possível concluir',message,'error'),isCurrent:()=>state.view==='inbox'&&scope===scopedPreference('inbox-tags'),onChange:refreshInboxTagData});}
 
-function inboxRowRevision(item){return JSON.stringify([agentLabel(),relativeTime(item.last_message_at),item.inbox_preferences?.muted_until==='forever'||Date.parse(item.inbox_preferences?.muted_until)>Date.now()]);}
+function inboxRowRevision(item){return JSON.stringify([agentLabel(item),relativeTime(item.last_message_at),item.inbox_preferences?.muted_until==='forever'||Date.parse(item.inbox_preferences?.muted_until)>Date.now()]);}
 function refreshInboxListClock(list){for(const node of list.querySelectorAll('[data-inbox-time]')){const text=relativeTime(node.dataset.inboxTime);if(node.textContent!==text)node.textContent=text;}for(const node of list.querySelectorAll('[data-inbox-muted-until]')){const value=node.dataset.inboxMutedUntil,text=value==='forever'||Date.parse(value)>Date.now()?'🔕':'';if(node.textContent!==text)node.textContent=text;}}
 function updateInboxList(list,items,selectedId){
   const focused=list.contains(document.activeElement)?document.activeElement:null;
@@ -1553,9 +1558,9 @@ function conversationRows(items, selectedId) {
   if(!items.length)return '<div class="inbox-filter-empty" role="status">Nenhuma conversa corresponde aos filtros.</div>';
   return items.map(c=>conversationRow(c,selectedId)).join('');
 }
-function inboxMessagePreviewText(content,sender){
+function inboxMessagePreviewText(content,sender,conversation=null){
  const message=String(content==='[Áudio enviado pelo atendente]'?'Mensagem de voz':content||'').replace(/^\*([^*\r\n]{1,101}:)\*\n\n/,'$1 ');
- return sender==='ai'&&message?`${agentLabel()}: ${message}`:message;
+ return sender==='ai'&&message?`${agentLabel(conversation)}: ${message}`:message;
 }
 async function loadInboxHoveredMessage(snippet,signal){
  const id=Number(snippet.closest('[data-conversation]')?.dataset.conversation);
@@ -1564,12 +1569,12 @@ async function loadInboxHoveredMessage(snippet,signal){
  const scope=scopedPreference('inbox-message-hover'),session=csrfToken;
  const {content,sender_type}=await api(`/api/conversations/${id}?preview_message_id=${messageId}`,{suppressSessionExpiry:true,signal});
  if(state.view!=='inbox'||scope!==scopedPreference('inbox-message-hover')||session!==csrfToken||!snippet.isConnected||Number(snippet.dataset.inboxPreviewMessage)!==messageId)return '';
- return inboxMessagePreviewText(content,sender_type);
+ return inboxMessagePreviewText(content,sender_type,state.conversations.find(item=>item.id===id)||null);
 }
 function conversationRow(c,selectedId){
   return `<div class="conversation-row ${c.id === selectedId ? 'active' : ''}" data-inbox-row="${c.id}"><button type="button" class="conversation-open" data-conversation="${c.id}">
     ${contactAvatar(c)}
-    <span class="inbox-row-preview"><strong>${escapeHtml(contactDisplayName(c))}</strong><p data-inbox-message-preview ${c.last_preview_message_id&&Array.from(String(c.last_message||'')).length>=300?`data-inbox-preview-message="${Number(c.last_preview_message_id)}"`:''}>${escapeHtml(inboxMessagePreviewText(c.last_message,c.last_sender))}</p>${inboxFunnelPositionHtml(c)}</span>
+    <span class="inbox-row-preview"><strong>${escapeHtml(contactDisplayName(c))}</strong><p data-inbox-message-preview ${c.last_preview_message_id&&Array.from(String(c.last_message||'')).length>=300?`data-inbox-preview-message="${Number(c.last_preview_message_id)}"`:''}>${escapeHtml(inboxMessagePreviewText(c.last_message,c.last_sender,c))}</p>${inboxFunnelPositionHtml(c)}</span>
     <span class="conversation-meta"><time data-inbox-time="${escapeHtml(c.last_message_at||'')}">${relativeTime(c.last_message_at)}</time><span class="inbox-row-flags">${c.inbox_preferences?.pinned?'📌':''}${c.inbox_preferences?.favorite?'★':''}${c.inbox_preferences?.muted_until?`<span data-inbox-muted-until="${escapeHtml(c.inbox_preferences.muted_until)}">${c.inbox_preferences.muted_until==='forever'||Date.parse(c.inbox_preferences.muted_until)>Date.now()?'🔕':''}</span>`:''}${c.inbox_blocked?'⊘':''}</span>${c.unread_count ? `<b class="unread">${c.unread_count}</b>` : ''}</span></button>${inboxBusinessPill(c)}<button type="button" class="inbox-row-menu" data-inbox-menu aria-label="Opções da conversa com ${escapeHtml(contactDisplayName(c))}" aria-haspopup="menu" aria-expanded="false">⌄</button>
   </div>`;
 }
@@ -1613,7 +1618,7 @@ async function loadOlderMessages() {
 
 function renderChat(c) {
   return `<section class="chat-column">
-    <header class="chat-header"><button class="back-to-list" id="back-to-list" aria-label="Voltar para conversas">${icon('chevron')}</button>${contactAvatar(c)}<div class="chat-header-copy"><strong>${escapeHtml(contactDisplayName(c))}</strong><span>${c.channel==='instagram'?'Instagram · Atendimento humano':c.mode === 'human' ? 'Atendimento humano' : c.mode === 'copilot' ? 'IA em modo copiloto' : `${escapeHtml(agentLabel())} está atendendo`}</span></div><div class="chat-header-actions"><button title="Agendar follow-up ou lembrete" id="schedule-conversation" ${canUse(state.user,'conversations.edit')?'':'disabled'}>${icon('calendar')}<span>Agendar</span></button><button title="Ligar para o contato" aria-label="Ligar para o contato">${icon('phone')}</button><button title="Informações do contato" aria-label="${contactDetailsAreOpen() ? 'Fechar informações do contato' : 'Abrir informações do contato'}" id="toggle-details" type="button" aria-controls="contact-detail" aria-expanded="${contactDetailsAreOpen()}" >${icon('contact')}</button><button id="close-conversation-view" type="button" title="Sair da conversa (Esc)" aria-label="Sair da conversa" aria-keyshortcuts="Escape">${icon('x')}</button></div></header>
+    <header class="chat-header"><button class="back-to-list" id="back-to-list" aria-label="Voltar para conversas">${icon('chevron')}</button>${contactAvatar(c)}<div class="chat-header-copy"><strong>${escapeHtml(contactDisplayName(c))}</strong><span>${c.channel==='instagram'?'Instagram · Atendimento humano':c.mode === 'human' ? 'Atendimento humano' : c.mode === 'copilot' ? 'IA em modo copiloto' : `${escapeHtml(agentLabel(c))} está atendendo`}</span></div><div class="chat-header-actions"><button title="Agendar follow-up ou lembrete" id="schedule-conversation" ${canUse(state.user,'conversations.edit')?'':'disabled'}>${icon('calendar')}<span>Agendar</span></button><button title="Ligar para o contato" aria-label="Ligar para o contato">${icon('phone')}</button><button title="Informações do contato" aria-label="${contactDetailsAreOpen() ? 'Fechar informações do contato' : 'Abrir informações do contato'}" id="toggle-details" type="button" aria-controls="contact-detail" aria-expanded="${contactDetailsAreOpen()}" >${icon('contact')}</button><button id="close-conversation-view" type="button" title="Sair da conversa (Esc)" aria-label="Sair da conversa" aria-keyshortcuts="Escape">${icon('x')}</button></div></header>
     ${messageToolsBar(c)}<div class="messages" id="message-scroll">${conversationHistory(c)}</div>
     <form class="chat-composer" id="message-form"><div class="composer-toolbar"><div class="composer-settings"><button type="button" class="message-signature-button" id="edit-message-signature" title="Definir o nome do atendente na assinatura">Assinatura do atendente</button><button type="button" id="conversation-ai-switch" role="switch" aria-checked="${c.mode==='autopilot'}" title="Permitir ou pausar as respostas automáticas da IA somente nesta conversa"><span class="ai-switch-track"></span><span>IA ${c.mode==='autopilot'?(c.agent_available===false?'permitida':'ligada'):'desligada'}</span></button></div><div class="mode-banner">${icon(c.mode === 'human' ? 'users' : 'spark')} ${c.mode === 'human' ? 'Você assumiu esta conversa' : 'Ao responder, a conversa passa para atendimento humano'}</div></div><div id="reply-preview" hidden></div><div class="composer-box"><div class="composer-leading"><button type="button" id="toggle-emoji" title="Emoji" aria-label="Escolher emoji" aria-expanded="false">${icon('smile')}</button>${chatToolsHtml()}<button type="button" id="toggle-attachments" title="Anexar" aria-label="Anexar arquivo" aria-expanded="false" aria-controls="attachment-menu">${icon('paperclip')}</button></div><textarea name="content" rows="1" placeholder="Digite uma mensagem" required></textarea><div class="composer-actions"><button type="button" id="record-audio" title="Gravar áudio" aria-label="Gravar áudio">${icon('mic')}</button><span class="recording-status" id="recording-status"></span><button type="submit" class="send-button" title="Enviar mensagem" aria-label="Enviar mensagem"><span>Enviar</span>${icon('send')}</button></div></div></form>
   </section>`;
@@ -1760,11 +1765,11 @@ function renderContactDetail(c) {
     <div class="detail-section contact-detail-section"><header><h4>Dados da Pessoa</h4><button type="button" class="detail-edit-button" id="edit-contact-side">${icon('sliders')} Editar dados</button></header><label class="contact-commercial-label">Tipo de contato<select id="contact-commercial-type" aria-label="Tipo de contato" ${canUse(state.user,'deals.edit')?'':'disabled'}>${contactTypes.map(([value,label])=>`<option value="${value}" ${contactType(c)===value?'selected':''}>${label}</option>`).join('')}</select><small>Lead: novas oportunidades. Prospect: prospecção ativa. Clientes ficam no funil de clientes; colaboradores, parceiros e outros ficam apenas nas conversas.</small></label><div id="contact-detail-values">${[['Telefone',c.channel==='instagram'||String(c.phone||'').startsWith('instagram:')?'Instagram Direct':/^(?:manual:|import:|meta-lead:)/.test(String(c.phone||''))?'':c.phone],['E-mail',c.email],['Rede social',c.social??parseJson(c.custom_fields).social],['Cargo',c.job_title??parseJson(c.custom_fields).job_title],['Endereço',c.address??parseJson(c.custom_fields).address??c.location]].map(([label,value])=>`<div class="detail-field"><span>${label}</span><strong>${escapeHtml(value||'Não informado')}</strong></div>`).join('')}</div></div>
     <div class="detail-section"><h4>Dados da empresa</h4><div data-contact-company-summary>${contactCompanySummaryMarkup(c)}</div></div><div class="detail-section" data-contact-business-section ${businessAllowed?'':'hidden'}><h4>Negócio</h4><div id="contact-business-fields">${contactBusinessFields(c)}</div><div id="conversation-business-context" class="workflow-business-context"></div></div>
     <div class="detail-section contact-owner-transfer" id="contact-owner-transfer"><h4>Responsável do negócio</h4><p class="contact-owner-transfer-note" role="status">Abra as informações do contato para escolher o responsável.</p></div>
-    <div class="detail-section"><h4>Resumo do ${escapeHtml(agentLabel())}</h4><div class="ai-summary" aria-live="polite"><p data-contact-summary>${escapeHtml(c.summary_enabled===false?'O Resumo do Atenva está desativado nas Configurações de Inteligência da empresa.':c.grounded_summary || (Object.hasOwn(c,'tasks')?'Ainda não há informações suficientes.':'Carregando resumo…'))}</p><strong data-contact-next-action-heading ${c.summary_enabled===false?'hidden':''}>Próxima ação</strong><p data-contact-next-action ${c.summary_enabled===false?'hidden':''}>${escapeHtml(c.summary_next_action || 'Atualize o resumo para definir o próximo passo.')}</p><small data-contact-summary-progress ${contactSummaryProgressText(c.summary_progress,c.summary_method)?'':'hidden'}>${escapeHtml(contactSummaryProgressText(c.summary_progress,c.summary_method))}</small><button type="button" class="link-button" id="refresh-summary" ${c.summary_enabled===false?'hidden':''} ${c.summary_enabled!==false&&canUse(state.user,'conversations.edit')?'':'disabled'}>${icon('spark')} Atualizar resumo</button></div></div>
+    <div class="detail-section"><h4>Resumo do Atenva</h4><div class="ai-summary" aria-live="polite"><p data-contact-summary>${escapeHtml(c.summary_enabled===false?'O Resumo do Atenva está desativado nas Configurações de Inteligência da empresa.':c.grounded_summary || (Object.hasOwn(c,'tasks')?'Ainda não há informações suficientes.':'Carregando resumo…'))}</p><strong data-contact-next-action-heading ${c.summary_enabled===false?'hidden':''}>Próxima ação</strong><p data-contact-next-action ${c.summary_enabled===false?'hidden':''}>${escapeHtml(c.summary_next_action || 'Atualize o resumo para definir o próximo passo.')}</p><small data-contact-summary-progress ${contactSummaryProgressText(c.summary_progress,c.summary_method)?'':'hidden'}>${escapeHtml(contactSummaryProgressText(c.summary_progress,c.summary_method))}</small><button type="button" class="link-button" id="refresh-summary" ${c.summary_enabled===false?'hidden':''} ${c.summary_enabled!==false&&canUse(state.user,'conversations.edit')?'':'disabled'}>${icon('spark')} Atualizar resumo</button></div></div>
     <div class="detail-section contact-activity-section"><h4>Atividades do contato</h4><div class="conversation-reminder-actions"><button type="button" class="soft-button" id="schedule-conversation-side" ${canUse(state.user,'conversations.edit')?'':'disabled'}>${icon('send')} Agendar mensagem</button><button type="button" class="soft-button" id="chat-view-tasks">${icon('calendar')} Ver tarefas do contato</button><button type="button" class="soft-button" id="chat-new-task" ${canUse(state.user,'tasks.create')?'':'disabled'}>${icon('plus')} Criar tarefa</button></div><div class="conversation-reminder-list" id="contact-activity-list">${contactActivityList(c)}</div></div>
 
     ${c.channel==='instagram'?'':'<div class="detail-section conversation-chatbot" id="conversation-chatbot"><h4>Chatbot</h4><p class="conversation-chatbot-note" role="status">Abra as informações do contato para escolher um chatbot.</p></div>'}
-    <div class="detail-section"><button type="button" class="soft-button" id="toggle-mode" style="width:100%" ${canUse(state.user,'conversations.edit')?'':'disabled'}>${c.mode !== 'autopilot' ? `${icon('spark')} Devolver para o ${escapeHtml(agentLabel())}` : `${icon('users')} Assumir conversa`}</button></div>
+    <div class="detail-section"><button type="button" class="soft-button" id="toggle-mode" style="width:100%" ${canUse(state.user,'conversations.edit')?'':'disabled'}>${c.mode !== 'autopilot' ? `${icon('spark')} Devolver para o ${escapeHtml(agentLabel(c))}` : `${icon('users')} Assumir conversa`}</button></div>
   </aside>`;
 }
 
@@ -1914,10 +1919,10 @@ function updateReplyPreview(){
 }
 function syncConversationMode(){
  const c=state.selectedConversation;if(!c)return;const active=c.mode==='autopilot',button=document.querySelector('#conversation-ai-switch');
- if(button){button.setAttribute('aria-checked',String(active));button.querySelector('span:last-child').textContent=active?(c.agent_available===false?'IA permitida':'IA ligada'):'IA desligada';button.title=c.agent_available===false?'O agente está pausado nas configurações gerais da empresa. Esta opção define a permissão somente nesta conversa.':'Permitir ou pausar as respostas automáticas da IA somente nesta conversa.';}
+ if(button){button.setAttribute('aria-checked',String(active));button.querySelector('span:last-child').textContent=active?(c.agent_available===false?'IA permitida':'IA ligada'):'IA desligada';button.title=c.agent_available===false?'O agente está pausado nas configurações deste número. Esta opção define a permissão somente nesta conversa.':'Permitir ou pausar as respostas automáticas da IA somente nesta conversa.';}
  const banner=document.querySelector('.mode-banner');if(banner)banner.innerHTML=`${icon(active?'spark':'users')} ${active?(c.agent_available===false?'Agente pausado nas configurações gerais':'IA habilitada nesta conversa'):'Você assumiu esta conversa'}`;
- const heading=document.querySelector('.chat-header-copy>span');if(heading)heading.textContent=active?(c.agent_available===false?'Agente pausado na empresa':`${agentLabel()} está atendendo`):c.mode==='copilot'?'IA em modo copiloto':'Atendimento humano';
- const side=document.querySelector('#toggle-mode');if(side){side.disabled=!canUse(state.user,'conversations.edit');side.innerHTML=active?`${icon('users')} Assumir conversa`:`${icon('spark')} Devolver para o ${escapeHtml(agentLabel())}`;}if(button)button.disabled=!canUse(state.user,'conversations.edit');
+ const heading=document.querySelector('.chat-header-copy>span');if(heading)heading.textContent=active?(c.agent_available===false?'Agente pausado neste número':`${agentLabel(c)} está atendendo`):c.mode==='copilot'?'IA em modo copiloto':'Atendimento humano';
+ const side=document.querySelector('#toggle-mode');if(side){side.disabled=!canUse(state.user,'conversations.edit');side.innerHTML=active?`${icon('users')} Assumir conversa`:`${icon('spark')} Devolver para o ${escapeHtml(agentLabel(c))}`;}if(button)button.disabled=!canUse(state.user,'conversations.edit');
 }
 function applyMediaDelivery(delivery,conversationId,isCurrent){
  const conversation=state.selectedConversation;
@@ -2013,7 +2018,7 @@ async function sendMessage(event) {
    Object.assign(row,{last_message_id:message.id,last_preview_message_id:null,last_message:message.content,last_message_at:message.created_at,last_sender:'human',mode:'human'});
    const list=document.querySelector('#conversation-list');
    const preview=list?.querySelector(`[data-inbox-row="${id}"] .inbox-row-preview p`);
-   if(preview){preview.textContent=inboxMessagePreviewText(message.content,message.sender_type);delete preview.dataset.inboxPreviewMessage;}
+   if(preview){preview.textContent=inboxMessagePreviewText(message.content,message.sender_type,row);delete preview.dataset.inboxPreviewMessage;}
   }
   rememberConversation(chat);
   if(!current)return;
@@ -3159,31 +3164,36 @@ async function renderSupport(){
 let agentWorkspace;
 const loadAgentWorkspace=()=>import('./assets/agent-workspace.js');
 function getAgentWorkspace(){return agentWorkspace||= loadAgentWorkspace().then(({createAgentWorkspace})=>createAgentWorkspace({state,api,bindViewLinks,document,escapeHtml,icon,initials,relativeTime,scopedPreference,setLoading,setPageHeading,toast,updateAgentNavigation,captureContext:lazyWorkspaceContext,get csrfToken(){return csrfToken;},get navigationToken(){return navigationToken;}})).catch(error=>{agentWorkspace=null;throw error;});}
-async function renderAgent(){const context=lazyWorkspaceContext('agent');if(!context.isCurrent())return;const query=new URLSearchParams();if(state.agentCommandSessionId)query.set('session_id',state.agentCommandSessionId);const initialRead=context.api(`/api/agent/workspace?${query}`).then(value=>({value}),error=>({error}));try{const workspace=await getAgentWorkspace();if(context.isCurrent())return await workspace.render({initialRead});}catch(error){if(context.isCurrent())throw error;}}
+async function renderAgent(){const context=lazyWorkspaceContext('agent');if(!context.isCurrent())return;const query=new URLSearchParams(),phone=state.agentChannelScope===scopedPreference('agent-channel')?state.agentPhoneNumberId:null;if(phone)query.set('phone_number_id',phone);if(state.agentCommandSessionId)query.set('session_id',state.agentCommandSessionId);const initialRead=context.api(`/api/agent/workspace?${query}`,{fresh:true}).then(value=>({value}),error=>({error}));try{const workspace=await getAgentWorkspace();if(context.isCurrent())return await workspace.render({initialRead,initialPhoneNumberId:phone});}catch(error){if(context.isCurrent())throw error;}}
 
-let knowledgeRenderVersion=0;
+let knowledgeRenderVersion=0,knowledgeFormContext=null,knowledgeSaveSequence=0;
 async function renderKnowledge() {
-  const host=document.querySelector('#view-knowledge'),version=++knowledgeRenderVersion,context=lazyWorkspaceContext('knowledge'),current=()=>version===knowledgeRenderVersion&&context.isCurrent()&&host.isConnected;setLoading('#view-knowledge');
-  try{const documents=await context.api('/api/knowledge');if(!current())return;state.knowledge=documents;}catch(error){if(!current())return;host.classList.remove('is-loading');host.innerHTML=`<div class="section-head"><div><h2>Conhecimento</h2><p>Playbooks e informações usadas pelo agente.</p></div></div><div class="knowledge-load-error">${icon('info')}<div><h3>Não foi possível carregar o conhecimento</h3><p>${escapeHtml(error.message)}</p><button class="primary-button" id="retry-knowledge">Tentar novamente</button></div></div>`;host.querySelector('#retry-knowledge').addEventListener('click',renderKnowledge);return;}
+  const host=document.querySelector('#view-knowledge'),version=++knowledgeRenderVersion,base=lazyWorkspaceContext('knowledge'),selection=createAgentChannelSelection({state,scopedPreference,storage:localStorage});
+  const initialScope=selection.scope(),initialPhone=selection.current();let snapshot=selection.snapshot(),context;
+  const current=()=>version===knowledgeRenderVersion&&base.isCurrent()&&host.isConnected&&selection.matches(snapshot);setLoading('#view-knowledge');ensureAgentChannelStyles(document);
+  try{
+    let catalog;
+    try{catalog=await base.api(agentChannelPath('/api/agent/channels',initialPhone),{fresh:true});}
+    catch(error){if(error.status!==404||!base.isCurrent()||initialScope!==selection.scope()||!selection.matches(snapshot))throw error;catalog=await base.api('/api/agent/channels',{fresh:true});}
+    if(!current())return;selection.catalog(catalog);snapshot=selection.snapshot();
+    const phoneNumberId=selection.current(),read=async(path,options)=>{if(!current())throw Object.assign(new Error('O número ou a visualização foi alterado.'),{staleRequest:true});const value=await base.api(agentChannelPath(path,phoneNumberId),options);if(!current())throw Object.assign(new Error('O número ou a visualização foi alterado.'),{staleRequest:true});return value;};
+    context={...base,api:read,isCurrent:current,phoneNumberId};
+    const documents=await read('/api/knowledge',{fresh:true});if(!current())return;state.knowledge=documents;
+  }catch(error){if(!current())return;host.classList.remove('is-loading');host.innerHTML=`<div class="section-head"><div><h2>Conhecimento</h2><p>Playbooks e informações usadas pelo agente deste número.</p></div></div><div class="knowledge-load-error">${icon('info')}<div><h3>Não foi possível carregar o conhecimento</h3><p>${escapeHtml(error.message)}</p><button class="primary-button" id="retry-knowledge">Tentar novamente</button></div></div>`;host.querySelector('#retry-knowledge').addEventListener('click',renderKnowledge);return;}
   host.classList.remove('is-loading');
-  const agentName=state.agentConfig?.name||'Atenva',learningContext=context,canLearn=['admin','manager'].includes(state.user?.role)||['owner','admin','manager'].includes(state.user?.companyRole);
+  const agentName=state.agentConfig?.phone_number_id===selection.current()?state.agentConfig.name:'Atenva',learningContext=context,canLearn=['admin','manager'].includes(state.user?.role)||['owner','admin','manager'].includes(state.user?.companyRole),channel=selection.channels().find(item=>item.phone_number_id===selection.current()),channelLabel=channel?.display_phone_number||channel?.phone_number_id||'';
   const activeDocuments=state.knowledge.filter(doc=>doc.status==='active');
-  host.innerHTML = `<div class="section-head"><div><h2>Conhecimento do ${escapeHtml(agentName)}</h2><p>O agente prioriza fontes oficiais e sinaliza conteúdos conflitantes antes de responder.</p></div><div class="section-actions">${canLearn?`<button type="button" class="ghost-button" data-learn-conversations>${icon('sparkles')} Aprender com as conversas</button>`:''}<button class="primary-button" data-add-knowledge>${icon('plus')} Adicionar fonte</button></div></div>${activeDocuments.length?`<div class="knowledge-grid">${activeDocuments.map(doc => `<article class="knowledge-card ${doc.conflict_count?'has-conflict':''}"><header><span class="doc-icon">${icon('book')}</span><span class="knowledge-actions"><button data-edit-doc="${doc.id}" title="Editar">${icon('settings')}</button><button data-archive-doc="${doc.id}" title="Arquivar">${icon('trash')}</button></span></header><div><span class="status-badge">${escapeHtml(doc.category)}</span>${doc.is_authoritative?'<span class="source-badge official">Fonte oficial</span>':''}${doc.conflict_count?`<span class="source-badge conflict">${doc.conflict_count} conflito(s)</span>`:''}</div><h3>${escapeHtml(doc.title)}</h3><p>${escapeHtml(doc.content)}</p><div class="knowledge-footer"><span>Prioridade ${doc.priority} · versão ${doc.version}</span><span>Atualizado ${relativeTime(doc.updated_at)}</span></div></article>`).join('')}</div>`:`<div class="knowledge-empty">${icon('book')}<h3>Comece pelo playbook da empresa</h3><p>Adicione orientações comerciais, serviços, objeções, preços e regras. O ${escapeHtml(agentName)} usará esse conteúdo nas conversas e qualificações.</p><button class="primary-button" data-add-knowledge>${icon('plus')} Adicionar primeiro conhecimento</button></div>`}`;
-
-  host.querySelector('[data-learn-conversations]')?.addEventListener('click',async()=>{try{const {openConversationLearning}=await import('./assets/conversation-learning.js');if(!current()||!learningContext.isCurrent())return;openConversationLearning({api:learningContext.api,isCurrent:()=>current()&&learningContext.isCurrent(),autoStart:true,onDocument:async()=>{if(current())await renderKnowledge();},onComplete:async job=>{if(current()){toast('Análise concluída',job.document_available?'O documento já está na lista de Conhecimento.':'Leitura concluída sem padrões humanos suficientes.');await renderKnowledge();}}});}catch(error){if(current())toast('Não foi possível abrir',error.message,'error');}});
-  host.querySelectorAll('[data-add-knowledge]').forEach(button=>button.addEventListener('click', () => { const form=document.querySelector('#knowledge-form');form.reset();form.elements.id.value='';document.querySelector('#knowledge-modal-title').textContent='Novo conhecimento';openModal('knowledge-modal'); }));
+  host.innerHTML = `<div class="section-head"><div><h2>Conhecimento do ${escapeHtml(agentName)}</h2><p>Regras gerais e fontes oficiais para o agente${channelLabel?' de '+escapeHtml(channelLabel):''}.</p></div><div class="section-actions">${canLearn?`<button type="button" class="ghost-button" data-learn-conversations>${icon('sparkles')} Aprender com as conversas</button>`:''}<button class="primary-button" data-add-knowledge>${icon('plus')} Adicionar fonte</button></div></div><div class="knowledge-channel-toolbar">${agentChannelPicker(selection.channels(),selection.current(),{attribute:'data-knowledge-channel',label:'Base de conhecimento por número'})}<p>As fontes definem as regras gerais. “Aprender com as conversas” reúne o estilo de atendimento deste número; os ajustes do dia a dia são definidos no chat do Agente Atenva.</p></div>${activeDocuments.length?`<div class="knowledge-grid">${activeDocuments.map(doc => `<article class="knowledge-card ${doc.conflict_count?'has-conflict':''}"><header><span class="doc-icon">${icon('book')}</span><span class="knowledge-actions"><button data-edit-doc="${doc.id}" title="Editar">${icon('settings')}</button><button data-archive-doc="${doc.id}" title="Arquivar">${icon('trash')}</button></span></header><div><span class="status-badge">${escapeHtml(doc.category)}</span>${doc.is_authoritative?'<span class="source-badge official">Fonte oficial</span>':''}${doc.conflict_count?`<span class="source-badge conflict">${doc.conflict_count} conflito(s)</span>`:''}</div><h3>${escapeHtml(doc.title)}</h3><p>${escapeHtml(doc.content)}</p><div class="knowledge-footer"><span>Prioridade ${doc.priority} · versão ${doc.version}</span><span>Atualizado ${relativeTime(doc.updated_at)}</span></div></article>`).join('')}</div>`:`<div class="knowledge-empty">${icon('book')}<h3>Comece pelo playbook deste número</h3><p>Adicione orientações comerciais, serviços, objeções, preços e regras. O ${escapeHtml(agentName)} usará esse conteúdo nos atendimentos deste número.</p><button class="primary-button" data-add-knowledge>${icon('plus')} Adicionar primeiro conhecimento</button></div>`}`;
+  host.querySelector('[data-knowledge-channel]')?.addEventListener('change',async event=>{if(!current())return;knowledgeFormContext=null;selection.select(event.currentTarget.value);try{await renderKnowledge();}catch(error){if(base.isCurrent())toast('Não foi possível abrir o conhecimento',error.message,'error');}});
+  host.querySelector('[data-learn-conversations]')?.addEventListener('click',async()=>{try{const {openConversationLearning}=await import('./assets/conversation-learning.js');if(!current()||!learningContext.isCurrent())return;openConversationLearning({api:learningContext.api,isCurrent:()=>current()&&learningContext.isCurrent(),channelLabel,autoStart:true,onDocument:async()=>{if(current())await renderKnowledge();},onComplete:async job=>{if(current()){toast('Análise concluída',job.document_available?'O documento já está na lista de Conhecimento deste número.':'Leitura concluída sem padrões humanos suficientes.');await renderKnowledge();}}});}catch(error){if(current())toast('Não foi possível abrir',error.message,'error');}});
+  host.querySelectorAll('[data-add-knowledge]').forEach(button=>button.addEventListener('click', () => {if(!current())return;knowledgeFormContext=context;knowledgeSaveSequence++;const form=document.querySelector('#knowledge-form');const save=form.querySelector('[type="submit"]');if(save)save.disabled=false;form.reset();form.elements.id.value='';document.querySelector('#knowledge-modal-title').textContent='Novo conhecimento'+(channelLabel?' · '+channelLabel:'');openModal('knowledge-modal'); }));
   const documentsById=new Map(activeDocuments.map(doc=>[doc.id,doc]));
-  host.querySelectorAll('[data-edit-doc]').forEach(button=>button.addEventListener('click',()=>{if(!current())return;const doc=documentsById.get(Number(button.dataset.editDoc));if(!doc)return;const form=document.querySelector('#knowledge-form');form.elements.id.value=doc.id;form.elements.title.value=doc.title;form.elements.category.value=doc.category;form.elements.content.value=doc.content;form.elements.priority.value=doc.priority||50;form.elements.is_authoritative.checked=Boolean(doc.is_authoritative);document.querySelector('#knowledge-modal-title').textContent='Editar conhecimento';openModal('knowledge-modal');}));
+  host.querySelectorAll('[data-edit-doc]').forEach(button=>button.addEventListener('click',()=>{if(!current())return;const doc=documentsById.get(Number(button.dataset.editDoc));if(!doc)return;knowledgeFormContext=context;knowledgeSaveSequence++;const form=document.querySelector('#knowledge-form');const save=form.querySelector('[type="submit"]');if(save)save.disabled=false;form.elements.id.value=doc.id;form.elements.title.value=doc.title;form.elements.category.value=doc.category;form.elements.content.value=doc.content;form.elements.priority.value=doc.priority||50;form.elements.is_authoritative.checked=Boolean(doc.is_authoritative);document.querySelector('#knowledge-modal-title').textContent='Editar conhecimento'+(channelLabel?' · '+channelLabel:'');openModal('knowledge-modal');}));
   host.querySelectorAll('[data-archive-doc]').forEach(button=>button.addEventListener('click',async()=>{
-    if(!current()||button.disabled)return;
-    button.disabled=true;
-    try{
-      await context.api(`/api/knowledge/${button.dataset.archiveDoc}`,{method:'DELETE'});
-      if(current()){toast('Fonte arquivada',`${agentLabel()} deixou de usar este conteúdo.`);await renderKnowledge();}
-    }catch(error){if(current())toast('Não foi possível arquivar',error.message,'error');}
-    finally{button.disabled=false;}
+    if(!current()||button.disabled)return;button.disabled=true;
+    try{await context.api(`/api/knowledge/${button.dataset.archiveDoc}`,{method:'DELETE'});if(current()){toast('Fonte arquivada','O agente deste número deixou de usar este conteúdo.');await renderKnowledge();}}
+    catch(error){if(current())toast('Não foi possível arquivar',error.message,'error');}finally{button.disabled=false;}
   }));
-
 }
 async function openClientOnboarding() {
   if(!isPlatformOperator(state.user))return;
@@ -3394,7 +3404,7 @@ function warmWorkspace(view){
   if(!companies)warm(`/api/contacts/page?${initialQuery}`);
   if(companies||activeFilters.company)warm('/api/organizations');
  }
- if(view==='agent'){const params=new URLSearchParams();if(state.agentCommandSessionId)params.set('session_id',state.agentCommandSessionId);warm(`/api/agent/workspace?${params}`);}
+ if(view==='agent'){const params=new URLSearchParams();if(state.agentChannelScope===scopedPreference('agent-channel')&&state.agentPhoneNumberId)params.set('phone_number_id',state.agentPhoneNumberId);if(state.agentCommandSessionId)params.set('session_id',state.agentCommandSessionId);warm(`/api/agent/workspace?${params}`);}
  if(view==='qualification'){let filters={};try{filters=JSON.parse(localStorage.getItem(scopedPreference('insights-report-filters'))||'{}')||{};}catch{}filters=normalizeReportFilter(filters);warm('/api/insights/dashboard?'+new URLSearchParams(Object.entries(filters).filter(([key,value])=>['start','end','owner','pipeline'].includes(key)&&value)));}
  if(view==='tasks'&&state.taskView==='list'){const params=new URLSearchParams({start:'0001-01-01',end:'9999-12-31',internal_only:'1',include_undated:'1',all_dates:'1'});if(state.taskOwnerFilter)params.set('assigned_to',state.taskOwnerFilter);warm('/api/tasks?'+params);}
  if(view==='overview')jobs.push(api(`/api/dashboard?${overviewQuery()}`).catch(()=>{}));
@@ -3698,10 +3708,16 @@ document.querySelector('#global-search').setAttribute('aria-label','Pesquisar no
 const searchShortcut=document.querySelector('#global-search kbd');if(searchShortcut)searchShortcut.textContent=/Mac|iPhone|iPad/.test(navigator.platform)?'⌘ K':'Ctrl K';
 
 document.querySelector('#knowledge-form').addEventListener('submit', async event => {
-  event.preventDefault(); const form=event.currentTarget; const values=new FormData(form); const file=values.get('playbook'); if(file?.size){ values.set('content',await file.text()); if(!values.get('title'))values.set('title',file.name.replace(/\.[^.]+$/,'')); values.set('category','Playbook'); } const data={id:values.get('id'),title:values.get('title'),category:values.get('category'),content:values.get('content')};
-  data.priority=Number(values.get('priority')||50);data.is_authoritative=values.has('is_authoritative');
-  try { await api(data.id?`/api/knowledge/${data.id}`:'/api/knowledge', { method: data.id?'PUT':'POST', body: data }); closeModals(); form.reset(); toast('Playbook atualizado', 'O agente e o funil já receberam as novas orientações.'); await renderKnowledge(); }
-  catch (error) { toast('Não foi possível adicionar', error.message, 'error'); }
+  event.preventDefault();const context=knowledgeFormContext;if(!context?.isCurrent())return;
+  const form=event.currentTarget,button=form.querySelector('[type="submit"]');if(button?.disabled)return;const saveSequence=++knowledgeSaveSequence;if(button)button.disabled=true;
+  try{
+   const values=new FormData(form),file=values.get('playbook');
+   if(file?.size){values.set('content',await file.text());if(!context.isCurrent())return;if(!values.get('title'))values.set('title',file.name.replace(/\.[^.]+$/,''));values.set('category','Playbook');}
+   const data={id:values.get('id'),title:values.get('title'),category:values.get('category'),content:values.get('content'),priority:Number(values.get('priority')||50),is_authoritative:values.has('is_authoritative')};
+   await context.api(data.id?`/api/knowledge/${data.id}`:'/api/knowledge',{method:data.id?'PUT':'POST',body:data});
+   if(!context.isCurrent())return;knowledgeFormContext=null;closeModals();form.reset();toast('Conhecimento atualizado','Os próximos atendimentos deste número usarão estas orientações.');await renderKnowledge();
+  }catch(error){if(context.isCurrent())toast('Não foi possível salvar o conhecimento',error.message,'error');}
+  finally{if(button&&saveSequence===knowledgeSaveSequence)button.disabled=false;}
 });
 
 document.querySelector('#task-form').addEventListener('submit', async event => {
