@@ -638,18 +638,27 @@ function api(path, options = {}) {
   const method = (options.method || 'GET').toUpperCase();
   if(!['GET','HEAD'].includes(method))requestPool.intentReads?.clear();
   if(method!=='GET'&&state.view==='pipeline'){const scope=pipelineWriteScope(),finish=pipelineWrites.start(scope);pipelineLiveRevision++;return apiRequest(path,options).finally(()=>{finish();if(scope===pipelineWriteScope())pipelineLiveRevision++;});}
-  if (method !== 'GET' || options.signal || options.dedupe === false) return apiRequest(path, options);
+  if (method !== 'GET') return apiRequest(path, options);
   const headers = { ...companyRequestHeaders(), ...(options.headers || {}) };
+  const readScope=()=>JSON.stringify([scopedPreference('api-read'),typeof csrfToken==='string'?csrfToken:'',state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),Boolean(state.user?.isPlatformAdmin),Boolean(state.user?.isPlatformOwner),state.user?.permissions]);
+  const scope=readScope(),isReadCurrent=()=>scope===readScope(),stale=()=>Object.assign(new Error('O ambiente foi alterado.'),{staleRequest:true});
+  const settle=promise=>Promise.resolve(promise).then(value=>{if(!isReadCurrent())throw stale();return value;},error=>{if(!isReadCurrent())throw stale();throw error;});
+  const timeouts=workspaceReadTimeouts(path,options);
+  const execute=signal=>recoverWorkspaceRead(async timeoutMs=>{
+    if(!isReadCurrent())throw stale();
+    try{const value=await apiRequest(path,{...options,headers,signal,timeoutMs,isReadCurrent});if(!isReadCurrent())throw stale();return value;}
+    catch(error){if(!isReadCurrent())throw stale();throw error;}
+  },{timeouts,signal});
+  // Bypassing sharing or supplying cancellation does not disable recovery.
+  if(options.signal||options.dedupe===false)return settle(execute(options.signal));
   const history=path.match(/^\/api\/conversations\/(\d+)\?message_limit=50$/),row=history?state.conversations.find(item=>Number(item.id)===Number(history[1])):null;
   const version=row?[row.last_message_id,row.unread_count,row.mode]:null;
-  const timeouts=workspaceReadTimeouts(path,options);
-  const scope=JSON.stringify([scopedPreference('api-read'),typeof csrfToken==='string'?csrfToken:'',state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),Boolean(state.user?.isPlatformAdmin),Boolean(state.user?.isPlatformOwner),state.user?.permissions]);
   const key = workspaceReadKey(path,{headers,scope,timeouts,suppressSessionExpiry:options.suppressSessionExpiry,version});
-  const read=()=>requestPool.read(key, signal => recoverWorkspaceRead(timeoutMs=>apiRequest(path,{...options,headers,signal,timeoutMs}),{timeouts,signal}), { maxAge: options.fresh||options.warmIntent&&workspaceIntentMaxAge(path)>0 ? 0 : Math.max(workspaceReadMaxAge(path),referenceReads.has(path)?15000:history?6000:0) });
-  if(options.warmIntent&&requestPool.intentReads&&workspaceIntentMaxAge(path)>0)return requestPool.intentReads.warm(key,read,{maxAge:workspaceIntentMaxAge(path)});
-  if(requestPool.intentReads&&typeof viewLoads!=='undefined'&&viewLoads.navigation?.()===navigationToken){const warmed=requestPool.intentReads.consume(key);if(warmed)return warmed;}
+  const read=()=>requestPool.read(key,execute,{maxAge:options.fresh||options.warmIntent&&workspaceIntentMaxAge(path)>0?0:Math.max(workspaceReadMaxAge(path),referenceReads.has(path)?15000:history?6000:0)});
+  if(options.warmIntent&&requestPool.intentReads&&workspaceIntentMaxAge(path)>0)return settle(requestPool.intentReads.warm(key,read,{maxAge:workspaceIntentMaxAge(path)}));
+  if(requestPool.intentReads&&typeof viewLoads!=='undefined'&&viewLoads.navigation?.()===navigationToken){const warmed=requestPool.intentReads.consume(key);if(warmed)return settle(warmed);}
   if(options.fresh)requestPool.intentReads?.discard(key);
-  return read();
+  return settle(read());
 }
 
 async function apiRequest(path, options = {}) {
@@ -662,7 +671,7 @@ async function apiRequest(path, options = {}) {
     const context=workflowContext(),prepared=await prepareWorkflowMutation(Number(workflowMutation[1]),options.body);if(!context.isCurrent())throw Object.assign(new Error('A sessão foi alterada.'),{staleRequest:true});options={...options,body:prepared,headers:{...options.headers,'Idempotency-Key':options.headers?.['Idempotency-Key']||crypto.randomUUID()}};
   }
   const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),Number(options.timeoutMs)||12_000);
-  const {timeoutMs,dedupe,fresh,warmIntent,_authRetried=false,suppressSessionExpiry=false,onProviderAccepted,...fetchOptions}=options;
+  const {timeoutMs,dedupe,fresh,warmIntent,isReadCurrent,_authRetried=false,suppressSessionExpiry=false,onProviderAccepted,...fetchOptions}=options;
   const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
   const initialUser=state.user,initialCsrf=csrfToken;
   const handoff=typeof window==='undefined'?null:takeInitialAuthResponse({target:window,path,method,headers:options.headers,user:state.user,signal,isCurrent:()=>state.user===initialUser&&csrfToken===initialCsrf});
@@ -676,6 +685,7 @@ async function apiRequest(path, options = {}) {
     headers: { 'Content-Type': 'application/json', ...companyRequestHeaders(), ...(csrfToken && !['GET', 'HEAD'].includes(method) ? { 'X-CSRF-Token': csrfToken } : {}), ...(options.headers || {}) },
     body: options.body && typeof options.body !== 'string' ? JSON.stringify(options.body) : options.body
   }));status=response.status;if(onProviderAccepted&&response.headers.get('content-type')?.startsWith('application/x-ndjson'))({payload,status}=await readMessageSendProgress(response.body,onProviderAccepted));else payload=await response.json().catch(()=>null);handoff?.assertCurrent();if(status>=200&&status<300&&!payload)throw Object.assign(new Error('O servidor retornou uma resposta incompleta.'),{status:502});}catch(error){if(error.name==='AbortError' && !options.signal?.aborted){const timeoutError=new Error('A conexão demorou demais. Tente novamente.');timeoutError.status=408;throw timeoutError;}throw error;}finally{clearTimeout(timeout);handoff?.release();}
+  if(isReadCurrent&&!isReadCurrent())throw Object.assign(new Error('O ambiente foi alterado.'),{staleRequest:true});
   if (response.status === 401 && !suppressSessionExpiry && path !== '/api/auth/login' && path !== '/api/auth/me') {
     if (!_authRetried) {
       try {

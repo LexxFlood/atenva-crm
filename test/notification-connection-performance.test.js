@@ -45,7 +45,7 @@ test('a connected calendar can enrich the same notification refresh with real me
 });
 test('late summary data never paints another user or company and a logged-out health check makes no request',async()=>{
  for(const change of [f=>f.state.user.companyId++,f=>f.state.user.id++,f=>f.state.user=null]){
-  const f=fixture(),notices=f.context.notices(false),health=f.context.health();change(f);f.pending.resolve(summary(true));await Promise.all([notices,health]);
+  const f=fixture(),notices=f.context.notices(false),health=f.context.health();await Promise.resolve();assert.equal(f.requests.length,1,'the shared summary must be in flight before changing its authority');change(f);f.pending.resolve(summary(true));await Promise.all([notices,health]);
   assert.equal(f.requests.length,1);assert.equal(f.paints.length,0);assert.equal(f.label.textContent,'Conferindo conexão');
  }
  const f=fixture();f.state.user=null;await f.context.health();assert.equal(f.requests.length,0);

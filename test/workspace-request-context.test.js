@@ -13,7 +13,7 @@ import {canUse} from '../public/assets/role-permission-policy.js';
 const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const appFunction=name=>source.match(new RegExp(`function ${name}\\([^]*?\\n}`))[0];
 
-test('the actual API wrapper transports the captured company and nonce even when a queued read starts after switching company',async()=>{
+test('the actual API wrapper discards an old queued company read and transports only the current company and nonce',async()=>{
  const state={user:{id:8,companyId:1,role:'manager',permissions:{'deals.edit':true}},conversations:[]},calls=[];
  let company='one';
  const api=runInNewContext(`(${appFunction('api')})`,{
@@ -25,9 +25,9 @@ test('the actual API wrapper transports the captured company and nonce even when
  const oldRead=api('/api/pipeline?status=open&include=workspace',{headers:{'X-CSRF-Token':'nonce-one'}});
  company='two';state.user={...state.user,companyId:2,role:'agent',permissions:{'deals.edit':false}};
  const newRead=api('/api/pipeline?include=workspace&status=open',{headers:{'X-CSRF-Token':'nonce-two'}});
- assert.deepEqual(await Promise.all([oldRead,newRead]),['one','two']);
- assert.deepEqual(calls.map(call=>[call.headers['X-Atenva-Company'],call.headers['X-CSRF-Token'],call.timeout]),[['one','nonce-one',20000],['two','nonce-two',20000]]);
- assert.equal(await api('/api/pipeline?status=open&include=workspace',{headers:{'X-CSRF-Token':'nonce-two'}}),'two');assert.equal(calls.length,2);
+ await assert.rejects(oldRead,error=>error.staleRequest===true);assert.equal(await newRead,'two');
+ assert.deepEqual(calls.map(call=>[call.headers['X-Atenva-Company'],call.headers['X-CSRF-Token'],call.timeout]),[['two','nonce-two',20000]]);
+ assert.equal(await api('/api/pipeline?status=open&include=workspace',{headers:{'X-CSRF-Token':'nonce-two'}}),'two');assert.equal(calls.length,1);
 });
 
 test('a late startup agent configuration cannot overwrite the next company or logged-out navigation',async()=>{
