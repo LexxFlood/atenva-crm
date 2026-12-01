@@ -16,6 +16,11 @@ test('observed conversion never fabricates a rate from ordinal stage counts or i
  const html=stageConversionChart(report.stage_conversion);assert.match(html,/Taxa de ganho/);assert.match(html,/Histórico &lt;parcial&gt;/);assert.match(html,/>20%<\/strong>/);assert.match(html,/Entrada → Proposta<\/span><strong>—<\/strong>/);assert.match(html,/Proposta → Contrato<\/span><strong>50%<\/strong>/);assert.doesNotMatch(html,/>80%<|NaN|Infinity/);assert.match(stageConversionChart({stages:[],note:'Selecione o funil'}),/Selecione o funil/);
 });
 
+test('incomplete history shows an unavailable win rate rather than zero percent',()=>{
+ const html=stageConversionChart({...report.stage_conversion,win_rate:null});assert.match(html,/insights-conversion-head"><strong>—<\/strong>/);
+ const zero=stageConversionChart({...report.stage_conversion,win_rate:0});assert.match(zero,/insights-conversion-head"><strong>0%<\/strong>/);
+});
+
 test('result column charts preserve exact cents, zero and negative observations without an invented goal',()=>{
  const html=reportColumnChart([{label:'Período <escolhido>',value:60100000}],{format:'money',title:'Vendas'});assert.match(html,/601\.000,00/);assert.match(html,/Período &lt;escolhido&gt;/);assert.match(html,/R\$\s*601\s*mil/);assert.doesNotMatch(html,/meta|🎯|NaN|Infinity/);
  const zero=reportColumnChart([{label:'nov.',value:0}]);assert.match(zero,/height:0%/);assert.match(zero,/>0<\/strong>/);const negative=reportColumnChart([{label:'nov.',value:-1000}],{format:'money'});assert.match(negative,/data-presentation="bars"/);assert.match(negative,/-R\$\s*10,00/);

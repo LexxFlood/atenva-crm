@@ -28,12 +28,28 @@ function event(f,d,{from=null,to=f.stages[0].id,status='open',at='2026-11-01T12:
 }
 const counts=report=>report.stages.map(stage=>stage.reached);
 
-test('observed visits are distinct, skips are not inferred, and adjacent conversion uses an intersection',()=>{
+test('observed visits and forward conversions are distinct and skipped stages are not inferred',()=>{
  const f=tenant(),a=deal(f),b=deal(f),c=deal(f);
  event(f,a);event(f,a,{from:f.stages[0].id,to:f.stages[1].id,at:'2026-11-02'});event(f,a,{from:f.stages[1].id,to:f.stages[2].id,at:'2026-11-03',status:'won'});event(f,a,{from:f.stages[1].id,to:f.stages[2].id,at:'2026-11-03',status:'won'});
  event(f,b);event(f,b,{from:f.stages[0].id,to:f.stages[2].id,at:'2026-11-03'});event(f,b,{from:f.stages[2].id,to:f.stages[0].id,at:'2026-11-04'});
  event(f,c,{to:f.stages[2].id});
  const report=f.report();assert.equal(report.total,3);assert.equal(report.won,1);assert.ok(Math.abs(report.win_rate-100/3)<1e-10);assert.deepEqual(counts(report).slice(0,3),[2,1,3]);assert.equal(report.stages[1].conversion_percent,50);assert.equal(report.stages[2].converted_count,1);assert.equal(report.stages[2].conversion_percent,100);assert.equal(report.stages[3].conversion_percent,0);assert.equal(report.stages[4].conversion_percent,null);assert.deepEqual(report.coverage,{complete:3,incomplete:0,missing:0});
+});
+
+test('backward-only visits and status changes never fabricate a forward conversion',()=>{
+ const f=tenant(),backward=deal(f,{stage:f.stages[0].id});
+ event(f,backward,{to:f.stages[1].id});
+ event(f,backward,{from:f.stages[1].id,to:f.stages[0].id,at:'2026-11-02'});
+ event(f,backward,{from:f.stages[1].id,to:f.stages[0].id,at:'2026-11-02'});
+ event(f,backward,{from:f.stages[1].id,to:f.stages[1].id,status:'won',at:'2026-11-03'});
+ const report=f.report();assert.deepEqual(counts(report).slice(0,2),[1,1]);assert.equal(report.stages[1].previous_reached,1);assert.equal(report.stages[1].converted_count,0);assert.equal(report.stages[1].conversion_percent,0);assert.deepEqual(report.coverage,{complete:1,incomplete:0,missing:0});
+});
+
+test('a recorded return forward counts once after a backward visit and respects the end cutoff',()=>{
+ const f=tenant(),returned=deal(f,{stage:f.stages[1].id});
+ event(f,returned,{to:f.stages[1].id});event(f,returned,{from:f.stages[1].id,to:f.stages[0].id,at:'2026-11-02'});
+ event(f,returned,{from:f.stages[0].id,to:f.stages[1].id,at:'2026-11-04'});event(f,returned,{from:f.stages[0].id,to:f.stages[1].id,at:'2026-11-04'});
+ const before=f.report({end:'2026-11-03'}),after=f.report({end:'2026-11-04'});assert.equal(before.stages[1].converted_count,0);assert.equal(before.stages[1].conversion_percent,0);assert.equal(after.stages[1].converted_count,1);assert.equal(after.stages[1].conversion_percent,100);assert.deepEqual(counts(after).slice(0,2),[1,1]);
 });
 
 test('created cohorts, observed status and visit cutoff use São Paulo midnight and never future movement',()=>{

@@ -9,7 +9,7 @@ import {funnelStageShape,funnelBarPercent} from '../public/assets/funnel-shape.j
 import {insightPresentationModels} from '../public/assets/dashboard-presentations.js';
 import {supplementalInsightModels} from '../public/assets/insights-dashboard.js';
 import {workspaceWarmReads,mutationAffectedViews} from '../public/assets/workspace-performance.js';
-import {createReportSync} from '../public/assets/report-sync.js';
+import {createReportSync,createReportChangeChannel} from '../public/assets/report-sync.js';
 import {isPlatformOperator,hasActiveCompany,canOpenAccountSettings} from '../public/assets/account-access-policy.js';
 
 const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
@@ -21,7 +21,7 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const deferred=()=>{let resolve,reject;const promise=new Promise((done,fail)=>{resolve=done;reject=fail;});return {promise,resolve,reject};};
 const report=()=>({range:{start:'2026-11-01',end:'2026-11-20'},overview:{stage_basis:'current_business_stage',stages:[{label:'Entrada',value:3,color:'#326B46'}],totals:{lead:3,mql:1,sql:1,customer:1},loss_reasons:[],recovery:[],win_rate:{won:1,total:3,percentage:100/3}}});
 
-function fixture({configMode='slow',loadReport=async()=>report(),revenue=false,pollInterval=0}={}){
+function fixture({configMode='slow',loadReport=async()=>report(),revenue=false,pollInterval=0,live=false}={}){
  const reads=[],layouts=[],filters=[],reports=[],revenueBindings=[],revenueControllers=[],morphs=[],toasts=[],storage=new Map(),stage={style:{setProperty(){}}};
  const host={markup:'',writes:0,dataset:{},classList:{remove(){}},events:new Map(),addEventListener(name,handler){const list=this.events.get(name)||[];list.push(handler);this.events.set(name,list);},removeEventListener(name,handler){this.events.set(name,(this.events.get(name)||[]).filter(item=>item!==handler));},set innerHTML(value){this.writes++;this.markup=String(value);},get innerHTML(){return this.markup;},insertAdjacentHTML(_position,value){this.markup+=value;},querySelector(selector){return selector.includes('.dynamic-funnel')?stage:null;},querySelectorAll(){return [];}};
  const context={isPlatformOperator,hasActiveCompany,canOpenAccountSettings,qualificationRequestVersion:0,qualificationPaintVersion:0,qualificationLayoutController:null,qualificationRevenueController:null,qualificationSnapshot:'',qualificationSnapshotContext:null,qualificationRefreshError:'',qualificationFilterDraft:false,recentViews:new Map([['qualification',Date.now()]]),canRefreshQualification:()=>canRefresh,csrfToken:'session-one',navigationToken:1,state:{view:'qualification',user:{id:3,companyId:1,companySlug:'company1',role:'admin',companyRole:'owner',isMaster:false,isGeneralAdmin:false,isPlatformAdmin:false,isPlatformOwner:false,permissions:{}},qualification:null},
@@ -37,15 +37,16 @@ function fixture({configMode='slow',loadReport=async()=>report(),revenue=false,p
  const timers=new Map();let timerId=0,canRefresh=true;
  context.reportsSync=createReportSync({isVisible:()=>context.state.view==='qualification',canRefresh:()=>canRefresh,refresh:()=>render({background:true}),onError:()=>{},pollInterval,setTimer:(callback,delay)=>{const id=++timerId;timers.set(id,{callback,delay});return id;},clearTimer:id=>timers.delete(id)});
  const render=runInNewContext('('+executor+')',context);
+ if(live){Object.assign(context,{renderQualification:render,navigator:{onLine:true},createReportSync:options=>createReportSync({...options,setTimer:(callback,delay)=>{const id=++timerId;timers.set(id,{callback,delay});return id;},clearTimer:id=>timers.delete(id)})});runInNewContext(sourceLine('const reportsSync=').replace('const reportsSync=','this.reportsSync='),context);}
  return {context,render,reads,layouts,filters,reports,revenueBindings,revenueControllers,morphs,toasts,storage,host,stage,timers,set canRefresh(value){canRefresh=value;},async runTimer(){const first=timers.entries().next().value;assert.ok(first,'expected a scheduled report refresh');timers.delete(first[0]);await first[1].callback();await tick();}};
 }
 
 function installMutationTransport(f,{fetchResponse=async()=>Response.json({id:7,stage_id:11})}={}){
  const context=f.context,snapshotClears=[];f.snapshotClears=snapshotClears;
  Object.assign(context,{mutationAffectedViews,AbortController,AbortSignal,setTimeout,clearTimeout,crypto,
-  conversationSnapshots:{clear:()=>snapshotClears.push(true)},conversationSnapshotRevision:0,
-  requestPool:{clearCache(){}},conversationReads:{clear(){}},viewLoads:{clear(){}},taskWindows:new Map(),taskLoads:new Map(),recentViews:new Map([['qualification',Date.now()]]),
-  taskLoadVersion:0,taskRenderVersion:0,taskPaintFrame:null,cancelAnimationFrame(){},reportChanges:{publish(){}},fetch:fetchResponse});
+  conversationReadPrefix:id=>'fixture:'+id,conversationSnapshots:{clear:()=>snapshotClears.push(true),invalidatePrefix:()=>snapshotClears.push(true)},conversationSnapshotRevision:0,
+  requestPool:{clearCache(){}},conversationReads:{clear(){},invalidatePrefix(){}},viewLoads:{clear(){}},taskWindows:new Map(),taskLoads:new Map(),recentViews:new Map([['qualification',Date.now()]]),
+  taskLoadVersion:0,taskRenderVersion:0,taskPaintFrame:null,pipelineLiveRevision:0,pipelineOrderVersion:'',cancelAnimationFrame(){},reportChanges:{publish(){}},fetch:fetchResponse});
  const invalidation=source.slice(source.indexOf('function invalidateViewData('),source.indexOf('\nfunction calendarCompanyKey('));
  const request=source.slice(source.indexOf('async function apiRequest('),source.indexOf('\nfunction showLogin('));
  runInNewContext(`${invalidation}\n${request}\nthis.mutate=apiRequest;`,context);
@@ -121,6 +122,30 @@ test('a rejected business mutation neither invalidates the report nor schedules 
  const f=fixture();await f.render();const revision=f.context.reportsSync.revision(),mutate=installMutationTransport(f,{fetchResponse:async()=>Response.json({error:'Conflict'},{status:409})});
  await assert.rejects(()=>mutate(),error=>error.status===409);assert.equal(f.context.reportsSync.revision(),revision);assert.equal(f.context.reportsSync.isFresh(),true);assert.equal(f.timers.size,0);assert.equal(f.reads.length,1);assert.equal(f.context.state.insights.totals.lead,3);
  assert.equal(f.snapshotClears.length,0,'a rejected write cannot invalidate the usable conversation snapshots');assert.equal(f.context.conversationSnapshotRevision,0);
+});
+
+test('confirmed inbox actions and messages invalidate report facts and notify other organization tabs',async()=>{
+ for(const endpoint of ['list-actions','messages','attachments','audio']){
+  let count=3,published=0;const f=fixture({loadReport:async()=>reportWithCount(count)});await f.render();
+  const mutate=installMutationTransport(f);f.context.reportChanges.publish=()=>published++;
+  count=8;await mutate(`/api/conversations/44/${endpoint}`,{action:'close'});
+  assert.equal(f.context.reportsSync.isFresh(),false,`${endpoint} must invalidate the current report`);
+  assert.equal(published,1,`${endpoint} must notify other tabs of the same organization`);
+  assert.equal(f.context.recentViews.has('qualification'),false);
+  assert.equal(f.timers.size,1);await f.runTimer();assert.equal(f.context.state.insights.totals.lead,8);
+  assert.equal(f.reads[1].options.fresh,true);
+ }
+});
+
+test('the real visible Reports scheduler discovers worker changes within five seconds and same-company tab changes immediately',async()=>{
+ let count=3;const f=fixture({live:true,loadReport:async()=>reportWithCount(count)});await f.render();
+ assert.equal([...f.timers.values()][0].delay,5000);count=8;await f.runTimer();assert.equal(f.context.state.insights.totals.lead,8);assert.equal(f.reads[1].options.fresh,true);
+ installMutationTransport(f);let receiver;
+ const target={BroadcastChannel:class{constructor(){receiver=this;}close(){}},addEventListener(){},removeEventListener(){}};
+ const channel=createReportChangeChannel({getCompanyId:()=>f.context.state.user.companyId,target,onChange:()=>f.context.refreshOrganizationData()});
+ receiver.onmessage({data:{type:'crm-changed',companyId:99}});assert.equal([...f.timers.values()][0].delay,5000,'a different organization cannot force a refresh');
+ count=11;receiver.onmessage({data:{type:'crm-changed',companyId:1}});assert.equal([...f.timers.values()][0].delay,100);await f.runTimer();
+ assert.equal(f.context.state.insights.totals.lead,11);assert.equal(f.context.reportsSync.isFresh(),true);channel.close();
 });
 
 test('background failure preserves rendered facts and the existing usable layout controller',async()=>{

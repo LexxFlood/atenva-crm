@@ -65,7 +65,7 @@ test('Insights close, loss, monthly and task facts preserve all-day values and f
  assert.deepEqual(report.monthly_revenue.map(row=>({...row})),[{month:'2026-11',value:110000,count:4}]);
  assert.equal(report.team.length,1);assert.equal(report.team[0].closed,5);assert.equal(report.team[0].revenue,110000);
  assert.equal(report.tasks.completed,4);assert.equal(report.tasks.pending_in_period,4);
- assert.equal(report.overview.loss_reasons.reduce((sum,row)=>sum+row.value,0),2);assert.equal(report.overview.loss_reasons.reduce((sum,row)=>sum+row.amount_cents,0),11000);
+ assert.equal(report.overview.loss_reasons.reduce((sum,row)=>sum+row.value,0),1);assert.equal(report.overview.loss_reasons.reduce((sum,row)=>sum+row.amount_cents,0),5000);
  assert.deepEqual(report.overview.recovery.map(row=>({...row})),[{label:'remarketing',value:1}]);
  const overview=await company.read('dashboard');assert.deepEqual(overview.loss_reasons,report.overview.loss_reasons);
  assert.equal(overview.metrics.sales_value_cents,209000);

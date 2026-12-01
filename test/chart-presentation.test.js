@@ -51,3 +51,8 @@ test('presentation adapters use the already filtered report without inventing va
  const overview=overviewPresentationModels({metrics:{response_minutes:null,pipeline_value:1500},trend:[{day:'2026-11-22',inbound:5,outbound:2}],stages:[{name:'Entrada',deal_count:2,value_cents:50000}],loss_reasons:[]});assert.equal(overview.response_minutes.rows[0].values[0],null);assert.equal(overview.funnel.series[1].chart,false);assert.deepEqual(overview.traffic.rows[0].values,[5,2]);
  const report=insightPresentationModels({closed:{revenue:10000,ticket:null,cycle_days:3},monthly_revenue:[{month:'2026-02',value:10000,count:2}],overview:{stages:[],totals:{}},tasks:{completed:3},portfolio:{},service:{}});assert.equal(report['report-ticket-medio'].rows[0].values[0],null);assert.equal(report['report-receita-ganha-por-mes'].series[1].chart,false);assert.equal(report['report-ciclo-medio-de-venda'].rows[0].values[0],3);
 });
+
+test('report presentation adapters preserve unavailable win rates and measured zeros',()=>{
+ const unavailable=insightPresentationModels({overview:{win_rate:{percentage:null}},closed:{win_rate:null}});assert.equal(unavailable['win-rate'].rows[0].values[0],null);assert.equal(unavailable['report-conversao-de-encerrados'].rows[0].values[0],null);
+ const measured=insightPresentationModels({overview:{win_rate:{percentage:0}},closed:{win_rate:0}});assert.equal(measured['win-rate'].rows[0].values[0],0);assert.equal(measured['report-conversao-de-encerrados'].rows[0].values[0],0);
+});

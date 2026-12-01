@@ -29,11 +29,11 @@ test('confirmed changes in another tab refresh only that organization through au
 
 test('hidden or offline pages invalidate stale data without loading or interrupting a layout edit',()=>{
  const calls=[],context={state:{user:{companyId:7},view:'overview'},document:{hidden:true},navigator:{onLine:true},pipelineOrderVersion:'old',pipelineLiveRevision:0,
-  invalidateViewData:()=>calls.push('invalidate'),overviewLayoutController:{isEditing:()=>true,isDirty:()=>true},renderOverview:async()=>calls.push('render')};
+  invalidateViewData:()=>calls.push('invalidate'),reportsSync:{schedule:delay=>calls.push(['reports',delay])},overviewLayoutController:{isEditing:()=>true,isDirty:()=>true},renderOverview:async()=>calls.push('render')};
  const refresh=runInNewContext(`(${functionSource('refreshOrganizationData','calendarCompanyKey')})`,context);
  refresh();assert.equal(context.organizationRefreshPending,true);context.document.hidden=false;context.navigator.onLine=false;refresh();assert.equal(context.organizationRefreshPending,true);context.navigator.onLine=true;refresh();assert.equal(context.organizationRefreshPending,false);
- assert.deepEqual(calls,['invalidate','invalidate','invalidate']);
- context.state.user=null;refresh();assert.equal(calls.length,3);
+ assert.deepEqual(calls,['invalidate','invalidate','invalidate',['reports',0]]);
+ context.state.user=null;refresh();assert.equal(calls.length,4);
 });
 
 test('conversation and deal labels honor the same manually edited contact identity',()=>{

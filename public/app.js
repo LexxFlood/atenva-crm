@@ -206,7 +206,7 @@ const inboxPolling=createPollingPolicy();
 const pipelinePolling=createPollingPolicy();
 let pipelineLiveTimer=null,pipelineLivePending=false,pipelineLiveRevision=0,pipelineSession=0,pipelineOrderVersion='',pipelineLiveKey='';
 const pipelineWrites=createScopedWrites();
-const reportsSync=createReportSync({isVisible:()=>Boolean(state.user)&&state.view==='qualification'&&!document.hidden&&navigator.onLine!==false,canRefresh:()=>canRefreshQualification(),refresh:()=>renderQualification({background:true}),pollInterval:30000,onError:error=>{if(!error.staleRequest&&!error.sessionExpired)toast('Não foi possível atualizar os relatórios',error.message,'error');}});
+const reportsSync=createReportSync({isVisible:()=>Boolean(state.user)&&(state.view==='qualification'||state.view==='overview'&&state.user.companySlug!=='padock-camiseteria')&&!document.hidden&&navigator.onLine!==false,canRefresh:()=>state.view==='overview'?canRefreshOverview():canRefreshQualification(),refresh:()=>state.view==='overview'?renderOverview({background:true}):renderQualification({background:true}),pollInterval:5000,onError:error=>{if(!error.staleRequest&&!error.sessionExpired)toast('Não foi possível atualizar os dados',error.message,'error');}});
 const reportChanges=createReportChangeChannel({getCompanyId:()=>state.user?.companyId||state.user?.company_id,onChange:refreshOrganizationData});
 let refreshVisibleContactPage=null,organizationRefreshPending=false;
 function pipelineWriteScope(){return `${scopedPreference('pipeline-write')}:${pipelineSession}`;}
@@ -366,7 +366,7 @@ function resetCompanyScopedState() {
   requestPool.invalidate();conversationReads.clear();conversationSnapshots.clear();conversationSnapshotRevision++;chatImagePreviews.clear();
   navigationToken += 1;
   invalidateViewData();
-  reportsSync.reset();qualificationFilterDraft=false;qualificationSnapshot='';qualificationSnapshotContext=null;qualificationRefreshError='';
+  reportsSync.reset();qualificationFilterDraft=false;qualificationSnapshot='';qualificationSnapshotContext=null;qualificationRefreshError='';overviewSnapshot='';overviewSnapshotContext=null;overviewRefreshError='';overviewRenderVersion++;overviewPaintVersion++;
   state.calendarEditor=null;
   state.googleCalendar=null;
   state.dashboard = null;
@@ -1119,21 +1119,44 @@ async function loadHealth(readSummary=()=>api('/api/notifications/summary')) {
   } catch(error) { if(error.staleRequest||!state.user||scope!==scopedPreference('connection-status'))return;const label = document.querySelector('#connection-label'); if (label) label.textContent = 'Servidor indisponível'; }
 }
 
-let overviewLayoutController=null,overviewRenderVersion=0;
+let overviewLayoutController=null,overviewRenderVersion=0,overviewPaintVersion=0;
+let overviewSnapshot='',overviewSnapshotContext=null,overviewRefreshError='';
+function canRefreshOverview(){
+  const root=document.querySelector('#view-overview');if(!root||overviewLayoutController?.isEditing?.()||overviewLayoutController?.isDirty?.()||document.querySelector('dialog[open],.modal-backdrop:not([hidden])'))return false;
+  const active=document.activeElement;return !root.contains(active)||!active?.matches('input,select,textarea,[contenteditable="true"]');
+}
 function overviewQuery(){
   if (!state.dashboardRange) {
     state.dashboardRange=reportPresetRange('last30');state.dashboardPeriod='last30';
   }
   return new URLSearchParams({...state.dashboardRange,include:'preferences'});
 }
-async function renderOverview() {
-  const version=++overviewRenderVersion,scope=scopedPreference('overview-layout');
+async function renderOverview({background=false}={}) {
+  const version=++overviewRenderVersion,scope=scopedPreference('overview-layout'),context=lazyWorkspaceContext('overview'),dataRevision=reportsSync.revision();
+  if(!context.isCurrent())return;
+  if(background&&!canRefreshOverview()){reportsSync.schedule();return;}
+  reportsSync.stop();
   const previous=overviewLayoutController,hadEdits=previous?.isDirty();
-  if(previous){const ok=!hadEdits||await previous.flush();if(version!==overviewRenderVersion||scope!==scopedPreference('overview-layout')||state.view!=='overview')return;if(!ok){if(state.dashboard?.range){state.dashboardRange={...state.dashboard.range};state.dashboardPeriod=selectedReportPeriod(state.dashboardRange,overviewReportPeriods,'custom');for(const [id,value]of [['dashboard-start',state.dashboardRange.start],['dashboard-end',state.dashboardRange.end],['dashboard-period',state.dashboardPeriod]]){const field=document.getElementById(id);if(field)field.value=value;}}return;}previous.dispose();if(overviewLayoutController===previous)overviewLayoutController=null;}
-  setLoading('#view-overview');
+  if(previous&&!background){const ok=!hadEdits||await previous.flush();if(version!==overviewRenderVersion||!context.isCurrent())return;if(!ok){if(state.dashboard?.range){state.dashboardRange={...state.dashboard.range};state.dashboardPeriod=selectedReportPeriod(state.dashboardRange,overviewReportPeriods,'custom');for(const [id,value]of [['dashboard-start',state.dashboardRange.start],['dashboard-end',state.dashboardRange.end],['dashboard-period',state.dashboardPeriod]]){const field=document.getElementById(id);if(field)field.value=value;}}return;}}
+  if(!background)setLoading('#view-overview');
   const query = overviewQuery();
-  const dashboard=await api(`/api/dashboard?${query}`,hadEdits?{dedupe:false}:{});
-  if(version!==overviewRenderVersion||scope!==scopedPreference('overview-layout')||state.view!=='overview')return;
+  let dashboard;
+  try{dashboard=await context.api(`/api/dashboard?${query}`,{fresh:true,...(hadEdits?{dedupe:false}:{})});}
+  catch(error){
+    if(version!==overviewRenderVersion||!context.isCurrent()||error.staleRequest||error.sessionExpired)return;
+    if(!background)throw error;
+    const host=document.querySelector('#view-overview');host.classList.remove('is-loading');
+    if([401,403].includes(error.status)){previous?.dispose();overviewLayoutController=null;overviewPaintVersion++;overviewSnapshot='';overviewSnapshotContext=null;overviewRefreshError='';state.dashboard=null;state.dashboardPreferences=null;recentViews.delete('overview');reportsSync.reset();host.innerHTML=`<section class="panel" role="alert"><h3>Visão geral indisponível</h3><p>${escapeHtml(error.message)}</p></section>`;}
+    else{if(overviewRefreshError!==error.message)toast('A visão geral ainda não foi atualizada',error.message,'error');overviewRefreshError=error.message;if(!error.status||error.status>=500||[408,429].includes(error.status))reportsSync.schedule(Math.max(30000,Number(error.retryAfterMs)||0));}
+    return;
+  }
+  if(version!==overviewRenderVersion||!context.isCurrent())return;
+  if(!reportsSync.isCurrent(dataRevision)||background&&!canRefreshOverview()){reportsSync.schedule();return;}
+  overviewRefreshError='';
+  const host=document.querySelector('#view-overview'),snapshot=JSON.stringify([scope,query.toString(),dashboard]);
+  if(background&&overviewLayoutController&&snapshot===overviewSnapshot&&overviewSnapshotContext?.isCurrent()){reportsSync.commit(dataRevision);host.classList.remove('is-loading');return;}
+  const scrollTop=host.scrollTop,scrollLeft=host.scrollLeft,paintVersion=++overviewPaintVersion;
+  previous?.dispose();if(overviewLayoutController===previous)overviewLayoutController=null;
   state.dashboard=dashboard;state.dashboardPreferences=dashboard.preferences;
   const { metrics, recentActivities, tasks, conversations } = state.dashboard;
   document.querySelector('#nav-unread').textContent = metrics.unread_conversations;
@@ -1193,8 +1216,8 @@ async function renderOverview() {
       </div>
     </div>
     <div class="overview-optional-charts">${[['task_status','Situação das tarefas','Pendentes pelo prazo ou criação; concluídas pela conclusão.'],['service_modes','Modos de atendimento','Conversas em andamento com atividade no período.'],['lead_channels','Novos leads por canal','Entradas do período, pelo canal registrado no contato ou negócio.'],['contacts_daily','Entrada de leads por dia','Quantidade de novos leads em cada dia do período.']].map(([key,title,caption])=>`<section class="panel" data-overview-section="${key}"><div class="panel-header"><div><h3>${title}</h3><span>${caption}</span></div></div>${overviewChartMarkup(overviewModels[key],key==='service_modes'?'pie':'bars')}</section>`).join('')}</div>`;
-  const overviewScope=scopedPreference('overview-layout'),overviewHeaders={...companyRequestHeaders(),'X-CSRF-Token':csrfToken};
-  overviewLayoutController=bindOverviewLayout({root:document.querySelector('#view-overview'),layout:state.dashboardPreferences.layout||{},models:overviewModels,isCurrent:()=>overviewScope===scopedPreference('overview-layout')&&state.view==='overview',onSave:async layout=>{await api('/api/dashboard/preferences',{method:'PUT',body:{layout},headers:overviewHeaders});if(overviewScope===scopedPreference('overview-layout')&&version===overviewRenderVersion&&state.dashboardPreferences)state.dashboardPreferences.layout=layout;},onError:message=>toast('Não foi possível salvar a personalização',message,'error')});
+  const overviewHeaders={...companyRequestHeaders(),'X-CSRF-Token':csrfToken};
+  overviewLayoutController=bindOverviewLayout({root:document.querySelector('#view-overview'),layout:state.dashboardPreferences.layout||{},models:overviewModels,isCurrent:()=>paintVersion===overviewPaintVersion&&context.isCurrent(),onSave:async layout=>{await context.api('/api/dashboard/preferences',{method:'PUT',body:{layout},headers:overviewHeaders});if(paintVersion===overviewPaintVersion&&context.isCurrent()&&state.dashboardPreferences)state.dashboardPreferences.layout=layout;},onError:message=>toast('Não foi possível salvar a personalização',message,'error')});
   bindViewLinks();
   bindPieTooltips(document.querySelector('#view-overview'));
 
@@ -1205,6 +1228,7 @@ async function renderOverview() {
   document.querySelectorAll('[data-overview-task]').forEach(button=>button.onclick=async()=>{try{const task=await api('/api/tasks/'+button.dataset.overviewTask);await openTaskModal(null,task);}catch(error){toast('Não foi possível abrir a tarefa',error.message,'error');}});
   document.querySelectorAll('[data-complete-task]').forEach(button => button.addEventListener('click', () => completeTask(button.dataset.completeTask)));
   document.querySelectorAll('[data-open-conversation]').forEach(button => button.addEventListener('click', () => navigate('inbox', Number(button.dataset.openConversation))));
+  reportsSync.commit(dataRevision);overviewSnapshot=snapshot;overviewSnapshotContext=context;host.classList.remove('is-loading');if(background){host.scrollTop=scrollTop;host.scrollLeft=scrollLeft;}
 }
 
 function updateDashboardRange() {
@@ -2672,16 +2696,16 @@ let taskRenderVersion=0;
 let taskPaintFrame=null;
 function scheduleTaskPaint(){if(taskPaintFrame!==null)return;taskPaintFrame=requestAnimationFrame(()=>{taskPaintFrame=null;if(state.view==='tasks')paintTasks();});}
 function invalidateViewData(path=''){
+ const views=mutationAffectedViews(path);
+ if(views===null||views.includes('qualification')||views.includes('overview')){reportsSync.changed();if(path)reportChanges.publish();}
  const conversationWrite=path.match(/^\/api\/conversations\/(\d+)\/(?:messages|attachments|audio|list-actions)$/);
  if(conversationWrite){
   conversationReads.invalidatePrefix(conversationReadPrefix(conversationWrite[1]));
   conversationSnapshots.invalidatePrefix(conversationReadPrefix(conversationWrite[1]));conversationSnapshotRevision++;
-  requestPool.clearCache(key=>{try{return /^\/api\/(?:inbox|conversations|dashboard|notifications)(?:\/|\?|$)/.test(JSON.parse(key)[0]);}catch{return true;}});
-  recentViews.delete('overview');
+  requestPool.clearCache(key=>{try{return /^\/api\/(?:inbox|conversations|dashboard|notifications|insights|revenue)(?:\/|\?|$)/.test(JSON.parse(key)[0]);}catch{return true;}});
+  recentViews.delete('overview');recentViews.delete('qualification');
   return;
  }
- const views=mutationAffectedViews(path);
- if(views===null||views.includes('qualification')){reportsSync.changed();if(path)reportChanges.publish();}
  if(views){
   if(!views.length)return;
   requestPool.clearCache(key=>{try{return /^\/api\/(?:inbox|conversations|dashboard|notifications|insights|revenue)(?:\/|\?|$)/.test(JSON.parse(key)[0]);}catch{return true;}});
@@ -2705,7 +2729,7 @@ function refreshOrganizationData(){
   if(document.querySelector?.('.modal-backdrop:not([hidden])'))organizationRefreshPending=true;
   else void renderRelationships().catch(()=>{});
  }
- else if(state.view==='overview'&&!overviewLayoutController?.isEditing?.()&&!overviewLayoutController?.isDirty?.())void renderOverview().catch(()=>{});
+ else if(state.view==='overview')reportsSync.schedule(0);
 }
 function calendarCompanyKey(){return `${state.user?.companyId||state.user?.company_id||''}:${state.user?.id||''}:${JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),Boolean(state.user?.isPlatformAdmin),Boolean(state.user?.isPlatformOwner),state.user?.permissions])}:${state.taskOwnerFilter||''}:${state.taskView==='list'?'tasks':'calendar'}`;}
 function scopedPreference(key){return `atenva:${key}:${state.user?.companyId||state.user?.company_id||state.activeCompany?.id||''}:${state.user?.id||''}`;}
@@ -3053,7 +3077,7 @@ let qualificationRevenueController=null;
 let qualificationFilterDraft=false;
 let qualificationSnapshot='',qualificationSnapshotContext=null,qualificationRefreshError='';
 function canRefreshQualification(){
- const root=document.querySelector('#view-qualification');if(!root||qualificationFilterDraft||qualificationLayoutController?.isEditing?.()||document.querySelector('dialog[open],.insights-format-menu'))return false;
+ const root=document.querySelector('#view-qualification');if(!root||qualificationFilterDraft||qualificationLayoutController?.isEditing?.()||document.querySelector('dialog[open],.modal-backdrop:not([hidden]),.insights-format-menu'))return false;
  const active=document.activeElement;return !root.contains(active)||!active?.matches('input,select,textarea,[contenteditable="true"]');
 }
 async function renderQualification({background=false}={}) {
@@ -3310,7 +3334,7 @@ async function navigate(view, payload, {force=false,fromHistory=false}={}) {
   if(previousView==='meta-ads'&&view!=='meta-ads')integrationsWorkspace?.closeChannels();
   if(view!=='inbox')stopInboxLive();
   if(view!=='pipeline')stopPipelineLive();
-  if(view!=='qualification')reportsSync.stop();
+  if(!['qualification','overview'].includes(view))reportsSync.stop();
   setPageHeading(view);
   closeMobileSidebar();
   const target = document.querySelector(`#view-${view}`);
@@ -3319,7 +3343,7 @@ async function navigate(view, payload, {force=false,fromHistory=false}={}) {
   const reusable=!force&&!payload&&['overview','pipeline','contacts'].includes(view)&&
     !(view==='overview'&&state.user?.companySlug==='padock-camiseteria')&&
     Date.now()-(recentViews.get(view)||0)<15000&&target?.children.length&&!target.querySelector('.view-load-error');
-  if(reusable){if(view==='pipeline'){pipelinePolling.activity();schedulePipelineLive(0);}target.classList.remove('view-enter');requestAnimationFrame(()=>{if(token===navigationToken)target.classList.add('view-enter');});scheduleWorkspaceCodeWarmup(view,token);return;}
+  if(reusable){if(view==='overview')reportsSync.schedule(0);if(view==='pipeline'){pipelinePolling.activity();schedulePipelineLive(0);}target.classList.remove('view-enter');requestAnimationFrame(()=>{if(token===navigationToken)target.classList.add('view-enter');});scheduleWorkspaceCodeWarmup(view,token);return;}
   if(view!=='tasks')setLoading(`#view-${view}`);
   try {
     if(payload)await renderers[view](payload);

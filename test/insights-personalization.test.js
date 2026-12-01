@@ -4,6 +4,12 @@ import {normalizeInsightsLayout,moveInsightBlock,insightFunnelOrientation} from 
 import {insightsReports} from '../public/assets/insights-dashboard.js';
 import {reportFunnelFacts,reportFunnelMarkup} from '../public/assets/report-funnel.js';
 import {revenueInsightCards,revenueInsightContent} from '../public/assets/insights-revenue.js';
+
+test('revenue summary distinguishes unavailable rates from measured zero percent',()=>{
+ const report={range:{start:'2026-11-01',end:'2026-11-30',currency:'BRL'},overview:{tracked_rate:null,conversion_rate:null},quality:{}};
+ const unavailable=revenueInsightContent('revenue-summary',report);assert.match(unavailable,/<strong>—<\/strong><span>Conversas com origem identificada/);assert.match(unavailable,/<strong>—<\/strong><span>Conversão de conversas em vendas/);
+ const measured=revenueInsightContent('revenue-summary',{...report,overview:{tracked_rate:0,conversion_rate:0}});assert.match(measured,/<strong>0%<\/strong><span>Conversas com origem identificada/);assert.match(measured,/<strong>0%<\/strong><span>Conversão de conversas em vendas/);
+});
 import {revenueSettingsMarkup} from '../public/assets/revenue-settings-ui.js';
 const definitions=[{id:'ordinary',name:'Normal',span:30},{id:'revenue-summary',name:'Receita',span:30,optional:true}];
 test('Insights preserve existing sizes, keep new revenue blocks optional and migrate to stable IDs',()=>{const current=normalizeInsightsLayout({version:2,blocks:{0:{span:40,height:340}}},definitions);assert.equal(current.blocks.ordinary.span,40);assert.equal(current.blocks.ordinary.height,340);assert.equal(current.blocks['revenue-summary'].hidden,true);assert.equal(normalizeInsightsLayout({0:{span:6}},definitions).blocks.ordinary.span,30);const edited={...current,order:['revenue-summary','ordinary'],blocks:{...current.blocks,ordinary:{...current.blocks.ordinary,title:'Meu indicador',hidden:true}}};assert.deepEqual(normalizeInsightsLayout(edited,definitions),edited);});

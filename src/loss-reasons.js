@@ -71,8 +71,11 @@ export function editLossReasons(companyId,method,id,input={}){
 }
 export function lossReasonMetrics(companyId,{start=null,end=null,owner=null,pipelineId=null}={}){
  const conditions=["c.company_id=?","d.status='lost'",commercialDealSql('d','c')],params=[companyId];
- if(start){conditions.push(`${reportDateSql('COALESCE(d.closed_at,d.updated_at)')}>=?`);params.push(start);}
- if(end){conditions.push(`${reportDateSql('COALESCE(d.closed_at,d.updated_at)')}<=?`);params.push(end);}
+ // Period reports share the same closing-date basis as closed business totals.
+ // A later edit is not a new loss. Legacy losses without a closing date remain
+ // available in lifetime reports, rather than receiving an invented close day.
+ if(start){conditions.push(`${reportDateSql('d.closed_at')}>=?`);params.push(start);}
+ if(end){conditions.push(`${reportDateSql('d.closed_at')}<=?`);params.push(end);}
  if(owner!==null){conditions.push('d.owner_id=?');params.push(owner);}
  if(pipelineId!==null){conditions.push('s.pipeline_id=?');params.push(pipelineId);}
  const rows=all(`SELECT r.id,COALESCE(r.name,NULLIF(trim(d.lost_reason),''),'Não informado') AS label,

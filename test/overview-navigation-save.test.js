@@ -12,7 +12,7 @@ assert.ok(begin>=0&&end>begin,'The real navigate function must be available to t
 const navigateSource=app.slice(begin,end);
 function deferred(){let resolve;const promise=new Promise(done=>resolve=done);return {promise,resolve};}
 function subject({dirty=true,viewLoads={run:(_key,load)=>load()}}={}){
- let scope='company-a:user-a';const flushes=[],rendered=[],headings=[],loads=[],historyChanges=[],cleanups=[];
+ let scope='company-a:user-a';const flushes=[],rendered=[],headings=[],loads=[],historyChanges=[],cleanups=[],reportSchedules=[];
  const controller={isDirty:()=>dirty,flush:()=>{const pending=deferred();flushes.push(pending);return pending.promise;}};
  const state={view:'overview',user:{id:3,companyId:1,companySlug:'company-a',role:'admin',companyRole:'owner',isMaster:false,isGeneralAdmin:false,isPlatformAdmin:false,isPlatformOwner:false,permissions:{'account.view':true}},activeDealId:null};
  const classList=()=>({toggle(){},add(){},remove(){}}),viewNames=['overview','pipeline','contacts','tasks','qualification'],nodes=Object.fromEntries(viewNames.map(view=>[view,{children:[],classList:classList(),querySelector:()=>null}]));
@@ -24,8 +24,9 @@ function subject({dirty=true,viewLoads={run:(_key,load)=>load()}}={}){
   recentViews:new Map(),viewLoads,requestAnimationFrame:callback=>callback(),cancelWorkspaceCodeWarmup:()=>cleanups.push('warmup'),closeInboxMessageHover:()=>cleanups.push('message-hover'),scheduleWorkspaceCodeWarmup(){},stopInboxLive(){},scheduleInboxLive(){},stopPipelineLive(){},schedulePipelineLive(){},pipelinePolling:{activity(){}},setPageHeading:view=>headings.push(view),closeMobileSidebar(){},setLoading:selector=>loads.push(selector),bindViewLinks(){},animateChannelMetrics(){},toast(){},icon:()=>'',escapeHtml:String,closeInboxTagPopover(){},
   conversationPreviewCleanup:null,messageActionsCleanup:null,chatToolsCleanup:null,chatMediaCleanup:null,voiceRecorderCleanup:null,voicePlayersCleanup:null
  };
+ const schedule=context.reportsSync.schedule;context.reportsSync.schedule=wait=>{reportSchedules.push(wait);return schedule(wait);};
  runInNewContext('let navigationToken=0,navigationIntent=0;\n'+navigateSource+'\nthis.go=navigate;',context);
- return {state,controller,flushes,rendered,headings,loads,historyChanges,cleanups,go:context.go,setRenderer:(view,render)=>context.renderers[view]=render,setScope:value=>scope=value,setController:value=>context.overviewLayoutController=value};
+ return {state,controller,flushes,rendered,headings,loads,historyChanges,cleanups,reportSchedules,go:context.go,reuse:view=>{nodes[view].children=[{}];context.recentViews.set(view,Date.now());},setRenderer:(view,render)=>context.renderers[view]=render,setScope:value=>scope=value,setController:value=>context.overviewLayoutController=value};
 }
 
 test('leaving Overview waits for its pending layout save before switching the active view or painting its destination',async()=>{
@@ -72,4 +73,10 @@ test('reopening a loading workspace starts a render for the new visit and shares
  renders[1].resolve();await Promise.all([current,duplicate]);
  renders[0].resolve();await abandoned;
  assert.deepEqual(page.headings,['contacts','overview','contacts']);
+});
+
+test('a reused Overview appears immediately and schedules a fresh background validation for the new visit',async()=>{
+ const page=subject({dirty:false});page.state.view='contacts';page.reuse('overview');await page.go('overview');
+ assert.equal(page.state.view,'overview');assert.deepEqual(page.rendered,[],'reuse must keep the existing fast paint');assert.deepEqual(page.loads,[]);
+ assert.deepEqual(page.reportSchedules,[0],'the cached paint must immediately revalidate current server facts');assert.equal(page.flushes.length,0);
 });

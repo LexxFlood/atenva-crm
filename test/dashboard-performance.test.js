@@ -40,7 +40,7 @@ test('aggregated daily chart matches reference counts across empty days, boundar
   run("INSERT INTO contacts(company_id,name,phone,created_at,commercial_type) VALUES(1,'Existing customer','+550000000335','2024-02-29','customer')");
   const conversation=Number(run('INSERT INTO conversations(contact_id) VALUES(?)',[contact]).lastInsertRowid);
   for(const [direction,date] of [['inbound','2024-02-27T02:59:59Z'],['inbound','2024-02-28T23:59:59Z'],['outbound','2024-02-29T00:00:00Z'],['inbound','2024-03-01T00:00:00Z'],['outbound','2024-03-01 02:59:59'],['outbound','2024-03-01T03:00:00Z'],['inbound','2024-03-02T03:00:00Z']]){
-    run("INSERT INTO messages(conversation_id,direction,sender_type,content,created_at) VALUES(?,?,'contact','Boundary',?)",[conversation,direction,date]);
+    run("INSERT INTO messages(conversation_id,direction,sender_type,status,content,created_at) VALUES(?,?,?,?,'Boundary',?)",[conversation,direction,direction==='inbound'?'contact':'human',direction==='inbound'?'received':'sent',date]);
   }
   run("INSERT INTO company_profiles(id,name,slug,status) VALUES(44,'Chart isolation','chart-isolation-fixture','active')");
   const otherContact=Number(run("INSERT INTO contacts(company_id,name,phone,created_at) VALUES(44,'Other daily total','+550000000336','2024-02-29')").lastInsertRowid);

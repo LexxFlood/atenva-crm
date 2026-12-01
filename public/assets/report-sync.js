@@ -1,10 +1,17 @@
 // Group confirmed changes into a fresh read of the visible report.
 export function createReportSync({isVisible,canRefresh=()=>true,refresh,onError=()=>{},setTimer=setTimeout,clearTimer=clearTimeout,delay=100,deferDelay=500,pollInterval=0}){
- let revision=0,rendered=-1,timer=null;
+ let revision=0,rendered=-1,timer=null,pending=false;
  const stop=()=>{if(timer!==null)clearTimer(timer);timer=null;};
  const schedule=(wait=delay)=>{
   stop();if(!isVisible())return;
-  timer=setTimer(async()=>{timer=null;if(!isVisible())return;if(!canRefresh()){schedule(deferDelay);return;}try{await refresh();}catch(error){if(isVisible())onError(error);}},wait);
+  timer=setTimer(async()=>{
+   timer=null;if(!isVisible())return;
+   if(pending||!canRefresh()){schedule(deferDelay);return;}
+   const started=revision;pending=true;
+   try{await refresh();}
+   catch(error){if(isVisible()&&started===revision){onError(error);if(pollInterval>0&&timer===null&&!error.staleRequest&&!error.sessionExpired&&![401,403].includes(error.status))schedule(Math.max(30000,pollInterval,Number(error.retryAfterMs)||0));}}
+   finally{pending=false;}
+  },wait);
  };
  return {revision:()=>revision,isCurrent:value=>value===revision,isFresh:()=>rendered===revision,commit(value){if(value!==revision)return false;rendered=value;if(pollInterval>0)schedule(pollInterval);return true;},changed(){revision++;schedule();return revision;},schedule,stop,reset(){revision++;rendered=-1;stop();}};
 }

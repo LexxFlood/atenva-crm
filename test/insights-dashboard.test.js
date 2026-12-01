@@ -58,10 +58,10 @@ test('filtros globais alcançam funil, qualificação, perdas, carteira, tarefas
  for(const due of ['2026-09-01','2026-10-01'])run("INSERT INTO tasks(company_id,assigned_to,title,due_at,status) VALUES (?,?,'Filtro',?,'pending')",[c.id,user,due]);
  const read=(start,end,owner=user)=>routeApi({method:'GET'},null,new URL(`http://local/api/insights/dashboard?start=${start}&end=${end}&owner=${owner}`),{},ctx);
  const r=await read('2026-10-01','2026-10-31');
- assert.deepEqual(r.overview.win_rate,{won:0,total:2,percentage:0});assert.equal(r.overview.stages[0].value,2);
+ assert.deepEqual(r.overview.win_rate,{won:1,total:3,percentage:1/3*100});assert.equal(r.overview.stages[0].value,3);
  assert.deepEqual({...r.overview.totals},{lead:0,mql:1,sql:1,customer:0});
- // The prior won amount remains a financial fact; the customer is no longer
- // an acquisition-cohort member or an active sales-service conversation.
+ // The successful business remains in its acquisition cohort after conversion;
+ // its customer conversation is outside active commercial service.
  assert.equal(r.closed.won,1);assert.equal(r.closed.revenue,10000);
  assert.deepEqual(r.overview.loss_reasons.map(({label,value})=>({label,value})),[{label:'Preço',value:1}]);assert.deepEqual(r.overview.recovery.map(row=>({...row})),[{label:'remarketing',value:1}]);
  assert.equal(r.portfolio.count,1);assert.equal(r.portfolio.value,10000);assert.equal(r.stages[0].count,1);assert.equal(r.service.active,2);assert.equal(r.service.human,2);assert.equal(r.tasks.overdue,1);

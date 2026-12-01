@@ -5,7 +5,7 @@ import {historicalSalesSql} from './contact-reporting-policy.js';
 const fail=(message,statusCode=400)=>Object.assign(new Error(message),{statusCode});
 const positive=(value,label)=>{if(!['string','number'].includes(typeof value)||!/^[1-9]\d*$/.test(String(value))||!Number.isSafeInteger(Number(value))||Number(value)<1)throw fail(`${label} inválido.`);return Number(value);};
 const context=value=>{try{const parsed=JSON.parse(value||'{}');return parsed&&typeof parsed==='object'&&!Array.isArray(parsed)?parsed:{};}catch{return {};}};
-const baseNote='Negócios criados no período e atualmente vinculados ao funil. São contadas somente as passagens registradas até o fim do período; a posição atual não reconstrói etapas anteriores.';
+const baseNote='Negócios criados no período e atualmente vinculados ao funil. São contadas somente as passagens registradas até o fim do período; a conversão exige passagem pela etapa anterior antes da entrada na seguinte. A posição atual não reconstrói etapas anteriores.';
 
 // History belongs to the permanent deal UUID, not a reusable numeric ID. The
 // cohort and every stage/history join retain their organization boundary.
@@ -28,7 +28,7 @@ export function stageConversion(companyId,{start,end,owner=null,pipelineId=null}
  WHERE ct.company_id=:company AND p.id=:pipeline AND (:owner IS NULL OR d.owner_id=:owner)
  AND ${reportDateSql('d.created_at')} BETWEEN :start AND :end
  AND ((d.status='won' AND ${historicalSalesSql('d','ct')}) OR (d.status<>'won' AND EXISTS(SELECT 1 FROM approved_deals eligible WHERE eligible.id=d.id)))`;
- const cohort=all(cohortSql,params),deals=new Map(cohort.map(deal=>[deal.workflow_uuid,{...deal,visits:new Set(),created:false,migration:false,observed:false,status:null}]));
+ const cohort=all(cohortSql,params),deals=new Map(cohort.map(deal=>[deal.workflow_uuid,{...deal,visits:new Set(),conversions:new Set(),created:false,migration:false,observed:false,status:null}]));
  const history=all(`WITH cohort AS (${cohortSql})
  SELECT h.deal_uuid,h.from_stage_id,h.to_stage_id,h.to_status,h.initial,h.context,
  (tp.id IS NOT NULL) AS to_owned,(fp.id IS NOT NULL) AS from_owned
@@ -40,11 +40,17 @@ export function stageConversion(companyId,{start,end,owner=null,pipelineId=null}
  LEFT JOIN pipelines fp ON fp.id=fs.pipeline_id AND fp.company_id=:company
  WHERE ${reportDateSql('h.occurred_at')}<=:end AND (tp.id IS NOT NULL OR fp.id IS NOT NULL)
  ORDER BY julianday(CASE WHEN length(h.occurred_at)=10 THEN h.occurred_at||'T03:00:00Z' ELSE h.occurred_at END),h.id`,params);
- const stageIds=new Set(catalog.map(stage=>stage.id));
+ const stageIds=new Set(catalog.map(stage=>stage.id)),previousStage=new Map(catalog.slice(1).map((stage,index)=>[stage.id,catalog[index].id]));
  for(const event of history){
   const deal=deals.get(event.deal_uuid),metadata=context(event.context);deal.observed=true;
   if(event.from_owned&&stageIds.has(event.from_stage_id))deal.visits.add(event.from_stage_id);
-  if(event.to_owned&&stageIds.has(event.to_stage_id))deal.visits.add(event.to_stage_id);
+  if(event.to_owned&&stageIds.has(event.to_stage_id)){
+   // A backward move proves both stages were visited, but never a forward
+   // conversion. Count an entry only after observing the preceding stage.
+   // Status-only events and repeated moves must not fabricate another entry.
+   if(event.from_stage_id!==event.to_stage_id&&deal.visits.has(previousStage.get(event.to_stage_id)))deal.conversions.add(event.to_stage_id);
+   deal.visits.add(event.to_stage_id);
+  }
   if(event.to_owned&&event.from_stage_id===null&&!event.initial&&(metadata.created===true||metadata.created===1))deal.created=true;
   if(event.initial===1||metadata.migration===true||metadata.migration===1)deal.migration=true;
   deal.status=event.to_owned&&['open','won','lost'].includes(event.to_status)?event.to_status:null;
@@ -53,7 +59,7 @@ export function stageConversion(companyId,{start,end,owner=null,pipelineId=null}
  for(const deal of deals.values()){deal.complete=deal.created&&!deal.migration&&deal.status!==null;if(deal.complete)coverage.complete++;else coverage.incomplete++;if(!deal.observed)coverage.missing++;if(deal.status==='won')won++;}
  const reached=catalog.map(stage=>new Set([...deals].filter(([,deal])=>deal.visits.has(stage.id)).map(([uuid])=>uuid)));
  const stages=catalog.map((stage,index)=>{
-  const previous=index?reached[index-1]:null,converted=previous?[...reached[index]].filter(uuid=>previous.has(uuid)).length:null;
+  const previous=index?reached[index-1]:null,converted=previous?[...previous].filter(uuid=>deals.get(uuid).conversions.has(stage.id)).length:null;
   const completeBase=previous&&[...previous].every(uuid=>deals.get(uuid).complete);
   return {...stage,reached:reached[index].size,previous_reached:previous?.size??null,converted_count:converted,
    conversion_percent:previous?.size&&completeBase?converted/previous.size*100:null};

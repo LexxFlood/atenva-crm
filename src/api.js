@@ -19,6 +19,7 @@ import {recordAgentHumanIntervention,clearAgentHumanIntervention} from './agent-
 import {decorateDealScores,refreshContactLeadScores,refreshCompanyLeadScores} from './lead-scoring.js';
 import {pipelineWorkflowApi,isWorkflowPath} from './pipeline-workflow-api.js';
 import {receivedMessageSql,receivedSortMsSql} from './received-message-policy.js';
+import {reportMessageSql} from './report-message-policy.js';
 import {withContactReceivedOrder} from './received-order.js';
 import {savePipelineOutcomes,configuredOutcomeTarget,createOutcomeFollowup,pipelineOutcomeRules,availableOutcomeStages} from './pipeline-outcomes.js';
 import {attachConversationBusinesses,updateConversationBusiness,conversationBusinessFields} from './inbox-business.js';
@@ -428,8 +429,8 @@ function conversationList(companyId, { id = null, limit = null, report = false, 
     LEFT JOIN organizations o ON o.id = ct.organization_id
     LEFT JOIN users u ON u.id = c.assigned_to
     LEFT JOIN messages last_received ON last_received.id=(SELECT m.id FROM messages m WHERE m.conversation_id=c.id AND ${receivedMessageSql()} ORDER BY julianday(m.created_at) DESC,m.id DESC LIMIT 1)
-    LEFT JOIN messages last_visible ON last_visible.id=(SELECT m.id FROM messages m WHERE m.conversation_id=c.id AND COALESCE(m.type,'text')<>'reaction' ORDER BY julianday(m.created_at) DESC,m.id DESC LIMIT 1)
-    WHERE ct.company_id = ? ${report?`AND ${commercialContactSql('ct')}`:''} ${id !== null ? 'AND c.id = ?' : ''} ${range?`AND c.status IN ('open','waiting') AND (${reportDateSql('c.created_at')} BETWEEN ? AND ? OR EXISTS(SELECT 1 FROM messages period_message WHERE period_message.conversation_id=c.id AND period_message.direction IN ('inbound','outbound') AND ${reportDateSql('period_message.created_at')} BETWEEN ? AND ?))`:''}
+    LEFT JOIN messages last_visible ON last_visible.id=(SELECT m.id FROM messages m WHERE m.conversation_id=c.id AND ${report?reportMessageSql():"COALESCE(m.type,'text')<>'reaction'"} ORDER BY julianday(m.created_at) DESC,m.id DESC LIMIT 1)
+    WHERE ct.company_id = ? ${report?`AND ${commercialContactSql('ct')}`:''} ${id !== null ? 'AND c.id = ?' : ''} ${range?`AND c.status IN ('open','waiting') AND (${reportDateSql('c.created_at')} BETWEEN ? AND ? OR EXISTS(SELECT 1 FROM messages period_message WHERE period_message.conversation_id=c.id AND ${reportMessageSql('period_message')} AND ${reportDateSql('period_message.created_at')} BETWEEN ? AND ?))`:''}
     ORDER BY inbound_sort_ms DESC,COALESCE(last_received.id,0) DESC,c.id DESC ${limit !== null ? 'LIMIT ?' : ''}`, params)))),{contactIdKey:'contact_id'});
 }
 
@@ -443,7 +444,7 @@ function dashboardPreferences(user){
 
 function dashboard(url, companyId) {
   const range = reportDateRange(url);
-  const conversationPeriod=`(${reportDateSql('c.created_at')} BETWEEN :start AND :end OR EXISTS(SELECT 1 FROM messages period_message WHERE period_message.conversation_id=c.id AND period_message.direction IN ('inbound','outbound') AND ${reportDateSql('period_message.created_at')} BETWEEN :start AND :end))`;
+  const conversationPeriod=`(${reportDateSql('c.created_at')} BETWEEN :start AND :end OR EXISTS(SELECT 1 FROM messages period_message WHERE period_message.conversation_id=c.id AND ${reportMessageSql('period_message')} AND ${reportDateSql('period_message.created_at')} BETWEEN :start AND :end))`;
   const pendingTaskPeriod=`${reportDateSql('COALESCE(t.due_at,t.created_at)')} BETWEEN :start AND :end`;
   // Materialize the period check once per conversation for all conversation counts.
   const metrics = get(`WITH contact_metrics AS (
@@ -466,7 +467,7 @@ function dashboard(url, companyId) {
     SELECT
       COUNT(*) FILTER (WHERE c.status IN ('open','waiting') AND c.in_period) AS open_conversations,
       COUNT(*) FILTER (WHERE c.status IN ('open','waiting') AND c.in_period AND
-        (SELECT direction FROM messages WHERE conversation_id=c.id ORDER BY id DESC LIMIT 1)='inbound') AS unanswered_conversations,
+        (SELECT m.direction FROM messages m WHERE m.conversation_id=c.id AND ${reportMessageSql()} ORDER BY julianday(m.created_at) DESC,m.id DESC LIMIT 1)='inbound') AS unanswered_conversations,
       COUNT(*) FILTER (WHERE c.unread_count>0) AS unread_conversations,
       COUNT(*) FILTER(WHERE c.mode='human' AND c.status!='closed' AND c.in_period) AS handoffs,
       COUNT(*) FILTER(WHERE c.mode='human' AND c.status IN ('open','waiting') AND c.in_period) AS human_conversations,
@@ -520,9 +521,9 @@ function dashboard(url, companyId) {
     ), message_totals AS (
       SELECT ${reportDateSql('m.created_at')} AS day,
         SUM(CASE WHEN m.direction='inbound' THEN 1 ELSE 0 END) AS inbound,
-        SUM(CASE WHEN m.direction='outbound' AND m.status NOT IN ('failed','queued') THEN 1 ELSE 0 END) AS outbound
+        SUM(CASE WHEN m.direction='outbound' THEN 1 ELSE 0 END) AS outbound
       FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id
-      WHERE ct.company_id=:companyId AND ${commercialContactSql('ct')} AND ${reportDateSql('m.created_at')} BETWEEN :start AND :end AND COALESCE(m.type,'text')<>'reaction' AND m.direction IN ('inbound','outbound')
+      WHERE ct.company_id=:companyId AND ${commercialContactSql('ct')} AND ${reportDateSql('m.created_at')} BETWEEN :start AND :end AND ${reportMessageSql()}
       GROUP BY day
     ) SELECT dates.day, COALESCE(contact_totals.total,0) AS contacts,
       COALESCE(message_totals.inbound,0) AS inbound, COALESCE(message_totals.outbound,0) AS outbound
@@ -540,14 +541,14 @@ function dashboard(url, companyId) {
     new_contacts: all(`SELECT id, name, company, source, created_at FROM contacts
       WHERE company_id=? AND ${inboundLeadSql('contacts')} AND ${reportDateSql('created_at')} BETWEEN ? AND ? ORDER BY created_at DESC LIMIT 6`, [companyId, range.start, range.end]),
     open_conversations: all(`SELECT c.id, ct.name, ct.company, c.last_message_at,
-        (SELECT substr(content,1,300) FROM messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1) AS last_message
+        (SELECT substr(m.content,1,300) FROM messages m WHERE m.conversation_id=c.id AND ${reportMessageSql()} ORDER BY julianday(m.created_at) DESC,m.id DESC LIMIT 1) AS last_message
       FROM conversations c JOIN contacts ct ON ct.id=c.contact_id
-      WHERE ct.company_id=? AND ${commercialContactSql('ct')} AND c.status IN ('open','waiting') AND (${reportDateSql('c.created_at')} BETWEEN ? AND ? OR EXISTS(SELECT 1 FROM messages period_message WHERE period_message.conversation_id=c.id AND period_message.direction IN ('inbound','outbound') AND ${reportDateSql('period_message.created_at')} BETWEEN ? AND ?)) ORDER BY c.last_message_at DESC LIMIT 6`, [companyId,range.start,range.end,range.start,range.end]),
+      WHERE ct.company_id=? AND ${commercialContactSql('ct')} AND c.status IN ('open','waiting') AND (${reportDateSql('c.created_at')} BETWEEN ? AND ? OR EXISTS(SELECT 1 FROM messages period_message WHERE period_message.conversation_id=c.id AND ${reportMessageSql('period_message')} AND ${reportDateSql('period_message.created_at')} BETWEEN ? AND ?)) ORDER BY c.last_message_at DESC LIMIT 6`, [companyId,range.start,range.end,range.start,range.end]),
     unanswered_conversations: all(`SELECT c.id, ct.name, ct.company, c.last_message_at,
-        (SELECT substr(content,1,300) FROM messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1) AS last_message
+        (SELECT substr(m.content,1,300) FROM messages m WHERE m.conversation_id=c.id AND ${reportMessageSql()} ORDER BY julianday(m.created_at) DESC,m.id DESC LIMIT 1) AS last_message
       FROM conversations c JOIN contacts ct ON ct.id=c.contact_id
       WHERE ct.company_id=? AND ${commercialContactSql('ct')} AND c.status IN ('open','waiting') AND
-        (SELECT direction FROM messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1)='inbound' AND (${reportDateSql('c.created_at')} BETWEEN ? AND ? OR EXISTS(SELECT 1 FROM messages period_message WHERE period_message.conversation_id=c.id AND period_message.direction IN ('inbound','outbound') AND ${reportDateSql('period_message.created_at')} BETWEEN ? AND ?))
+        (SELECT m.direction FROM messages m WHERE m.conversation_id=c.id AND ${reportMessageSql()} ORDER BY julianday(m.created_at) DESC,m.id DESC LIMIT 1)='inbound' AND (${reportDateSql('c.created_at')} BETWEEN ? AND ? OR EXISTS(SELECT 1 FROM messages period_message WHERE period_message.conversation_id=c.id AND ${reportMessageSql('period_message')} AND ${reportDateSql('period_message.created_at')} BETWEEN ? AND ?))
       ORDER BY c.last_message_at DESC LIMIT 6`, [companyId,range.start,range.end,range.start,range.end]),
     pending_tasks: tasks.slice(0,6),
     pipeline_value: all(`SELECT d.id, d.title, d.value_cents, d.created_at, ct.name AS contact_name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS contact_display_name,

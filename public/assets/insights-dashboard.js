@@ -5,7 +5,7 @@ import {presentationScale,renderPresentation} from './chart-presentation.js';
 const number=value=>Number(value||0).toLocaleString('pt-BR');
 const cash=value=>Number(value||0)/100;
 const money=value=>cash(value).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
-const pct=value=>`${Number(value||0).toLocaleString('pt-BR',{maximumFractionDigits:1})}%`;
+const pct=value=>value==null||!Number.isFinite(Number(value))?'—':`${Number(value).toLocaleString('pt-BR',{maximumFractionDigits:1})}%`;
 const month=value=>new Date(`${value}-01T12:00:00Z`).toLocaleDateString('pt-BR',{month:'short',year:'2-digit'});
 const businessName=deal=>String(deal.title||'').replace(/\s*[·•-]\s*whatsapp\s*$/i,'').trim()||dealPersonName(deal);
 const escapeText=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));

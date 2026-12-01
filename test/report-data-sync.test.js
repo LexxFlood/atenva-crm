@@ -70,6 +70,22 @@ test('a change during an in-flight read rejects its old commit and defers the re
  await clock.run();assert.deepEqual(reads,[1,2]);assert.deepEqual(commits,[false,true]);assert.equal(sync.isFresh(),true);assert.equal(clock.pending.size,0);
 });
 
+test('focus and confirmed changes during a poll never overlap reads and retain the newest revision',async()=>{
+ const clock=timers(),gate=Promise.withResolvers(),reads=[];
+ const sync=createReportSync({...clock,isVisible:()=>true,pollInterval:5000,refresh:async()=>{const revision=sync.revision();reads.push(revision);if(reads.length===1)await gate.promise;sync.commit(revision);}});
+ sync.commit(0);const pending=clock.run();assert.deepEqual(reads,[0]);sync.schedule(0);await clock.run();
+ assert.deepEqual(reads,[0],'focus must reuse the ongoing poll');sync.changed();await clock.run();assert.deepEqual(reads,[0]);
+ gate.resolve();await pending;await clock.run();assert.deepEqual(reads,[0,1]);assert.equal(sync.isFresh(),true);assert.equal(clock.delay,5000);
+});
+
+test('a failed visible poll retries at a bounded cadence and a company reset cannot revive the old failure',async()=>{
+ const clock=timers(),errors=[];let fail=true;
+ const sync=createReportSync({...clock,isVisible:()=>true,pollInterval:5000,refresh:async()=>{if(fail)throw Error('Temporary failure');sync.commit(sync.revision());},onError:error=>errors.push(error)});
+ sync.commit(0);await clock.run();assert.equal(errors.length,1);assert.equal(clock.delay,30000,'outages must not produce five-second retry traffic');fail=false;await clock.run();assert.equal(sync.isFresh(),true);assert.equal(clock.delay,5000);
+ const gate=Promise.withResolvers(),lateClock=timers(),late=createReportSync({...lateClock,isVisible:()=>true,pollInterval:5000,refresh:()=>gate.promise,onError:error=>errors.push(error)});
+ late.commit(0);const pending=lateClock.run();late.reset();gate.reject(Error('Old company failure'));await pending;assert.equal(lateClock.pending.size,0);assert.equal(errors.length,1);
+});
+
 test('a company reset invalidates an already-started read while the visibility guard blocks new work',async()=>{
  const clock=timers(),gate=Promise.withResolvers(),commits=[];let companyId=7;
  const sync=createReportSync({...clock,isVisible:()=>companyId===7,refresh:async()=>{const revision=sync.revision();await gate.promise;commits.push(sync.commit(revision));}});
