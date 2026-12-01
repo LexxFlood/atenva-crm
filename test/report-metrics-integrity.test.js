@@ -126,3 +126,30 @@ test('hidden stages keep their factual businesses without introducing empty hidd
   assert.equal(sum(report.overview.stages,'value'),report.overview.win_rate.total);assert.equal(sum(report.overview.stages,'current_value'),report.portfolio.count);
  }
 });
+
+test('qualification retains genuinely converted acquisition customers once per person within contact date, funnel and owner',async()=>{
+ const scope=await tenant(),contact=person(scope),business=await deal(scope,{contact}),selected=`&pipeline=${scope.pipeline.id}`;
+ for(const report of [await scope.report(),await scope.report(selected)])assert.deepEqual({...report.overview.totals},{lead:1,mql:0,sql:0,customer:0});
+ await patch(scope,business,{stage_id:scope.stages[2].id,owner_id:1});
+ for(const report of [await scope.report(),await scope.report(selected),await scope.report(selected+'&owner=1')])assert.deepEqual({...report.overview.totals},{lead:0,mql:0,sql:0,customer:1});
+ // Multiple genuine historical sales are two businesses and one qualified person.
+ run("INSERT INTO deals(contact_id,stage_id,owner_id,title,status,value_cents,created_at,closed_at,commercial_excluded,historical_commercial_won) SELECT contact_id,stage_id,owner_id,'Outra venda histórica','won',value_cents,created_at,closed_at,1,1 FROM deals WHERE id=?",[business.id]);
+ assert.equal((await scope.report(selected)).overview.totals.customer,1);
+ assert.equal((await scope.report(selected)).overview.win_rate.won,2);
+ const manual=person(scope,{type:'customer'}),customerStage=get("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=? AND p.kind='customers' ORDER BY s.id LIMIT 1",[scope.company]).id;
+ run("INSERT INTO deals(contact_id,stage_id,owner_id,title,status,value_cents,created_at,closed_at) VALUES(?,?,1,'Atendimento concluído','won',900000,?,?)",[manual,customerStage,instant,instant]);
+ assert.equal((await scope.report()).overview.totals.customer,1,'A customer service result cannot create an acquisition conversion.');
+ const other=await scope.api('POST','pipelines',{name:'Outra qualificação',stages:['Entrada','Ganho']}),otherStages=(await scope.api('GET',`pipeline?pipeline_id=${other.id}`)).stages,otherContact=person(scope),otherBusiness=await deal(scope,{contact:otherContact,stage:otherStages[0].id,owner:2});
+ await patch(scope,otherBusiness,{stage_id:otherStages[1].id,owner_id:2});
+ assert.equal((await scope.report()).overview.totals.customer,2);
+ assert.equal((await scope.report('&owner=1')).overview.totals.customer,1);assert.equal((await scope.report('&owner=2')).overview.totals.customer,1);
+ assert.equal((await scope.report(selected+'&owner=2')).overview.totals.customer,0);assert.equal((await scope.report(`&pipeline=${other.id}&owner=1`)).overview.totals.customer,0);
+ const old=person(scope,{created:'2001-01-01'}),oldBusiness=await deal(scope,{contact:old});await patch(scope,oldBusiness,{stage_id:scope.stages[2].id,owner_id:1});
+ assert.equal((await scope.report(selected)).overview.totals.customer,1,'A new sale does not change the contact creation date cohort.');
+ const foreign=await tenant(),foreignBusiness=await deal(foreign);await patch(foreign,foreignBusiness,{stage_id:foreign.stages[2].id});
+ assert.equal((await scope.report()).overview.totals.customer,2);
+ for(const type of ['staff','partner','other']){
+  await scope.api('PATCH',`contacts/${contact}/commercial-type`,{commercial_type:type});
+  assert.equal((await scope.report(selected)).overview.totals.customer,0);assert.equal((await scope.report('&owner=1')).overview.totals.customer,0);
+ }
+});

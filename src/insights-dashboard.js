@@ -23,6 +23,21 @@ function businessCohortSql(pipelineId){
  const retained=`d.status='won' AND ${historicalSalesSql('d','ct')} AND ${contactTypeSql('ct')} IN ('lead','prospect','customer') AND ${pipelineId===null?salesPipelineSql('d','ct'):'1=1'}`;
  return `((${eligible}) OR (${retained}))`;
 }
+function qualificationTotals(companyId,{start,end,owner,pipelineId}){
+ const normalMembership=pipelineId===null
+  ? `${commercialContactSql('ct')} AND (${inboundLeadSql('ct')} OR EXISTS(SELECT 1 FROM approved_deals known WHERE known.contact_id=ct.id AND ${commercialDealSql('known','ct')}))`
+  : pipelineContactFilter(companyId,pipelineId,'ct');
+ const normalOwner=`(:owner IS NULL OR EXISTS(SELECT 1 FROM approved_deals owned WHERE owned.contact_id=ct.id AND owned.owner_id=:owner AND ${pipelineDealFilter(companyId,pipelineId,'owned')}) OR EXISTS(SELECT 1 FROM conversations cv WHERE cv.contact_id=ct.id AND cv.assigned_to=:owner AND ${pipelineConversationFilter(companyId,pipelineId,'cv')}))`;
+ // Conversion changes the contact to customer and retires its acquisition
+ // card from approved_deals. Keep that same person in the qualification cohort
+ // only when a genuine, owned acquisition sale proves the prior membership.
+ const retainedCustomer=`${contactTypeSql('ct')}='customer' AND EXISTS(SELECT 1 FROM deals qualification_sale WHERE qualification_sale.contact_id=ct.id AND qualification_sale.status='won' AND ${historicalSalesSql('qualification_sale','ct')} AND ${salesPipelineSql('qualification_sale','ct')} AND ${pipelineDealFilter(companyId,pipelineId,'qualification_sale')} AND (:owner IS NULL OR qualification_sale.owner_id=:owner))`;
+ return get(`SELECT COUNT(*) FILTER(WHERE qualification='lead') AS lead,COUNT(*) FILTER(WHERE qualification='mql') AS mql,
+ COUNT(*) FILTER(WHERE qualification='sql') AS sql,COUNT(*) FILTER(WHERE qualification='customer') AS customer
+ FROM (SELECT CASE WHEN ${contactTypeSql('ct')}='customer' THEN 'customer' ELSE ct.qualification END AS qualification FROM contacts ct
+ WHERE ct.company_id=:company AND ${createdDate('ct.created_at')} BETWEEN :start AND :end
+ AND ((${normalMembership} AND ${normalOwner}) OR (${retainedCustomer})))`,{company:companyId,start,end,owner});
+}
 export function insightsDashboard(companyId,url){
  const {start,end}=reportDateRange(url,{days:90}),selection=pipelineReportSelection(companyId,url),pipelineId=selection.pipeline;
  const members=companyOwnerCandidates(companyId).map(({id,name})=>({id,name}));
@@ -121,11 +136,7 @@ function currentBusinessStages(companyId,{start,end,owner,pipelineId}){
 
 function selectedPipelineOverview(companyId,{start,end,owner,pipelineId,selectedPipeline}){
  const facts=currentBusinessStages(companyId,{start,end,owner,pipelineId});
- const totals=get(`SELECT COALESCE(SUM(ct.qualification='lead'),0) AS lead,COALESCE(SUM(ct.qualification='mql'),0) AS mql,
- COALESCE(SUM(ct.qualification='sql'),0) AS sql,COALESCE(SUM(ct.qualification='customer'),0) AS customer
- FROM contacts ct WHERE ct.company_id=? AND ${pipelineContactFilter(companyId,pipelineId,'ct')} AND ${createdDate('ct.created_at')} BETWEEN ? AND ?
- AND (? IS NULL OR EXISTS(SELECT 1 FROM approved_deals owned WHERE owned.contact_id=ct.id AND owned.owner_id=? AND ${pipelineDealFilter(companyId,pipelineId,'owned')})
- OR EXISTS(SELECT 1 FROM conversations cv WHERE cv.contact_id=ct.id AND cv.assigned_to=? AND ${pipelineConversationFilter(companyId,pipelineId,'cv')}))`,[companyId,start,end,owner,owner,owner]);
+ const totals=qualificationTotals(companyId,{start,end,owner,pipelineId});
  const loss_reasons=lossReasonMetrics(companyId,{start,end,owner,pipelineId});
  const recovery=all(`SELECT COALESCE(d.recovery_strategy,'arquivar') AS label,COUNT(*) AS value FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id
  WHERE ct.company_id=? AND (? IS NULL OR d.owner_id=?) AND ${pipelineDealFilter(companyId,pipelineId,'d')} AND ${commercialDealSql('d','ct')}
@@ -135,11 +146,7 @@ function selectedPipelineOverview(companyId,{start,end,owner,pipelineId,selected
 
 function filteredOverview(companyId,{start,end,owner,pipelineId=null,selectedPipeline=null}){
  if(pipelineId!==null)return selectedPipelineOverview(companyId,{start,end,owner,pipelineId,selectedPipeline});
- const cohort=`SELECT ct.id FROM contacts ct WHERE ct.company_id=? AND ${commercialContactSql('ct')} AND (${inboundLeadSql('ct')} OR EXISTS(SELECT 1 FROM approved_deals known WHERE known.contact_id=ct.id AND ${commercialDealSql('known','ct')})) AND ${createdDate('ct.created_at')} BETWEEN ? AND ? AND
- (? IS NULL OR EXISTS(SELECT 1 FROM approved_deals d WHERE d.contact_id=ct.id AND d.owner_id=?) OR EXISTS(SELECT 1 FROM conversations c WHERE c.contact_id=ct.id AND c.assigned_to=?))`;
- const params=[companyId,start,end,owner,owner,owner];
- const totals=get(`SELECT COALESCE(SUM(qualification='lead'),0) AS lead,COALESCE(SUM(qualification='mql'),0) AS mql,
- COALESCE(SUM(qualification='sql'),0) AS sql,COALESCE(SUM(qualification='customer'),0) AS customer FROM contacts WHERE id IN (${cohort})`,params);
+ const totals=qualificationTotals(companyId,{start,end,owner,pipelineId:null});
  const facts=currentBusinessStages(companyId,{start,end,owner,pipelineId:null});
  const lossScope=`ct.company_id=? AND (? IS NULL OR d.owner_id=?) AND ${commercialDealSql('d','ct')} AND d.status='lost' AND ${createdDate('d.closed_at')} BETWEEN ? AND ?`;
  const lossParams=[companyId,owner,owner,start,end];

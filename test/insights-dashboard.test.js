@@ -59,7 +59,7 @@ test('filtros globais alcançam funil, qualificação, perdas, carteira, tarefas
  const read=(start,end,owner=user)=>routeApi({method:'GET'},null,new URL(`http://local/api/insights/dashboard?start=${start}&end=${end}&owner=${owner}`),{},ctx);
  const r=await read('2026-10-01','2026-10-31');
  assert.deepEqual(r.overview.win_rate,{won:1,total:3,percentage:1/3*100});assert.equal(r.overview.stages[0].value,3);
- assert.deepEqual({...r.overview.totals},{lead:0,mql:1,sql:1,customer:0});
+ assert.deepEqual({...r.overview.totals},{lead:0,mql:1,sql:1,customer:1});
  // The successful business remains in its acquisition cohort after conversion;
  // its customer conversation is outside active commercial service.
  assert.equal(r.closed.won,1);assert.equal(r.closed.revenue,10000);
