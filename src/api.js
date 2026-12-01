@@ -678,17 +678,17 @@ export async function processScheduledMessages(companyId = null, { inboundResult
     await persistDatabaseSnapshot(databasePath,db);
     return result;
   });
-  const sales=await phase(()=>processSalesAutomation({companyId}));
-  const due=await phase(()=>{
-  run(`UPDATE scheduled_messages SET status='failed',last_error='Execução interrompida; confira o envio antes de tentar novamente.'
-    WHERE status='scheduled' AND claimed_at IS NOT NULL AND datetime(claimed_at)<datetime('now','-10 minutes') AND conversation_id IN
-    (SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE (? IS NULL OR ct.company_id=?))`,[companyId,companyId]);
-  const params=[];let companyFilter='';
-  if(companyId){companyFilter='AND ct.company_id=?';params.push(companyId);}
-  return all(`SELECT sm.*,c.contact_id,ct.company_id,ct.phone,ct.whatsapp_id FROM scheduled_messages sm
-    JOIN conversations c ON c.id=sm.conversation_id JOIN contacts ct ON ct.id=c.contact_id
-    WHERE sm.status='scheduled' AND sm.claimed_at IS NULL AND datetime(sm.send_at)<=datetime('now') ${companyFilter}
-    ORDER BY sm.send_at,sm.id LIMIT 50`,params);
+  const {sales,due}=await phase(()=>{
+    const sales=processSalesAutomation({companyId});
+    run(`UPDATE scheduled_messages SET status='failed',last_error='Execução interrompida; confira o envio antes de tentar novamente.'
+      WHERE status='scheduled' AND claimed_at IS NOT NULL AND datetime(claimed_at)<datetime('now','-10 minutes') AND conversation_id IN
+      (SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE (? IS NULL OR ct.company_id=?))`,[companyId,companyId]);
+    const companyFilter=companyId?'AND ct.company_id=?':'';
+    const due=all(`SELECT sm.*,c.contact_id,ct.company_id,ct.phone,ct.whatsapp_id FROM scheduled_messages sm
+      JOIN conversations c ON c.id=sm.conversation_id JOIN contacts ct ON ct.id=c.contact_id
+      WHERE sm.status='scheduled' AND sm.claimed_at IS NULL AND datetime(sm.send_at)<=datetime('now') ${companyFilter}
+      ORDER BY sm.send_at,sm.id LIMIT 50`,companyId?[companyId]:[]);
+    return {sales,due};
   });
   const results=[];
   for(const item of due){
@@ -1801,6 +1801,13 @@ async function routeApiHandler(request, response, url, body, context) {
   const contactRead=path.match(/^\/api\/contacts\/(\d+)$/);
   if(method==='GET'&&contactRead)return contactRecord(context.user.companyId,parseId(contactRead[1]));
   if (method === 'GET' && path === '/api/contacts') {
+    if(url.searchParams.get('fields')==='campaign-audience'){
+      return all(`SELECT ct.id,ct.name,ct.phone,GROUP_CONCAT(t.tag) AS tags,COALESCE(s.display_name,s.name) AS stage_name
+        FROM contacts ct LEFT JOIN contact_tags t ON t.contact_id=ct.id
+        LEFT JOIN deals d ON d.id=(SELECT id FROM deals WHERE contact_id=ct.id ORDER BY id DESC LIMIT 1)
+        LEFT JOIN pipeline_stages s ON s.id=d.stage_id
+        WHERE ct.company_id=? GROUP BY ct.id ORDER BY ct.updated_at DESC`,[context.user.companyId]);
+    }
     return all(`SELECT ct.*,${contactNameSql('ct')} AS display_name, COALESCE(o.name,ct.company) AS company, o.id AS organization_id, o.phone AS company_phone,o.email AS company_email,o.socials AS company_socials,o.website AS company_website,o.segment AS company_segment,GROUP_CONCAT(t.tag) AS tags,
       CASE ct.source WHEN 'whatsapp' THEN 'WhatsApp' WHEN 'instagram' THEN 'Instagram' WHEN 'facebook' THEN 'Facebook' WHEN 'meta_ads' THEN 'Meta Ads' WHEN 'google_ads' THEN 'Google Ads' WHEN 'indicacao' THEN 'Indicação' WHEN 'organico' THEN 'Orgânico' WHEN 'outro' THEN 'Outro' ELSE 'Cadastro manual' END AS acquisition_channel,
       d.value_cents, d.score, d.status AS deal_status, d.lost_reason, COALESCE(s.display_name,s.name) AS stage_name,p.id AS pipeline_id,p.name AS pipeline_name
@@ -2681,7 +2688,7 @@ export async function routeApi(...args){
  const activityCursor=['POST','PATCH','PUT','DELETE'].includes(args[0].method)?Number(get('SELECT COALESCE(MAX(id),0) AS id FROM activities').id):null;
  const result=await routeApiHandler(...args),method=args[0].method,path=String(args[2]?.pathname||'');
  const readCompany=args[4]?.user?.companyId;if(method==='GET'&&readCompany&&Array.isArray(result?.deals))result.deals=decorateDealScores(readCompany,result.deals);
- if(method==='GET'&&readCompany&&path==='/api/contacts'&&Array.isArray(result)){const scored=new Map(decorateDealScores(readCompany,result.filter(row=>row.deal_status!=null),{contactIdKey:'id'}).map(row=>[row.id,row.score]));for(const row of result)if(scored.has(row.id))row.score=scored.get(row.id);}
+ if(method==='GET'&&readCompany&&path==='/api/contacts'&&args[2].searchParams.get('fields')!=='campaign-audience'&&Array.isArray(result)){const scored=new Map(decorateDealScores(readCompany,result.filter(row=>row.deal_status!=null),{contactIdKey:'id'}).map(row=>[row.id,row.score]));for(const row of result)if(scored.has(row.id))row.score=scored.get(row.id);}
  if(['POST','PATCH','PUT','DELETE'].includes(method)){
   const companyId=args[4]?.user?.companyId||null;
   if(companyId&&path!=='/api/company/intelligence'&&!path.startsWith('/api/platform/')&&!path.startsWith('/api/support/')&&!path.startsWith('/api/knowledge/conversation-learning')&&!path.startsWith('/api/chatbots')&&!/^\/api\/conversations\/\d+\/(?:chatbot|summary)$/.test(path)){flushWorkflowEvents({companyId});processSalesAutomation({companyId});flushRevenueDomainEvents({companyId});}

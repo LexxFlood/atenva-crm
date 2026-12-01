@@ -89,6 +89,28 @@ test('new readers stay free to validate committed data while the delta writer wa
  assert.equal(await f.read(),'saved after reservation');
 });
 
+test('a contended writer warms committed blocks without the lease and rechecks the granted version',async()=>{
+ for(const concurrentCommit of [false,true]){
+  const f=await fixture();await f.read();f.replace('committed during contention');
+  const fetchBefore=globalThis.fetch,blockLeases=[];let attempts=0;
+  globalThis.fetch=async(url,options)=>{
+   const action=new URL(url).searchParams.get('action');
+   if(action==='acquire'){
+    if(++attempts<=2)return Response.json({busy:true},{status:423});
+    if(concurrentCommit)f.replace('committed just before acquire');
+   }else if(action==='blocks')blockLeases.push(Boolean(options.headers['x-atenva-snapshot-lease']));
+   return fetchBefore(url,options);
+  };
+  const observed=await f.adapter.withSynchronizedDatabase({write:true,reload:f.reload},()=>{
+   const db=new DatabaseSync(f.file,{readOnly:true});
+   try{return db.prepare('SELECT value FROM fixture').get().value;}finally{db.close();}
+  });
+  assert.equal(observed,concurrentCommit?'committed just before acquire':'committed during contention');
+  assert.deepEqual(blockLeases,concurrentCommit?[false,true]:[false]);
+  assert.equal(f.counts.acquires,1);assert.equal(f.counts.releaseCalls,1);
+ }
+});
+
 test('the retry backoff stops at its existing deadline and never leaves a later request queued',async()=>{
  const f=await fixture(),fetchBefore=globalThis.fetch,timeoutBefore=AbortSignal.timeout,setBefore=globalThis.setTimeout,clearBefore=globalThis.clearTimeout;
  let backoff=null,cancelled=false,fired=false,calls=0;

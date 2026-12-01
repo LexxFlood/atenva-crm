@@ -2910,14 +2910,17 @@ async function renderCampaigns(selectedId = state.selectedCampaignId) {
   const isCurrent = () => context.isCurrent() && state.automationTab === 'campaigns' && version === campaignRenderVersion;
   if (!isCurrent()) return;
   setLoading('#view-campaigns');
-  const [campaigns, templates, meta, health, contacts] = await Promise.all([api('/api/campaigns'), api('/api/message-templates'), api('/api/meta/status'), api('/api/health'),api('/api/contacts')]);
+  const campaignsRead = api('/api/campaigns');
+  const detailRead = (selectedId ? Promise.resolve(selectedId) : campaignsRead.then(campaigns=>campaigns[0]?.id))
+    .then(id=>id&&isCurrent()?api(`/api/campaigns/${id}`):null);
+  const [campaigns, templates, meta, health, contacts, detail] = await Promise.all([
+    campaignsRead, api('/api/message-templates'), api('/api/meta/status'), api('/api/health'),
+    api('/api/contacts?fields=campaign-audience'), detailRead
+  ]);
   if (!isCurrent()) return;
-  state.contacts=contacts;
   const usableTemplates = meta.connected ? templates.filter(template => template.source === 'meta') : templates;
-  const selectedExisting=state.contacts.filter(contact=>state.selectedContacts.has(contact.id));
+  const selectedExisting=contacts.filter(contact=>state.selectedContacts.has(contact.id));
   state.selectedCampaignId = selectedId || campaigns[0]?.id || null;
-  const detail = state.selectedCampaignId ? await api(`/api/campaigns/${state.selectedCampaignId}`) : null;
-  if (!isCurrent()) return;
   document.querySelector('#view-campaigns').innerHTML = `<div class="section-head"><div><h2>Disparos pelo WhatsApp</h2><p>Escolha contatos, importe uma planilha e use um modelo salvo ou crie um novo.</p></div><div class="section-actions"><button class="ghost-button" id="new-template">${icon('plus')} Novo modelo</button><span class="connection-pill ${meta.connected ? 'connected' : ''}"><i></i>${meta.connected ? 'WhatsApp conectado' : 'Conecte o WhatsApp para enviar'}</span></div></div>
     <div class="campaign-safety">${icon('info')}<div><strong>Proteção contra bloqueios e spam</strong><p>O CRM exclui duplicados, telefones inválidos, contatos sem autorização e opt-outs. Para iniciar conversas, somente modelos aprovados pela Meta podem ser usados.</p></div></div>
     <div class="campaign-steps" aria-label="Etapas do disparo"><span class="active"><b>1</b> Escolher público</span><span><b>2</b> Definir mensagem</span><span><b>3</b> Revisar e enviar</span></div>

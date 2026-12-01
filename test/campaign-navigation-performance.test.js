@@ -103,18 +103,22 @@ for (const [name, change] of Object.entries(changes)) {
   });
 }
 
-test('late initial workspace reads do not populate another company or start a detail read', async () => {
-  const h = fixture(), gate = deferred(); h.context.read = path => path === '/api/contacts' ? gate.promise : undefined;
-  const pending = h.render(); h.state.user.companyId = 2; h.state.contacts = [{id: 'new-company'}];
+test('campaign detail loads alongside the compact audience, and late reads cannot repaint another company', async () => {
+  const h = fixture(), gate = deferred(); h.context.read = path => path === '/api/contacts?fields=campaign-audience' ? gate.promise : undefined;
+  const pending = h.render();
+  await Promise.resolve();
+  assert.ok(h.calls.includes('/api/campaigns/1'), 'detail starts while the audience is still loading');
+  assert.ok(!h.calls.includes('/api/contacts'));
+  h.state.user.companyId = 2; h.state.contacts = [{id: 'new-company'}];
   gate.resolve([{id: 'old-company'}]); await pending;
   assert.deepEqual(h.state.contacts, [{id: 'new-company'}]);
-  assert.equal(h.calls.length, 5);
+  assert.equal(h.calls.length, 6);
   assert.equal(h.node('#view-campaigns').innerHTML, 'Loading');
 });
 
 test('an older full render cannot replace a more recent campaign view', async () => {
   const h = fixture(), gate = deferred(); let first = true;
-  h.context.read = path => { if (first && path === '/api/contacts') { first = false; return gate.promise; } };
+  h.context.read = path => { if (first && path === '/api/contacts?fields=campaign-audience') { first = false; return gate.promise; } };
   const old = h.render(); await h.render(); const html = h.node('#view-campaigns').innerHTML;
   gate.resolve([{id: 'outdated'}]); await old;
   assert.equal(h.node('#view-campaigns').innerHTML, html);

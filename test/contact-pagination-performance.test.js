@@ -22,3 +22,18 @@ test('id-first pagination preserves complete records, latest-deal filters, linke
 test('unfiltered contact ids use the company/order index without a temporary sort',()=>{
  const plan=all('EXPLAIN QUERY PLAN SELECT id FROM contacts WHERE company_id=? ORDER BY updated_at DESC,id DESC LIMIT 50',[tenant]).map(row=>row.detail).join('\n');assert.match(plan,/idx_contacts_company_updated/);assert.doesNotMatch(plan,/TEMP B-TREE/);
 });
+
+test('campaign audience returns the same scoped recipients without unrelated contact data',async t=>{
+ const {routeApi}=await import('../src/api.js');
+ const context={user:{id:1,role:'admin',companyRole:'owner',companyId:tenant,isMaster:true}};
+ const read=path=>routeApi({method:'GET'},null,new URL(path,'http://fixture'),{},context);
+ const full=await read('/api/contacts');
+ const audience=await read('/api/contacts?fields=campaign-audience');
+ assert.equal(audience.length,ids.length);
+ const expected=new Map(full.map(({id,name,phone,tags,stage_name})=>[id,{id,name,phone,tags,stage_name}]));
+ for(const row of audience)assert.deepEqual({...row},expected.get(row.id));
+ const fullBytes=Buffer.byteLength(JSON.stringify(full));
+ const audienceBytes=Buffer.byteLength(JSON.stringify(audience));
+ assert.ok(audienceBytes<fullBytes/4);
+ t.diagnostic(JSON.stringify({contacts:audience.length,fullBytes,audienceBytes}));
+});
