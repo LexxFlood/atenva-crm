@@ -822,7 +822,7 @@ async function handleMetaReadRequest(request,response,url){
   if(!allowRate(`global:${clientIp(request)}`,240,60000))return sendJson(response,429,{error:'Muitas solicitações. Aguarde um minuto.'},{'Retry-After':'60'});
   const prepared=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot,onTiming:(name,duration)=>recordDatabaseTiming(response,name,duration)},()=>{
    const auth=authenticate(request);if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});
-   return {auth,read:prepareMetaRead(auth.user.companyId,url)};
+   return {auth,read:prepareMetaRead(auth.user.companyId,url,auth.user)};
   });
   const payload=await prepared.read.execute();
   await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},()=>{const auth=authenticate(request);if(!auth||authorization(auth)!==authorization(prepared.auth))throw Object.assign(new Error('Sessão alterada.'),{statusCode:403});validateMetaRead(prepared.read);});

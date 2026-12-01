@@ -1,13 +1,59 @@
 import {assertBusinessAccount} from './meta-business-scope.js';
 import {createHash} from 'node:crypto';
 import {all} from './db.js';
-import {metaMarketingConfig,metaAdAccounts,metaAdCampaigns,metaAdsInsights,metaBusinesses,metaPages,metaLeadForms} from './integrations.js';
+import {metaConfig,metaMarketingConfig,metaAdAccounts,metaAdCampaigns,metaAdsInsights,metaBusinesses,metaPages,metaLeadForms} from './integrations.js';
 import {createReadCache} from '../public/assets/read-cache.js';
 import {prepareInstagramAccountsRead} from './instagram.js';
-export const metaReadPaths=new Set(['/api/meta/ads/accounts','/api/meta/ads/campaigns','/api/meta/ads/insights','/api/meta/businesses','/api/meta/pages','/api/meta/lead-forms','/api/integrations/instagram/accounts']);
+const whatsappDiagnosticsPath='/api/meta/whatsapp/diagnostics';
+export const metaReadPaths=new Set([whatsappDiagnosticsPath,'/api/meta/ads/accounts','/api/meta/ads/campaigns','/api/meta/ads/insights','/api/meta/businesses','/api/meta/pages','/api/meta/lead-forms','/api/integrations/instagram/accounts']);
 const providerCache=createReadCache({ttl:20000,maxEntries:32});
 const identity=config=>createHash('sha256').update(JSON.stringify([config.accessToken,config.apiVersion,config.selectedBusinessId])).digest('hex');
-export function prepareMetaRead(companyId,url){
+function whatsappDiagnosticsConfig(companyId){
+ const {accessToken,apiVersion,phoneNumberId,businessAccountId,numbers}=metaConfig(companyId);
+ const appId=numbers.find(number=>number.phoneNumberId===phoneNumberId)?.appId||'';
+ return {accessToken,apiVersion,phoneNumberId,businessAccountId,appId};
+}
+function prepareWhatsAppDiagnostics(companyId,user){
+ if(user?.isMaster!==true||!Number.isSafeInteger(Number(companyId))||Number(companyId)<1)
+  throw Object.assign(new Error('Diagnóstico exclusivo do suporte Atenva em uma empresa ativa.'),{statusCode:403});
+ const config=whatsappDiagnosticsConfig(companyId);
+ const {accessToken,apiVersion,phoneNumberId,businessAccountId,appId}=config;
+ if(!accessToken||!/^v\d+\.\d+$/.test(apiVersion)||![phoneNumberId,businessAccountId].every(id=>/^\d+$/.test(id)))
+  throw Object.assign(new Error('Cadastre as credenciais do número antes de consultar a Meta.'),{statusCode:409});
+ const headers={Authorization:`Bearer ${accessToken}`};
+ const base=`https://graph.facebook.com/${apiVersion}`;
+ const read=async path=>{
+  try{
+   const response=await fetch(base+path,{headers,signal:AbortSignal.timeout(9000),redirect:'error'});
+   return response.ok?await response.json():null;
+  }catch{return null;}
+ };
+ return {
+  companyId,
+  validate(){
+   if(JSON.stringify(whatsappDiagnosticsConfig(companyId))!==JSON.stringify(config))
+    throw Object.assign(new Error('O número ou a credencial mudou durante a consulta. Tente novamente.'),{statusCode:409});
+  },
+  async execute(){
+   const [phone,subscriptions]=await Promise.all([
+    read(`/${phoneNumberId}?fields=id,platform_type,is_on_biz_app`),
+    appId?read(`/${businessAccountId}/subscribed_apps`):null
+   ]);
+   const confirmed=String(phone?.id)===phoneNumberId;
+   const platform=confirmed&&typeof phone.platform_type==='string'?phone.platform_type:'';
+   const apps=Array.isArray(subscriptions?.data)?subscriptions.data:null;
+   const matched=apps?.some(app=>String(app?.whatsapp_business_api_data?.id??app?.id)===String(appId));
+   return {
+    phone_confirmed:confirmed,
+    cloud_api:platform?platform==='CLOUD_API':null,
+    business_app:confirmed&&typeof phone.is_on_biz_app==='boolean'?phone.is_on_biz_app:null,
+    app_subscribed:matched?true:apps&&!subscriptions.paging?.next?false:null
+   };
+  }
+ };
+}
+export function prepareMetaRead(companyId,url,user){
+ if(url.pathname===whatsappDiagnosticsPath)return prepareWhatsAppDiagnostics(companyId,user);
  if(url.pathname==='/api/integrations/instagram/accounts')return prepareInstagramAccountsRead(companyId);
  const config=structuredClone(metaMarketingConfig(companyId)),fingerprint=identity(config),path=url.pathname;
  if(!metaReadPaths.has(path))throw Object.assign(new Error('Consulta Meta inválida.'),{statusCode:404});

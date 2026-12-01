@@ -13,6 +13,7 @@ process.env.INTEGRATION_ENCRYPTION_KEY='isolated-whatsapp-number-credential-fixt
 process.env.SESSION_SECRET='isolated-whatsapp-number-session-fixture';
 const {closeDatabase,get,run}=await import('../src/db.js');
 const {connectWhatsAppDirect,metaConfig,saveMetaConfig,selectWhatsAppNumber,testMetaConnection}=await import('../src/integrations.js');
+const {prepareMetaRead,validateMetaRead}=await import('../src/meta-read.js');
 after(()=>{closeDatabase();rmSync(directory,{recursive:true,force:true});});
 
 const encryptionKey=createHash('sha256').update(process.env.INTEGRATION_ENCRYPTION_KEY).digest();
@@ -149,4 +150,29 @@ test('revalidating the active number updates only its metadata and uses each num
  assert.deepEqual(number(companyId,b.phone_number_id),checkedB,'testing A after switching back must preserve B’s checked metadata and credentials');
  assertCredential(metaConfig(companyId,a.phoneNumberId),a);assertCredential(metaConfig(companyId,b.phone_number_id),activeB);
  assert.equal(ciphertext(foreignCompany),foreignBefore);
+});
+
+test('delivery diagnostics read only the active company number and redact subscribed apps',async context=>{
+ const companyId=tenant(),a=legacyA('99'),other=legacyA('98'),url=new URL('https://fixture/api/meta/whatsapp/diagnostics');
+ seedLegacy(companyId,{...a,numbers:[a,other]});
+ const before=ciphertext(companyId),requests=[];
+ assert.throws(()=>prepareMetaRead(companyId,url,{isMaster:false}),{statusCode:403});
+ assert.throws(()=>prepareMetaRead(null,url,{isMaster:true}),{statusCode:403});
+ const read=prepareMetaRead(companyId,url,{isMaster:true});
+ context.mock.method(globalThis,'fetch',async(address,options)=>{
+  const target=new URL(address);requests.push(target.pathname);
+  assert.equal(target.hostname,'graph.facebook.com');
+  assert.equal(options.method,undefined);
+  assert.equal(options.headers.Authorization,`Bearer ${a.accessToken}`);
+  if(target.pathname===`/${a.apiVersion}/${a.phoneNumberId}`)
+   return Response.json({id:a.phoneNumberId,platform_type:'CLOUD_API',is_on_biz_app:true});
+  assert.equal(target.pathname,`/${a.apiVersion}/${a.businessAccountId}/subscribed_apps`);
+  return Response.json({data:[{whatsapp_business_api_data:{id:a.appId}},{id:other.appId}]});
+ });
+ assert.deepEqual(await read.execute(),{phone_confirmed:true,cloud_api:true,business_app:true,app_subscribed:true});
+ assert.equal(requests.length,2);
+ assert.equal(ciphertext(companyId),before);
+ validateMetaRead(read);
+ selectWhatsAppNumber(companyId,other.phoneNumberId);
+ assert.throws(()=>validateMetaRead(read),{statusCode:409});
 });
