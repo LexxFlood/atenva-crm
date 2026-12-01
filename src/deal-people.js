@@ -27,13 +27,46 @@ export function attachDealPeople(companyId,records){
  return records.map(record=>{const people=(peopleByDeal.get(record.id)||[]).map(person=>({...person,company_record:organizations.get(person.organization_id)||null})),company=organizations.get(record.organization_id)||people.find(person=>person.is_primary)?.company_record||null;return {...record,people,person:people.find(person=>person.is_primary)||null,company_record:company};});
 }
 export function dealPeopleFields(companyId,id){const record=attachDealPeople(companyId,[ownedDeal(companyId,id)])[0];return {people:record.people,person:record.person,company_record:record.company_record};}
-export function contactRelatedBusinesses(companyId,contactId){return all(`SELECT d.id,d.title,p.name AS pipeline_name,COALESCE(ps.display_name,s.display_name,s.name) AS stage_name,CASE WHEN d.contact_id=? THEN 1 ELSE 0 END AS is_primary FROM deals d JOIN contacts primary_person ON primary_person.id=d.contact_id AND primary_person.company_id=? JOIN pipeline_stages s ON s.id=d.stage_id AND s.company_id=? JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=? LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=? WHERE d.contact_id=? OR EXISTS(SELECT 1 FROM deal_people people WHERE people.deal_id=d.id AND people.company_id=? AND people.contact_id=?) ORDER BY d.id DESC`,[contactId,companyId,companyId,companyId,companyId,contactId,companyId,contactId]).map(row=>({...row,is_primary:Boolean(row.is_primary)}));}
+function contactBusinessLinks(companyId,contactIds){
+ // Start with the requested IDs so both branches can use their contact indexes.
+ // The secondary branch excludes primary links, so the union needs no deduplication.
+ return all(`WITH ids AS (SELECT value AS id FROM json_each(?)),links AS (
+   SELECT d.id AS deal_id,d.contact_id,1 AS is_primary
+   FROM ids CROSS JOIN deals d ON d.contact_id=ids.id
+   JOIN contacts ct ON ct.id=d.contact_id AND ct.company_id=?
+   UNION ALL
+   SELECT people.deal_id,people.contact_id,0 AS is_primary
+   FROM ids CROSS JOIN deal_people people ON people.contact_id=ids.id AND people.company_id=?
+   JOIN deals d ON d.id=people.deal_id AND people.contact_id<>d.contact_id
+   JOIN contacts primary_person ON primary_person.id=d.contact_id AND primary_person.company_id=people.company_id
+ )
+ SELECT links.contact_id,d.id,d.title,p.name AS pipeline_name,COALESCE(ps.display_name,s.display_name,s.name) AS stage_name,links.is_primary
+ FROM links JOIN deals d ON d.id=links.deal_id
+ JOIN pipeline_stages s ON s.id=d.stage_id AND s.company_id=?
+ JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=?
+ LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=?
+ ORDER BY d.id DESC`,[JSON.stringify(contactIds),companyId,companyId,companyId,companyId,companyId]);
+}
+export function contactRelatedBusinesses(companyId,contactId){
+ return contactBusinessLinks(companyId,[Number(contactId)]).map(({contact_id,...link})=>({...link,is_primary:Boolean(link.is_primary)}));
+}
 export function contactRelatedDealIds(companyId,contactId){return contactRelatedBusinesses(companyId,contactId).map(row=>row.id);}
 export function contactBusinessIdSql(alias='ct'){
  if(!/^[a-z][a-z0-9_]*$/i.test(alias))throw new TypeError('Alias de pessoa inválido.');
  return `COALESCE((SELECT owned.id FROM approved_deals owned JOIN pipeline_stages own_stage ON own_stage.id=owned.stage_id AND own_stage.company_id=${alias}.company_id JOIN pipelines own_pipeline ON own_pipeline.id=own_stage.pipeline_id AND own_pipeline.company_id=${alias}.company_id WHERE owned.contact_id=${alias}.id ORDER BY owned.id DESC LIMIT 1),(SELECT related.id FROM deal_people linked JOIN approved_deals related ON related.id=linked.deal_id JOIN contacts related_primary ON related_primary.id=related.contact_id AND related_primary.company_id=linked.company_id JOIN pipeline_stages related_stage ON related_stage.id=related.stage_id AND related_stage.company_id=linked.company_id JOIN pipelines related_pipeline ON related_pipeline.id=related_stage.pipeline_id AND related_pipeline.company_id=linked.company_id WHERE linked.company_id=${alias}.company_id AND linked.contact_id=${alias}.id ORDER BY related.id DESC LIMIT 1))`;
 }
-export function attachContactBusinessLinks(companyId,records,{contactIdKey='id'}={}){const ids=[...new Set(records.map(record=>Number(record[contactIdKey])).filter(positive))],byContact=new Map();if(ids.length){const links=all(`WITH ids AS(SELECT value AS id FROM json_each(?)),links AS(SELECT d.id AS deal_id,d.contact_id,1 AS is_primary FROM deals d JOIN ids ON ids.id=d.contact_id JOIN contacts ct ON ct.id=d.contact_id AND ct.company_id=? UNION SELECT people.deal_id,people.contact_id,0 AS is_primary FROM deal_people people JOIN ids ON ids.id=people.contact_id JOIN deals d ON d.id=people.deal_id JOIN contacts primary_person ON primary_person.id=d.contact_id AND primary_person.company_id=people.company_id WHERE people.company_id=? AND people.contact_id<>d.contact_id) SELECT links.contact_id,d.id,d.title,p.name AS pipeline_name,COALESCE(ps.display_name,s.display_name,s.name) AS stage_name,links.is_primary FROM links JOIN deals d ON d.id=links.deal_id JOIN pipeline_stages s ON s.id=d.stage_id AND s.company_id=? JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=? LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=? ORDER BY d.id DESC`,[JSON.stringify(ids),companyId,companyId,companyId,companyId,companyId]);for(const {contact_id,...link} of links){if(!byContact.has(contact_id))byContact.set(contact_id,[]);byContact.get(contact_id).push({...link,is_primary:Boolean(link.is_primary)});}}return records.map(record=>{const related=byContact.get(Number(record[contactIdKey]))||[];return {...record,related_deal_ids:related.map(row=>row.id),related_businesses:related};});}
+export function attachContactBusinessLinks(companyId,records,{contactIdKey='id'}={}){
+ const ids=[...new Set(records.map(record=>Number(record[contactIdKey])).filter(positive))];
+ const byContact=new Map();
+ for(const {contact_id,...link} of ids.length?contactBusinessLinks(companyId,ids):[]){
+  if(!byContact.has(contact_id))byContact.set(contact_id,[]);
+  byContact.get(contact_id).push({...link,is_primary:Boolean(link.is_primary)});
+ }
+ return records.map(record=>{
+  const related=byContact.get(Number(record[contactIdKey]))||[];
+  return {...record,related_deal_ids:related.map(row=>row.id),related_businesses:related};
+ });
+}
 function personBody(body){if(!object(body)||Object.keys(body).some(name=>!personal.has(name)))throw fail('Informe somente os dados pessoais.');return body;}
 function createOrFindPerson(companyId,input,organizationId){
  personBody(input);const name=String(input.name||'').trim().slice(0,120);if(!name)throw fail('Informe o nome da pessoa.');

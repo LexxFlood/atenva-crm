@@ -38,6 +38,20 @@ test('shared company edits propagate across contacts, businesses and conversatio
  assert.equal(saved.company_record.cnpj,'12345678000190');assert.equal(saved.company_record.website,'https://example.test/');assert.equal(saved.company_record.domain,'example.test');assert.equal(saved.company_record.socials,'@shared-company');const other=await api(f,'GET',`/api/deals/${secondDeal}`);assert.deepEqual(other.company_record,saved.company_record);const contact=await api(f,'GET',`/api/contacts/${secondContact}`);assert.equal(contact.company,'Shared legal company');assert.equal(contact.job_title,'Engineer');assert.equal(contact.company_record.address,'Company avenue 50');const conversation=await api(f,'GET',`/api/conversations/${convo}`);assert.equal(conversation.company_record.email,'office@example.test');
 });
 
+test('primary and secondary business links agree across contact cards and the inbox without duplicating a stored primary link',async()=>{
+ const f=fixture(),foreign=fixture();
+ const second=Number(run("INSERT INTO contacts(company_id,name,phone) VALUES(?,'Second primary','links-fixture')",[f.company]).lastInsertRowid);
+ const linkedDeal=Number(run("INSERT INTO deals(contact_id,stage_id,title,status) VALUES(?,?,'Related business','open')",[second,f.stage]).lastInsertRowid);
+ for(const dealId of [f.deal,linkedDeal])run('INSERT INTO deal_people(company_id,deal_id,contact_id) VALUES(?,?,?)',[f.company,dealId,f.contact]);
+ const contact=await api(f,'GET',`/api/contacts/${f.contact}`);
+ const inbox=await api(f,'GET','/api/conversations');
+ assert.deepEqual(contact.related_businesses.map(({id,is_primary})=>({id,is_primary})),[
+  {id:linkedDeal,is_primary:false},{id:f.deal,is_primary:true}
+ ]);
+ assert.deepEqual(inbox.find(row=>row.id===f.conversation).related_businesses,contact.related_businesses);
+ assert.ok((await api(foreign,'GET','/api/conversations')).every(row=>row.related_deal_ids.every(id=>id!==linkedDeal&&id!==f.deal)));
+});
+
 test('company and personal edits share an atomic contact save and reject stale or foreign company records without partial writes',async()=>{
  const f=fixture(),foreign=fixture(),person=get('SELECT * FROM contacts WHERE id=?',[f.contact]);const saved=await api(f,'PATCH',`/api/contacts/${f.contact}`,{name:'Atomic person',address:'Personal address',job_title:'Decision maker',company_record:{id:f.organization,name:'Atomic company',address:'Company address'},expected_updated_at:person.updated_at});assert.equal(saved.name,'Atomic person');assert.equal(saved.company_record.name,'Atomic company');
  const before=get('SELECT * FROM contacts WHERE id=?',[f.contact]),company=get('SELECT * FROM organizations WHERE id=?',[f.organization]);await assert.rejects(()=>api(f,'PATCH',`/api/contacts/${f.contact}`,{name:'Must roll back',company_record:{id:foreign.organization,name:'Foreign'}}),error=>error.statusCode===404);assert.deepEqual(get('SELECT * FROM contacts WHERE id=?',[f.contact]),before);assert.deepEqual(get('SELECT * FROM organizations WHERE id=?',[f.organization]),company);
