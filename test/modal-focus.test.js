@@ -5,7 +5,7 @@ import {createContext,runInContext} from 'node:vm';
 const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const code=app.slice(app.indexOf('let modalOrigin='),app.indexOf("document.querySelectorAll('[data-close-modal]')"));
 test('modal focus wraps in both directions and returns to its origin on close',()=>{
- const document={};let nativeDialogOpen=false;
+ const document={};let nativeDialogOpen=false,passwordResets=0;
  const control=()=>({isConnected:true,tabIndex:0,getClientRects:()=>[{}],focus(){document.activeElement=this;}});
  const origin=control(),first=control(),last=control(),fallback=control();
  const title={id:''},attrs={};
@@ -16,15 +16,15 @@ test('modal focus wraps in both directions and returns to its origin on close',(
  document.querySelectorAll=s=>s==='.modal-backdrop'?[overlay]:overlay.hidden?[]:[overlay];
  document.addEventListener=()=>{};
  const user={id:1};let permissionChecks=0;
- const ctx=createContext({document,state:{user},applyPermissionControls(root,actor){assert.equal(root,overlay);assert.equal(actor,user);assert.equal(overlay.hidden,true);permissionChecks++;},organizationRefreshPending:false,stopTutorial(){}});runInContext(code,ctx);
+ const ctx=createContext({document,state:{user},passwordVisibility:{reset(){passwordResets++;}},applyPermissionControls(root,actor){assert.equal(root,overlay);assert.equal(actor,user);assert.equal(overlay.hidden,true);permissionChecks++;},organizationRefreshPending:false,stopTutorial(){}});runInContext(code,ctx);
  runInContext("openModal('detail-modal')",ctx);
- assert.equal(document.activeElement,first);assert.equal(attrs.role,'dialog');assert.equal(attrs['aria-modal'],'true');assert.equal(permissionChecks,1);
+ assert.equal(document.activeElement,first);assert.equal(attrs.role,'dialog');assert.equal(attrs['aria-modal'],'true');assert.equal(permissionChecks,1);assert.equal(passwordResets,0,'Opening a modal preserves its explicit password visibility state');
  last.focus();let prevented=false;
  ctx.event={key:'Tab',shiftKey:false,preventDefault(){prevented=true;}};runInContext('trapModalFocus(event)',ctx);
  assert.equal(prevented,true);assert.equal(document.activeElement,first);
  nativeDialogOpen=true;prevented=false;last.focus();runInContext('trapModalFocus(event)',ctx);assert.equal(prevented,false);assert.equal(document.activeElement,last);nativeDialogOpen=false;first.focus();
  ctx.event.shiftKey=true;runInContext('trapModalFocus(event)',ctx);assert.equal(document.activeElement,last);
- runInContext('closeModals()',ctx);assert.equal(overlay.hidden,true);assert.equal(document.activeElement,origin);
+ runInContext('closeModals()',ctx);assert.equal(overlay.hidden,true);assert.equal(document.activeElement,origin);assert.equal(passwordResets,1,'Closing the modal hides revealed passwords before returning focus');
  origin.focus();runInContext("openModal('detail-modal')",ctx);origin.isConnected=false;
- runInContext('closeModals()',ctx);assert.equal(document.activeElement,fallback);
+ runInContext('closeModals()',ctx);assert.equal(document.activeElement,fallback);assert.equal(passwordResets,2);
 });

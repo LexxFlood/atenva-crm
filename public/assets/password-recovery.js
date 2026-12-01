@@ -17,7 +17,7 @@ export function createPasswordRecovery({document,api,getScope,getCompanySlug,isA
  function clear(){
   version++;challenge=null;activeScope=null;forgotBusy=false;resetBusy=false;busy(forgot,false);busy(reset,false);
   forgot.reset();reset.reset();forgot.hidden=true;reset.hidden=true;clearMessages();
-  for(const form of [document.querySelector('#login-form'),document.querySelector('#register-form'),document.querySelector('#invite-accept-form')])form?.querySelectorAll('input[type=password]').forEach(input=>input.value='');
+  for(const form of [document.querySelector('#login-form'),document.querySelector('#register-form'),document.querySelector('#invite-accept-form')])form?.querySelectorAll('input[type=password],[data-password-visibility-input]').forEach(input=>input.value='');
  }
  function show(form){
   for(const id of ['login-form','register-form','invite-accept-form']){const other=document.querySelector('#'+id);if(other)other.hidden=true;}

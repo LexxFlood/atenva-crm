@@ -1,9 +1,10 @@
 import {get} from './db.js';
 import {privateCompanyAllowed} from './private-company.js';
+import {platformOwnerEmail,platformOwnerUserId} from './platform-identity.js';
 
-export const primaryAdminEmail=()=>String(process.env.PLATFORM_PRIMARY_ADMIN_EMAIL||process.env.ADMIN_EMAIL||'').trim().toLowerCase();
+export const primaryAdminEmail=platformOwnerEmail;
 export const isPlatformAdminUser=user=>Boolean(Number(user?.is_master)===1&&(user.is_active===undefined||Number(user.is_active)===1));
-export const isProtectedPlatformOwner=user=>Boolean(primaryAdminEmail()&&String(user?.email||'').trim().toLowerCase()===primaryAdminEmail());
+export const isProtectedPlatformOwner=user=>Boolean(platformOwnerUserId()&&Number(user?.user_id??user?.id)===platformOwnerUserId());
 export const isPlatformOwnerUser=user=>Boolean(isPlatformAdminUser(user)&&isProtectedPlatformOwner(user));
 export const isGeneralAdminUser=isPlatformOwnerUser;
 const actorFrom=value=>value?.user||value;

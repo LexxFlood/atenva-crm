@@ -1,3 +1,4 @@
+import {bindPasswordVisibility} from './assets/password-visibility.js';
 import {agentChannelPath,createAgentChannelSelection,agentChannelPicker,ensureAgentChannelStyles} from './assets/agent-channel-selection.js';
 import {createAgentChannelConfirmation} from './assets/agent-channel-confirmation.js';
 import {inboxBusinessPill,openInboxBusiness,contactBusinessFields,originFilterOptions,createOriginCatalog} from './assets/inbox-business.js';
@@ -147,6 +148,8 @@ function preloadVisibleConversations(list,selectedId){
 }
 function conversationMediaUrl(conversationId,messageId,{playback=false}={}){const slug=companyRequestHeaders()['X-Atenva-Company'];return `/api/conversations/${Number(conversationId)}/messages/${Number(messageId)}/media?binary=1&company=${encodeURIComponent(slug||'')}${playback?'&playback=1':''}`;}
 const referenceReads = new Set(['/api/users', '/api/pipelines', '/api/pipeline-stages', '/api/dashboard/preferences', '/api/company/profile','/api/loss-reasons']);
+
+const passwordVisibility=bindPasswordVisibility({document});
 
 const state = {
   user: null,
@@ -351,6 +354,7 @@ window.addEventListener('focus',()=>reportsSync.schedule(0));
 for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=>{if(state.view==='inbox'){if(!inboxLivePending&&inboxLiveTimer===null)scheduleInboxLive();}else if(state.view==='pipeline'){if(!pipelineLivePending&&pipelineLiveTimer===null)schedulePipelineLive();}},{passive:true});
 
 function resetCompanyScopedState() {
+  passwordVisibility.reset();
   resetCompanyContactTypes();
   invalidateAgentChannelVisit();
   inboxComposerBinding?.destroy();inboxComposerBinding=null;inboxProductivityBinding?.destroy();inboxProductivityBinding=null;inboxProductivityScope=null;conversationViewportBinding?.destroy();conversationViewportBinding=null;conversationViewportMemory.clear();conversationViewCache.clear();mountedConversationRecord=null;mountedConversationKey=null;mountedConversationSignature=null;
@@ -3225,9 +3229,15 @@ const loadAdministrationWorkspace=()=>import('./assets/administration-workspace.
 function getAdministrationWorkspace(){return administrationWorkspace||= loadAdministrationWorkspace().then(({createAdministrationWorkspace})=>createAdministrationWorkspace({state,api,applyCompanyBrand,canUse,closeModals,companyRequestHeaders,creationPayload,document,escapeHtml,icon,initials,loadCompanySwitcher,manageCompanyTaskTypes,manageContactTypes,manageLeadSources,manageLossReasons,navigate,openAutomaticAdvancementSettings,openModal,openTextSizeSettings,relativeTime,scopedPreference,submitCompanyOnce,toast,captureContext:lazyWorkspaceContext,get csrfToken(){return csrfToken;},get navigationToken(){return navigationToken;}})).catch(error=>{administrationWorkspace=null;throw error;});}
 async function renderAdministration(payload={}){const context=lazyWorkspaceContext('administration');if(!context.isCurrent())return;const initialRead=context.api('/api/administration/workspace').then(value=>({value}),error=>({error}));try{const workspace=await getAdministrationWorkspace();if(context.isCurrent())return await workspace.render({initialRead,intelligence:payload?.intelligence});}catch(error){if(context.isCurrent())throw error;}}
 
+function finishOwnAccessChange({email,emailChanged,passwordChanged}={}){
+ closeModals();showLogin();
+ const form=document.querySelector('#login-form');form.elements.email.value=String(email||'');form.elements.password.value='';passwordVisibility.reset(form);
+ const success=document.querySelector('#login-success');success.textContent=emailChanged&&passwordChanged?'E-mail e senha atualizados. Entre novamente com seus novos dados.':emailChanged?'E-mail atualizado. Entre novamente com seu novo e-mail e sua senha atual.':'Senha atualizada. Entre novamente com sua nova senha.';success.hidden=false;
+ form.elements.password.focus();
+}
 let platformAdministrationWorkspace;
 const loadPlatformAdministrationWorkspace=()=>import('./assets/platform-administration-workspace.js');
-function getPlatformAdministrationWorkspace(){return platformAdministrationWorkspace||=loadPlatformAdministrationWorkspace().then(({createPlatformAdministrationWorkspace})=>createPlatformAdministrationWorkspace({state,document,api,captureContext:lazyWorkspaceContext,escapeHtml,icon,relativeTime,scopedPreference,openModal,closeModals,toast,creationPayload,submitCompanyOnce,activateCompany:activatePlatformCompany})).catch(error=>{platformAdministrationWorkspace=null;throw error;});}
+function getPlatformAdministrationWorkspace(){return platformAdministrationWorkspace||=loadPlatformAdministrationWorkspace().then(({createPlatformAdministrationWorkspace})=>createPlatformAdministrationWorkspace({state,document,api,captureContext:lazyWorkspaceContext,escapeHtml,icon,relativeTime,scopedPreference,openModal,closeModals,toast,creationPayload,submitCompanyOnce,activateCompany:activatePlatformCompany,onOwnAccessChanged:finishOwnAccessChange})).catch(error=>{platformAdministrationWorkspace=null;throw error;});}
 async function renderPlatformAdministration(){
   const context=lazyWorkspaceContext('platform-administration');if(!context.isCurrent())return;
   const initialRead=context.api('/api/platform/workspace').then(value=>({value}),error=>({error}));
@@ -3356,6 +3366,7 @@ async function navigate(view, payload, {force=false,fromHistory=false}={}) {
     catch(error){if(!error.staleRequest)toast('Não foi possível abrir a Administração Atenva',error.message,'error');return;}
   }
   if(state.view==='inbox'){inboxComposerBinding?.flush();if(view!=='inbox'){inboxComposerBinding?.destroy();inboxComposerBinding=null;conversationViewportBinding?.destroy();conversationViewportBinding=null;inboxProductivityBinding?.destroy();inboxProductivityBinding=null;inboxProductivityScope=null;}}
+  passwordVisibility.reset();
   const token = ++navigationToken;
   invalidateAgentChannelVisit();
   cancelWorkspaceCodeWarmup();
@@ -3675,6 +3686,7 @@ function openModal(id) {
   (overlay.querySelector('input:not([type=hidden]):not(:disabled),textarea:not(:disabled),select:not(:disabled)')||overlay.querySelector('button:not(:disabled)'))?.focus();
 }
 function closeModals() {
+  passwordVisibility.reset();
   stopTutorial();const wasOpen=Boolean(document.querySelector('.modal-backdrop:not([hidden])'));
   activeRecordSearchCleanup?.();activeRecordSearchCleanup=null;
   document.querySelectorAll('.modal-backdrop').forEach(modal=>{modal.hidden=true;});
@@ -3867,12 +3879,6 @@ document.querySelector('#system-tour-next').addEventListener('click',()=>{if(sys
 addEventListener('resize',()=>{if(!document.querySelector('#product-tour').hidden&&activeTourTarget)positionTour(activeTourTarget);});
 addEventListener('scroll',()=>{if(!document.querySelector('#product-tour').hidden&&activeTourTarget)positionTour(activeTourTarget);},{passive:true});
 
-document.querySelector('#toggle-password').addEventListener('click', event => {
-  const password = document.querySelector('#login-form input[name=password]');
-  password.type = password.type === 'password' ? 'text' : 'password';
-  event.currentTarget.textContent = password.type === 'password' ? 'Mostrar' : 'Ocultar';
-});
-
 let activeInviteToken = '';
 
 async function showInvitation(token) {
@@ -3963,7 +3969,7 @@ document.querySelector('#login-form').addEventListener('submit', async event => 
     const result = await api('/api/auth/login', { method: 'POST', body: loginBody, timeoutMs: 45_000 });
     if(scope!==passwordRecoveryScope()||form.hidden||state.user)return;
     if(result.passwordResetRequired===true){
-      form.elements.password.value='';form.elements.password.type='password';document.querySelector('#toggle-password').textContent='Mostrar';
+      form.elements.password.value='';passwordVisibility.reset(form);
       try{const recovery=await getPasswordRecovery();if(scope===passwordRecoveryScope()&&!form.hidden&&!state.user)recovery.requireReset({email:loginBody.email,temporaryPassword:loginBody.password});}
       finally{loginBody.password='';}
       return;

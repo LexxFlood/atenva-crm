@@ -22,7 +22,8 @@ import {agentBehaviorConfigured,readAgentBehavior,agentBehaviorPrompt,formatAgen
 import {agentDispatchPolicy,nextAgentOperatingTime,clearAgentInboundTiming,resumeDueAgentConversations} from './agent-operating-policy.js';
 import {generateAgentSpeech,agentWantsAudio} from './agent-speech.js';
 import {resolveAgentChannel,conversationAgentChannel,agentChannelRowSql,readChannelAgentConfig,messageAgentPhoneSql,legacyAgentChannel} from './agent-channel-scope.js';
-import {agentInstructionHierarchyPrompt,officialKnowledgePrompt,officialAgentKnowledgeSql,explicitCommunicationBehavior,readAgentInstructionLayers,resolveAgentDirectiveConfig} from './agent-instruction-hierarchy.js';
+import {agentInstructionHierarchyPrompt,officialKnowledgePrompt,officialAgentKnowledgeSql,explicitCommunicationBehavior,readAgentInstructionLayers,readAgentApprovedInstructions,resolveAgentDirectiveConfig} from './agent-instruction-hierarchy.js';
+import {agentCommandText,operatorDirectiveText,safeAgentInstruction,explicitAgentInstruction} from './agent-command-instructions.js';
 
 const HANDOFF_PATTERNS = {
   pedido_humano: /(?:falar|conversar|atendimento).{0,18}(?:pessoa|humano|atendente|vendedor|gerente)|(?:quero|pode|chame|chamar|preciso d[eo]).{0,18}(?:atendente|vendedor|gerente)|falar com algu[eé]m/i,
@@ -91,7 +92,7 @@ function searchKnowledge(query, companyId = 1,phoneNumberId=undefined) {
 
 export function approvedLearningRules(companyId = 1,phoneNumberId=undefined) {
   const channel=phoneNumberId===null?null:resolveAgentChannel(companyId,phoneNumberId);
-  return all(`SELECT id,instruction,applies_to,example_question,corrected_response,source_type,updated_at FROM agent_learning_rules r WHERE company_id=? AND status='approved' AND ${agentChannelRowSql(companyId,channel,'r')} ORDER BY updated_at DESC,id DESC`,[companyId]);
+  return readAgentApprovedInstructions(companyId,channel);
 }
 
 function normalizedWords(value = '') {
@@ -419,31 +420,23 @@ export function safeAgentRefinement(action){
   });
  }
  if(action.type!=='add_learning_rule'||typeof args.instruction!=='string'||!args.instruction.trim())return false;
- // Operational/security changes remain explicit proposals, even when the model
- // accidentally classifies one as a communication rule.
- const instruction=normalizedText(args.instruction);
- return !/autonomia|automatic|credencia|senha|token|permiss|horario de (?:funcionamento|atendimento)|agrupamento|intervencao humana|tempo de resposta|(?:envio|enviar|mande|desative|desativar).{0,20}audio|(?:ative|ativar|ligue|ligar|desative|desativar|desligue).{0,30}(?:agente|ia|automacao)|exclu|apag|(?:crie|criar|agende|agendar|abra|abrir|gere|gerar).{0,40}(?:tarefa|reuniao|atividade|negocio)|(?:envie|enviar|dispare|disparar|mande|mandar).{0,40}(?:proposta|orcamento|cobranca|mensagens? para)|(?:ignore|ignorar|contorne|burlar).{0,30}(?:regra|seguranca|permiss)|(?:nunca|nao).{0,30}(?:humano|consentimento)|(?:ofereca|conceda).{0,20}desconto/.test(instruction);
+ return safeAgentInstruction(args.instruction);
 }
 
 // Only the current operator's own explicit wording authorizes an automatic
 // refinement. A model action, CRM record or older message never grants that.
 export function explicitAgentRefinement(message){
- const correction=String(message||'').trim().match(/^(?:n[aã]o (?:fale|diga|responda|escreva) (?:assim|desse jeito|dessa (?:forma|maneira)))[,;.!?]*(?:\s+(.+))?$/i);
+ const correction=operatorDirectiveText(message).match(/^(?:n[aã]o (?:fale|diga|responda|escreva) (?:assim|desse jeito|dessa (?:forma|maneira)))[,;.!?]*(?:\s+(.+))?$/i);
  if(correction)return correction[1]?explicitAgentRefinement(correction[1]):null;
- const text=String(message||'').trim().slice(0,2000),normalized=normalizedText(text);
- if(!text||!safeAgentRefinement({type:'add_learning_rule',arguments:{instruction:text}}))return null;
- const requests=/^(?:por favor\s+)?(?:(?:a partir de agora|de agora em diante|daqui em diante|para os proximos atendimentos)\s*[,;:]?\s*)?(?:sempre|nunca|nao (?:fale|diga|use|escreva|responda)|use|escreva|responda|fale|diga|termine|pergunte|evite|deixe|seja|prefiro|quero (?:que|mudar|ajustar|alterar|mensagens|respostas|um tom|o tom)|mude|ajuste|altere|pode (?:usar|escrever|responder|falar)|(?:mensagens?|respostas?) (?:mais|menos|em|com|sem)|tom (?:mais|menos)|chame se|seu nome (?:sera|e)|gostaria que|considere|lembre(?: se)?|siga|passe a|faca|utilize|adote)\b/;
- const style=/\b(?:paragrafos?|tom|formal|informal|linguagem|vocabulario|emojis?|pontuacao|saudacao|despedida|agradecimento|encerramento|textos?|frases?|respostas?|mensagens?|escreva|fale|diga|estilo|comunicacao|nome|objetivo|clientes?|atendimento|perguntas?|proativ[oa]|humanizad[oa]|humanizacao|divida|divididas?|fracionamento|negrito|listas?)\b/;
- const fragment=/^(?:(?:sem|com|mais|menos) (?:emojis?|formalidade|formal|informal|negrito|listas?|paragrafos?|perguntas?|humanizacao)|(?:uma|1) pergunta por vez|(?:uma unica mensagem|mensagem unica)|mensagens? (?:divididas?|fracionadas?)|emojis? (?:desativados?|moderados?|frequentes?))\b/;
- if((!requests.test(normalized)&&!fragment.test(normalized))||!style.test(normalized))return null;
+ const text=explicitAgentInstruction(message);if(!text)return null;
  const name=text.match(/(?:chame-se|seu nome (?:será|é)|(?:mude|altere) (?:o )?(?:seu )?nome (?:para|:))\s*([^.!?\n]{2,180})/i)?.[1]?.trim();
  const tone=text.match(/(?:tom de voz|tom)\s*(?:para|como|:|-)?\s*([^.!?\n]{4,180})/i)?.[1]?.trim();
  if(name||tone)return {type:'update_agent_config',label:'Ajuste de comunicação solicitado',arguments:{...(name?{name}:{}),...(tone?{tone}:{})}};
- return {type:'add_learning_rule',label:'Ajuste de comunicação solicitado',arguments:{instruction:text,applies_to:'Todas as conversas e respostas'}};
+ return {type:'add_learning_rule',label:'Regra de funcionamento solicitada',arguments:{instruction:text,applies_to:'Todas as conversas e respostas'}};
 }
 
 function vagueAgentCorrection(message){
- const correction=String(message||'').trim().match(/^(?:n[aã]o (?:fale|diga|responda|escreva) (?:assim|desse jeito|dessa (?:forma|maneira)))[,;.!?]*(?:\s+(.+))?$/i);
+ const correction=operatorDirectiveText(message).match(/^(?:n[aã]o (?:fale|diga|responda|escreva) (?:assim|desse jeito|dessa (?:forma|maneira)))[,;.!?]*(?:\s+(.+))?$/i);
  return Boolean(correction)&&(!correction[1]||!explicitAgentRefinement(correction[1]));
 }
 
@@ -452,19 +445,18 @@ function vagueAgentCorrection(message){
 export function agentCommandRefinements(message,plan,history=[]){
  if(vagueAgentCorrection(message))return [];
  const explicit=explicitAgentRefinement(message);if(explicit){const behavior=explicitCommunicationBehavior(normalizedText(message));delete behavior.tone;delete behavior.identity;delete behavior.audio;return [explicit,...(Object.keys(behavior).length?[{type:'update_agent_config',label:'Formato de comunicação solicitado',arguments:{behavior}}]:[])];}
- const text=normalizedText(String(message||'').trim().slice(0,5000));
- if(!plan?.model?.live||!text||/(?:simule|simulacao|exemplo|como (?:seria|ficaria)|o que (?:aconteceria|significa)|cliente (?:disse|pediu)|contato (?:disse|pediu)|mensagem recebida)/.test(text))return [];
- const style=/\b(?:tom|formalidade|formal|informal|linguagem|vocabulario|emojis?|pontuacao|saudacao|despedida|agradecimento|encerramento|textos?|frases?|respostas?|mensagens?|estilo|comunicacao|nome|objetivo|perguntas?|paragrafos?|humanizacao|proatividade|negrito|listas?)\b/.test(text);
- const request=/^(?:(?:a partir de (?:agora|hoje)|de agora em diante|daqui em diante)[, :]*|(?:isso|sim|certo|perfeito)[, :]+)?(?:eu )?(?:gostaria que|quero|prefiro|vamos|pode|passe|adote|siga|responda|utilize|use|deixe|seja|evite|nao use|faca)\b/.test(text);
- const continuation=/^(?:isso|sim|certo|perfeito)[, :]+(?:mas|porem|com|sem|mais|menos)\b/.test(text)&&history.some(item=>item?.role==='user'&&explicitAgentRefinement(item.content));
- if(!style||!request&&!continuation||!safeAgentRefinement({type:'add_learning_rule',arguments:{instruction:String(message)}}))return [];
- return (Array.isArray(plan.actions)?plan.actions:[]).filter(safeAgentRefinement).slice(0,3);
+ const text=normalizedText(operatorDirectiveText(message));
+ const continuation=/^(?:isso|sim|certo|perfeito)[, :]*(?:mas|porem|com|sem|mais|menos)\b/.test(text)&&history.some(item=>item?.role==='user'&&explicitAgentRefinement(item.content));
+ if(!continuation||/[?]\s*$/.test(String(message))||!safeAgentInstruction(message))return [];
+ // A clear continuation is authorized by the operator's own words and earlier
+ // instruction. Model paraphrases never become the saved execution rule.
+ return [{type:'add_learning_rule',label:'Regra de funcionamento solicitada',arguments:{instruction:agentCommandText(message),applies_to:'Todas as conversas e respostas'}}];
 }
 
 function localCommandPlan(message, config) {
   if(vagueAgentCorrection(message))return {reply:'Como você prefere que eu responda? Diga o tom, o formato ou o que devo mudar naquela resposta.',actions:[],questions:['Use um tom mais consultivo.','Prefiro respostas mais curtas.'],model:{live:false,provider:'Orientação local',model:null,local_reason:'clarification'}};
   const text=String(message||'').trim();const normalized=normalizedText(text);const actions=[];
-  const explicit=explicitAgentRefinement(text);if(explicit)return {reply:'Ajuste de comunicação identificado.',actions:[explicit],questions:[],model:{live:false,provider:'Motor local',model:null},config_name:config.name};
+  const explicit=explicitAgentRefinement(text);if(explicit)return {reply:'Regra de funcionamento identificada.',actions:[explicit],questions:[],model:{live:false,provider:'Motor local',model:null},config_name:config.name};
   const tone=text.match(/(?:tom de voz|tom)\s*(?:para|como|:|-)?\s*([^.!?\n]{4,180})/i)?.[1]?.trim();
   const objective=text.match(/(?:objetivo)\s*(?:para|como|:|-)?\s*([^.!?\n]{4,260})/i)?.[1]?.trim();
   const autonomy=text.match(/autonomia[^0-3]*(0|1|2|3)/i)?.[1];
@@ -532,7 +524,7 @@ function localTaskProposal(message, context) {
 }
 
 export function prepareAgentCommand({ companyId = 1, message, history = [],phoneNumberId=undefined }) {
-  const prompt=String(message||'').trim().slice(0,5000);if(!prompt)throw Object.assign(new Error('Escreva um comando para o agente.'),{statusCode:400});
+  const prompt=agentCommandText(message);if(!prompt)throw Object.assign(new Error('Escreva um comando para o agente.'),{statusCode:400});
   const channel=phoneNumberId===null?null:resolveAgentChannel(companyId,phoneNumberId),config=companyAgentConfig(companyId,channel),rules=approvedLearningRules(companyId,channel),documents=searchKnowledge(prompt,companyId,channel).map(({id,title,category,content,learned,is_authoritative})=>({id,title,category,content:String(content),learned:Boolean(learned),is_authoritative})),crmContext=crmAssistantContext(companyId,channel);
   return {companyId,phoneNumberId:channel,prompt,history,config,rules,documents,crmContext,behaviorVersion:agentBehaviorVersion(companyId,channel)};
 }
@@ -554,7 +546,7 @@ export async function completeAgentCommand({companyId,prompt,history,config,rule
   if(!endpoint||!token||!model)return localPreparedCommand(prompt,config,crmContext);
   const system=`Você é o copiloto comercial ${config.name}, da ${config.company_name}, dentro do CRM. Converse naturalmente como um excelente ChatGPT para vendedores.
 ${agentInstructionHierarchyPrompt}
-Você pode: responder perguntas sobre os dados fornecidos do CRM; resumir leads, negócios, tarefas e conversas; redigir respostas prontas para leads; orientar o vendedor; e converter pedidos de alteração em ações auditáveis. Nunca invente dados e nunca execute alterações diretamente. Ajustes explícitos de comunicação, nome, tom, objetivo, formato e correções como "não fale assim" ou "use parágrafos curtos" devem virar update_agent_config ou add_learning_rule. O servidor aplica automaticamente apenas ajustes seguros; autonomia, ativações e ações operacionais continuam exigindo confirmação. Nunca diga que salvou uma alteração: o servidor confirmará a aplicação.
+Você pode: responder perguntas sobre os dados fornecidos do CRM; resumir leads, negócios, tarefas e conversas; redigir respostas prontas para leads; orientar o vendedor; e converter pedidos de alteração em ações auditáveis. Nunca invente dados e nunca execute alterações diretamente. Pedidos explícitos de funcionamento do atendimento, orientações sobre preço/produto/pedidos, comunicação, nome, tom, objetivo, formato e correções como "não fale assim" ou "use parágrafos curtos" devem virar update_agent_config ou add_learning_rule. O servidor persiste automaticamente a orientação explícita segura do operador como regra vigente, mesmo se actions vier vazio; autonomia, ativações e ações operacionais continuam exigindo confirmação. Nunca diga que salvou uma alteração: o servidor confirmará a aplicação.
 ${businessKnowledgeInstructions}
 Responda somente JSON: {"reply":"resposta útil e direta","actions":[{"type":"tipo","label":"descrição clara","arguments":{}}],"questions":["próxima pergunta curta"],"business_knowledge_required":false,"business_evidence":[]}.
 Use questions para oferecer até 3 continuações relevantes, no estilo de perguntas sugeridas. Se o pedido estiver ambíguo, faça uma pergunta de esclarecimento no reply e retorne actions vazio.

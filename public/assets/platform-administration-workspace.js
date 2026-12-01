@@ -45,9 +45,10 @@ export function createPlatformAdministrationWorkspace(runtime){
  const esc=value=>escapeHtml(String(value??'')),FormDataClass=runtime.FormData||globalThis.FormData;
  let version=0,modalVersion=0,activeTab='organizations',search='',status='',limit=50,accessMode='people',accessCompany='',scope=null,lastResult=null,supportController=null,supportModule=null,ownedForm=null;
  const fields=form=>Object.fromEntries(new FormDataClass(form));
+ const clearPasswords=form=>form?.querySelectorAll('input[type=password],[data-password-visibility-input]').forEach(input=>input.value='');
  const clipboard=()=>runtime.clipboard||globalThis.navigator?.clipboard;
  const signature=()=>JSON.stringify([state.user?.id,platformAdmin(state.user),platformOwner(state.user)]);
- function destroy(){version++;modalVersion++;ownedForm?.querySelectorAll('input[type=password]').forEach(input=>input.value='');ownedForm=null;supportController?.destroy();supportController=null;}
+ function destroy(){version++;modalVersion++;clearPasswords(ownedForm);ownedForm=null;supportController?.destroy();supportController=null;}
  async function render({initialRead}={}){
   if(!platformAdmin(state.user))throw Error('Acesso exclusivo à administração da Atenva.');
   const context=runtime.captureContext(viewKey),{api,toast:contextToast}=context,root=document.querySelector('#view-platform-administration'),ticket=++version,identity=signature();
@@ -86,9 +87,9 @@ export function createPlatformAdministrationWorkspace(runtime){
    const submitLabel=({'Nova organização':'Criar organização','Adicionar à equipe Atenva':'Criar acesso global','Confirmar acesso à equipe Atenva':'Confirmar promoção','Criar acesso direto':'Criar acesso','Convidar usuário':'Enviar convite','Excluir perfil da organização':'Excluir perfil','Excluir acesso':'Excluir acesso','Cancelar convite':'Cancelar convite'})[title]||'Salvar';
    host.innerHTML=`<h2>${esc(title)}</h2><form class="platform-admin-form">${body}<p class="platform-admin-form-error" data-platform-form-error role="alert" hidden></p><div class="modal-actions"><button type="button" class="ghost-button" data-platform-cancel>Cancelar</button><button type="submit" class="${title.startsWith('Excluir')?'ghost-button danger-outline':'primary-button'}">${esc(submitLabel)}</button></div></form>`;
    openModal('detail-modal');const form=host.querySelector('form'),same=()=>current()&&modalTicket===modalVersion&&form.isConnected!==false;ownedForm=form;
-   form.querySelector('[data-platform-cancel]').onclick=()=>{if(same()){modalVersion++;form.querySelectorAll('input[type=password]').forEach(input=>input.value='');closeModals();}};
+   form.querySelector('[data-platform-cancel]').onclick=()=>{if(same()){modalVersion++;clearPasswords(form);closeModals();}};
    form.onsubmit=async event=>{event.preventDefault();if(!same()||form.dataset.platformBusy==='1')return;if(form.reportValidity&&!form.reportValidity())return;const button=form.querySelector('[type=submit]');form.dataset.platformBusy='1';button.disabled=true;const box=form.querySelector('[data-platform-form-error]');box.hidden=true;
-    try{await onSubmit(form,same);if(!same())return;form.querySelectorAll('input[type=password]').forEach(input=>input.value='');modalVersion++;closeModals();await render();}
+    try{await onSubmit(form,same);if(!same())return;clearPasswords(form);modalVersion++;closeModals();await render();}
     catch(error){if(same()){box.textContent=error.message;box.hidden=false;box.focus?.();}}
     finally{form.dataset.platformBusy='';button.disabled=false;}
    };
@@ -139,16 +140,23 @@ export function createPlatformAdministrationWorkspace(runtime){
   }
   function editUser(user){
    if(!user||staff(user)&&!(cap.manage_staff&&platformOwner(state.user)))return;
-   const global=staff(user),manageable=canManageUser(user),editable=user.can_edit_identity===true,passwordAllowed=global?user.can_set_password===true:user.can_set_password!==false&&manageable,emailAllowed=editable&&!protectedUser(user)&&user.can_edit_email!==false,roleAllowed=manageable&&!global&&user.can_edit_role!==false;
+   const global=staff(user),manageable=canManageUser(user),editable=user.can_edit_identity===true,passwordAllowed=global?user.can_set_password===true:user.can_set_password!==false&&manageable,emailAllowed=editable&&user.can_edit_email!==false,roleAllowed=manageable&&!global&&user.can_edit_role!==false;
    if(!editable&&!manageable&&!passwordAllowed)return;
    const memberships=(user.memberships||[]).filter(item=>item.is_active),company=memberships.length===1?memberships[0].id:null;
    const sessionFields=[emailAllowed?'o e-mail':'',passwordAllowed?'a senha':''].filter(Boolean).join(' ou ');
-   modal('Editar acesso',`<label>Nome<input name="name" required minlength="2" maxlength="120" value="${esc(user.name)}" ${editable?'':'readonly'}></label><label>E-mail<input name="email" type="email" required maxlength="254" value="${esc(user.email)}" ${emailAllowed?'':'readonly'}></label>${roleAllowed?`<fieldset><legend>Permissão em uma organização</legend><label>Organização<select name="company_id">${organizationOptions(company,companies.filter(item=>memberships.some(m=>Number(m.id)===Number(item.id))))}</select></label><label>Nível<select name="role"><option value="">Manter nível atual</option><option value="admin">Administrador</option><option value="manager">Gestor</option><option value="agent">Atendente</option></select></label></fieldset>`:''}${manageable?'<label>Status<select name="is_active"><option value="1">Ativo</option><option value="0">Inativo</option></select></label>':''}${passwordAllowed?`<label>Nova senha (opcional)<input name="password" type="password" minlength="10" maxlength="256" autocomplete="new-password"><small>Deixe vazio para preservar a senha atual. Use de 10 a 256 caracteres, com maiúscula, minúscula e número.</small></label>`:''}${sessionFields?`<p class="platform-admin-note">Alterar ${sessionFields} encerra todas as sessões deste acesso. ${passwordAllowed?(Number(user.id)===Number(state.user.id)?'Você precisará entrar novamente.':'A pessoa precisará entrar novamente.'):''}</p>`:''}`,async form=>{
+   modal('Editar acesso',`<label>Nome<input name="name" required minlength="2" maxlength="120" value="${esc(user.name)}" ${editable?'':'readonly'}></label><label>E-mail<input name="email" type="email" required maxlength="254" value="${esc(user.email)}" ${emailAllowed?'':'readonly'}></label>${roleAllowed?`<fieldset><legend>Permissão em uma organização</legend><label>Organização<select name="company_id">${organizationOptions(company,companies.filter(item=>memberships.some(m=>Number(m.id)===Number(item.id))))}</select></label><label>Nível<select name="role"><option value="">Manter nível atual</option><option value="admin">Administrador</option><option value="manager">Gestor</option><option value="agent">Atendente</option></select></label></fieldset>`:''}${manageable?'<label>Status<select name="is_active"><option value="1">Ativo</option><option value="0">Inativo</option></select></label>':''}${passwordAllowed?`<label>Nova senha (opcional)<input name="password" type="password" minlength="10" maxlength="256" autocomplete="new-password"><small>Deixe vazio para preservar a senha atual. Use de 10 a 256 caracteres, com maiúscula, minúscula e número.</small></label>`:''}${sessionFields?`<p class="platform-admin-note">Alterar ${sessionFields} encerra todas as sessões deste acesso. ${Number(user.id)===Number(state.user.id)?'Você precisará entrar novamente.':'A pessoa precisará entrar novamente.'}</p>`:''}`,async(form,same)=>{
     const body=fields(form);if(!editable)delete body.name;if(!emailAllowed)delete body.email;
     if(!passwordAllowed||!body.password)delete body.password;else if(!passwordStrength(body.password))throw Error('A senha precisa ter de 10 a 256 caracteres, letra maiúscula, minúscula e número.');
     if(!manageable)delete body.is_active;else if(Object.hasOwn(body,'is_active'))body.is_active=body.is_active==='1';
     if(roleAllowed&&body.role){if(!body.company_id)throw Error('Selecione a organização para alterar o nível de acesso.');body.company_id=Number(body.company_id);}else{delete body.role;delete body.company_id;}
-    await api(`/api/platform/users/${user.id}`,{method:'PATCH',timeoutMs:90000,body});toast('Acesso atualizado',body.password?'A nova senha foi salva e as sessões anteriores foram encerradas.':'Os dados foram salvos.');
+    const result=await api(`/api/platform/users/${user.id}`,{method:'PATCH',timeoutMs:90000,body});if(!same())return;
+    const normalizedEmail=value=>String(value??'').trim().toLowerCase(),emailChanged=Object.hasOwn(body,'email')&&normalizedEmail(body.email)!==normalizedEmail(user.email),passwordChanged=Boolean(body.password);
+    if(Number(user.id)===Number(state.user.id)&&(result?.reauthenticate_required===true||emailChanged||passwordChanged)){
+     const email=normalizedEmail(result?.email??body.email??user.email);clearPasswords(form);modalVersion++;ownedForm=null;
+     if(runtime.onOwnAccessChanged)await runtime.onOwnAccessChanged({email,emailChanged,passwordChanged});else closeModals();
+     return;
+    }
+    toast('Acesso atualizado',passwordChanged?'A nova senha foi salva e as sessões anteriores foram encerradas.':'Os dados foram salvos.');
    });
    const form=document.querySelector('#detail-modal-content form');if(manageable&&form)form.elements.namedItem('is_active').value=accessActive(user)?'1':'0';
   }

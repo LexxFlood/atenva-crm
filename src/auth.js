@@ -3,6 +3,7 @@ import {isPrivateCompany,isPrivateOwner,privateCompanyAllowed} from './private-c
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { get, now, run, transaction } from './db.js';
 import {isPlatformAdminUser,isPlatformOwnerUser,requirePlatformAdmin} from './access-levels.js';
+import {configuredBootstrapIdentity,pinConfiguredBootstrapIdentity,ensurePlatformIdentityPins} from './platform-identity.js';
 
 const isProduction = process.env.NODE_ENV === 'production';
 const sessionCookie = isProduction ? '__Host-verde_session' : 'verde_session';
@@ -68,17 +69,20 @@ export function ensureAdminCredentials() {
   if (isProduction && !process.env.SESSION_SECRET) {
     throw new Error('Defina SESSION_SECRET antes de iniciar em produção.');
   }
-  let user = get('SELECT id, password_hash FROM users WHERE lower(email)=?', [email]);
+  const identity=configuredBootstrapIdentity(email);
+  if(identity.bound&&!identity.user)throw new Error('A identidade administrativa configurada não está disponível.');
+  let user = identity.user;
   if (!user) {
     const created = run(`INSERT INTO users (name,email,role,avatar,status,is_active,is_master,active_company_id)
       VALUES (?,?, 'admin', ?, 'online', 1, ?, ?)`, [name, email, name.split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase(), hasExplicitAdmin ? 1 : 0,hasExplicitAdmin?null:1]);
-    user = { id: Number(created.lastInsertRowid), password_hash: null };
+    user = get('SELECT * FROM users WHERE id=?',[Number(created.lastInsertRowid)]);
   } else if (hasExplicitAdmin&&!get('SELECT 1 FROM settings WHERE key IN(?,?)',[`platform-staff-removed:${user.id}`,`platform-staff-disabled:${user.id}`])) {
     run("UPDATE users SET role='admin',is_active=1,is_master=1 WHERE id=?", [user.id]);
   }
   if (!user.password_hash || process.env.RESET_ADMIN_PASSWORD === 'true') {
     run('UPDATE users SET password_hash=? WHERE id=?', [hashPassword(password), user.id]);
   }
+  pinConfiguredBootstrapIdentity(email,user);ensurePlatformIdentityPins();
   run(`INSERT OR IGNORE INTO user_company_memberships (company_id,user_id,role,is_active)
     SELECT 1,u.id,CASE WHEN u.role='admin' THEN 'owner' ELSE u.role END,1 FROM users u
     WHERE u.active_company_id IS NULL AND u.is_master=0
@@ -103,7 +107,8 @@ export function promoteConfiguredMasters() {
   const emails = configuredMasterEmails();
   let changed = 0;
   for (const email of new Set(emails)) {
-    const user = get('SELECT id,is_master FROM users WHERE lower(email)=?', [email]);
+    const identity=configuredBootstrapIdentity(email),user=identity.user;
+    if(user)pinConfiguredBootstrapIdentity(email,user);
     if (!user || user.is_master||get('SELECT 1 FROM settings WHERE key IN(?,?)',[`platform-staff-removed:${user.id}`,`platform-staff-disabled:${user.id}`])) continue;
     run("UPDATE users SET role='admin',is_master=1,is_active=1,status='online' WHERE id=?", [user.id]);
     run("UPDATE user_company_memberships SET role='owner',is_active=1 WHERE user_id=?", [user.id]);
@@ -111,6 +116,7 @@ export function promoteConfiguredMasters() {
       [user.id, JSON.stringify({ source: email === String(process.env.ADMIN_EMAIL || '').trim().toLowerCase() ? 'ADMIN_EMAIL' : 'BOOTSTRAP_MASTER_EMAILS' })]);
     changed += 1;
   }
+  ensurePlatformIdentityPins();
   return changed;
 }
 

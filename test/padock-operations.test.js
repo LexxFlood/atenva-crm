@@ -4,6 +4,7 @@ const {db,run,get}=await import('../src/db.js');const {seed}=await import('../sr
 const {padockApi,calculateQuote}=await import('../src/padock-operations.js');const {routeApi}=await import('../src/api.js');
 const companyId=Number(run("INSERT INTO company_profiles(name,slug) VALUES ('Padock','padock-camiseteria')").lastInsertRowid),otherId=Number(run("INSERT INTO company_profiles(name,slug) VALUES ('Other','padock-other')").lastInsertRowid);
 const userId=Number(run("INSERT INTO users(name,email,role,is_master,active_company_id) VALUES ('Owner','daniel10fernandess@gmail.com','admin',1,?)",[companyId]).lastInsertRowid);
+const nonOwnerId=Number(run("INSERT INTO users(name,email,role,is_master,active_company_id) VALUES ('Other platform admin','other-padock-owner@fixture.test','admin',1,?)",[otherId]).lastInsertRowid);
 const context={user:{id:userId,email:'daniel10fernandess@gmail.com',role:'admin',companyRole:'owner',companyId,companySlug:'padock-camiseteria'}};
 const call=(method,part,body={},ctx=context)=>padockApi(method,new URL('http://localhost/api/padock'+part).pathname,body,ctx,new URL('http://localhost/api/padock'+part));
 const clientBody={name:'Synthetic client',phone:'11999999001',email:'client@example.test',document:'12345678901',address:'Rua Teste',number:'10',district:'Centro',city:'São Paulo',state:'SP',postal_code:'01001000'};
@@ -14,8 +15,10 @@ test('money calculations use margin on sale, integer cents, overhead and discoun
  for(const bad of [{...quoteBody,margin_percent:100},{...quoteBody,items:[{description:'X',quantity:-1,material:10}]},{...quoteBody,discount:9999},{...quoteBody,items:[{description:'X',quantity:1,material:0}]},{...quoteBody,overhead:Infinity}])assert.throws(()=>calculateQuote(bad),e=>e.statusCode===400);
 });
 test('Padock endpoints enforce owner and company on every call, including route entry',async()=>{
- for(const ctx of [{user:{...context.user,email:'other@example.test',isMaster:true}},{user:{...context.user,companyId:otherId}},null])await assert.rejects(call('GET','/orders',{},ctx),e=>e.statusCode===403);
- await assert.rejects(routeApi({method:'GET',headers:{}},{},new URL('http://localhost/api/padock/orders'),{}, {user:{...context.user,email:'other@example.test'}}),e=>e.statusCode===403);
+ for(const ctx of [{user:{...context.user,id:nonOwnerId,isMaster:true}},{user:{...context.user,id:999999,isMaster:true}},{user:{...context.user,companyId:otherId}},null])await assert.rejects(call('GET','/orders',{},ctx),e=>e.statusCode===403);
+ await assert.rejects(routeApi({method:'GET',headers:{}},{},new URL('http://localhost/api/padock/orders'),{}, {user:{...context.user,id:nonOwnerId,email:'daniel10fernandess@gmail.com',isMaster:true}}),e=>e.statusCode===403);
+ // The authenticated owner's stable ID survives an edited/display email; a forged private email never grants another user access.
+ assert.deepEqual(await call('GET','/orders',{}, {user:{...context.user,email:'renamed-owner@fixture.test'}}),await call('GET','/orders'));
  const foreign=Number(run("INSERT INTO contacts(company_id,name,phone) VALUES (?,'Other','11999999002')",[otherId]).lastInsertRowid);await assert.rejects(call('POST','/quotes',{...quoteBody,client_id:foreign}),e=>e.statusCode===404);
 });
 test('clients deduplicate within tenant and preserve other CRM fields on edits',async()=>{

@@ -1,11 +1,12 @@
 import {get} from './db.js';
+import {configuredPrivateOwnerEmail,privateOwnerUserId,privateOwnerCurrentEmail} from './platform-identity.js';
 
 // Explicit exception requested by the owner: global platform roles do not
 // grant access to this workspace. No credentials are stored in this policy.
-export const privateOwnerEmail='daniel10fernandess@gmail.com';
+export const privateOwnerEmail=configuredPrivateOwnerEmail;
 export const privateCompanySlug='padock-camiseteria';
 export const isPrivateCompany=slug=>slug===privateCompanySlug;
-export const isPrivateOwner=user=>String(user?.email||'').toLowerCase()===privateOwnerEmail;
+export const isPrivateOwner=user=>Boolean(privateOwnerUserId()&&Number(user?.user_id??user?.id)===privateOwnerUserId());
 export function privateCompanyAllowed(companyId,user){
  return !isPrivateCompany(get('SELECT slug FROM company_profiles WHERE id=?',[companyId])?.slug)||isPrivateOwner(user);
 }
@@ -26,11 +27,11 @@ export function guardPrivateRoute(method,path,body,context,{platformStaffOnly=fa
  for(const item of [body,...(Array.isArray(body?.users)?body.users:[])]){
   const id=item?.company_id||item?.team_company_id;
   if(id&&!privateCompanyAllowed(Number(id),actor))deny();
-  if(!globalStaff&&method!=='GET'&&String(item?.email||item?.admin_email||'').trim().toLowerCase()===privateOwnerEmail&&!isPrivateOwner(actor))deny();
+  if(!globalStaff&&method!=='GET'&&privateOwnerCurrentEmail()&&String(item?.email||item?.admin_email||'').trim().toLowerCase()===privateOwnerCurrentEmail()&&!isPrivateOwner(actor))deny();
  }
  const userPath=path.match(/^\/api\/(?:platform\/)?users\/(\d+)$/);
  if(userPath&&method!=='GET'){
-  const target=get('SELECT email FROM users WHERE id=?',[Number(userPath[1])]);
+  const target=get('SELECT id,email FROM users WHERE id=?',[Number(userPath[1])]);
   if(isPrivateOwner(target)&&!isPrivateOwner(actor)&&!managingStaff)deny();
  }
 }

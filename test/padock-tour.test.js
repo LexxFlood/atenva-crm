@@ -8,7 +8,7 @@ test('Padock onboarding uses available workspaces and leaves shared onboarding u
  for(const step of padockTour.steps){assert.ok(Object.hasOwn(workspaceRoutes,step.view));assert.ok(!removed.has(step.view),step.view);assert.ok(step.selector);}
 });
 test('guided tour traverses Padock screens, saves scoped progress and resumes independently',async()=>{
- const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8'),source=app.slice(app.indexOf('let systemTourIndex='),app.indexOf("document.querySelector('#toggle-password')"));
+ const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8'),source=app.slice(app.indexOf('let systemTourIndex='),app.indexOf("let activeInviteToken = '';"));
  const storage=new Map(),elements=new Map();
  const node=()=>({hidden:true,textContent:'',style:{},disabled:false,offsetWidth:390,offsetHeight:260,classList:{add(){},remove(){}},addEventListener(){},removeEventListener(){},getBoundingClientRect:()=>({left:100,top:160,right:1000,bottom:400}),scrollIntoView(){}});
  const state={user:{companySlug:'padock-camiseteria',companyId:7,id:3},view:'overview'},views=[];

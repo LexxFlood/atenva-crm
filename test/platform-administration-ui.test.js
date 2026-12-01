@@ -14,6 +14,7 @@ function data(owner=true){return {platform:{title:'Administração Atenva',is_ow
 function dom(){
  const all=[];
  function match(node,selector){
+  if(selector.includes(','))return selector.split(',').some(part=>match(node,part.trim()));
   if(selector.startsWith('#'))return node.attributes.id===selector.slice(1);
   if(selector.startsWith('.'))return (node.attributes.class||'').split(' ').includes(selector.slice(1));
   const m=selector.match(/^(\w+)?\[([\w-]+)(?:=['"]?([^\]'"]+)['"]?)?\]$/);if(m)return (!m[1]||node.tag===m[1])&&Object.hasOwn(node.attributes,m[2])&&(m[3]===undefined||node.attributes[m[2]]===m[3]);return node.tag===selector;
@@ -39,11 +40,11 @@ function dom(){
 }
 function fixture({owner=true,allowed=true,workspace=data(owner),reader}={}){
  workspace={...workspace,email:workspace.email||{configured:true},platform:{...workspace.platform,email:'operator@fixture.test'}};
- const view=dom(),requests=[],toasts=[],activations=[],copies=[],state={view:'platform-administration',user:{id:9,companyId:null,isPlatformAdmin:allowed,isPlatformOwner:owner,isMaster:allowed,isGeneralAdmin:owner}},scope={csrf:'session-one',navigation:1,key:'platform:user9'};
+ const view=dom(),requests=[],toasts=[],activations=[],copies=[],ownAccessChanges=[],state={view:'platform-administration',user:{id:9,companyId:null,isPlatformAdmin:allowed,isPlatformOwner:owner,isMaster:allowed,isGeneralAdmin:owner}},scope={csrf:'session-one',navigation:1,key:'platform:user9'};
  let mutation;
- const runtime={state,document:view.document,escapeHtml,icon,scopedPreference:()=>scope.key,openModal(){},closeModals(){view.modal.children.forEach(n=>n.isConnected=false);},FormData:view.FormDataFixture,clipboard:{writeText:async value=>copies.push(value)},creationPayload:(form,body)=>creationPayload(form,body,()=> 'synthetic-onboarding-id'),submitCompanyOnce,activateCompany:async id=>activations.push(id),
+ const runtime={state,document:view.document,escapeHtml,icon,scopedPreference:()=>scope.key,openModal(){},closeModals(){view.modal.children.forEach(n=>n.isConnected=false);},FormData:view.FormDataFixture,clipboard:{writeText:async value=>copies.push(value)},creationPayload:(form,body)=>creationPayload(form,body,()=> 'synthetic-onboarding-id'),submitCompanyOnce,activateCompany:async id=>activations.push(id),onOwnAccessChanged:async change=>{ownAccessChanges.push(change);scope.csrf='reauthentication-required';runtime.closeModals();},
   captureContext:key=>{const captured={...scope},userId=state.user.id;const current=()=>state.view===key&&scope.csrf===captured.csrf&&scope.navigation===captured.navigation&&scope.key===captured.key&&state.user.id===userId;return {isCurrent:current,toast:(...args)=>{if(current())toasts.push(args);},api:async(path,options={})=>{if(!current())throw Object.assign(Error('stale'),{staleRequest:true});requests.push({path,options});const result=await(reader?reader(path,options):options.method?mutation?mutation(path,options):{}:workspace);if(!current())throw Object.assign(Error('stale'),{staleRequest:true});return result;}};}};
- const controller=createPlatformAdministrationWorkspace(runtime);return {view,state,scope,runtime,controller,requests,toasts,activations,copies,mutation:callback=>{mutation=callback;},click:async selector=>{const n=view.document.querySelector(selector);assert.ok(n,selector);await n.dispatch('click');return n;},form:()=>view.modal.querySelector('form'),fill(name,value){const n=view.modal.querySelector('form').elements.namedItem(name);assert.ok(n,name);n.value=value;}};
+ const controller=createPlatformAdministrationWorkspace(runtime);return {view,state,scope,runtime,controller,requests,toasts,activations,copies,ownAccessChanges,mutation:callback=>{mutation=callback;},click:async selector=>{const n=view.document.querySelector(selector);assert.ok(n,selector);await n.dispatch('click');return n;},form:()=>view.modal.querySelector('form'),fill(name,value){const n=view.modal.querySelector('form').elements.namedItem(name);assert.ok(n,name);n.value=value;}};
 }
 
 test('a platform user without a company loads only the global workspace and keeps neutral branding and company1 actions',async()=>{
@@ -234,4 +235,61 @@ test('access actions stay in one collapsed list per person and close after choos
  const edit=lists[1].querySelector('[data-platform-edit-user="5"]');assert.ok(edit);await lists[1].dispatch('click',{target:{closest:selector=>selector==='button'?edit:null}});assert.equal(lists[1].open,false);await edit.dispatch('click');assert.ok(f.form());
  lists[1].open=true;let prevented=false;await lists[1].dispatch('keydown',{key:'Escape',preventDefault(){prevented=true;}});assert.equal(lists[1].open,false);assert.equal(prevented,true);assert.equal(lists[1].querySelector('summary').focused,true);
  await f.click('#platform-tab-staff');assert.ok(f.view.root.querySelector('[data-access-actions]'));assert.equal(f.view.root.querySelector('[data-platform-delete-user="1"]'),null);
+});
+
+
+function editableOwnerWorkspace(){const workspace=staffWorkspace();Object.assign(workspace.users.find(user=>user.id===9),{can_edit_email:true});return workspace;}
+
+test('the authorized platform owner can update their email and reauthenticate without reading the revoked workspace',async()=>{
+ const f=fixture({workspace:editableOwnerWorkspace()});f.mutation((_path,options)=>({id:9,email:String(options.body.email).trim().toLowerCase(),reauthenticate_required:true}));
+ await f.controller.render();await f.click('#platform-tab-staff');await f.click('[data-platform-edit-user="9"]');
+ assert.equal(Object.hasOwn(f.form().elements.namedItem('email').attributes,'readonly'),false);
+ for(const name of ['role','company_id','is_active'])assert.equal(f.form().elements.namedItem(name),null);
+ assert.equal(f.view.root.querySelector('[data-platform-toggle-user="9"]'),null);assert.equal(f.view.root.querySelector('[data-platform-delete-user="9"]'),null);
+ f.fill('email','  Novo.Proprietario@fixture.test  ');const form=f.form();await form.dispatch('submit');
+ assert.equal(f.requests.filter(request=>request.path==='/api/platform/workspace').length,1);assert.equal(f.requests.filter(request=>request.options.method==='PATCH').length,1);
+ assert.deepEqual(f.ownAccessChanges,[{email:'novo.proprietario@fixture.test',emailChanged:true,passwordChanged:false}]);assert.equal(form.querySelector('[data-platform-form-error]').hidden,true);assert.equal(f.toasts.length,0);
+});
+
+test('own password changes clear revealed secrets before reauthentication and never fetch with the revoked session',async()=>{
+ const f=fixture({workspace:editableOwnerWorkspace()});f.mutation(()=>({id:9,email:'owner@fixture.test',reauthenticate_required:true}));
+ await f.controller.render();await f.click('#platform-tab-staff');await f.click('[data-platform-edit-user="9"]');const password=f.form().elements.namedItem('password');password.setAttribute('data-password-visibility-input','');password.setAttribute('type','text');f.fill('password','NovaSenhaDoProprietario123!');
+ await f.form().dispatch('submit');assert.equal(password.value,'');assert.equal(f.requests.filter(request=>request.path==='/api/platform/workspace').length,1);assert.deepEqual(f.ownAccessChanges,[{email:'owner@fixture.test',emailChanged:false,passwordChanged:true}]);
+});
+
+test('own name-only updates, normalized unchanged email and a blank optional password preserve the current session',async()=>{
+ const f=fixture({workspace:editableOwnerWorkspace()});f.mutation(()=>({id:9,email:'owner@fixture.test',reauthenticate_required:false}));
+ await f.controller.render();await f.click('#platform-tab-staff');await f.click('[data-platform-edit-user="9"]');f.fill('name','Proprietário com novo nome');f.fill('email',' OWNER@FIXTURE.TEST ');f.fill('password','');await f.form().dispatch('submit');
+ const write=f.requests.find(request=>request.options.method==='PATCH');assert.equal(write.options.body.name,'Proprietário com novo nome');assert.equal(Object.hasOwn(write.options.body,'password'),false);assert.equal(f.ownAccessChanges.length,0);assert.equal(f.requests.filter(request=>request.path==='/api/platform/workspace').length,2);assert.equal(f.toasts.at(-1)[0],'Acesso atualizado');
+});
+
+test('editing another staff member email or password does not terminate the acting owner session',async()=>{
+ const f=fixture({workspace:staffWorkspace()});f.mutation(()=>({id:3,email:'novo.membro@fixture.test',reauthenticate_required:false}));
+ await f.controller.render();await f.click('#platform-tab-staff');await f.click('[data-platform-edit-user="3"]');f.fill('email','novo.membro@fixture.test');f.fill('password','NovaSenhaDoMembro123!');const password=f.form().elements.namedItem('password');password.setAttribute('data-password-visibility-input','');password.setAttribute('type','text');await f.form().dispatch('submit');
+ assert.equal(password.value,'');assert.equal(f.ownAccessChanges.length,0);assert.equal(f.requests.filter(request=>request.path==='/api/platform/workspace').length,2);assert.equal(f.toasts.at(-1)[0],'Acesso atualizado');
+});
+
+test('own email edits honor explicit identity and email capabilities without restoring protected role or deletion controls',async()=>{
+ for(const flags of [{can_edit_email:false},{can_edit_identity:false,can_edit_email:true}]){
+  const workspace=editableOwnerWorkspace();Object.assign(workspace.users.find(user=>user.id===9),flags);const f=fixture({workspace});await f.controller.render();await f.click('#platform-tab-staff');await f.click('[data-platform-edit-user="9"]');assert.ok(Object.hasOwn(f.form().elements.namedItem('email').attributes,'readonly'));f.fill('email','forged@fixture.test');await f.form().dispatch('submit');assert.equal(Object.hasOwn(f.requests.find(request=>request.options.method==='PATCH').options.body,'email'),false);assert.equal(f.ownAccessChanges.length,0);
+ }
+});
+
+test('a stale own email response never starts reauthentication or changes another current scope',async()=>{
+ for(const invalidate of [f=>f.scope.csrf='another-session',f=>f.scope.navigation++,f=>{f.state.user.companyId=2;f.scope.key='company-two';},f=>f.state.user.id=10,f=>f.controller.destroy()]){
+  const pending=Promise.withResolvers(),f=fixture({workspace:editableOwnerWorkspace()});f.mutation(()=>pending.promise);await f.controller.render();await f.click('#platform-tab-staff');await f.click('[data-platform-edit-user="9"]');f.fill('email','nova.identidade@fixture.test');const form=f.form(),submitting=form.dispatch('submit');invalidate(f);pending.resolve({id:9,email:'nova.identidade@fixture.test',reauthenticate_required:true});await submitting;assert.equal(f.ownAccessChanges.length,0);assert.equal(f.requests.filter(request=>request.path==='/api/platform/workspace').length,1);assert.equal(form.querySelector('[data-platform-form-error]').hidden,true);assert.equal(f.toasts.length,0);
+ }
+});
+
+test('cancel and destroy clear revealed password drafts while preserving a replacement controller form',async()=>{
+ for(const cancel of [true,false]){
+  const f=fixture({workspace:editableOwnerWorkspace()});await f.controller.render();await f.click('#platform-tab-staff');await f.click('[data-platform-edit-user="9"]');const secret=f.form().elements.namedItem('password');secret.setAttribute('type','text');secret.setAttribute('data-password-visibility-input','');secret.value='RevealedSecretThatMustBeCleared123!';
+  if(cancel)await f.click('[data-platform-cancel]');else{f.view.modal.innerHTML='<form class="platform-admin-form"><input name="password" type="text" data-password-visibility-input value="ReplacementSecret123!"></form>';f.controller.destroy();assert.equal(f.form().elements.namedItem('password').value,'ReplacementSecret123!');}
+  assert.equal(secret.value,'');assert.equal(f.ownAccessChanges.length,0);
+ }
+});
+
+test('own email change detection stops modal replay and post-save reads even before the runtime invalidates its session',async()=>{
+ const f=fixture({workspace:editableOwnerWorkspace()}),changes=[];f.runtime.onOwnAccessChanged=async value=>changes.push(value);f.mutation(()=>({id:9}));await f.controller.render();await f.click('#platform-tab-staff');await f.click('[data-platform-edit-user="9"]');f.fill('email','without-refresh-flag@fixture.test');const form=f.form();await form.dispatch('submit');await form.dispatch('submit');
+ assert.deepEqual(changes,[{email:'without-refresh-flag@fixture.test',emailChanged:true,passwordChanged:false}]);assert.equal(f.requests.filter(request=>request.options.method==='PATCH').length,1);assert.equal(f.requests.filter(request=>request.path==='/api/platform/workspace').length,1);assert.equal(form.querySelector('[data-platform-form-error]').hidden,true);assert.equal(f.toasts.length,0);
 });

@@ -5,12 +5,13 @@ import {conversationHasChatbot,conversationChatbotVersion} from './chatbots.js';
 import {agentOperatingBehaviorConfigured,readAgentBehavior,agentResponseDelay,agentTimingSignature} from './agent-behavior.js';
 import {nextAgentOperatingTime,agentHumanIntervention,agentTimingKey} from './agent-operating-policy.js';
 import {resolveAgentChannel,conversationAgentChannel,channelSettingKey,agentChannelRowSql,readChannelAgentConfig} from './agent-channel-scope.js';
+import {readAgentApprovedInstructions} from './agent-instruction-hierarchy.js';
 
 // Compare actual prompt inputs, including edits made within the same timestamp.
 // No cached configuration or cross-company generation state is retained.
 export function agentBehaviorVersion(companyId,phoneNumberId=undefined){
  const channel=phoneNumberId===null?null:resolveAgentChannel(companyId,phoneNumberId),config=readChannelAgentConfig(companyId,channel);
- const rules=all(`SELECT id,instruction,applies_to,example_question,corrected_response,source_type,updated_at FROM agent_learning_rules r WHERE company_id=? AND status='approved' AND ${agentChannelRowSql(companyId,channel,'r')} ORDER BY updated_at DESC,id DESC`,[companyId]);
+ const rules=readAgentApprovedInstructions(companyId,channel);
  const knowledge=all(`SELECT id,title,category,content,priority,is_authoritative,updated_at FROM knowledge_documents d WHERE company_id=? AND status='active' AND ${agentChannelRowSql(companyId,channel,'d')} ORDER BY id`,[companyId]);
  const learned=all(`SELECT id,document_id,status FROM conversation_learning_jobs j WHERE company_id=? AND status='completed' AND ${agentChannelRowSql(companyId,channel,'j')} ORDER BY id`,[companyId]);
  return createHash('sha256').update(JSON.stringify([channel,config,rules,knowledge,learned,readAgentBehavior(companyId,channel)])).digest('hex');

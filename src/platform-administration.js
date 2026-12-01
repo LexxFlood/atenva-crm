@@ -1,8 +1,9 @@
-import {isPrivateCompany,isPrivateOwner,privateOwnerEmail} from './private-company.js';
+import {isPrivateCompany,isPrivateOwner} from './private-company.js';
 import {all,get,run,transaction,now} from './db.js';
-import {assertCanManageAccess,isGeneralAdmin,isGeneralAdminUser,isProtectedPlatformOwner,primaryAdminEmail,requirePlatformAdmin,requirePlatformOwner} from './access-levels.js';
+import {assertCanManageAccess,isGeneralAdmin,isProtectedPlatformOwner,primaryAdminEmail,requirePlatformAdmin,requirePlatformOwner} from './access-levels.js';
 import {hashPassword} from './auth.js';
 import {operationalOwnerScope} from './company-owners.js';
+import {privateOwnerUserId,preserveConfiguredPlatformIdentity,ensurePlatformIdentityPins} from './platform-identity.js';
 const fail=(message,statusCode)=>Object.assign(new Error(message),{statusCode});
 const requireMaster=requirePlatformAdmin;
 const disabledStaffKey=id=>`platform-staff-disabled:${id}`;
@@ -20,7 +21,7 @@ function removePrivatePlatformAccess(context,user,{disabled=false}={}){
 }
 // Team visibility is independent of active_company_id (the company being visited).
 export function companyTeam(companyId,includeInactive=false){
- if(isPrivateCompany(get('SELECT slug FROM company_profiles WHERE id=?',[companyId])?.slug))return all(`SELECT u.id,u.name,u.email,'owner' AS role,u.avatar,u.status,u.is_active,0 AS is_master,c.id AS company_id,c.name AS company_name,'owner' AS company_role,0 AS identity_editable FROM users u JOIN user_company_memberships m ON m.user_id=u.id JOIN company_profiles c ON c.id=m.company_id WHERE c.id=? AND lower(u.email)=? AND m.is_active=1 AND u.is_active=1`,[companyId,privateOwnerEmail]);
+ if(isPrivateCompany(get('SELECT slug FROM company_profiles WHERE id=?',[companyId])?.slug))return all(`SELECT u.id,u.name,u.email,'owner' AS role,u.avatar,u.status,u.is_active,0 AS is_master,c.id AS company_id,c.name AS company_name,'owner' AS company_role,0 AS identity_editable FROM users u JOIN user_company_memberships m ON m.user_id=u.id JOIN company_profiles c ON c.id=m.company_id WHERE c.id=? AND u.id=? AND m.is_active=1 AND u.is_active=1`,[companyId,privateOwnerUserId()]);
  const scope=operationalOwnerScope();
  return all(`SELECT u.id,u.name,u.email,m.role AS role,u.avatar,u.status,
  CASE WHEN ${scope.exceptionSql} THEN 1 ELSE 0 END AS operational_assignment_exception,
@@ -42,13 +43,13 @@ export function platformUsers(context){
  CASE WHEN u.is_master=1 THEN CAST(visibility.value AS INTEGER) ELSE u.active_company_id END AS team_company_id,
  m.role AS company_role,current.slug AS _active_company_slug,home.slug AS _team_company_slug,CASE WHEN disabled.value='1' THEN 1 ELSE 0 END AS _platform_staff_disabled,
  CASE WHEN substr(u.password_hash,1,7)='scrypt$' AND length(u.password_hash)=168 THEN 1 ELSE 0 END AS _has_password,
- EXISTS(SELECT 1 FROM user_company_memberships access JOIN company_profiles company ON company.id=access.company_id WHERE access.user_id=u.id AND access.is_active=1 AND company.deleted_at IS NULL AND (company.status='active' OR(company.status='trial' AND(company.trial_ends_at IS NULL OR julianday(company.trial_ends_at)>julianday('now')))) AND (company.slug<>'padock-camiseteria' OR lower(u.email)=?)) AS _can_login_company FROM users u
+ EXISTS(SELECT 1 FROM user_company_memberships access JOIN company_profiles company ON company.id=access.company_id WHERE access.user_id=u.id AND access.is_active=1 AND company.deleted_at IS NULL AND (company.status='active' OR(company.status='trial' AND(company.trial_ends_at IS NULL OR julianday(company.trial_ends_at)>julianday('now')))) AND (company.slug<>'padock-camiseteria' OR u.id=?)) AS _can_login_company FROM users u
  LEFT JOIN settings visibility ON visibility.key='platform-admin-team:'||u.id
  LEFT JOIN company_profiles home ON home.id=CAST(visibility.value AS INTEGER)
  LEFT JOIN company_profiles current ON current.id=u.active_company_id
  LEFT JOIN settings disabled ON disabled.key='platform-staff-disabled:'||u.id
  LEFT JOIN user_company_memberships m ON m.user_id=u.id AND m.company_id=CASE WHEN u.is_master=1 THEN home.id ELSE current.id END
- ORDER BY u.is_master DESC,CASE WHEN lower(u.email)=? THEN 0 ELSE 1 END,u.name`,[privateOwnerEmail,primaryAdminEmail()]).filter(user=>!isPrivateOwner(user)||isPrivateOwner(context.user)||user.is_master||user._platform_staff_disabled||generalAdmin).map(({_active_company_slug,_team_company_slug,_platform_staff_disabled,_has_password,_can_login_company,...user})=>{
+ ORDER BY u.is_master DESC,CASE WHEN lower(u.email)=? THEN 0 ELSE 1 END,u.name`,[privateOwnerUserId(),primaryAdminEmail()]).filter(user=>!isPrivateOwner(user)||isPrivateOwner(context.user)||user.is_master||user._platform_staff_disabled||generalAdmin).map(({_active_company_slug,_team_company_slug,_platform_staff_disabled,_has_password,_can_login_company,...user})=>{
   const principal=isProtectedPlatformOwner(user),own=Number(user.id)===Number(context.user.id),disabled=Boolean(isPrivateOwner(user)&&_platform_staff_disabled&&!user.is_master),staff=Boolean(user.is_master||disabled);
   const protectedPrivate=isPrivateOwner(user)&&!isPrivateOwner(context.user);
   const identityAllowed=staff?Boolean(generalAdmin&&(!principal||own)):!protectedPrivate;
@@ -57,7 +58,7 @@ export function platformUsers(context){
   return {...user,...(privatePointer?{company_id:null,company_name:null,company_role:null,team_company_id:null}:{}),memberships:memberships.get(user.id)||[],is_general_admin:principal,platform_role:staff?(principal?'general_admin':'onboarding_manager'):null,is_platform_staff:staff,platform_access_disabled:disabled,
    can_promote_to_platform:Boolean(generalAdmin&&!staff&&user.is_active&&!principal),
    can_resend_access:Boolean(identityAllowed&&user.is_active&&!disabled&&_has_password&&(user.is_master||_can_login_company)),
-   can_edit_identity:identityAllowed,can_set_password:identityAllowed,can_edit_email:Boolean(identityAllowed&&!principal&&!isPrivateOwner(user)),
+   can_edit_identity:identityAllowed,can_set_password:identityAllowed,can_edit_email:Boolean(identityAllowed&&(staff||!isPrivateOwner(user))),
    can_manage_access:accessAllowed,can_delete:accessAllowed,can_edit_role:Boolean(accessAllowed&&!isPrivateOwner(user)),
    can_edit_team:Boolean(!protectedPrivate&&user.is_master&&generalAdmin&&!principal)};
  });
@@ -91,6 +92,7 @@ export function createPlatformStaff(context,input={}){
  const id=transaction(()=>{
   const created=run("INSERT INTO users(name,email,password_hash,role,avatar,status,is_active,is_master,active_company_id) VALUES(?,?,?,'admin',?,'online',1,1,NULL)",[name,email,hashPassword(password),name.split(/\s+/).slice(0,2).map(part=>part[0]).join('').toUpperCase()]);
   const userId=Number(created.lastInsertRowid);
+  ensurePlatformIdentityPins();
   run("INSERT INTO security_events(user_id,event_type,details) VALUES(?,'platform_staff_created',?)",[context.user.id,JSON.stringify({target_user_id:userId})]);
   return userId;
  });
@@ -106,6 +108,7 @@ export function promotePlatformStaff(context,id,input={}){
  assertCanPromote(context,user);
  if(!user.password_hash)throw fail('Este acesso ainda não possui senha. Conclua a ativação do acesso existente antes de promovê-lo.',409);
  transaction(()=>{
+  preserveConfiguredPlatformIdentity(user);
   run("UPDATE users SET is_master=1,role='admin',active_company_id=NULL WHERE id=?",[id]);
   run('DELETE FROM settings WHERE key=?',[disabledStaffKey(id)]);
   run('DELETE FROM settings WHERE key=?',[removedStaffKey(id)]);
@@ -117,13 +120,13 @@ export function promotePlatformStaff(context,id,input={}){
 function validatedIdentity(user,input){
  const name=String(input.name??user.name).trim().slice(0,120),email=String(input.email??user.email).trim().toLowerCase();
  if(name.length<2)throw fail('Informe o nome do usuário.',400);
- if(email!==user.email.toLowerCase()&&(isProtectedPlatformOwner(user)||email===primaryAdminEmail()))throw fail('O e-mail do Proprietário da plataforma é definido na configuração da plataforma.',403);
- if(email!==user.email.toLowerCase()&&isPrivateOwner(user))throw fail('O e-mail deste acesso preserva a propriedade do ambiente privado.',403);
+ if(email!==user.email.toLowerCase()&&isPrivateOwner(user)&&!user.is_master&&!disabledPlatformStaff(user))throw fail('O e-mail deste acesso preserva a propriedade do ambiente privado.',403);
  if(email!==user.email.toLowerCase()&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw fail('Informe um e-mail válido.',400);
- if(email.length>254||get('SELECT id FROM users WHERE lower(email)=? AND id<>?',[email,user.id]))throw fail('Este e-mail já está em uso ou é inválido.',409);
+ if(email.length>254||get('SELECT id FROM users WHERE lower(trim(email))=? AND id<>?',[email,user.id]))throw fail('Este e-mail já está em uso ou é inválido.',409);
  return {name,email};
 }
 function saveIdentity(context,user,{name,email},eventType){
+ preserveConfiguredPlatformIdentity(user);
  run('UPDATE users SET name=?,email=? WHERE id=?',[name,email,user.id]);
  if(email!==user.email.toLowerCase()){
   run('DELETE FROM sessions WHERE user_id=?',[user.id]);
@@ -145,8 +148,8 @@ export function updatePlatformUser(context,id,input={}){
  assertCanManageAccess(context,user,{identity:true});
  const disabledStaff=disabledPlatformStaff(user),staff=Boolean(user.is_master||disabledStaff),privateMembership=privateOwnerMembership(user);
  if(staff||removedPlatformStaff(user))requirePlatformOwner(context);
- const accessFields=['role','is_active','password'];
- const changesAccess=accessFields.some(field=>Object.hasOwn(input,field));
+ const hasPassword=Object.hasOwn(input,'password')&&input.password!==''&&input.password!==null&&input.password!==undefined;
+ const changesAccess=Object.hasOwn(input,'role')||Object.hasOwn(input,'is_active')||hasPassword;
  const changesStatus=Object.hasOwn(input,'role')||Object.hasOwn(input,'is_active');
  if(changesStatus){assertCanManageAccess(context,user);if(staff||input.role==='master')requirePlatformOwner(context);}
  if(isProtectedPlatformOwner(user)&&Object.hasOwn(input,'team_company_id'))throw fail('A identidade do Proprietário da plataforma é protegida.',403);
@@ -160,7 +163,7 @@ export function updatePlatformUser(context,id,input={}){
   if(![true,false,0,1].includes(input.is_active))throw fail('Status de acesso inválido.',400);
   active=input.is_active?1:0;
  }
- if(Object.hasOwn(input,'password')){
+ if(hasPassword){
   const password=String(input.password||'');
   if(password.length<10||password.length>256||!/[a-z]/.test(password)||!/[A-Z]/.test(password)||!/\d/.test(password))throw fail('A senha precisa ter de 10 a 256 caracteres, letra maiúscula, minúscula e número.',400);
   passwordHash=hashPassword(password);
@@ -211,7 +214,8 @@ export function updatePlatformUser(context,id,input={}){
   }
   if(hasVisibility)run(`INSERT INTO security_events(user_id,event_type,details) VALUES (?,'platform_user_team_updated',?)`,[context.user.id,JSON.stringify({target_user_id:id,team_company_id:companyId})]);
  });
- return platformUsers(context).find(item=>item.id===Number(id));
+ const result=platformUsers(context).find(item=>item.id===Number(id));
+ return {...result,...(Number(context.user.id)===Number(user.id)&&(identity.email!==user.email.toLowerCase()||passwordHash)?{reauthenticate_required:true}:{})};
 }
 
 export function deletePlatformUser(context,id){

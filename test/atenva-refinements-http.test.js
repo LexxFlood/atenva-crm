@@ -96,35 +96,38 @@ test('the owner manages a private-name colleague globally without gaining or rem
  run("INSERT INTO messages(conversation_id,direction,sender_type,content,status) VALUES(?,'inbound','contact','Private synthetic evidence retained','received')",[privateConversation]);
  const beforePrivate=JSON.stringify({contact:get('SELECT * FROM contacts WHERE id=?',[contact]),messages:all('SELECT * FROM messages WHERE conversation_id=?',[privateConversation])});
  const listed=(await call(principal,'GET','/api/platform/users')).find(user=>user.id===daniel.id);
- assert.equal(listed.can_edit_identity,true);assert.equal(listed.can_set_password,true);assert.equal(listed.can_edit_email,false);assert.equal(listed.can_edit_role,false);assert.equal(listed.can_delete,true);assert.equal(listed.company_id,null);assert.equal(listed.company_name,null);assert.deepEqual(listed.memberships,[]);
- for(const method of ['PATCH','DELETE'])await call(operator,method,`/api/platform/users/${daniel.id}`,method==='PATCH'?{name:'Unauthorized staff edit'}:undefined,403);
- const priorGlobal=await signed(daniel,password,{company:null}),priorPrivate=await signed(daniel,password,{company:privateCompany}),newPassword='ReplacementPrivateFixture!2026';
- const edited=await call(principal,'PATCH',`/api/platform/users/${daniel.id}`,{name:'Updated private-name global colleague',password:newPassword});assert.equal(edited.name,'Updated private-name global colleague');assert.equal(edited.company_id,null);assert.deepEqual(edited.memberships,[]);assert.equal('password_hash'in edited,false);assert.equal(JSON.stringify(edited).includes(newPassword),false);
+ assert.equal(listed.can_edit_identity,true);assert.equal(listed.can_set_password,true);assert.equal(listed.can_edit_email,true);assert.equal(listed.can_edit_role,false);assert.equal(listed.can_delete,true);assert.equal(listed.company_id,null);assert.equal(listed.company_name,null);assert.deepEqual(listed.memberships,[]);
+ for(const method of ['PATCH','DELETE'])await call(operator,method,`/api/platform/users/${daniel.id}`,method==='PATCH'?{name:'Unauthorized staff edit',email:'unauthorized-private-rename@refinements.test'}:undefined,403);
+ const priorGlobal=await signed(daniel,password,{company:null}),priorPrivate=await signed(daniel,password,{company:privateCompany}),newPassword='ReplacementPrivateFixture!2026',newEmail='renamed-private-colleague@refinements.test',renamedDaniel={...daniel,email:newEmail};
+ const edited=await call(principal,'PATCH',`/api/platform/users/${daniel.id}`,{name:'Updated private-name global colleague',email:' Renamed-Private-Colleague@Refinements.Test ',password:newPassword});assert.equal(edited.email,newEmail);assert.notEqual(edited.reauthenticate_required,true);assert.equal((await request('/api/auth/me',{actor:principal})).status,200);assert.equal(edited.name,'Updated private-name global colleague');assert.equal(edited.company_id,null);assert.deepEqual(edited.memberships,[]);assert.equal('password_hash'in edited,false);assert.equal(JSON.stringify(edited).includes(newPassword),false);
  assert.equal((await request('/api/auth/me',{actor:priorGlobal})).status,401);assert.equal((await request('/api/auth/me',{actor:priorPrivate})).status,401);
- assert.deepEqual(membershipSnapshot(daniel.id),beforeMemberships);
+ assert.deepEqual(membershipSnapshot(daniel.id),beforeMemberships);assert.equal((await request('/api/auth/login',{method:'POST',body:{email:daniel.email,password:newPassword}})).status,401);
  await call(principal,'POST',`/api/platform/companies/${privateCompany.id}/activate`,{},403);
- const currentGlobal=await signed(daniel,newPassword,{company:null}),currentPrivate=await signed(daniel,newPassword,{company:privateCompany});
+ const currentGlobal=await signed(renamedDaniel,newPassword,{company:null}),currentPrivate=await signed(renamedDaniel,newPassword,{company:privateCompany});
  await call(principal,'PATCH',`/api/platform/users/${daniel.id}`,{is_active:false});
  assert.equal(get('SELECT is_master,is_active FROM users WHERE id=?',[daniel.id]).is_master,0);assert.equal(get('SELECT is_active FROM users WHERE id=?',[daniel.id]).is_active,1);assert.equal((await request('/api/auth/me',{actor:currentGlobal})).status,401);assert.equal((await request('/api/auth/me',{actor:currentPrivate})).status,401);
  const disabled=(await call(principal,'GET','/api/platform/users')).find(user=>user.id===daniel.id);assert.equal(disabled.is_platform_staff,true);assert.equal(disabled.platform_access_disabled,true);assert.deepEqual(disabled.memberships,[]);
- const privateAfterDisable=await signed(daniel,newPassword,{company:privateCompany});assert.equal((await request('/api/auth/me',{actor:privateAfterDisable})).status,200);await call(privateAfterDisable,'GET','/api/platform/users',undefined,403,{platform:true});
+ const privateAfterDisable=await signed(renamedDaniel,newPassword,{company:privateCompany});assert.equal((await request('/api/auth/me',{actor:privateAfterDisable})).status,200);await call(privateAfterDisable,'GET','/api/platform/users',undefined,403,{platform:true});
  await call(principal,'PATCH',`/api/platform/users/${daniel.id}`,{is_active:true});assert.equal(get('SELECT is_master FROM users WHERE id=?',[daniel.id]).is_master,1);
- const reactivated=await signed(daniel,newPassword,{company:null});
+ const reactivated=await signed(renamedDaniel,newPassword,{company:null});
  const removed=await call(principal,'DELETE',`/api/platform/users/${daniel.id}`);assert.equal(removed.preserved_company_access,true);assert.equal(get('SELECT is_master FROM users WHERE id=?',[daniel.id]).is_master,0);assert.equal((await request('/api/auth/me',{actor:reactivated})).status,401);
  assert.deepEqual(membershipSnapshot(daniel.id),beforeMemberships);assert.equal(JSON.stringify({contact:get('SELECT * FROM contacts WHERE id=?',[contact]),messages:all('SELECT * FROM messages WHERE conversation_id=?',[privateConversation])}),beforePrivate);
- assert.equal((await signed(daniel,newPassword,{company:privateCompany})).id,daniel.id);
+ assert.equal((await signed(renamedDaniel,newPassword,{company:privateCompany})).id,daniel.id);
  await call(principal,'POST',`/api/platform/companies/${privateCompany.id}/activate`,{},403);assert.equal(modelCalls.length,callsBefore);
 });
 
-test('the primary owner may change their own name and password, revoking old sessions without weakening protected identity',async()=>{
+test('the primary owner may change their own email, name and password while retaining stable protected authority',async()=>{
  const principal=await signed(owner),second=await signed(owner),operator=await signed(support),before=get('SELECT email,is_active,is_master FROM users WHERE id=?',[owner.id]);
- const row=(await call(principal,'GET','/api/platform/users')).find(user=>user.id===owner.id);assert.equal(row.can_edit_identity,true);assert.equal(row.can_set_password,true);assert.equal(row.can_edit_email,false);assert.equal(row.can_manage_access,false);assert.equal(row.can_delete,false);
- for(const input of [{email:'replacement@refinements.test'},{is_active:false},{role:'agent',company_id:a.id}]){
-  const result=await request(`/api/platform/users/${owner.id}`,{actor:principal,method:'PATCH',body:input});assert.ok([400,403,409].includes(result.status),'protected identity mutation must be rejected');
+ const row=(await call(principal,'GET','/api/platform/users')).find(user=>user.id===owner.id);assert.equal(row.can_edit_identity,true);assert.equal(row.can_set_password,true);assert.equal(row.can_edit_email,true);assert.equal(row.can_manage_access,false);assert.equal(row.can_delete,false);
+ for(const input of [{is_active:false},{role:'agent',company_id:a.id}]){
+  const result=await request(`/api/platform/users/${owner.id}`,{actor:principal,method:'PATCH',body:input});assert.ok([400,403,409].includes(result.status),'protected access mutation must be rejected');
  }
- await call(principal,'DELETE',`/api/platform/users/${owner.id}`,undefined,403);await call(operator,'PATCH',`/api/platform/users/${owner.id}`,{password:'ForbiddenReset!2026'},403);
- const newPassword='ReplacementOwnerFixture!2026';const result=await call(principal,'PATCH',`/api/platform/users/${owner.id}`,{name:'Updated primary owner',password:newPassword});assert.equal(result.name,'Updated primary owner');assert.equal('password_hash'in result,false);assert.equal(JSON.stringify(result).includes(newPassword),false);assert.deepEqual(get('SELECT email,is_active,is_master FROM users WHERE id=?',[owner.id]),before);
+ await call(principal,'DELETE',`/api/platform/users/${owner.id}`,undefined,403);await call(operator,'PATCH',`/api/platform/users/${owner.id}`,{email:'unauthorized-owner@refinements.test',password:'ForbiddenReset!2026'},403);
+ const newPassword='ReplacementOwnerFixture!2026',newEmail='renamed-primary-owner@refinements.test',renamedOwner={...owner,email:newEmail};
+ const result=await call(principal,'PATCH',`/api/platform/users/${owner.id}`,{name:'Updated primary owner',email:' Renamed-Primary-Owner@Refinements.Test ',password:newPassword});assert.equal(result.id,owner.id);assert.equal(result.name,'Updated primary owner');assert.equal(result.email,newEmail);assert.equal(result.reauthenticate_required,true);assert.equal(result.is_general_admin,true);assert.equal(result.can_manage_access,false);assert.equal(result.can_delete,false);assert.equal('password_hash'in result,false);assert.equal(JSON.stringify(result).includes(newPassword),false);assert.deepEqual({...get('SELECT email,is_active,is_master FROM users WHERE id=?',[owner.id])},{...before,email:newEmail});
  assert.equal((await request('/api/auth/me',{actor:principal})).status,401);assert.equal((await request('/api/auth/me',{actor:second})).status,401);
- const denied=await request('/api/auth/login',{method:'POST',body:{email:owner.email,password}});assert.equal(denied.status,401);
- const renewed=await signed(owner,newPassword);assert.equal((await request('/api/auth/me',{actor:renewed})).status,200);assert.equal((await call(renewed,'GET','/api/platform/workspace')).platform.is_owner,true);
+ for(const [email,pw]of [[owner.email,password],[owner.email,newPassword],[newEmail,password]])assert.equal((await request('/api/auth/login',{method:'POST',body:{email,password:pw}})).status,401);
+ const renewed=await signed(renamedOwner,newPassword);assert.equal((await request('/api/auth/me',{actor:renewed})).status,200);assert.equal((await call(renewed,'GET','/api/platform/workspace')).platform.is_owner,true);
+ const passwordHash=get('SELECT password_hash FROM users WHERE id=?',[owner.id]).password_hash;
+ const unchanged=await call(renewed,'PATCH',`/api/platform/users/${owner.id}`,{name:'Updated primary owner',email:' RENAMED-PRIMARY-OWNER@REFINEMENTS.TEST ',password:''});assert.notEqual(unchanged.reauthenticate_required,true);assert.equal(get('SELECT password_hash FROM users WHERE id=?',[owner.id]).password_hash,passwordHash);assert.equal((await request('/api/auth/me',{actor:renewed})).status,200);
 });

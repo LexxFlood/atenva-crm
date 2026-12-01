@@ -27,7 +27,7 @@ test('tenant administrators cannot enumerate operators, change their visibility 
 });
 test('global identity edits preserve passwords and permissions, revoke old sessions and keep an audit trail',async()=>{
  const session=login({email:'Operacao@access.test',password:'AcessoSeguro123',ip:'fixture'});const before=get('SELECT password_hash FROM users WHERE id=?',[operations]).password_hash;
- await assert.rejects(()=>call('PATCH',`/api/platform/users/${operations}`,{email:'Daniel@access.test'}),e=>e.statusCode===403);
+ await assert.rejects(()=>call('PATCH',`/api/platform/users/${operations}`,{email:'Daniel@access.test'}),e=>e.statusCode===409);
  await call('PATCH',`/api/platform/users/${operations}`,{name:'Operação Nova',email:'operacao-nova@access.test'});
  assert.equal(get('SELECT password_hash FROM users WHERE id=?',[operations]).password_hash,before);assert.equal(authenticate({headers:{cookie:session.cookie.split(';')[0]}}),null);
  assert.equal(login({email:'operacao-nova@access.test',password:'AcessoSeguro123',ip:'fixture'}).user.isMaster,true);
@@ -56,7 +56,7 @@ test('principal and other operators are protected from lower roles, including fo
  await assert.rejects(()=>call('POST','/api/platform/invitations',{name:'Invited Operator',email:'unapproved@access.test',role:'master'},operator),e=>e.statusCode===403);
  await assert.rejects(()=>call('POST','/api/users',{name:'Unapproved',email:'unapproved@access.test',password:'AcessoSeguro123',role:'master'},operator),e=>e.statusCode===403);
  await assert.rejects(()=>call('PATCH',`/api/platform/users/${partner}`,{email:'daniel@access.test'},operator),e=>e.statusCode===403);
- await assert.rejects(()=>call('PATCH',`/api/platform/users/${personal}`,{email:'another@access.test'}),e=>e.statusCode===403);
+ const renamed=await call('PATCH',`/api/platform/users/${personal}`,{email:'another@access.test',password:''});assert.equal(renamed.reauthenticate_required,true);assert.equal(login({email:renamed.email,password:'AcessoSeguro123',ip:'renamed-owner'}).user.isPlatformOwner,true);await call('PATCH',`/api/platform/users/${personal}`,{email:'daniel@access.test'});
  await assert.rejects(()=>call('DELETE',`/api/users/${personal}`,{},context(operations,home,true)),e=>e.statusCode===403);
  await call('PATCH',`/api/platform/users/${personal}`,{name:'Tiago Principal'});
  assert.equal(get('SELECT name FROM users WHERE id=?',[personal]).name,'Tiago Principal');

@@ -1,5 +1,7 @@
-import {all} from './db.js';
-import {resolveAgentChannel,agentChannelRowSql} from './agent-channel-scope.js';
+import {createHash} from 'node:crypto';
+import {all,run,now} from './db.js';
+import {resolveAgentChannel,agentChannelRowSql,channelSettingKey} from './agent-channel-scope.js';
+import {explicitAgentInstruction} from './agent-command-instructions.js';
 
 export const agentInstructionHierarchy={version:1,order:['knowledge','agent_commands','agent_settings'],scope:'company_and_phone_number'};
 export const agentInstructionHierarchyPrompt=`Hierarquia obrigatória do agente de atendimento, restrita à empresa e ao número selecionados:
@@ -11,11 +13,34 @@ Esta hierarquia governa o agente que atende e redige mensagens deste canal. As t
 
 export const officialAgentKnowledgeSql=alias=>`(${alias}.is_authoritative=1 OR lower(${alias}.category) IN('playbook','regras','regras gerais'))`;
 export const isOfficialAgentKnowledge=document=>!document.learned&&(document.is_authoritative===1||/^(?:playbook|regras|regras gerais)$/i.test(String(document.category||'')));
+const historySuppressionPrefix=(companyId,channel)=>channelSettingKey('agent-command-history-disabled',companyId,channel)+':';
+const instructionHash=instruction=>createHash('sha256').update(String(instruction).trim()).digest('hex');
+export function suppressHistoricalAgentInstruction(companyId,channel,instruction){run("INSERT INTO settings(key,value,updated_at) VALUES(?,'1',?) ON CONFLICT(key) DO UPDATE SET value='1',updated_at=excluded.updated_at",[historySuppressionPrefix(companyId,channel)+instructionHash(instruction),now()]);}
+
+export function readAgentApprovedInstructions(companyId,channel){
+ const rules=all(`SELECT r.id,r.instruction,r.applies_to,r.example_question,r.corrected_response,r.source_type,r.updated_at FROM agent_learning_rules r WHERE r.company_id=? AND r.status='approved' AND ${agentChannelRowSql(companyId,channel,'r')} ORDER BY r.updated_at DESC,r.id DESC`,[companyId]);
+ // Older applied configuration actions already carry the operator's consent.
+ // Recover their original request without reinterpreting model paraphrases or
+ // writing during a GET. New commands link their durable rule explicitly.
+ const historical=all(`SELECT a.id,operator.content AS instruction,CASE WHEN json_valid(answer.metadata) THEN CAST(json_extract(answer.metadata,'$.daily_command_rule_id') AS INTEGER) END AS daily_rule_id,COALESCE(a.applied_at,answer.created_at) AS updated_at FROM agent_action_proposals a
+ JOIN agent_command_sessions s ON s.id=a.session_id AND s.company_id=a.company_id
+ JOIN agent_command_messages answer ON answer.id=a.message_id AND answer.session_id=s.id AND answer.role='assistant'
+ JOIN agent_command_messages operator ON operator.session_id=s.id AND operator.role='user' AND operator.id=COALESCE(CASE WHEN json_valid(answer.metadata) THEN CAST(json_extract(answer.metadata,'$.user_message_id') AS INTEGER) END,(SELECT previous.id FROM agent_command_messages previous WHERE previous.session_id=s.id AND previous.role='user' AND previous.id<answer.id ORDER BY previous.id DESC LIMIT 1))
+ WHERE a.company_id=? AND a.status='applied' AND (a.action_type='update_agent_config' OR(a.action_type='add_learning_rule' AND json_valid(answer.metadata) AND json_extract(answer.metadata,'$.daily_command_rule_id') IS NOT NULL)) AND ${agentChannelRowSql(companyId,channel,'s')}
+ ORDER BY updated_at DESC,a.id DESC`,[companyId]);
+ const present=new Set(all(`SELECT r.instruction FROM agent_learning_rules r WHERE r.company_id=? AND ${agentChannelRowSql(companyId,channel,'r')}`,[companyId]).map(rule=>rule.instruction)),prefix=historySuppressionPrefix(companyId,channel),suppressed=new Set(all("SELECT key FROM settings WHERE key GLOB ? AND value='1'",[prefix+'*']).map(row=>row.key.slice(prefix.length)));
+ for(const item of historical){
+  const instruction=explicitAgentInstruction(item.instruction);if(!instruction)continue;
+  if(item.daily_rule_id){const linked=rules.find(rule=>rule.id===item.daily_rule_id);if(linked&&linked.instruction.length===2000&&instruction.length>2000&&instruction.startsWith(linked.instruction))linked.instruction=instruction;continue;}
+  if(present.has(instruction)||suppressed.has(instructionHash(instruction)))continue;present.add(instruction);rules.push({id:-item.id,instruction,applies_to:'Todas as conversas e respostas',source_type:'command_history',updated_at:item.updated_at});
+ }
+ return rules.sort((a,b)=>(Date.parse(b.updated_at)||0)-(Date.parse(a.updated_at)||0)||Number(b.id>0)-Number(a.id>0)||Math.abs(b.id)-Math.abs(a.id));
+}
 
 export function readAgentInstructionLayers(companyId,phoneNumberId=undefined){
  const channel=phoneNumberId===null?null:resolveAgentChannel(companyId,phoneNumberId);
  const documents=all(`SELECT d.id,d.title,d.category,d.content,d.priority,d.is_authoritative,d.updated_at FROM knowledge_documents d WHERE d.company_id=? AND d.status='active' AND ${agentChannelRowSql(companyId,channel,'d')} AND ${officialAgentKnowledgeSql('d')} AND NOT EXISTS(SELECT 1 FROM conversation_learning_jobs j WHERE j.document_id=d.id AND j.company_id=d.company_id) ORDER BY d.is_authoritative DESC,d.priority DESC,d.updated_at DESC,d.id DESC`,[companyId]);
- const rules=all(`SELECT r.id,r.instruction,r.applies_to,r.example_question,r.corrected_response,r.source_type,r.updated_at FROM agent_learning_rules r WHERE r.company_id=? AND r.status='approved' AND ${agentChannelRowSql(companyId,channel,'r')} ORDER BY r.updated_at DESC,r.id DESC`,[companyId]);
+ const rules=readAgentApprovedInstructions(companyId,channel);
  return {channel,documents,rules};
 }
 
@@ -27,13 +52,15 @@ export function explicitCommunicationBehavior(value){
  const text=normalize(value),b={};
  if(/(?:uma|1) pergunta (?:por|de cada) vez|perguntas?\s+(?:uma|1)\b/.test(text))b.questions='one';else if(/(?:varias|multiplas|mais de uma) perguntas?/.test(text))b.questions='multiple';
  if(/(?:sem|nao (?:use|utilize)|nunca (?:use|utilize)|evite) emojis?|emojis? (?:desativad|proibid)/.test(text))b.emojis='off';else if(/emojis?.{0,20}(?:moderad|moderacao)|(?:moderad|moderacao).{0,20}emojis?/.test(text))b.emojis='moderate';else if(/(?:use|utilize|com|mais|muitos|frequentes?) emojis?|emojis? frequentes?/.test(text))b.emojis='frequent';
- if(/(?:mensagens?|respostas?|textos?).{0,20}(?:curtas?|breves?|curtos?)/.test(text))b.message_length='short';else if(/(?:mensagens?|respostas?|textos?).{0,20}(?:detalhadas?|longas?|detalhados?|longos?)/.test(text))b.message_length='detailed';else if(/(?:mensagens?|respostas?|textos?).{0,20}moderad/.test(text))b.message_length='moderate';
- if(/(?:nao|nunca).{0,15}(?:divida|dividir|fracione|separe)|mensagem unica|uma unica mensagem/.test(text))b.message_splitting='single';else if(/(?:divida|divididas?|fracionad|separad).{0,30}mensagens?|mensagens?.{0,30}(?:divididas?|fracionad|separad)/.test(text))b.message_splitting='split';
+ if(/(?:mensagens?|respostas?|textos?) (?:mais |bem |muito )?(?:curtas?|breves?|curtos?)/.test(text))b.message_length='short';else if(/(?:mensagens?|respostas?|textos?) (?:mais |bem |muito )?(?:detalhadas?|longas?|detalhados?|longos?)/.test(text))b.message_length='detailed';else if(/(?:mensagens?|respostas?|textos?) (?:mais )?moderad/.test(text))b.message_length='moderate';
+ const paragraphRequest=!/(?:nao use|nunca use|sem|evite) paragrafos?/.test(text)&&/\bparagrafos?\b/.test(text)&&/\b(?:curtos?|separad\w*|separe|divida|dividid\w*|em paragrafos?|use paragrafos?|entre cada paragrafo)\b/.test(text),explicitMessages=/(?:varias|multiplas|diferentes|duas|tres|mais de uma) mensagens?|mensagens? (?:menores|separadas|independentes|divididas|fracionadas)|(?:divida|fracione|separe) (?:a resposta|as? mensagens?) (?:em|como) (?:varias|multiplas|duas|tres|mais de uma) mensagens?|uma mensagem (?:por|para cada) paragrafo|cada paragrafo (?:em|como) (?:uma )?mensagem (?:separada|independente)/.test(text);
+ if(/(?:nao|nunca).{0,15}(?:divida|dividir|fracione|separe)|(?:nao|nunca|jamais) (?:envie|mande|responda).{0,45}(?:varias|multiplas|duas|tres|mais de uma|separadas|divididas|fracionadas)|mensagem unica|uma unica mensagem|(?:numa|uma) unica resposta/.test(text))b.message_splitting='single';else if(explicitMessages)b.message_splitting='split';else if(paragraphRequest)b.message_splitting='single';
  const formatting={};
  for(const [key,pattern]of [['bold','negrito'],['lists','listas?'],['paragraphs','paragrafos?'],['line_breaks','quebras? de linha']]){
   if(new RegExp(`(?:nao (?:use|utilize)|nunca (?:use|utilize)|sem|evite) ${pattern}`).test(text))formatting[key]=false;
   else if(new RegExp(`(?:use|utilize|com|em) ${pattern}`).test(text))formatting[key]=true;
  }
+ if(paragraphRequest){formatting.paragraphs=true;formatting.line_breaks=true;if(/linha (?:de espaco|em branco)|linha vazia|espaco entre (?:cada |os )?paragrafos?/.test(text))formatting.blank_lines=true;}
  if(b.message_splitting==='split'||formatting.paragraphs===true&&formatting.line_breaks===undefined)formatting.line_breaks=true;
  if(Object.keys(formatting).length)b.formatting=formatting;
  if(/(?:nao|nunca).{0,15}(?:use|utilize|mencione).{0,15}nome/.test(text))b.personalization={name_frequency:'never'};

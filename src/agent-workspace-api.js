@@ -6,7 +6,8 @@ import {validateAgentConfig} from './automation-policy.js';
 import {agentModelStatus,companyAgentConfig,ensureCompanyAgentConfig,prepareAgentCommand,completeAgentCommand,previewAgentResponse,explicitAgentRefinement,safeAgentRefinement,agentCommandRefinements} from './agent.js';
 import {agentBehaviorVersion} from './agent-runtime.js';
 import {agentBehaviorConfigured,agentSettingsBehaviorConfigured,readAgentBehavior,readAgentSettingsBehavior,saveAgentBehavior,validateAgentBehavior} from './agent-behavior.js';
-import {agentInstructionHierarchy} from './agent-instruction-hierarchy.js';
+import {agentInstructionHierarchy,suppressHistoricalAgentInstruction} from './agent-instruction-hierarchy.js';
+import {agentCommandText} from './agent-command-instructions.js';
 import {agentChannelCatalog,resolveAgentChannel,agentChannelRowSql,agentChannelStorageId,writeChannelAgentConfig,messageAgentPhoneSql} from './agent-channel-scope.js';
 import {createKnowledgeDocument} from './knowledge-channel.js';
 import {approvedTemplates} from './campaigns.js';
@@ -49,7 +50,7 @@ function saveConfig(companyId,phone,input,{communicationOnly=false}={}){
  return {...companyAgentConfig(companyId,phone),phone_number_id:phone,behavior:readAgentSettingsBehavior(companyId,phone),effective_behavior:readAgentBehavior(companyId,phone),instruction_hierarchy:agentInstructionHierarchy};
 }
 function addRule(companyId,phone,args,userId){
- const instruction=String(args.instruction||'').trim().slice(0,2000),appliesTo=String(args.applies_to||'Todas as conversas e respostas').trim().slice(0,160);
+ const instruction=agentCommandText(args.instruction),appliesTo=String(args.applies_to||'Todas as conversas e respostas').trim().slice(0,160);
  if(!instruction)throw fail('A instrução está vazia.');
  const prior=get(`SELECT r.id FROM agent_learning_rules r WHERE r.company_id=? AND ${agentChannelRowSql(companyId,phone,'r')} AND r.instruction=? AND r.applies_to=? AND r.status='approved'`,[companyId,instruction,appliesTo]);
  if(prior){
@@ -70,7 +71,7 @@ function applyAction(action,companyId,phone,context,dependencies={}){
 }
 export function beginAgentCommandMessage({sessionId,content,phoneNumberId=undefined,clientRequestId=null,context}){return transaction(()=>{
  requireRole(context,['admin','manager']);const companyId=context.user.companyId,phone=resolveAgentChannel(companyId,phoneNumberId),session=sessionFor(companyId,sessionId,phone);
- const message=String(content||'').trim().slice(0,5000);if(!message)throw fail('Escreva uma mensagem.');
+ const message=agentCommandText(content);if(!message)throw fail('Escreva uma mensagem.');
  const requestId=clientRequestId==null?null:String(clientRequestId);if(requestId&&!/^[A-Za-z0-9_.:-]{8,120}$/.test(requestId))throw fail('Identificador de envio inválido.');
  let userMessage=requestId?get(`SELECT m.* FROM agent_command_messages m WHERE m.session_id=? AND m.role='user' AND json_extract(${metadataSql('m')},'$.client_request_id')=? ORDER BY m.id LIMIT 1`,[session.id,requestId]):null;
  if(userMessage&&userMessage.content!==message)throw fail('Este identificador já foi usado para outra mensagem.',409);
@@ -92,7 +93,7 @@ export function finishAgentCommandMessage({task,plan,context}){return transactio
  if(automatic.length&&get(`SELECT a.id FROM agent_action_proposals a JOIN agent_command_messages answer ON answer.id=a.message_id JOIN agent_command_sessions newer_session ON newer_session.id=a.session_id WHERE a.company_id=? AND newer_session.company_id=a.company_id AND ${agentChannelRowSql(task.companyId,phone,'newer_session')} AND a.status='applied' AND a.action_type IN('add_learning_rule','update_agent_config') AND CAST(json_extract(${metadataSql('answer')},'$.user_message_id') AS INTEGER)>? LIMIT 1`,[task.companyId,task.userMessageId]))throw fail('Uma orientação mais recente já foi aplicada neste número. Reenvie o ajuste se ainda quiser aplicá-lo.',409,'AGENT_COMMAND_SUPERSEDED');
  const actions=automatic.length?[...automatic,...proposed.filter(action=>!['add_learning_rule','update_agent_config'].includes(action.type))]:proposed;
  const scopeLabel=phone?'deste número de WhatsApp':'desta empresa';
- const reply=automatic.length?`${automatic.length===actions.length?'Ajuste salvo. As orientações já valem para todas as próximas conversas, respostas e envios '+scopeLabel+', respeitando as diretrizes de Conhecimento.':String(plan.reply||'')+'\n\nOs ajustes de comunicação foram salvos e seguem as diretrizes de Conhecimento; as demais ações ainda precisam da sua confirmação.'}${plan.model?.error?' O modelo não respondeu; a instrução explícita foi salva pela interpretação local.':''}`:String(plan.reply||'Não foi possível concluir a resposta. Tente novamente.');
+ const reply=automatic.length?`${automatic.length===actions.length?'Regra salva e aprovada. As orientações já valem para todas as próximas conversas, respostas e envios '+scopeLabel+', respeitando as diretrizes de Conhecimento.':String(plan.reply||'')+'\n\nA orientação de funcionamento foi salva como regra aprovada e segue as diretrizes de Conhecimento; as demais ações ainda precisam da sua confirmação.'}${plan.model?.error?' O modelo não respondeu; a instrução explícita foi salva pela interpretação local.':''}`:String(plan.reply||'Não foi possível concluir a resposta. Tente novamente.');
  // Name/tone/format changes must remain execution rules after a subsequent
  // Settings save. Preserve the operator's wording independently of the UI
  // preferences and of any model paraphrase.
@@ -125,13 +126,13 @@ export async function agentWorkspaceApi(request,response,url,body,context,depend
  if(method==='GET'&&path==='/api/agent/learning')return all(`SELECT r.*,u.name AS created_by_name,a.name AS approved_by_name FROM agent_learning_rules r LEFT JOIN users u ON u.id=r.created_by LEFT JOIN users a ON a.id=r.approved_by WHERE r.company_id=? AND ${row('r')} ORDER BY CASE r.status WHEN 'proposed' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END,r.updated_at DESC,r.id DESC`,[companyId]);
  if(method==='POST'&&path==='/api/agent/preview')return previewAgentResponse({companyId,question:body?.question,phoneNumberId:phone});
  if(method==='POST'&&path==='/api/agent/learning'){
-  requireRole(context,['admin','manager']);const instruction=String(body?.instruction||'').trim().slice(0,2000);if(!instruction)throw fail('Explique o que o agente deve aprender.');
+  requireRole(context,['admin','manager']);const instruction=agentCommandText(body?.instruction);if(!instruction)throw fail('Explique o que o agente deve aprender.');
   const source=body?.source_message_id?id(body.source_message_id):null;
   if(source&&!get(`SELECT 1 FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id WHERE m.id=? AND ct.company_id=? AND ${messageAgentPhoneSql(companyId)}=?`,[source,companyId,phone||'']))throw fail('Mensagem de origem inválida para este número.');
   const approved=body?.approve!==false,created=run('INSERT INTO agent_learning_rules(company_id,phone_number_id,instruction,applies_to,example_question,original_response,corrected_response,source_type,source_message_id,status,created_by,approved_by,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',[companyId,agentChannelStorageId(companyId,phone),instruction,String(body.applies_to||'Toda a jornada comercial').trim().slice(0,160),String(body.example_question||'').slice(0,4000)||null,String(body.original_response||'').slice(0,4000)||null,String(body.corrected_response||'').slice(0,4000)||null,['preview','conversation'].includes(body.source_type)?body.source_type:'manual',source,approved?'approved':'proposed',context.user.id,approved?context.user.id:null,now()]);return get('SELECT * FROM agent_learning_rules WHERE id=?',[Number(created.lastInsertRowid)]);
  }
  match=path.match(/^\/api\/agent\/learning\/(\d+)$/);
- if(['PATCH','DELETE'].includes(method)&&match){requireRole(context,['admin','manager']);const rule=get(`SELECT r.id FROM agent_learning_rules r WHERE r.id=? AND r.company_id=? AND ${row('r')}`,[id(match[1]),companyId]);if(!rule)throw fail('Instrução não encontrada neste número.',404);if(method==='DELETE'){run('DELETE FROM agent_learning_rules WHERE id=?',[rule.id]);return {deleted:true};}if(!['approved','rejected','proposed'].includes(body?.status))throw fail('Status inválido.');run('UPDATE agent_learning_rules SET status=?,approved_by=?,updated_at=? WHERE id=?',[body.status,body.status==='approved'?context.user.id:null,now(),rule.id]);return get('SELECT * FROM agent_learning_rules WHERE id=?',[rule.id]);}
+ if(['PATCH','DELETE'].includes(method)&&match){requireRole(context,['admin','manager']);const rule=get(`SELECT r.id,r.instruction FROM agent_learning_rules r WHERE r.id=? AND r.company_id=? AND ${row('r')}`,[id(match[1]),companyId]);if(!rule)throw fail('Instrução não encontrada neste número.',404);if(method==='DELETE')return transaction(()=>{suppressHistoricalAgentInstruction(companyId,phone,rule.instruction);run('DELETE FROM agent_learning_rules WHERE id=?',[rule.id]);return {deleted:true};});if(!['approved','rejected','proposed'].includes(body?.status))throw fail('Status inválido.');run('UPDATE agent_learning_rules SET status=?,approved_by=?,updated_at=? WHERE id=?',[body.status,body.status==='approved'?context.user.id:null,now(),rule.id]);return get('SELECT * FROM agent_learning_rules WHERE id=?',[rule.id]);}
  if(method==='GET'&&path==='/api/agent/workspace'){
   const read=endpoint=>agentWorkspaceApi(request,response,new URL(endpoint,url),{},context,dependencies),suffix=phone?'?phone_number_id='+encodeURIComponent(phone):'',config=await read('/api/agent/config'+suffix),sessions=await read('/api/agent/command/sessions'+suffix),requested=url.searchParams.get('session_id'),selected=sessions.find(s=>String(s.id)===requested)?.id||sessions[0]?.id,session=selected?await read('/api/agent/command/sessions/'+selected+suffix):null,learning=await read('/api/agent/learning'+suffix);return {config,sessions,session,learning,...agentChannelCatalog(companyId,phone)};
  }
