@@ -1,7 +1,8 @@
 const responseSchema={
-  type:'object',additionalProperties:false,required:['response','applied_rule_ids','source_ids','analysis','contact_updates'],
+  type:'object',additionalProperties:false,required:['response','applied_rule_ids','source_ids','business_knowledge_required','business_evidence','analysis','contact_updates'],
   properties:{
     response:{type:'string'},applied_rule_ids:{type:'array',items:{type:'integer'}},source_ids:{type:'array',items:{type:'integer'}},
+    business_knowledge_required:{type:'boolean'},business_evidence:{type:'array',items:{type:'object',additionalProperties:false,required:['source_id','excerpt'],properties:{source_id:{type:'integer'},excerpt:{type:'string'}}}},
     analysis:{type:'object',additionalProperties:false,required:['intent','confidence','handoff_reason','summary','stage_id','stage_evidence'],properties:{
       intent:{type:'string',enum:['saudacao','produto','preco','agendamento','duvida_geral','pedido_humano','reclamacao','desconto']},
       confidence:{type:'number'},handoff_reason:{type:['string','null'],enum:['pedido_humano','reclamacao','desconto','baixa_confianca',null]},

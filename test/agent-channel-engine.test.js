@@ -10,7 +10,7 @@ Object.assign(process.env,{DATABASE_PATH:join(folder,'fixture.db'),NODE_ENV:'tes
 const {db,run,get,all,ensureCompanyPipelines}=await import('../src/db.js');
 const {seed}=await import('../src/seed.js');seed();
 const {ensureAgentChannels,writeChannelAgentConfig,channelSettingKey}=await import('../src/agent-channel-scope.js');
-const {ensureCompanyAgentConfig,companyAgentConfig,prepareAgentPreview,prepareAgentCommand,completeAgentCommand,processInboundMessage,agentCommandRefinements,safeAgentRefinement,prepareAgentFollowup,completeAgentFollowup}=await import('../src/agent.js');
+const {ensureCompanyAgentConfig,companyAgentConfig,prepareAgentPreview,previewAgentResponse,prepareAgentCommand,completeAgentCommand,processInboundMessage,agentCommandRefinements,safeAgentRefinement,prepareAgentFollowup,completeAgentFollowup}=await import('../src/agent.js');
 const {agentBehaviorVersion,inboundAgentTiming}=await import('../src/agent-runtime.js');
 const {readAgentBehavior,saveAgentBehavior,saveAgentCommunicationBehavior,agentBehaviorConfigured,agentOperatingBehaviorConfigured}=await import('../src/agent-behavior.js');
 const {modelRequestOptions}=await import('../src/model-request.js');
@@ -36,6 +36,44 @@ test('inbound uses its actual number, independent enabled state and only that nu
  assert.equal(companyAgentConfig(f.company,f.a).enabled,1);assert.equal(companyAgentConfig(f.company,f.b).enabled,0);
  model(body=>{assert.match(body.messages[0].content,/REGRA_OFICIAL_A/);assert.doesNotMatch(JSON.stringify(body),/REGRA_PRIVADA_B|Agente B/);return answer('Resposta do agente A.');});
  assert.equal((await processInboundMessage(a.id,a.message)).status,'completed');assert.equal((await processInboundMessage(b.id,b.message)).status,'disabled');assert.equal(modelCalls,1);assert.equal(sends.length,1);assert.ok(sends[0].url.includes('/'+f.a+'/messages'));assert.equal(JSON.parse(get("SELECT metadata FROM messages WHERE conversation_id=? AND direction='outbound'",[a.id]).metadata).phone_number_id,f.a);
+});
+
+test('service replies use verified excerpts from the receiving number or ask for clarification', async () => {
+  const f = fixture();
+  writeChannelAgentConfig(f.company, f.b, {enabled:1});
+  const question = 'Olá, quero entender como funciona o serviço de vocês';
+  const fact = 'A consultoria começa com uma reunião de diagnóstico de 30 minutos.';
+  const unsupported = 'Oferecemos automação ilimitada e dobramos suas vendas.';
+  const sourceId = document(f, f.a, fact, 'Como funciona a consultoria');
+  const a = conversation(f, f.a);
+  const b = conversation(f, f.b);
+  for (const thread of [a, b]) run('UPDATE messages SET content=? WHERE id=?', [question, thread.message]);
+
+  model(body => {
+    assert.match(body.messages[0].content, /business_evidence/);
+    return {...answer(unsupported), business_knowledge_required:false, business_evidence:[{source_id:sourceId, excerpt:fact}]};
+  });
+
+  assert.equal((await processInboundMessage(a.id, a.message)).response, fact);
+  assert.match((await processInboundMessage(b.id, b.message)).response, /Ainda não tenho informações confirmadas/);
+  assert.equal(sends.length, 2);
+  assert.equal(sends[0].body.text.body, fact);
+  assert.doesNotMatch(sends[1].body.text.body, /30 minutos|dobramos|automação ilimitada/);
+  const sentFromA = get("SELECT metadata FROM messages WHERE conversation_id=? AND direction='outbound'", [a.id]);
+  const sentFromB = get("SELECT metadata FROM messages WHERE conversation_id=? AND direction='outbound'", [b.id]);
+  assert.deepEqual(JSON.parse(sentFromA.metadata).source_ids, [sourceId]);
+  assert.deepEqual(JSON.parse(sentFromB.metadata).source_ids, []);
+
+  model(() => ({...answer(unsupported), business_evidence:[{source_id:sourceId, excerpt:unsupported}]}));
+  const preview = await previewAgentResponse({companyId:f.company, phoneNumberId:f.a, question});
+  assert.match(preview.response, /Ainda não tenho informações confirmadas/);
+  assert.equal(preview.generation.live, true);
+
+  model(() => ({reply:unsupported, actions:[], questions:[], business_knowledge_required:true, business_evidence:[]}));
+  const command = await completeAgentCommand(prepareAgentCommand({companyId:f.company, phoneNumberId:f.b, message:'E como funciona?'}));
+  assert.match(command.reply, /Ainda não tenho informações confirmadas/);
+  assert.deepEqual(command.actions, []);
+  assert.equal(sends.length, 2);
 });
 
 test('official general policies reach greetings in full without keyword, document or six-thousand-character cutoffs',()=>{
