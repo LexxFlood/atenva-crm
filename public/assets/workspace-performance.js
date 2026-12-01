@@ -16,7 +16,7 @@ export function mutationAffectedViews(path=''){
  if(path==='/api/user/preferences/sidebar-order'||/^\/api\/companies\/\d+\/activate$/.test(path))return [];
  return null; // Unknown writes invalidate everything; never guess dependencies.
 }
-export const workspaceWarmReads={'content-approval':[],'padock-orders':[],'padock-quotes':[],'padock-clients':[],'padock-finance':[],'padock-fiscal':[],'padock-print':[],overview:[],inbox:[],email:[],pipeline:['/api/loss-reasons'],qualification:[],contacts:['/api/organizations'],forms:['/api/forms?summary=1'],automations:['/api/automations/overview?offset=0&segment=all'],tasks:['/api/task-types?include_inactive=1','/api/users?scope=team'],agent:[],knowledge:['/api/knowledge'], 'meta-ads':[],meta:['/api/integrations/status'],administration:['/api/administration/workspace'],'platform-administration':['/api/platform/workspace'],support:[]};
+export const workspaceWarmReads={'content-approval':[],'padock-orders':[],'padock-quotes':[],'padock-clients':[],'padock-finance':[],'padock-fiscal':[],'padock-print':[],overview:[],inbox:[],email:[],pipeline:['/api/loss-reasons'],qualification:[],contacts:[],forms:['/api/forms?summary=1'],automations:['/api/automations/overview?offset=0&segment=all'],tasks:['/api/task-types?include_inactive=1','/api/users?scope=team'],agent:[],knowledge:['/api/knowledge'], 'meta-ads':[],meta:['/api/integrations/status'],administration:['/api/administration/workspace'],'platform-administration':['/api/platform/workspace'],support:[]};
 export function workspaceWarmReadOptions(path){return path==='/api/integrations/status'?{timeoutMs:5000,suppressSessionExpiry:true}:{};}
 const workspaceCodeWarmers={
  support:()=>import('./support-workspace.js'),
@@ -25,7 +25,7 @@ const workspaceCodeWarmers={
  agent:()=>import('./agent-workspace.js'),
  email:()=>import('../email.js?v=20261110.2'),
  forms:()=>import('./forms.js'),
- qualification:()=>Promise.all([import('./insights-dashboard.js?v=20261111.2'),import('./insights-layout.js?v=20261111.4'),import('./insights-revenue.js')]),
+ qualification:()=>Promise.all([import('./insights-dashboard.js?v=20261111.2'),import('./insights-layout.js?v=20261111.4')]),
  automations:()=>import('../relationships.js?v=20261107.2'),
  meta:()=>import('./integrations-workspace.js'),
  'meta-ads':()=>Promise.all([import('./integrations-workspace.js'),import('./meta-report-view.js')])
@@ -41,5 +41,5 @@ export function createIdleCodeWarmup({load=warmWorkspaceCode,schedule=callback=>
   const next=()=>{pending=schedule(async()=>{pending=null;if(version!==generation||!isCurrent())return;const view=queue.shift();if(!view){completedScope=scope;return;}try{await load(view);}catch{}if(version!==generation||!isCurrent())return;if(queue.length)next();else completedScope=scope;});};next();
  }};
 }
-export function createViewLoads(){const pending=new Map();let generation=0;return {run(key,loader){if(pending.has(key))return pending.get(key);const version=generation;const promise=Promise.resolve().then(loader).then(result=>{if(version!==generation)throw Object.assign(new Error('A visualização foi alterada.'),{staleRequest:true});return result;}).finally(()=>{if(pending.get(key)===promise)pending.delete(key);});pending.set(key,promise);return promise;},clear(){generation++;pending.clear();}};}
+export function createViewLoads(){const pending=new Map();let generation=0;return {get:key=>pending.get(key),run(key,loader){if(pending.has(key))return pending.get(key);const version=generation;const promise=Promise.resolve().then(loader).then(result=>{if(version!==generation)throw Object.assign(new Error('A visualização foi alterada.'),{staleRequest:true});return result;}).finally(()=>{if(pending.get(key)===promise)pending.delete(key);});pending.set(key,promise);return promise;},clear(){generation++;pending.clear();}};}
 

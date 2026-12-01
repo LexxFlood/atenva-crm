@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
+import {createViewLoads} from '../public/assets/workspace-performance.js';
 import {createReportSync} from '../public/assets/report-sync.js';
 import {isPlatformOperator,hasActiveCompany,canOpenAccountSettings} from '../public/assets/account-access-policy.js';
 
@@ -10,7 +11,7 @@ const begin=app.indexOf('async function navigate('),end=app.indexOf('\nfunction 
 assert.ok(begin>=0&&end>begin,'The real navigate function must be available to this regression harness.');
 const navigateSource=app.slice(begin,end);
 function deferred(){let resolve;const promise=new Promise(done=>resolve=done);return {promise,resolve};}
-function subject({dirty=true}={}){
+function subject({dirty=true,viewLoads={run:(_key,load)=>load()}}={}){
  let scope='company-a:user-a';const flushes=[],rendered=[],headings=[],loads=[],historyChanges=[],cleanups=[];
  const controller={isDirty:()=>dirty,flush:()=>{const pending=deferred();flushes.push(pending);return pending.promise;}};
  const state={view:'overview',user:{id:3,companyId:1,companySlug:'company-a',role:'admin',companyRole:'owner',isMaster:false,isGeneralAdmin:false,isPlatformAdmin:false,isPlatformOwner:false,permissions:{'account.view':true}},activeDealId:null};
@@ -20,11 +21,11 @@ function subject({dirty=true}={}){
   workspaceRoutes:{overview:'visao-geral',pipeline:'funis',contacts:'contatos',tasks:'tarefas',qualification:'relatorios'},dealIdFromHash:()=>null,dealHash:id=>'#negocio/'+id,
   location:{pathname:'/crm',search:'?workspace=fixture',hash:'#visao-geral'},history:{replaceState:(_state,_title,url)=>historyChanges.push({kind:'replace',url}),pushState:(_state,_title,url)=>historyChanges.push({kind:'push',url})},localStorage:{setItem(){}},
   document:{querySelector:selector=>selector.startsWith('#view-')?nodes[selector.slice(6)]||null:null,querySelectorAll:selector=>selector==='.view'?Object.values(nodes):selector==='.nav-item'?viewNames.map(view=>({dataset:{view},classList:classList()})):[]},
-  recentViews:new Map(),viewLoads:{run:(_key,load)=>load()},requestAnimationFrame:callback=>callback(),cancelWorkspaceCodeWarmup:()=>cleanups.push('warmup'),closeInboxMessageHover:()=>cleanups.push('message-hover'),scheduleWorkspaceCodeWarmup(){},stopInboxLive(){},scheduleInboxLive(){},stopPipelineLive(){},schedulePipelineLive(){},pipelinePolling:{activity(){}},setPageHeading:view=>headings.push(view),closeMobileSidebar(){},setLoading:selector=>loads.push(selector),bindViewLinks(){},animateChannelMetrics(){},toast(){},icon:()=>'',escapeHtml:String,closeInboxTagPopover(){},
+  recentViews:new Map(),viewLoads,requestAnimationFrame:callback=>callback(),cancelWorkspaceCodeWarmup:()=>cleanups.push('warmup'),closeInboxMessageHover:()=>cleanups.push('message-hover'),scheduleWorkspaceCodeWarmup(){},stopInboxLive(){},scheduleInboxLive(){},stopPipelineLive(){},schedulePipelineLive(){},pipelinePolling:{activity(){}},setPageHeading:view=>headings.push(view),closeMobileSidebar(){},setLoading:selector=>loads.push(selector),bindViewLinks(){},animateChannelMetrics(){},toast(){},icon:()=>'',escapeHtml:String,closeInboxTagPopover(){},
   conversationPreviewCleanup:null,messageActionsCleanup:null,chatToolsCleanup:null,chatMediaCleanup:null,voiceRecorderCleanup:null,voicePlayersCleanup:null
  };
  runInNewContext('let navigationToken=0,navigationIntent=0;\n'+navigateSource+'\nthis.go=navigate;',context);
- return {state,controller,flushes,rendered,headings,loads,historyChanges,cleanups,go:context.go,setScope:value=>scope=value,setController:value=>context.overviewLayoutController=value};
+ return {state,controller,flushes,rendered,headings,loads,historyChanges,cleanups,go:context.go,setRenderer:(view,render)=>context.renderers[view]=render,setScope:value=>scope=value,setController:value=>context.overviewLayoutController=value};
 }
 
 test('leaving Overview waits for its pending layout save before switching the active view or painting its destination',async()=>{
@@ -58,4 +59,17 @@ test('two quick destination clicks during a flush obey the latest navigation int
 test('a clean Overview takes the normal navigation path without calling or awaiting flush',async()=>{
  const page=subject({dirty:false}),pending=page.go('tasks');assert.equal(page.flushes.length,0);assert.equal(page.state.view,'tasks');assert.deepEqual(page.rendered,[{view:'tasks',scope:'company-a:user-a'}]);await pending;
  assert.deepEqual(page.headings,['tasks']);assert.deepEqual(page.loads,[]);assert.deepEqual(page.cleanups,['warmup','message-hover']);
+});
+
+test('reopening a loading workspace starts a render for the new visit and shares rapid duplicate clicks',async()=>{
+ const page=subject({dirty:false,viewLoads:createViewLoads()}),renders=[];
+ page.setRenderer('contacts',()=>{const gate=deferred();renders.push(gate);return gate.promise;});
+ const abandoned=page.go('contacts');await Promise.resolve();
+ await page.go('overview');
+ const current=page.go('contacts'),duplicate=page.go('contacts');await Promise.resolve();
+ assert.equal(renders.length,2);
+ assert.equal(page.state.view,'contacts');
+ renders[1].resolve();await Promise.all([current,duplicate]);
+ renders[0].resolve();await abandoned;
+ assert.deepEqual(page.headings,['contacts','overview','contacts']);
 });

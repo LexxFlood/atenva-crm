@@ -12,6 +12,7 @@ export function createIntegrationsWorkspace({state,api,escapeHtml,icon,relativeT
 let whatsAppOnboardingView;
 let channelProvider='meta',channelScope='',channelPaintVersion=0,googleChannelPaintVersion=0;
 async function renderChannels({accountsRead=null}={}){
+ metaReportCleanup();metaReportCleanup=()=>{};
  const paint=++channelPaintVersion,navigation=getNavigationToken(),scope=scopedPreference('channels')+JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),state.user?.permissions]);if(channelScope!==scope){channelScope=scope;channelProvider='meta';}
  const root=document.querySelector('#view-meta-ads');
  root.innerHTML=`<div class="section-head channels-heading"><p>Acompanhe investimento, campanhas e resultados dos seus canais de aquisição.</p><button type="button" class="ghost-button" data-view-link="meta">${icon('settings')} Integrações</button></div><div class="channel-tabs" role="tablist" aria-label="Canais de aquisição">${[['meta','Meta Ads','meta.svg'],['google','Google Ads','google-ads.svg']].map(([key,label,logo])=>`<button type="button" role="tab" id="channel-tab-${key}" data-channel-provider="${key}" aria-controls="channel-panel-${key}" aria-selected="${channelProvider===key}" tabindex="${channelProvider===key?'0':'-1'}"><img src="/assets/integrations/${logo}" alt="" width="24" height="24">${label}</button>`).join('')}</div><section role="tabpanel" id="channel-panel-meta" aria-labelledby="channel-tab-meta" ${channelProvider==='meta'?'':'hidden'}><div id="channels-meta-content"></div></section><section role="tabpanel" id="channel-panel-google" aria-labelledby="channel-tab-google" ${channelProvider==='google'?'':'hidden'}><div id="channels-google-content"></div></section>`;
@@ -190,11 +191,61 @@ async function renderMeta(options={}) {
   for(const key of ['agenda','meta']){const card=root.querySelector(`#integration-provider-${key}`);card?.addEventListener('toggle',()=>{if(card.open)void hydrate(key,forceDetails);});}
   if(expanded){const card=root.querySelector(`#integration-provider-${expanded}`);if(card)card.open=true;}
 
-  if(summary.meta&&(state.user?.role==='admin'||state.user?.isMaster))void import('../meta-own-app.js?v=20261111.1').then(({ownMetaAppCard,bindOwnMetaApp})=>{if(!currentIntegration())return;if(state.user?.role==='admin'||state.user?.isMaster){root.querySelector('.meta-login-card')?.insertAdjacentHTML('afterend',ownMetaAppCard(status));const group=root.querySelector('.integration-meta-group');const ownCard=root.querySelector('.own-meta-app');if(group&&ownCard)group.append(ownCard);bindOwnMetaApp({root,status,api,reload:async()=>{integrationDetailReads.clear();await renderMeta({expanded:'meta'});const own=root.querySelector('.own-meta-app');if(own)own.open=true;},isCurrent:()=>navigation===getNavigationToken()&&paintToken===integrationPaintToken&&paintScope===integrationScopeKey()&&state.view==='meta'});}}).catch(error=>{if(currentIntegration())toast('Configuração adicional indisponível',error.message,'error');});
+  const providerOnce=(key,load)=>{
+    const provider=root.querySelector(`#integration-provider-${key}`);
+    if(!provider)return;
+    const start=()=>{
+      if(!provider.open||!currentIntegration())return;
+      provider.removeEventListener('toggle',start);
+      void load();
+    };
+    provider.addEventListener('toggle',start);
+    start();
+  };
+  if(summary.meta&&(state.user?.role==='admin'||state.user?.isMaster))providerOnce('meta',async()=>{
+    try{
+      const {ownMetaAppCard,bindOwnMetaApp}=await import('../meta-own-app.js?v=20261111.1');
+      if(!currentIntegration()||!(state.user?.role==='admin'||state.user?.isMaster))return;
+      const group=root.querySelector('.integration-meta-group');
+      if(!group)return;
+      group.insertAdjacentHTML('beforeend',ownMetaAppCard(status));
+      if(options.openOwnApp)group.querySelector('.own-meta-app').open=true;
+      bindOwnMetaApp({root,status,api,reload:async()=>{
+        integrationDetailReads.clear();
+        await renderMeta({expanded:'meta',openOwnApp:true});
+      },isCurrent:currentIntegration});
+    }catch(error){if(currentIntegration())toast('Configuração adicional indisponível',error.message,'error');}
+  });
   if(status.own_app?.configured){const oauth=root.querySelector('#connect-meta-oauth');if(oauth)oauth.hidden=true;const readiness=root.querySelector('.integration-readiness');if(readiness)readiness.innerHTML='<div><h3>Aplicativo próprio deste cliente</h3><p>As credenciais pertencem à empresa. Confira as permissões e teste cada canal; a validação do token não confirma aprovação de produção.</p></div>';const authorize=root.querySelector('#authorize-instagram');if(authorize)authorize.hidden=true;}
   bindInstagramIntegration();
   bindGoogleAdsCard();
-  const setup=root.querySelector('.connection-setup');if(setup){const manual=root.querySelector('#meta-config-form');if(manual)manual.hidden=true;const loading=document.createElement('p');loading.setAttribute('role','status');loading.textContent='Carregando opções de conexão…';setup.prepend(loading);void import('../whatsapp-onboarding.js?v=20261107.2').then(onboarding=>{if(!currentIntegration())return;loading.remove();if(manual)manual.hidden=false;whatsAppOnboardingView=onboarding.whatsAppOnboardingView;installOfficialWhatsAppConnect(status);}).catch(error=>{if(!currentIntegration())return;loading.textContent='Não foi possível carregar as opções de conexão: '+error.message;const retry=document.createElement('button');retry.className='ghost-button';retry.textContent='Tentar novamente';retry.onclick=()=>renderMeta({expanded:'whatsapp'});setup.prepend(retry);});}
+  const setup=root.querySelector('.connection-setup');
+  if(setup){
+    const manual=root.querySelector('#meta-config-form');
+    if(manual)manual.hidden=true;
+    providerOnce('whatsapp',async()=>{
+      const loading=document.createElement('p');
+      loading.setAttribute('role','status');
+      loading.textContent='Carregando opções de conexão…';
+      setup.prepend(loading);
+      try{
+        const onboarding=await import('../whatsapp-onboarding.js?v=20261107.2');
+        if(!currentIntegration())return;
+        loading.remove();
+        if(manual)manual.hidden=false;
+        whatsAppOnboardingView=onboarding.whatsAppOnboardingView;
+        installOfficialWhatsAppConnect(status);
+      }catch(error){
+        if(!currentIntegration())return;
+        loading.textContent='Não foi possível carregar as opções de conexão: '+error.message;
+        const retry=document.createElement('button');
+        retry.className='ghost-button';
+        retry.textContent='Tentar novamente';
+        retry.onclick=()=>renderMeta({expanded:'whatsapp'});
+        setup.prepend(retry);
+      }
+    });
+  }
   document.querySelector('#retry-integrations')?.addEventListener('click',()=>renderMeta());
   document.querySelector('#connect-google')?.addEventListener('click',async event=>{event.currentTarget.disabled=true;try{const result=await api('/api/integrations/google/start');location.href=result.url;}catch(error){toast('Não foi possível conectar',error.message,'error');event.currentTarget.disabled=false;}});
   document.querySelector('#sync-google')?.addEventListener('click',async event=>{event.currentTarget.disabled=true;try{const result=await api('/api/integrations/google/sync',{method:'POST',body:{},timeoutMs:45_000,suppressSessionExpiry:true});toast('Agendas sincronizadas',`${result.events} evento(s) de ${result.calendars} agenda(s) atualizados.`);await renderMeta();}catch(error){toast('Não foi possível sincronizar',error.message,'error');event.currentTarget.disabled=false;}});
@@ -325,7 +376,7 @@ function openWhatsAppDirectConnect() {
 }
 
 
-return {renderMeta,renderChannels,animateMetrics,reset(){channelScope='';channelProvider='meta';channelPaintVersion++;googleChannelPaintVersion++;metaAdsPaintVersion++;integrationPaintToken++;integrationDetailReads.clear();metaReportCleanup();metaReportCleanup=()=>{};}};
+return {renderMeta,renderChannels,animateMetrics,closeChannels(){metaReportCleanup();metaReportCleanup=()=>{};},reset(){channelScope='';channelProvider='meta';channelPaintVersion++;googleChannelPaintVersion++;metaAdsPaintVersion++;integrationPaintToken++;integrationDetailReads.clear();metaReportCleanup();metaReportCleanup=()=>{};}};
 }
 
 // The same official connection flow is available from the tenant's administration.

@@ -76,12 +76,16 @@ export function mountPresentation(node,getModel,{singleView=false}={}){
  const persistent='.panel-header,.metric-label,.metric-icon,.insight-chart-title,.insights-block-tools,.insights-block-display,.overview-block-tools,.overview-block-size,.insights-custom-description,.overview-resize-handle,.insights-funnel-summary,.insights-funnel-explanation,[data-presentation-persist]';
  const native=[...node.children].filter(el=>!el.matches(persistent)),original=new Map(native.map(el=>[el,el.style.display]));
  const host=document.createElement('div');host.className='block-presentation-host';host.hidden=true;node.append(host);
- let previous='',model=null,lastWidth=0,currentType='default',disposed=false;
+ let previous='',model=null,lastWidth=0,currentType='default',disposed=false,observer=null;
  const measure=()=>Math.max(260,Math.round(host.getBoundingClientRect().width||node.clientWidth||752)-32);
  const apply=(type='default')=>{
   if(disposed)return;hoverBinding.hide();currentType=type;const next=getModel();for(const el of native)el.style.display=type==='default'?original.get(el):'none';host.hidden=type==='default';node.dataset.presentation=type;
+  if(type==='default'&&observer){observer.disconnect();observer=null;}
+  else if(type!=='default'&&!observer&&globalThis.ResizeObserver){
+   observer=new ResizeObserver(()=>{if(!node.isConnected){observer?.disconnect();observer=null;return;}apply(currentType);});
+   observer.observe(host);
+  }
   const width=type==='default'?0:measure();if(type!=='default'&&(previous!==type||model!==next||Math.abs(lastWidth-width)>=4)){const bodyModel=next?.caption&&node.querySelector(':scope>.insights-funnel-explanation')?{...next,caption:''}:next;host.innerHTML=renderPresentation(bodyModel,type,{width,singleView});previous=type;model=next;lastWidth=width;}
  };
- const observer=globalThis.ResizeObserver?new ResizeObserver(()=>{if(!node.isConnected){observer.disconnect();return;}if(currentType!=='default'&&!host.hidden)apply(currentType);}):null;observer?.observe(host);
  return {apply,choices:()=>presentationChoices(getModel()?.kind),destroy(){if(disposed)return;disposed=true;hoverBinding.destroy();observer?.disconnect();for(const el of native)el.style.display=original.get(el);host.remove();for(const {el,hidden}of supplementary)el.hidden=hidden;delete node.dataset.presentation;}};
 }

@@ -6,13 +6,15 @@ export function createAgentWorkspace(runtime){
 function workspaceStyles(){if(!document.head||document.getElementById?.('agent-workspace-style'))return;const link=document.createElement('link');link.id='agent-workspace-style';link.rel='stylesheet';link.href='/assets/agent-workspace.css?v=20261130.1';document.head.append(link);}
 let agentRenderVersion=0;
 let settingsDraft=null,settingsDraftScope=null;
-async function renderAgent() {
+async function renderAgent({initialRead}={}) {
   const context=runtime.captureContext('agent'),{api,toast}=context;if(!context.isCurrent())return;workspaceStyles();
   const version=++agentRenderVersion,scope=scopedPreference('agent-load');
   setLoading('#view-agent');
   const query = new URLSearchParams();
   if (state.agentCommandSessionId) query.set('session_id', state.agentCommandSessionId);
-  const workspace = await api(`/api/agent/workspace?${query}`);
+  const result=initialRead?await initialRead:{value:await api(`/api/agent/workspace?${query}`)};
+  if(result.error)throw result.error;
+  const workspace=result.value;
   if(version!==agentRenderVersion||scope!==scopedPreference('agent-load')||state.view!=='agent'||!context.isCurrent())return;
   state.agentConfig = workspace.config;
   state.agentCommandSessions = workspace.sessions;

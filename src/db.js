@@ -446,6 +446,7 @@ function ensurePerformanceIndexes() {
     CREATE INDEX IF NOT EXISTS idx_scheduled_messages_conversation ON scheduled_messages(conversation_id,status,send_at);
     CREATE INDEX IF NOT EXISTS idx_contacts_company_updated ON contacts(company_id,updated_at DESC,id DESC);
     CREATE INDEX IF NOT EXISTS idx_contacts_company_created_day ON contacts(company_id,date(created_at));
+    CREATE INDEX IF NOT EXISTS idx_knowledge_active_conflicts ON knowledge_documents(company_id,lower(category),lower(title)) WHERE status='active';
     CREATE INDEX IF NOT EXISTS idx_revenue_journey_deal_stage ON revenue_journey_events(company_id,deal_id,stage_id,occurred_at)
       WHERE event_name IN('stage_changed','qualified_lead','proposal');`);
 }

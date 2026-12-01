@@ -25,6 +25,7 @@ import {bindTaskLinks} from './assets/task-links.js';
 import {bindMobileViewport} from './assets/mobile-viewport.js';
 import {systemTourSteps,productTourVersion} from './assets/product-tour.js';
 import {bindFunnelDropdown} from './assets/funnel-dropdown.js';
+import {gmailInboxPath} from './assets/gmail-page.js?v=20261109.5';
 import {workspaceReadMaxAge,workspaceReadKey,mutationAffectedViews,workspaceWarmReads,workspaceWarmReadOptions,warmWorkspaceCode,createIdleCodeWarmup,createViewLoads} from './assets/workspace-performance.js';
 import {decorateInsights,companyAvatar,bindCompanyAvatarFallbacks} from './assets/workspace-visuals.js';
 import {bindTaskCellEditors} from './assets/task-cell-editor.js';
@@ -729,8 +730,13 @@ function configurePadockNavigation(user){
  if(!enabled){padockWorkspace?.close();document.querySelectorAll('.padock-workspace').forEach(el=>el.classList.remove('padock-workspace'));}
 }
 async function renderPadock(view){
- if(!padockWorkspace){const {createPadockWorkspace}=await import('./assets/padock-workspace.js');padockWorkspace=createPadockWorkspace({api,toast,icon,navigate,getUser:()=>state.user,isCurrent:view=>state.view===view});}
- return padockWorkspace.render(view);
+ const context=lazyWorkspaceContext(view);
+ if(!padockWorkspace){
+  const {createPadockWorkspace}=await import('./assets/padock-workspace.js');
+  if(!context.isCurrent())return;
+  padockWorkspace ||= createPadockWorkspace({api,toast,icon,navigate,getUser:()=>state.user,isCurrent:view=>state.view===view});
+ }
+ if(context.isCurrent())return padockWorkspace.render(view);
 }
 
 function syncCompanyAddress(user = state.user) {
@@ -1123,7 +1129,7 @@ function overviewQuery(){
 async function renderOverview() {
   const version=++overviewRenderVersion,scope=scopedPreference('overview-layout');
   const previous=overviewLayoutController,hadEdits=previous?.isDirty();
-  if(previous){const ok=await previous.flush();if(version!==overviewRenderVersion||scope!==scopedPreference('overview-layout')||state.view!=='overview')return;if(!ok){if(state.dashboard?.range){state.dashboardRange={...state.dashboard.range};state.dashboardPeriod=selectedReportPeriod(state.dashboardRange,overviewReportPeriods,'custom');for(const [id,value]of [['dashboard-start',state.dashboardRange.start],['dashboard-end',state.dashboardRange.end],['dashboard-period',state.dashboardPeriod]]){const field=document.getElementById(id);if(field)field.value=value;}}return;}previous.dispose();if(overviewLayoutController===previous)overviewLayoutController=null;}
+  if(previous){const ok=!hadEdits||await previous.flush();if(version!==overviewRenderVersion||scope!==scopedPreference('overview-layout')||state.view!=='overview')return;if(!ok){if(state.dashboard?.range){state.dashboardRange={...state.dashboard.range};state.dashboardPeriod=selectedReportPeriod(state.dashboardRange,overviewReportPeriods,'custom');for(const [id,value]of [['dashboard-start',state.dashboardRange.start],['dashboard-end',state.dashboardRange.end],['dashboard-period',state.dashboardPeriod]]){const field=document.getElementById(id);if(field)field.value=value;}}return;}previous.dispose();if(overviewLayoutController===previous)overviewLayoutController=null;}
   setLoading('#view-overview');
   const query = overviewQuery();
   const dashboard=await api(`/api/dashboard?${query}`,hadEdits?{dedupe:false}:{});
@@ -1413,6 +1419,12 @@ document.addEventListener('keydown',event=>{
 
 function selectInboxConversation(id){inboxComposerBinding?.flush();closeInboxMessageHover();if(state.selectedConversation?.id===id&&document.querySelector('#message-form')&&!document.querySelector('#view-inbox .chat-column[aria-busy="true"]')){acknowledgeInboxRead(state.selectedConversation);document.querySelector('#message-form textarea')?.focus({preventScroll:true});return;}if(state.selectedConversation)rememberConversation(state.selectedConversation);return renderInbox(id);}
 
+function inboxBootstrapPath(selectedId,mobile){
+  const query=new URLSearchParams(selectedId?{conversation_id:String(selectedId)}:{open_first:mobile||inboxSelectionDismissed?'0':'1'});
+  query.set('list_delta','1');
+  return `/api/inbox/bootstrap?${query}`;
+}
+
 async function renderInbox(preselectedId) {
   if(!state.user||state.view!=='inbox')return;
   if(preselectedId)inboxSelectionDismissed=false;
@@ -1445,9 +1457,7 @@ async function renderInbox(preselectedId) {
   let loadedConversation=null;
   if (refreshListFirst) {
     try {
-      const query=new URLSearchParams(selectedId?{conversation_id:String(selectedId)}:{open_first:mobile||inboxSelectionDismissed?'0':'1'});
-      query.set('list_delta','1');
-      const bootstrap=await api(`/api/inbox/bootstrap?${query}`);
+      const bootstrap=await api(inboxBootstrapPath(selectedId,mobile));
       if(!isCurrent())return;
       state.conversations=sortInboundActivity(bootstrap.conversations);state.inboxListVersion=bootstrap.list_version||'';loadedConversation=bootstrap.conversation;
       state.conversationsLoadedAt = Date.now();
@@ -2124,7 +2134,14 @@ async function renderPipeline({reuse=false,preserve=false,fresh=false}={}) {
 }
 
 function pipelineToolsHtml(){return `<div class="pipeline-filterbar"><label>Período<select id="pipeline-period">${reportPeriodOptions(pipelineFilter,{preferred:pipelineFilter.preset,allowAll:true})}</select></label><label>De<input type="date" id="pipeline-start" value="${pipelineFilter.start}"></label><label>Até<input type="date" id="pipeline-end" value="${pipelineFilter.end}"></label><label>Status<select id="pipeline-status">${[['open','Em aberto'],['won','Ganhos'],['lost','Perdidos'],['deleted','Excluídos'],['all','Todos os negócios']].map(([value,label])=>`<option value="${value}" ${pipelineFilter.status===value?'selected':''}>${label}</option>`).join('')}</select></label><div class="pipeline-view-toggle" role="group" aria-label="Visualização do funil"><button type="button" data-pipeline-view="kanban" aria-pressed="${pipelineFilter.mode==='kanban'}">${icon('pipeline')} Funil</button><button type="button" data-pipeline-view="list" aria-pressed="${pipelineFilter.mode==='list'}">${icon('menu')} Lista</button></div></div><p class="pipeline-filter-note">Abertos: entrada no funil · ganhos e perdidos: fechamento · excluídos: exclusão. Classifique clientes e colaboradores na Lista ou em Conversas para evitar novos leads automáticos.</p>`;}
-function pipelineContentHtml(){const p=state.pipeline;if(pipelineFilter.mode==='kanban')return `<div class="pipeline-board" style="grid-template-columns:repeat(${Math.max(3,p.stages.length)},minmax(250px,1fr))">${p.stages.map(stage=>renderStage(stage,p.deals.filter(d=>d.stage_id===stage.id))).join('')}</div>`;return `<div class="pipeline-list-layout pipeline-list-full"><div class="panel pipeline-table-wrap">${pipelineBulkToolbarHtml()}<table class="data-table pipeline-list-table"><thead><tr><th class="deal-select-cell"><input type="checkbox" id="select-visible-deals" aria-label="Selecionar todos os negócios exibidos" ${p.deals.some(deal=>deal.status!=='deleted')?'':'disabled'}></th><th>Negócio</th><th>Contato</th><th>Etapa</th><th>Valor</th><th>Responsável</th><th>Status</th></tr></thead><tbody>${p.deals.slice(0,pipelineListVisible).map(pipelineListRow).join('')||'<tr><td colspan="7">Nenhum negócio neste filtro.</td></tr>'}</tbody></table>${pipelineListVisible<p.deals.length?`<button type="button" class="ghost-button" data-load-pipeline-list style="margin:16px">Carregar mais ${Math.min(pipelineListPageSize,p.deals.length-pipelineListVisible)} negócios (${pipelineListVisible} de ${p.deals.length} exibidos)</button>`:''}</div></div>`;}
+function pipelineContentHtml(){const p=state.pipeline;if(pipelineFilter.mode==='kanban'){
+ const dealsByStage=new Map();
+ for(const deal of p.deals){
+  let deals=dealsByStage.get(deal.stage_id);
+  if(!deals){deals=[];dealsByStage.set(deal.stage_id,deals);}
+  deals.push(deal);
+ }
+ return `<div class="pipeline-board" style="grid-template-columns:repeat(${Math.max(3,p.stages.length)},minmax(250px,1fr))">${p.stages.map(stage=>renderStage(stage,dealsByStage.get(stage.id)||[])).join('')}</div>`;}return `<div class="pipeline-list-layout pipeline-list-full"><div class="panel pipeline-table-wrap">${pipelineBulkToolbarHtml()}<table class="data-table pipeline-list-table"><thead><tr><th class="deal-select-cell"><input type="checkbox" id="select-visible-deals" aria-label="Selecionar todos os negócios exibidos" ${p.deals.some(deal=>deal.status!=='deleted')?'':'disabled'}></th><th>Negócio</th><th>Contato</th><th>Etapa</th><th>Valor</th><th>Responsável</th><th>Status</th></tr></thead><tbody>${p.deals.slice(0,pipelineListVisible).map(pipelineListRow).join('')||'<tr><td colspan="7">Nenhum negócio neste filtro.</td></tr>'}</tbody></table>${pipelineListVisible<p.deals.length?`<button type="button" class="ghost-button" data-load-pipeline-list style="margin:16px">Carregar mais ${Math.min(pipelineListPageSize,p.deals.length-pipelineListVisible)} negócios (${pipelineListVisible} de ${p.deals.length} exibidos)</button>`:''}</div></div>`;}
 function pipelineListRow(deal){
  const p=state.pipeline,deleted=deal.status==='deleted',name=dealBusinessName(deal),stage=p.stages.find(item=>item.id===deal.stage_id)?.name||'—',owner=deal.owner_name||'Sem responsável';
  return `<tr data-deal-list-row="${deal.id}"><td class="deal-select-cell"><input type="checkbox" data-select-deal="${deal.id}" aria-label="Selecionar negócio ${escapeHtml(deal.title)}" ${deleted?'disabled title="Negócio excluído: somente consulta"':''}></td><td><div class="deal-list-record"><div class="deal-list-title"><span class="deal-list-task-slot">${deleted?'':dealTaskButton(deal)}</span><button type="button" class="link-button" data-open-list-deal="${deal.id}" title="${escapeHtml(name)}" ${deleted?'disabled':''}>${escapeHtml(name)}</button></div>${dealLeadFields(deal,state.leadSources||[])}</div></td><td><div class="deal-list-contact"><div class="deal-list-contact-name" title="${escapeHtml(deal.contact_name)}"><span>${escapeHtml(deal.contact_name)}</span></div><label class="deal-list-contact-type"><span>Tipo de contato</span>${deleted?`<strong class="deal-list-type-readonly">${deal.commercial_type?escapeHtml(contactTypes.find(([value])=>value===contactType(deal))?.[1]||'Outros'):'—'}</strong>`:`<select class="deal-contact-type" data-deal-contact-type="${deal.contact_id}" data-source-deal-id="${deal.id}" aria-label="Tipo de contato de ${escapeHtml(deal.contact_name)}">${contactTypes.map(([value,label])=>`<option value="${value}" ${contactType(deal)===value?'selected':''}>${label}</option>`).join('')}</select>`}</label></div></td><td><div class="deal-list-cell-value"><span title="${escapeHtml(stage)}">${escapeHtml(stage)}</span></div></td><td><div class="deal-list-cell-value deal-list-money">${money(deal.value_cents)}</div></td><td><div class="deal-list-cell-value"><span title="${escapeHtml(owner)}">${escapeHtml(owner)}</span></div></td><td><div class="deal-list-cell-value deal-list-status">${({open:'Em aberto',won:'Ganho',lost:'Perdido',deleted:'Excluído'})[deal.status]}</div></td></tr>`;
@@ -2419,28 +2436,52 @@ function bindContactViewSelector(contactScope){
 }
 function contactSortSelectorHtml(value,companies=false){return `<span class="contact-filter-control"><select id="contact-sort" aria-label="Ordenar ${companies?'empresas':'contatos'}">${contactSortOptions.map(([key,label])=>`<option value="${key}" ${contactSortValue(value)===key?'selected':''}>${label}</option>`).join('')}</select></span>`;}
 function contactCompanyCardsHtml(items){return items.map(org=>`<article class="panel organization-card" data-organization-id="${org.id}"><span class="mini-avatar">${initials(org.name)}</span><div><h3>${escapeHtml(org.name)}</h3><p>${org.contact_count} contato(s) · ${money(org.pipeline_value)} em aberto</p>${org.segment?`<span class="stage-badge">${escapeHtml(org.segment)}</span>`:''}</div></article>`).join('')||'<div class="empty-state"><h3>Nenhuma empresa</h3><p>Crie a primeira empresa e vincule seus contatos.</p></div>';}
+let contactRenderVersion=0;
 async function renderContacts() {
+  const version=++contactRenderVersion;
   refreshVisibleContactPage=null;
   setLoading('#view-contacts');
   const {contactScope,browserPrefs,initialQuery,activeFilters:storedFilters}=contactReadQuery();let activeFilters=storedFilters;
-  const [initialContacts,organizations]=await Promise.all([api(`/api/contacts/page?${initialQuery}`),api('/api/organizations')]);
-  if(contactScope!==scopedPreference('contact-browser'))return;
-  let contactResponse=initialContacts;
-  state.organizations=organizations;
-  const rememberContacts=items=>{state.contacts=[...new Map([...state.contacts.filter(c=>state.selectedContacts.has(c.id)),...items].map(c=>[c.id,c])).values()];};
-  rememberContacts(contactResponse.items);
   if(state.contactViewScope!==contactScope){state.contactViewScope=contactScope;state.contactViewChoice=['people','companies'].includes(browserPrefs.view);state.contactView=browserPrefs.view==='companies'?'companies':'people';}
+  const companies=state.contactView==='companies',navigation=navigationToken;
+  const current=()=>version===contactRenderVersion&&navigation===navigationToken&&state.view==='contacts'&&contactScope===scopedPreference('contact-browser');
+  let initialContacts,organizations;
+  try{
+    [initialContacts,organizations]=await Promise.all([
+      companies?null:api(`/api/contacts/page?${initialQuery}`),
+      companies||activeFilters.company?api('/api/organizations'):null
+    ]);
+  }finally{if(current())document.querySelector('#view-contacts').classList.remove('is-loading');}
+  if(!current())return;
+  const organizationOptions=items=>items.map(org=>`<option value="${org.id}">${escapeHtml(org.name)}</option>`).join('');
   if(state.contactView==='companies'){
-    document.querySelector('#view-contacts').innerHTML=`<div class="section-head"><div><h2>Empresas</h2><p>Cada empresa pode reunir vários contatos e oportunidades.</p></div><div class="section-actions"><button class="primary-button" id="new-organization">${icon('plus')} Nova empresa</button></div></div><div class="table-panel"><div class="table-toolbar contact-toolbar"><div class="contact-search-group">${contactViewSelectorHtml()}<div class="inbox-search">${icon('search')}<input id="organization-search" placeholder="Pesquisar empresa" aria-label="Pesquisar empresas" value="${escapeHtml(browserPrefs.companyQuery||'')}" /></div>${contactSortSelectorHtml(browserPrefs.companySort,true)}</div></div></div><div class="organization-grid">${contactCompanyCardsHtml(sortContactRecords(state.organizations,browserPrefs.companySort))}</div>`;
+    document.querySelector('#view-contacts').innerHTML=`<div class="section-head"><div><h2>Empresas</h2><p>Cada empresa pode reunir vários contatos e oportunidades.</p></div><div class="section-actions"><button class="primary-button" id="new-organization">${icon('plus')} Nova empresa</button></div></div><div class="table-panel"><div class="table-toolbar contact-toolbar"><div class="contact-search-group">${contactViewSelectorHtml()}<div class="inbox-search">${icon('search')}<input id="organization-search" placeholder="Pesquisar empresa" aria-label="Pesquisar empresas" value="${escapeHtml(browserPrefs.companyQuery||'')}" /></div>${contactSortSelectorHtml(browserPrefs.companySort,true)}</div></div></div><div class="organization-grid">${contactCompanyCardsHtml(sortContactRecords(organizations,browserPrefs.companySort))}</div>`;
     bindContactViewSelector(contactScope);
     const organizationSearch=document.querySelector('#organization-search'),organizationSort=document.querySelector('#contact-sort'),organizationGrid=document.querySelector('#view-contacts .organization-grid');const filterOrganizations=()=>{if(contactScope!==scopedPreference('contact-browser')||state.view!=='contacts'||!organizationGrid.isConnected)return;const query=organizationSearch.value.trim().toLocaleLowerCase('pt-BR');document.querySelectorAll('#view-contacts [data-organization-id]').forEach(card=>{card.hidden=!card.textContent.toLocaleLowerCase('pt-BR').includes(query);});try{const saved=JSON.parse(localStorage.getItem(contactScope)||'{}')||{};localStorage.setItem(contactScope,JSON.stringify({...saved,companyQuery:organizationSearch.value}));}catch{}};organizationSearch.addEventListener('input',filterOrganizations);filterOrganizations();
-    organizationSort.onchange=()=>{if(contactScope!==scopedPreference('contact-browser')||state.view!=='contacts'||!organizationGrid.isConnected)return;const sort=contactSortValue(organizationSort.value);organizationGrid.innerHTML=contactCompanyCardsHtml(sortContactRecords(state.organizations,sort));filterOrganizations();try{const saved=JSON.parse(localStorage.getItem(contactScope)||'{}')||{};localStorage.setItem(contactScope,JSON.stringify({...saved,companySort:sort}));}catch{}};
+    organizationSort.onchange=()=>{if(contactScope!==scopedPreference('contact-browser')||state.view!=='contacts'||!organizationGrid.isConnected)return;const sort=contactSortValue(organizationSort.value);organizationGrid.innerHTML=contactCompanyCardsHtml(sortContactRecords(organizations,sort));filterOrganizations();try{const saved=JSON.parse(localStorage.getItem(contactScope)||'{}')||{};localStorage.setItem(contactScope,JSON.stringify({...saved,companySort:sort}));}catch{}};
     document.querySelector('#new-organization').addEventListener('click',async()=>{const name=prompt('Nome da empresa');if(!name)return;try{await api('/api/organizations',{method:'POST',body:{name}});toast('Empresa criada','Agora ela pode receber vários contatos.');await renderContacts();}catch(error){toast('Não foi possível criar',error.message,'error');}});return;
   }
+  let contactResponse=initialContacts;
+  const rememberContacts=items=>{state.contacts=[...new Map([...state.contacts.filter(c=>state.selectedContacts.has(c.id)),...items].map(c=>[c.id,c])).values()];};
+  rememberContacts(contactResponse.items);
   document.querySelector('#view-contacts').innerHTML = `<div class="section-head contact-section-head"><div><h2>Contatos</h2><p><span class="stage-badge contact-total-count">${contactResponse.total} contatos</span>Uma visão única de cada pessoa, sua origem e o funil atual.</p></div><div class="section-actions contact-transfer-actions"><button type="button" class="ghost-button" id="import-contacts">${contactTransferIcon('import')} Importar contatos</button><button type="button" class="ghost-button" id="export-contacts">${contactTransferIcon('export')} Exportar contatos</button><button type="button" class="primary-button" id="new-manual-conversation" data-permission="conversations.create">${icon('plus')} Nova conversa</button></div></div><div class="table-panel"><div class="table-toolbar contact-toolbar"><div class="contact-search-group">${contactViewSelectorHtml()}<div class="inbox-search">${icon('search')}<input id="contact-search" placeholder="Pesquisar nome ou empresa" aria-label="Pesquisar contatos" /></div>${contactSortSelectorHtml(browserPrefs.sort)}</div><div class="bulk-actions contact-selection-actions" role="group" aria-label="Ações nos contatos selecionados"><span id="contact-toolbar-selection" role="status">Selecione contatos para agir</span><button type="button" class="ghost-button" id="contacts-to-campaign" disabled>${icon('send')} Disparo</button><button type="button" class="ghost-button danger-outline" id="delete-contacts" disabled>${icon('trash')} Excluir</button></div></div><div class="contact-table-scroll" tabindex="0" role="region" aria-label="Lista de contatos"><table class="data-table contact-table"><thead><tr><th><input type="checkbox" id="select-all-contacts" aria-label="Selecionar contatos desta página"></th><th>Contato</th><th>Tipo de Contato</th><th>Empresa</th><th>Funil</th><th>Etapa</th><th>Canal de aquisição</th><th>Valor</th><th>Fit</th></tr></thead><tbody id="contact-body"></tbody></table></div></div>`;
-  document.querySelector('#view-contacts .table-toolbar').insertAdjacentHTML('afterend',`<details class="contact-filters contact-filter-disclosure" aria-label="Filtros de contatos"><summary class="contact-filters-heading"><span>${icon('sliders')}<strong>Filtros</strong><small id="contact-filter-count"></small></span>${icon('chevron')}</summary><div class="contact-filter-body"><div class="contact-filter-grid"><label><span>Pesquisar por</span><span class="contact-filter-control"><select id="contact-search-scope" aria-label="Pesquisar por"><option value="all">Nome ou empresa</option><option value="name">Somente contato</option><option value="company">Somente empresa</option></select></span></label><label><span>Empresa</span><span class="contact-filter-control"><select id="contact-company-filter"><option value="">Todas</option>${state.organizations.map(org=>`<option value="${org.id}">${escapeHtml(org.name)}</option>`).join('')}</select></span></label><label><span>Funil</span><span class="contact-filter-control"><select id="contact-pipeline-filter"><option value="">Todos</option>${contactResponse.options.pipelines.map(({id,name})=>`<option value="${id}">${escapeHtml(name)}</option>`).join('')}</select></span></label><label><span>Etapa comercial</span><span class="contact-filter-control"><select id="contact-stage-filter"><option value="">Todas</option>${contactResponse.options.stages.map(value=>`<option>${escapeHtml(value)}</option>`).join('')}</select></span></label><label><span>Canal de aquisição</span><span class="contact-filter-control"><select id="contact-acquisition-filter"><option value="">Todos</option>${contactResponse.options.acquisition.map(value=>`<option>${escapeHtml(value)}</option>`).join('')}</select></span></label><label><span>Qualificação</span><span class="contact-filter-control"><select id="contact-qualification-filter"><option value="">Todas</option><option value="lead">Lead</option><option value="mql">MQL</option><option value="sql">SQL</option><option value="customer">Cliente</option></select></span></label><label><span>Ciclo</span><span class="contact-filter-control"><select id="contact-lifecycle-filter"><option value="">Todos</option><option value="lead">Em prospecção</option><option value="customer">Cliente</option><option value="inactive">Inativo/retomada</option></select></span></label></div><footer class="contact-filter-footer"><button type="button" class="ghost-button" id="clear-contact-filters">Limpar filtros</button><button type="button" class="primary-button" id="apply-contact-filters">Salvar e aplicar</button></footer></div></details>`);
+  document.querySelector('#view-contacts .table-toolbar').insertAdjacentHTML('afterend',`<details class="contact-filters contact-filter-disclosure" aria-label="Filtros de contatos"><summary class="contact-filters-heading"><span>${icon('sliders')}<strong>Filtros</strong><small id="contact-filter-count"></small></span>${icon('chevron')}</summary><div class="contact-filter-body"><div class="contact-filter-grid"><label><span>Pesquisar por</span><span class="contact-filter-control"><select id="contact-search-scope" aria-label="Pesquisar por"><option value="all">Nome ou empresa</option><option value="name">Somente contato</option><option value="company">Somente empresa</option></select></span></label><label><span>Empresa</span><span class="contact-filter-control"><select id="contact-company-filter"><option value="">Todas</option>${organizationOptions(organizations||[])}</select></span></label><label><span>Funil</span><span class="contact-filter-control"><select id="contact-pipeline-filter"><option value="">Todos</option>${contactResponse.options.pipelines.map(({id,name})=>`<option value="${id}">${escapeHtml(name)}</option>`).join('')}</select></span></label><label><span>Etapa comercial</span><span class="contact-filter-control"><select id="contact-stage-filter"><option value="">Todas</option>${contactResponse.options.stages.map(value=>`<option>${escapeHtml(value)}</option>`).join('')}</select></span></label><label><span>Canal de aquisição</span><span class="contact-filter-control"><select id="contact-acquisition-filter"><option value="">Todos</option>${contactResponse.options.acquisition.map(value=>`<option>${escapeHtml(value)}</option>`).join('')}</select></span></label><label><span>Qualificação</span><span class="contact-filter-control"><select id="contact-qualification-filter"><option value="">Todas</option><option value="lead">Lead</option><option value="mql">MQL</option><option value="sql">SQL</option><option value="customer">Cliente</option></select></span></label><label><span>Ciclo</span><span class="contact-filter-control"><select id="contact-lifecycle-filter"><option value="">Todos</option><option value="lead">Em prospecção</option><option value="customer">Cliente</option><option value="inactive">Inativo/retomada</option></select></span></label></div><footer class="contact-filter-footer"><button type="button" class="ghost-button" id="clear-contact-filters">Limpar filtros</button><button type="button" class="primary-button" id="apply-contact-filters">Salvar e aplicar</button></footer></div></details>`);
   bindViewLinks();
   bindContactRows();
+  const disclosure=document.querySelector('.contact-filter-disclosure');
+  const companySelect=document.querySelector('#contact-company-filter');
+  disclosure.addEventListener('toggle',async()=>{
+    if(!disclosure.open||organizations||companySelect.disabled||!companySelect.isConnected)return;
+    companySelect.disabled=true;
+    try{
+      const items=await api('/api/organizations');
+      if(contactScope!==scopedPreference('contact-browser')||!companySelect.isConnected)return;
+      organizations=items;
+      companySelect.insertAdjacentHTML('beforeend',organizationOptions(items));
+    }catch(error){
+      if(contactScope===scopedPreference('contact-browser')&&state.view==='contacts'&&companySelect.isConnected)toast('Não foi possível carregar as empresas',error.message,'error');
+    }finally{companySelect.disabled=false;}
+  });
   const filterNames=['company','pipeline','stage','acquisition','qualification','lifecycle'];
   filterNames.forEach(name=>{const select=document.querySelector(`#contact-${name}-filter`);select.value=activeFilters[name]||'';activeFilters[name]=select.value;});
   const updateFilterCount=()=>{const count=filterNames.filter(name=>activeFilters[name]).length;document.querySelector('#contact-filter-count').textContent=count?`${count} ativo${count===1?'':'s'}`:'Abrir filtros';};
@@ -2759,7 +2800,13 @@ function paintTasks() {
   const tableScroll=taskHost.dataset.calendarPaintKey===paintKey?taskHost.querySelector('.task-table-scroll'):null,tablePosition=tableScroll?{top:tableScroll.scrollTop,left:tableScroll.scrollLeft}:null;
   taskHost.dataset.calendarPaintKey=paintKey;
 
-  const filteredTasks=(state.taskView==='list'?state.tasks.filter(task=>task.source!=='google'):state.tasks).filter(task=>(taskFilters.type==='all'||(task.source==='google'?'meeting':task.type)===taskFilters.type)&&taskMatchesPeriod(task,taskFilters.period,taskFilters.custom)).map(task=>({...task,task_type_definition:taskDefinition(task,taskCatalog.items)})).filter(task=>state.taskView!=='list'||!taskListQuery.trim()||[task.title,task.description,task.contact_name,task.deal_title,task.assigned_name].some(value=>String(value||'').toLocaleLowerCase('pt-BR').includes(taskListQuery.trim().toLocaleLowerCase('pt-BR'))));
+  const listView=state.taskView==='list',query=listView?taskListQuery.trim().toLocaleLowerCase('pt-BR'):'',now=new Date();
+  const filteredTasks=state.tasks.filter(task=>
+    (!listView||task.source!=='google')&&
+    (taskFilters.type==='all'||(task.source==='google'?'meeting':task.type)===taskFilters.type)&&
+    taskMatchesPeriod(task,taskFilters.period,taskFilters.custom,now)&&
+    (!query||[task.title,task.description,task.contact_name,task.deal_title,task.assigned_name].some(value=>String(value||'').toLocaleLowerCase('pt-BR').includes(query)))
+  ).map(task=>({...task,task_type_definition:taskDefinition(task,taskCatalog.items)}));
   const visibleTasks=filteredTasks.filter(task=>taskMatchesStatus(task,taskFilters.status));
   const internalTaskIds=new Set(state.tasks.filter(task=>task.source!=='google').map(task=>String(task.id)));state.selectedTasks=new Set([...state.selectedTasks].filter(id=>internalTaskIds.has(String(id))));
   const pending = filteredTasks.filter(task => task.status === 'pending'&&calendarEntryKind(task)!=='holiday');
@@ -3016,7 +3063,13 @@ async function renderQualification({background=false}={}) {
   let reportFilters={};try{reportFilters=JSON.parse(localStorage.getItem(scopedPreference('insights-report-filters'))||'{}')||{};}catch{}
   reportFilters=normalizeReportFilter(reportFilters);
   const reportQuery=new URLSearchParams(Object.entries(reportFilters).filter(([key,value])=>['start','end','owner','pipeline'].includes(key)&&value));
-  const [{insightsReports,bindInsightsReportFilters,supplementalInsightModels},{bindInsightsLayout},{revenueInsightCards,bindRevenueInsightBlocks},report]=await Promise.all([import('./assets/insights-dashboard.js?v=20261111.2'),import('./assets/insights-layout.js?v=20261111.4'),import('./assets/insights-revenue.js'),context.api(`/api/insights/dashboard?${reportQuery}`,{fresh:true}).catch(error=>({error:error.message,status:error.status,retryAfterMs:error.retryAfterMs,range:reportFilters}))]);
+  const canViewRevenue=canUse(state.user,'revenue.view');
+  const [{insightsReports,bindInsightsReportFilters,supplementalInsightModels},{bindInsightsLayout},revenue,report]=await Promise.all([
+    import('./assets/insights-dashboard.js?v=20261111.2'),
+    import('./assets/insights-layout.js?v=20261111.4'),
+    canViewRevenue?import('./assets/insights-revenue.js'):null,
+    context.api(`/api/insights/dashboard?${reportQuery}`,{fresh:true}).catch(error=>({error:error.message,status:error.status,retryAfterMs:error.retryAfterMs,range:reportFilters}))
+  ]);
   if(requestVersion!==qualificationRequestVersion||!context.isCurrent())return;
   if(!reportsSync.isCurrent(dataRevision)||background&&!canRefreshQualification()){reportsSync.schedule();return;}
   if(background&&report.error){const host=document.querySelector('#view-qualification');host.classList.remove('is-loading');if([401,403].includes(report.status)){qualificationLayoutController?.destroy();qualificationLayoutController=null;qualificationRevenueController?.destroy();qualificationRevenueController=null;qualificationPaintVersion++;reportsSync.reset();qualificationSnapshot='';qualificationSnapshotContext=null;qualificationRefreshError='';state.insights=null;recentViews.delete('qualification');host.innerHTML=`<section class="panel" role="alert"><h3>Relatórios indisponíveis</h3><p>${escapeHtml(report.error)}</p></section>`;}else{if(qualificationRefreshError!==report.error)toast('Os relatórios ainda não foram atualizados',report.error,'error');qualificationRefreshError=report.error;if(!report.status||report.status>=500||[408,429].includes(report.status))reportsSync.schedule(Math.max(30000,Number(report.retryAfterMs)||0));}return;}
@@ -3033,12 +3086,13 @@ async function renderQualification({background=false}={}) {
   const businessWinRate=report.overview?.stage_basis==='current_business_stage';
   const funnel=state.insights.stages.length?state.insights.stages.map(stage=>({...stage,value:businessWinRate?stage.value:stage.current_value||0})):[{label:'Novos Leads',value:0,color:'#176b50'}];
   document.querySelector('#view-qualification').innerHTML = `<div class="section-head"><div><h2>Relatórios</h2><p>Resultados no período: conversão, receita, desempenho e comparação entre funis. A operação diária fica em Visão Geral.</p></div><div class="funnel-head-actions"></div></div><section class="funnel-win-rate" aria-label="Taxa de ganho"><span class="funnel-win-icon">${icon('trend')}</span><div><span>Taxa de ganho</span><strong>${Number(winRate.percentage).toLocaleString('pt-BR',{maximumFractionDigits:1})}%</strong></div><p>${Number(winRate.won).toLocaleString('pt-BR')} de ${Number(winRate.total).toLocaleString('pt-BR')} ${businessWinRate?'negócios do período marcados como ganhos':'contatos do período convertidos em clientes'}<small>${winRate.total?(businessWinRate?'Ganhos ÷ negócios do funil no período':'Ganhos ÷ contatos que entraram no período'):(businessWinRate?'Sem negócios para calcular a taxa':'Sem contatos para calcular a taxa')}</small></p></section>${reportFunnelMarkup(funnel,funnelOrientation,report.overview?.stage_basis==='current_business_stage',icon,escapeHtml)}<div class="qualification-summary"><article class="lead"><span>Lead</span><strong>${totals.lead}</strong><p>Contato capturado, ainda em descoberta.</p></article><article class="mql"><span>MQL</span><strong>${totals.mql}</strong><p>Atende aos critérios mínimos de marketing.</p></article><article class="sql"><span>SQL</span><strong>${totals.sql}</strong><p>Pronto para abordagem comercial.</p></article><article class="customer"><span>Cliente</span><strong>${totals.customer}</strong><p>Oportunidade marcada como ganha.</p></article></div>`;
-  document.querySelectorAll('#view-qualification .dynamic-funnel article').forEach((element,index)=>{const shape=funnelStageShape(index,funnel.length);element.style.setProperty('--funnel-bar-height',`${funnelBarPercent(funnel[index].value,funnel.map(stage=>stage.value))*1.6}px`);element.style.setProperty('--funnel-bar-percent',`${funnelBarPercent(funnel[index].value,funnel.map(stage=>stage.value))}%`);element.style.setProperty('--funnel-shape-width',`${shape.width}%`);element.style.setProperty('--funnel-mobile-width',`${shape.mobileWidth}%`);element.style.setProperty('--funnel-green',shape.color);element.style.setProperty('--funnel-text',shape.text);});
+  const funnelValues=funnel.map(stage=>stage.value);
+  document.querySelectorAll('#view-qualification .dynamic-funnel article').forEach((element,index)=>{const shape=funnelStageShape(index,funnel.length),percent=funnelBarPercent(funnel[index].value,funnelValues);element.style.setProperty('--funnel-bar-height',`${percent*1.6}px`);element.style.setProperty('--funnel-bar-percent',`${percent}%`);element.style.setProperty('--funnel-shape-width',`${shape.width}%`);element.style.setProperty('--funnel-mobile-width',`${shape.mobileWidth}%`);element.style.setProperty('--funnel-green',shape.color);element.style.setProperty('--funnel-text',shape.text);});
   const insightHost=document.querySelector('#view-qualification');
   insightHost.insertAdjacentHTML('beforeend',`<div class="insights-grid"><section class="panel loss-reasons-panel"><div class="panel-header"><div><h3>Motivos de perda</h3><span>Perdas encerradas no período e responsável selecionados</span></div>${canManageLossReasons()?'<button type="button" class="ghost-button" data-manage-loss-reasons>Gerenciar motivos</button>':''}</div>${lossReasonReport(state.insights.loss_reasons,{escapeHtml,money})}</section><section class="panel"><div class="panel-header"><div><h3>Retomada x remarketing</h3><span>Tratamento dado aos não clientes</span></div></div><div class="recovery-stats">${state.insights.recovery.map(item=>`<article><strong>${item.value}</strong><span>${escapeHtml(({retomada:'Retomada comercial',remarketing:'Remarketing',arquivar:'Arquivados'})[item.label]||item.label)}</span></article>`).join('')||'<p class="empty-inline">Nenhum histórico ainda.</p>'}</div></section></div>`);
   insightHost.insertAdjacentHTML('beforeend',insightsReports(report,escapeHtml,{period:reportFilters.period}));
   let revenueBlocks=null;
-  if(canUse(state.user,'revenue.view')){insightHost.insertAdjacentHTML('beforeend',revenueInsightCards());const scope=scopedPreference('revenue'),headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken},current=()=>paintVersion===qualificationPaintVersion&&scope===scopedPreference('revenue')&&context.isCurrent(),stale=()=>Object.assign(new Error('A empresa ativa mudou ou os dados foram atualizados. Reabra o relatório.'),{staleRequest:true}),scopedApi=(path,options={})=>{if(!current())throw stale();const revision=reportsSync.revision(),read=['GET','HEAD'].includes((options.method||'GET').toUpperCase());return context.api(path,{...options,headers:{...headers,...options.headers}}).then(value=>{if(!current()||read&&!reportsSync.isCurrent(revision))throw stale();return value;});};revenueBlocks=qualificationRevenueController=bindRevenueInsightBlocks({root:insightHost,api:scopedApi,permissions:Object.fromEntries(['view','record','correct','manage','privacy'].map(action=>[action,canUse(state.user,`revenue.${action}`)])),isCurrent:current,initialRange:{start:report.range?.start||'',end:report.range?.end||'',...(report.range?.pipeline?{pipeline:report.range.pipeline}:{})}});}
+  if(revenue){const {revenueInsightCards,bindRevenueInsightBlocks}=revenue;insightHost.insertAdjacentHTML('beforeend',revenueInsightCards());const scope=scopedPreference('revenue'),headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken},current=()=>paintVersion===qualificationPaintVersion&&scope===scopedPreference('revenue')&&context.isCurrent(),stale=()=>Object.assign(new Error('A empresa ativa mudou ou os dados foram atualizados. Reabra o relatório.'),{staleRequest:true}),scopedApi=(path,options={})=>{if(!current())throw stale();const revision=reportsSync.revision(),read=['GET','HEAD'].includes((options.method||'GET').toUpperCase());return context.api(path,{...options,headers:{...headers,...options.headers}}).then(value=>{if(!current()||read&&!reportsSync.isCurrent(revision))throw stale();return value;});};revenueBlocks=qualificationRevenueController=bindRevenueInsightBlocks({root:insightHost,api:scopedApi,permissions:Object.fromEntries(['view','record','correct','manage','privacy'].map(action=>[action,canUse(state.user,`revenue.${action}`)])),isCurrent:current,initialRange:{start:report.range?.start||'',end:report.range?.end||'',...(report.range?.pipeline?{pipeline:report.range.pipeline}:{})}});}
   const trackingControl=insightHost.querySelector('[data-manage-lead-tracking]');
   if(trackingControl){trackingControl.hidden=!canUse(state.user,'tracking.manage');trackingControl.onclick=()=>void manageLeadTracking();}
   insightHost.querySelectorAll('[data-insights-open-deal]').forEach(button=>button.onclick=async()=>{
@@ -3072,29 +3126,39 @@ function lazyWorkspaceContext(view){const scope=scopedPreference('lazy-workspace
 let supportWorkspace;
 async function renderSupport(){
  const context=lazyWorkspaceContext('support');
+ const initialRead=context.api('/api/support/tickets?limit=21&offset=0',{fresh:true}).then(value=>({value}),error=>({error}));
  const {createSupportWorkspace}=await import('./assets/support-workspace.js');
  if(!context.isCurrent())return;
  supportWorkspace||=createSupportWorkspace({state,document,api,icon,toast,captureContext:lazyWorkspaceContext});
- return supportWorkspace.render();
+ return supportWorkspace.render({initialRead});
 }
 let agentWorkspace;
 const loadAgentWorkspace=()=>import('./assets/agent-workspace.js');
 function getAgentWorkspace(){return agentWorkspace||= loadAgentWorkspace().then(({createAgentWorkspace})=>createAgentWorkspace({state,api,bindViewLinks,document,escapeHtml,icon,initials,relativeTime,scopedPreference,setLoading,setPageHeading,toast,updateAgentNavigation,captureContext:lazyWorkspaceContext,get csrfToken(){return csrfToken;},get navigationToken(){return navigationToken;}})).catch(error=>{agentWorkspace=null;throw error;});}
-async function renderAgent(){const context=lazyWorkspaceContext('agent');if(!context.isCurrent())return;const query=new URLSearchParams();if(state.agentCommandSessionId)query.set('session_id',state.agentCommandSessionId);void context.api(`/api/agent/workspace?${query}`).catch(()=>{});try{const workspace=await getAgentWorkspace();if(context.isCurrent())return await workspace.render();}catch(error){if(context.isCurrent())throw error;}}
+async function renderAgent(){const context=lazyWorkspaceContext('agent');if(!context.isCurrent())return;const query=new URLSearchParams();if(state.agentCommandSessionId)query.set('session_id',state.agentCommandSessionId);const initialRead=context.api(`/api/agent/workspace?${query}`).then(value=>({value}),error=>({error}));try{const workspace=await getAgentWorkspace();if(context.isCurrent())return await workspace.render({initialRead});}catch(error){if(context.isCurrent())throw error;}}
 
 let knowledgeRenderVersion=0;
 async function renderKnowledge() {
-  const host=document.querySelector('#view-knowledge'),version=++knowledgeRenderVersion,scope=scopedPreference('knowledge-load'),current=()=>version===knowledgeRenderVersion&&scope===scopedPreference('knowledge-load')&&state.view==='knowledge'&&host.isConnected;setLoading('#view-knowledge');
-  try{const documents=await api('/api/knowledge');if(!current())return;state.knowledge=documents;}catch(error){if(!current())return;host.classList.remove('is-loading');host.innerHTML=`<div class="section-head"><div><h2>Conhecimento</h2><p>Playbooks e informações usadas pelo agente.</p></div></div><div class="knowledge-load-error">${icon('info')}<div><h3>Não foi possível carregar o conhecimento</h3><p>${escapeHtml(error.message)}</p><button class="primary-button" id="retry-knowledge">Tentar novamente</button></div></div>`;host.querySelector('#retry-knowledge').addEventListener('click',renderKnowledge);return;}
+  const host=document.querySelector('#view-knowledge'),version=++knowledgeRenderVersion,context=lazyWorkspaceContext('knowledge'),current=()=>version===knowledgeRenderVersion&&context.isCurrent()&&host.isConnected;setLoading('#view-knowledge');
+  try{const documents=await context.api('/api/knowledge');if(!current())return;state.knowledge=documents;}catch(error){if(!current())return;host.classList.remove('is-loading');host.innerHTML=`<div class="section-head"><div><h2>Conhecimento</h2><p>Playbooks e informações usadas pelo agente.</p></div></div><div class="knowledge-load-error">${icon('info')}<div><h3>Não foi possível carregar o conhecimento</h3><p>${escapeHtml(error.message)}</p><button class="primary-button" id="retry-knowledge">Tentar novamente</button></div></div>`;host.querySelector('#retry-knowledge').addEventListener('click',renderKnowledge);return;}
   host.classList.remove('is-loading');
-  const agentName=state.agentConfig?.name||'Atenva',learningContext=lazyWorkspaceContext('knowledge'),canLearn=['admin','manager'].includes(state.user?.role)||['owner','admin','manager'].includes(state.user?.companyRole);
+  const agentName=state.agentConfig?.name||'Atenva',learningContext=context,canLearn=['admin','manager'].includes(state.user?.role)||['owner','admin','manager'].includes(state.user?.companyRole);
   const activeDocuments=state.knowledge.filter(doc=>doc.status==='active');
   host.innerHTML = `<div class="section-head"><div><h2>Conhecimento do ${escapeHtml(agentName)}</h2><p>O agente prioriza fontes oficiais e sinaliza conteúdos conflitantes antes de responder.</p></div><div class="section-actions">${canLearn?`<button type="button" class="ghost-button" data-learn-conversations>${icon('sparkles')} Aprender com as conversas</button>`:''}<button class="primary-button" data-add-knowledge>${icon('plus')} Adicionar fonte</button></div></div>${activeDocuments.length?`<div class="knowledge-grid">${activeDocuments.map(doc => `<article class="knowledge-card ${doc.conflict_count?'has-conflict':''}"><header><span class="doc-icon">${icon('book')}</span><span class="knowledge-actions"><button data-edit-doc="${doc.id}" title="Editar">${icon('settings')}</button><button data-archive-doc="${doc.id}" title="Arquivar">${icon('trash')}</button></span></header><div><span class="status-badge">${escapeHtml(doc.category)}</span>${doc.is_authoritative?'<span class="source-badge official">Fonte oficial</span>':''}${doc.conflict_count?`<span class="source-badge conflict">${doc.conflict_count} conflito(s)</span>`:''}</div><h3>${escapeHtml(doc.title)}</h3><p>${escapeHtml(doc.content)}</p><div class="knowledge-footer"><span>Prioridade ${doc.priority} · versão ${doc.version}</span><span>Atualizado ${relativeTime(doc.updated_at)}</span></div></article>`).join('')}</div>`:`<div class="knowledge-empty">${icon('book')}<h3>Comece pelo playbook da empresa</h3><p>Adicione orientações comerciais, serviços, objeções, preços e regras. O ${escapeHtml(agentName)} usará esse conteúdo nas conversas e qualificações.</p><button class="primary-button" data-add-knowledge>${icon('plus')} Adicionar primeiro conhecimento</button></div>`}`;
 
   host.querySelector('[data-learn-conversations]')?.addEventListener('click',async()=>{try{const {openConversationLearning}=await import('./assets/conversation-learning.js');if(!current()||!learningContext.isCurrent())return;openConversationLearning({api:learningContext.api,isCurrent:()=>current()&&learningContext.isCurrent(),autoStart:true,onDocument:async()=>{if(current())await renderKnowledge();},onComplete:async job=>{if(current()){toast('Análise concluída',job.document_available?'O documento já está na lista de Conhecimento.':'Leitura concluída sem padrões humanos suficientes.');await renderKnowledge();}}});}catch(error){if(current())toast('Não foi possível abrir',error.message,'error');}});
   host.querySelectorAll('[data-add-knowledge]').forEach(button=>button.addEventListener('click', () => { const form=document.querySelector('#knowledge-form');form.reset();form.elements.id.value='';document.querySelector('#knowledge-modal-title').textContent='Novo conhecimento';openModal('knowledge-modal'); }));
-  document.querySelectorAll('[data-edit-doc]').forEach(button=>button.addEventListener('click',()=>{const doc=state.knowledge.find(item=>item.id===Number(button.dataset.editDoc));const form=document.querySelector('#knowledge-form');form.elements.id.value=doc.id;form.elements.title.value=doc.title;form.elements.category.value=doc.category;form.elements.content.value=doc.content;form.elements.priority.value=doc.priority||50;form.elements.is_authoritative.checked=Boolean(doc.is_authoritative);document.querySelector('#knowledge-modal-title').textContent='Editar conhecimento';openModal('knowledge-modal');}));
-  document.querySelectorAll('[data-archive-doc]').forEach(button => button.addEventListener('click', async () => { await api(`/api/knowledge/${button.dataset.archiveDoc}`, { method: 'DELETE' }); toast('Fonte arquivada', `${agentLabel()} deixou de usar este conteúdo.`); await renderKnowledge(); }));
+  const documentsById=new Map(activeDocuments.map(doc=>[doc.id,doc]));
+  host.querySelectorAll('[data-edit-doc]').forEach(button=>button.addEventListener('click',()=>{if(!current())return;const doc=documentsById.get(Number(button.dataset.editDoc));if(!doc)return;const form=document.querySelector('#knowledge-form');form.elements.id.value=doc.id;form.elements.title.value=doc.title;form.elements.category.value=doc.category;form.elements.content.value=doc.content;form.elements.priority.value=doc.priority||50;form.elements.is_authoritative.checked=Boolean(doc.is_authoritative);document.querySelector('#knowledge-modal-title').textContent='Editar conhecimento';openModal('knowledge-modal');}));
+  host.querySelectorAll('[data-archive-doc]').forEach(button=>button.addEventListener('click',async()=>{
+    if(!current()||button.disabled)return;
+    button.disabled=true;
+    try{
+      await context.api(`/api/knowledge/${button.dataset.archiveDoc}`,{method:'DELETE'});
+      if(current()){toast('Fonte arquivada',`${agentLabel()} deixou de usar este conteúdo.`);await renderKnowledge();}
+    }catch(error){if(current())toast('Não foi possível arquivar',error.message,'error');}
+    finally{button.disabled=false;}
+  }));
 
 }
 async function openClientOnboarding() {
@@ -3122,14 +3186,18 @@ async function completeTask(id, completed = true) { await api(`/api/tasks/${id}`
 
 let emailModule;
 async function renderEmail(){
+  const context=lazyWorkspaceContext('email');
+  const initialRead=!emailModule?context.api(gmailInboxPath(),{suppressSessionExpiry:true}).then(value=>({value}),error=>({error})):null;
   const module=await (emailModule ||= import('./email.js?v=20261110.2').then(({createEmailModule})=>createEmailModule({state,api,escapeHtml,icon,openModal,closeModals,toast,relativeTime,getNavigationToken:()=>navigationToken,onExit:()=>navigate('overview')})).catch(error=>{emailModule=null;throw error;}));
-  if(state.view==='email')return module.renderEmail();
+  if(context.isCurrent())return module.renderEmail({initialRead});
 }
 
 let relationshipModule;
-async function renderRelationships(){
+async function renderRelationships({initial=false}={}){
+  const context=lazyWorkspaceContext('automations');
+  const initialRead=initial?context.api('/api/automations/overview?offset=0&segment=all').then(value=>({value}),error=>({error})):null;
   const module=await (relationshipModule ||= import('./relationships.js?v=20261107.2').then(({createRelationshipModule})=>createRelationshipModule({state,api,escapeHtml,icon,openModal,closeModals,toast,initials,money,relativeTime,setLoading,canUse,captureContext:()=>lazyWorkspaceContext('automations')})).catch(error=>{relationshipModule=null;throw error;}));
-  if(state.view==='automations'&&state.automationTab==='relationships')return module.renderRelationships();
+  if(context.isCurrent()&&state.automationTab==='relationships')return module.renderRelationships({initialRead});
 }
 async function renderOutcomeAutomations(){const host=document.querySelector('#view-outcome-automations'),scope=scopedPreference('pipeline-outcome-automations'),context=workflowContext();const {renderPipelineOutcomes}=await import('./assets/pipeline-outcomes.js');if(!host.isConnected||scope!==scopedPreference('pipeline-outcome-automations'))return;return renderPipelineOutcomes(host,{api:context.api,isCurrent:()=>context.isCurrent()&&scope===scopedPreference('pipeline-outcome-automations')&&state.view==='automations',canEdit:canUse(state.user,'pipelines.edit'),onSaved:()=>toast('Automação salva','Os próximos resultados seguirão os destinos configurados.')});}
 let chatbotsWorkspaceController=null;
@@ -3148,7 +3216,7 @@ async function renderAutomations(){
     try{const [data,{renderSalesAutomation}]=await Promise.all([context.api('/api/sales-automation'),import('./assets/sales-automation.js')]);if(alive())renderSalesAutomation(target,data,{api:async(...args)=>{if(!current())throw Object.assign(new Error('A visualização foi alterada.'),{staleRequest:true});return context.api(...args);},toast:context.toast,isCurrent:current});}
     catch(error){if(alive()){target.innerHTML=`<section class="panel"><p role="alert">${escapeHtml(error.message)}</p><button type="button" class="secondary-button" data-retry-distribution>Tentar novamente</button></section>`;target.querySelector('[data-retry-distribution]').onclick=()=>{if(current())void renderDistribution();};}}
   };
-  const tabRenderers={relationships:renderRelationships,campaigns:renderCampaigns,distribution:renderDistribution,outcomes:renderOutcomeAutomations,chatbots:renderChatbots};
+  const tabRenderers={relationships:()=>renderRelationships({initial:true}),campaigns:renderCampaigns,distribution:renderDistribution,outcomes:renderOutcomeAutomations,chatbots:renderChatbots};
   const selectTab=async tab=>{if(state.automationTab==='chatbots'&&tab!=='chatbots'){if(chatbotsWorkspaceController&&!chatbotsWorkspaceController.canLeave())return;chatbotsWorkspaceController?.destroy();chatbotsWorkspaceController=null;chatbotsTicket++;loadedTabs.delete('chatbots');}state.automationTab=Object.hasOwn(tabRenderers,tab)?tab:'relationships';host.querySelector('#view-chatbots').hidden=state.automationTab!=='chatbots';host.querySelector('#view-lead-distribution').hidden=state.automationTab!=='distribution';host.querySelector('#view-outcome-automations').hidden=state.automationTab!=='outcomes';host.querySelector('#view-relationships').hidden=state.automationTab!=='relationships';host.querySelector('#view-campaigns').hidden=state.automationTab!=='campaigns';host.querySelectorAll('[data-automation-tab]').forEach(button=>{const active=button.dataset.automationTab===state.automationTab;button.classList.toggle('active',active);button.setAttribute('aria-selected',String(active));});
     const selected = state.automationTab;
     if (!loadedTabs.has(selected)) {
@@ -3160,13 +3228,22 @@ async function renderAutomations(){
   host.querySelectorAll('[data-automation-tab]').forEach(button=>button.addEventListener('click',()=>selectTab(button.dataset.automationTab).catch(error=>toast('Não foi possível carregar',error.message,'error'))));
   await selectTab(state.automationTab);
 }
-let formsWorkspace;
-async function renderForms(){const {createFormsWorkspace}=await import('./assets/forms.js');formsWorkspace ||= createFormsWorkspace({api,toast,isCurrent:()=>state.view==='forms'});return formsWorkspace.render();}
+let formsWorkspace,formsScope='';
+async function renderForms(){
+  const context=lazyWorkspaceContext('forms'),scope=scopedPreference('forms');
+  const initialRead=context.api('/api/forms?summary=1').then(value=>({value}),error=>({error}));
+  const {createFormsWorkspace}=await import('./assets/forms.js');
+  if(!context.isCurrent())return;
+  const preferences=formsScope===scope?formsWorkspace?.preferences():undefined;
+  formsScope=scope;
+  formsWorkspace=createFormsWorkspace({...context,preferences});
+  return formsWorkspace.render({initialRead});
+}
 async function renderApprovalWorkspace(){
-  const company = state.user?.companyId, userId = state.user?.id, token = navigationToken;
-  const isCurrent = () => state.view === 'content-approval' && state.user?.companyId === company && state.user?.id === userId && navigationToken === token;
+  const {api,isCurrent}=lazyWorkspaceContext('content-approval');
+  const initialRead=api('/api/content-approval',{dedupe:false}).then(value=>({value}),error=>({error}));
   const {renderContentApproval} = await import('./assets/content-approval.js');
-  if (isCurrent()) return renderContentApproval(document.querySelector('#view-content-approval'), {api,isCurrent,user:state.user,openInstagram:async()=>{
+  if (isCurrent()) return renderContentApproval(document.querySelector('#view-content-approval'), {api,isCurrent,user:state.user,initialRead,openInstagram:async()=>{
     await navigate('meta');
     if (state.view !== 'meta' || state.user?.companySlug !== CONTENT_APPROVAL_COMPANY_SLUG) return;
     const card = document.querySelector('.instagram-integration-card');
@@ -3198,6 +3275,8 @@ async function navigate(view, payload, {force=false,fromHistory=false}={}) {
   if(!hasActiveCompany(state.user)&&isPlatformOperator(state.user))view='platform-administration';
   if(view==='administration'&&!canOpenAccountSettings(state.user))view='overview';
   if (!renderers[view]) return;
+  const loadKey = () => `${scopedPreference('view-load')}:${view}:${navigationToken}`;
+  if(state.view===view&&!force&&!payload){const pending=viewLoads.get?.(loadKey());if(pending)return pending;}
   if(state.view==='automations'&&chatbotsWorkspaceController){
     if(view==='automations'&&state.automationTab==='chatbots'&&!force&&!payload)return;
     if(!chatbotsWorkspaceController.canLeave()){state.automationTab='chatbots';if(fromHistory)history.pushState({},'',location.pathname+location.search+'#'+workspaceRoutes.automations);return;}
@@ -3228,6 +3307,7 @@ async function navigate(view, payload, {force=false,fromHistory=false}={}) {
   if(view!=='inbox'){closeInboxMessageHover();conversationPreviewCleanup?.();conversationPreviewCleanup=null;closeInboxTagPopover();messageActionsCleanup?.();messageActionsCleanup=null;chatToolsCleanup?.();chatToolsCleanup=null;chatMediaCleanup?.();chatMediaCleanup=null;voiceRecorderCleanup?.();voiceRecorderCleanup=null;voicePlayersCleanup?.();voicePlayersCleanup=null;}
   state.view = view;
   try{localStorage.setItem(scopedPreference('last-view'),view==='deal'?'pipeline':view);const hash=view==='deal'?dealHash(state.activeDealId):'#'+workspaceRoutes[view],url=location.pathname+location.search+hash;if((view==='deal'||previousView==='deal')&&!fromHistory&&location.hash!==hash)history.pushState({},'',url);else history.replaceState({},'',url);}catch{}
+  if(previousView==='meta-ads'&&view!=='meta-ads')integrationsWorkspace?.closeChannels();
   if(view!=='inbox')stopInboxLive();
   if(view!=='pipeline')stopPipelineLive();
   if(view!=='qualification')reportsSync.stop();
@@ -3236,12 +3316,14 @@ async function navigate(view, payload, {force=false,fromHistory=false}={}) {
   const target = document.querySelector(`#view-${view}`);
   document.querySelectorAll('.view').forEach(item => item.classList.toggle('active', item === target));
   document.querySelectorAll('.nav-item').forEach(item => item.classList.toggle('active', item.dataset.view === view||view==='deal'&&item.dataset.view==='pipeline'));
-  const reusable=!force&&!target?.querySelector('.view-load-error')&&!view.startsWith('padock-')&&!(view==='overview'&&state.user?.companySlug==='padock-camiseteria')&&view!=='inbox'&&view!=='email'&&view!=='tasks'&&view!=='forms'&&view!=='qualification'&&view!=='administration'&&view!=='platform-administration'&&view!=='support'&&view!=='content-approval'&&Object.hasOwn(renderers,view)&&!payload&&Date.now()-(recentViews.get(view)||0)<15000&&target?.children.length;
-  if(reusable){if(view==='meta-ads')integrationsWorkspace?.animateMetrics(target);if(view==='pipeline'){pipelinePolling.activity();schedulePipelineLive(0);}target.classList.remove('view-enter');requestAnimationFrame(()=>{if(token===navigationToken)target.classList.add('view-enter');});scheduleWorkspaceCodeWarmup(view,token);return;}
+  const reusable=!force&&!payload&&['overview','pipeline','contacts'].includes(view)&&
+    !(view==='overview'&&state.user?.companySlug==='padock-camiseteria')&&
+    Date.now()-(recentViews.get(view)||0)<15000&&target?.children.length&&!target.querySelector('.view-load-error');
+  if(reusable){if(view==='pipeline'){pipelinePolling.activity();schedulePipelineLive(0);}target.classList.remove('view-enter');requestAnimationFrame(()=>{if(token===navigationToken)target.classList.add('view-enter');});scheduleWorkspaceCodeWarmup(view,token);return;}
   if(view!=='tasks')setLoading(`#view-${view}`);
   try {
-    if(payload||['qualification','administration','platform-administration','meta-ads'].includes(view))await renderers[view](payload);
-    else await viewLoads.run(`${scopedPreference('view-load')}:${view}`,()=>renderers[view]());
+    if(payload)await renderers[view](payload);
+    else await viewLoads.run(loadKey(),()=>token===navigationToken?renderers[view]():undefined);
     if(token===navigationToken&&(view!=='qualification'||reportsSync.isFresh()))recentViews.set(view,Date.now());
     if (token !== navigationToken) return;
     bindViewLinks();
@@ -3282,7 +3364,12 @@ function warmWorkspace(view){
  const jobs=(workspaceWarmReads[view]||[]).map(path=>api(path,workspaceWarmReadOptions(path)).catch(()=>{}));
  const warm=path=>jobs.push(api(path).catch(()=>{}));
  if(view==='pipeline')warm(pipelineReadPath());
- if(view==='contacts')warm(`/api/contacts/page?${contactReadQuery().initialQuery}`);
+ if(view==='contacts'){
+  const {initialQuery,contactScope,browserPrefs,activeFilters}=contactReadQuery();
+  const companies=(state.contactViewScope===contactScope?state.contactView:browserPrefs.view)==='companies';
+  if(!companies)warm(`/api/contacts/page?${initialQuery}`);
+  if(companies||activeFilters.company)warm('/api/organizations');
+ }
  if(view==='agent'){const params=new URLSearchParams();if(state.agentCommandSessionId)params.set('session_id',state.agentCommandSessionId);warm(`/api/agent/workspace?${params}`);}
  if(view==='qualification'){let filters={};try{filters=JSON.parse(localStorage.getItem(scopedPreference('insights-report-filters'))||'{}')||{};}catch{}filters=normalizeReportFilter(filters);warm('/api/insights/dashboard?'+new URLSearchParams(Object.entries(filters).filter(([key,value])=>['start','end','owner','pipeline'].includes(key)&&value)));}
  if(view==='tasks'&&state.taskView==='list'){const params=new URLSearchParams({start:'0001-01-01',end:'9999-12-31',internal_only:'1',include_undated:'1',all_dates:'1'});if(state.taskOwnerFilter)params.set('assigned_to',state.taskOwnerFilter);warm('/api/tasks?'+params);}
@@ -3293,7 +3380,16 @@ function warmWorkspace(view){
 document.querySelectorAll('.nav-item').forEach(button=>{
  const schedule=()=>{clearTimeout(workspaceWarmTimer);const scope=scopedPreference('workspace-warm');workspaceWarmTimer=setTimeout(()=>{if(scope===scopedPreference('workspace-warm'))warmWorkspace(button.dataset.view);},140);};
  button.addEventListener('pointerenter',schedule,{passive:true});button.addEventListener('focus',schedule);
- button.addEventListener('pointerdown',()=>{clearTimeout(workspaceWarmTimer);void warmWorkspace(button.dataset.view);},{passive:true});
+ button.addEventListener('pointerdown',()=>{
+  clearTimeout(workspaceWarmTimer);
+  if(button.dataset.view==='inbox'&&state.user&&state.view!=='inbox'&&!navigator.connection?.saveData&&
+     (!state.conversations.length||Date.now()-state.conversationsLoadedAt>=30000)){
+    const mobile=window.matchMedia('(max-width: 820px)').matches;
+    const selectedId=!mobile&&!inboxSelectionDismissed?(state.selectedConversation?.id||state.conversations[0]?.id):null;
+    void api(inboxBootstrapPath(selectedId,mobile)).catch(()=>{});
+  }
+  void warmWorkspace(button.dataset.view);
+ },{passive:true});
  button.addEventListener('pointerleave',()=>clearTimeout(workspaceWarmTimer),{passive:true});button.addEventListener('blur',()=>clearTimeout(workspaceWarmTimer));
 });
 document.querySelectorAll('.nav-item').forEach(button=>button.title=button.querySelector('span')?.textContent?.trim()||'');

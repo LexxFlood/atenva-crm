@@ -133,9 +133,11 @@ export async function showPublicContentApproval(token) {
   }
 }
 
-export async function renderContentApproval(host, { api, isCurrent, user, openInstagram }) {
-  const { campaigns, instagram, uploads } = await api(endpoint, { dedupe: false });
+export async function renderContentApproval(host, { api, isCurrent, user, openInstagram, initialRead }) {
+  const result=initialRead?await initialRead:{value:await api(endpoint,{dedupe:false})};
   if (!isCurrent()) return;
+  if(result.error)throw result.error;
+  const {campaigns,instagram,uploads}=result.value;
   const canEdit = user.isMaster || ['owner','admin','manager'].includes(user.companyRole || user.role);
   const refresh = () => renderContentApproval(host, { api, isCurrent, user, openInstagram });
   const canConnect = user.isMaster || ['owner','admin'].includes(user.companyRole || user.role);

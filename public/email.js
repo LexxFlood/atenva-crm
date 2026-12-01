@@ -1,7 +1,7 @@
 import {reportPeriodOptions,bindReportPeriodFields} from './assets/report-periods.js';
 import { createReadCache } from './assets/read-cache.js?v=20261110.2';
 import { emailHighlight, markEmailDocument } from './assets/email-highlight.js?v=20261109.7';
-import { gmailPageInfo } from './assets/gmail-page.js?v=20261109.5';
+import { gmailPageInfo, gmailInboxPath } from './assets/gmail-page.js?v=20261109.5';
 import { emailPaneShare } from './assets/email-layout.js?v=20261109.4';
 export function emailDocument(html, { showImages = true, scale = 1, search = '' } = {}) {
   const template = document.createElement('template');
@@ -222,10 +222,10 @@ export function createEmailModule({ state, api, escapeHtml: esc, icon, openModal
       } catch (error) { toast('Não foi possível enviar', error.message, 'error'); button.disabled = false; }
     };
   }
-  async function renderEmail({force=false}={}) {
+  async function renderEmail({force=false,initialRead=null}={}) {
     ensureScope();
     const root=document.querySelector('#view-email'),token=++listRequest,currentScope=scope,navigation=getNavigationToken();
-    const params=new URLSearchParams({folder,q:query,start,end,page_token:pageToken}),key=`${currentScope}:${params}`;
+    const path=gmailInboxPath({folder,q:query,start,end,pageToken}),key=`${currentScope}:${path}`;
     const cached=!force?pageCache.get(key):null;
     if(lastInboxKey!==key){selected=null;requestId++;}
     listError='';
@@ -233,7 +233,14 @@ export function createEmailModule({ state, api, escapeHtml: esc, icon, openModal
     inbox=lastInboxKey===key&&inbox?inbox:{email:inbox?.email||'',messages:[],result_size:0,next_page_token:null};
     listLoading=true;paintEmail();
     try{
-      const response=await pageCache.load(key,()=>api(`/api/email/inbox?${params}${force?'&refresh=1':''}`,{suppressSessionExpiry:true}),{force});
+      const response=await pageCache.load(key,async()=>{
+        if(initialRead&&!force&&path===gmailInboxPath()){
+          const result=await initialRead;
+          if(result.error)throw result.error;
+          return result.value;
+        }
+        return api(path+(force?'&refresh=1':''),{suppressSessionExpiry:true});
+      },{force});
       if(token!==listRequest||currentScope!==scopeKey()||navigation!==getNavigationToken()||state.view!=='email')return;
       inbox=response;lastInboxKey=key;listLoading=false;if(selected&&!inbox.messages.some(message=>message.id===selected.id)){selected=null;requestId++;}paintEmail();
     }catch(error){

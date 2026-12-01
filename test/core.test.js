@@ -1501,7 +1501,7 @@ test('administrador personaliza nome, logo, cores e tema da própria conta',asyn
 test('caixa de e-mail usa OAuth Google, leitura sincronizada e envio pelo Gmail',()=>{
   const previous={GOOGLE_CLIENT_ID:process.env.GOOGLE_CLIENT_ID,GOOGLE_CLIENT_SECRET:process.env.GOOGLE_CLIENT_SECRET};Object.assign(process.env,{GOOGLE_CLIENT_ID:'gmail-test',GOOGLE_CLIENT_SECRET:'gmail-secret'});
   try{const url=new URL(googleAuthorizationUrl({id:1,companyId:1,email:'admin@atenva.test'}));assert.match(url.searchParams.get('scope'),/gmail\.modify/);}finally{for(const [key,value] of Object.entries(previous)){if(value===undefined)delete process.env[key];else process.env[key]=value;}}
-  const app=readFileSync(join(root,'public','app.js'),'utf8')+readFileSync(join(root,'public','email.js'),'utf8');const html=readFileSync(join(root,'public','index.html'),'utf8');assert.match(html,/data-view="email"/);assert.match(app,/\/api\/email\/inbox/);assert.match(app,/action:\s*'read'/);assert.match(app,/\/api\/email\/send/);
+  const app=readFileSync(join(root,'public','app.js'),'utf8')+readFileSync(join(root,'public','email.js'),'utf8')+readFileSync(join(root,'public','assets','gmail-page.js'),'utf8');const html=readFileSync(join(root,'public','index.html'),'utf8');assert.match(html,/data-view="email"/);assert.match(app,/\/api\/email\/inbox/);assert.match(app,/action:\s*'read'/);assert.match(app,/\/api\/email\/send/);
 });
 
 test('Insights preserva o formato afunilado mesmo quando etapas não têm negócios',()=>{

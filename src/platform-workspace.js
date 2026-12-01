@@ -1,7 +1,7 @@
 import {all,get,now} from './db.js';
 import {effectivePermissions} from './role-permissions.js';
 import {isPlatformAdmin,isPlatformOwner} from './access-levels.js';
-import {privateCompanyAllowed} from './private-company.js';
+import {isPrivateCompany,isPrivateOwner} from './private-company.js';
 import {platformUsers} from './platform-administration.js';
 
 const fail=(message,statusCode=403)=>Object.assign(new Error(message),{statusCode});
@@ -22,25 +22,27 @@ export function requireAccountCapability(context,name){
  if(!accountCapabilities(context)[name])throw fail('Seu acesso não permite esta configuração da empresa.');
 }
 export function companyWorkspace(context,{accessUrl,email}={}){
- requireAccountCapability(context,'view_settings');
- const company=companySummary(context.user.companyId,context,accessUrl);
- if(!company)throw fail('Ative uma empresa para configurar este ambiente.');
- const profile=get('SELECT id,name,slug,logo_url,primary_color,accent_color,theme_mode FROM company_profiles WHERE id=?',[company.id]);
- return {company_id:company.id,company,companies:[company],profile,email,capabilities:accountCapabilities(context)};
+ const capabilities=accountCapabilities(context);
+ if(!capabilities.view_settings)throw fail('Seu acesso não permite esta configuração da empresa.');
+ const row=get(`SELECT ${companySummaryColumns},c.logo_url,c.primary_color,c.accent_color,c.theme_mode
+  FROM company_profiles c WHERE c.id=? AND c.deleted_at IS NULL`,[now(),context.user.companyId]);
+ if(!row||!visibleCompany(row,context.user))throw fail('Ative uma empresa para configurar este ambiente.');
+ const {logo_url,primary_color,accent_color,theme_mode,...summary}=row;
+ const company={...summary,access_url:accessUrl?.(summary)};
+ const profile={id:company.id,name:company.name,slug:company.slug,logo_url,primary_color,accent_color,theme_mode};
+ return {company_id:company.id,company,companies:[company],profile,email,capabilities};
 }
-function companySummary(id,context,accessUrl){
- const company=get(`SELECT c.id,c.name,c.slug,c.status,c.plan,c.max_users,c.trial_ends_at,c.created_at,c.updated_at,
+const visibleCompany=(company,user)=>!isPrivateCompany(company.slug)||isPrivateOwner(user);
+const companySummaryColumns=`c.id,c.name,c.slug,c.status,c.plan,c.max_users,c.trial_ends_at,c.created_at,c.updated_at,
   (SELECT count(*) FROM user_company_memberships m JOIN users u ON u.id=m.user_id WHERE m.company_id=c.id AND m.is_active=1 AND u.is_active=1 AND u.is_master=0) AS member_count,
-  (SELECT count(*) FROM user_invitations i WHERE i.company_id=c.id AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at>?) AS pending_invite_count
-  FROM company_profiles c WHERE c.id=? AND c.deleted_at IS NULL`,[now(),id]);
- if(!company||!privateCompanyAllowed(company.id,context.user))return null;
- return {...company,access_url:accessUrl?.(company)};
-}
+  (SELECT count(*) FROM user_invitations i WHERE i.company_id=c.id AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at>?) AS pending_invite_count`;
 export function platformWorkspace(context,{accessUrl}={}){
  if(!isPlatformAdmin(context))throw fail('Acesso exclusivo à administração da Atenva.');
- const companies=all('SELECT id FROM company_profiles WHERE deleted_at IS NULL ORDER BY name').map(row=>companySummary(row.id,context,accessUrl)).filter(Boolean).map(company=>({...company,can_support:true,can_edit:true,can_delete:Number(company.id)!==Number(context.user.companyId)}));
+ const companies=all(`SELECT ${companySummaryColumns} FROM company_profiles c WHERE c.deleted_at IS NULL ORDER BY c.name`,[now()])
+  .filter(company=>visibleCompany(company,context.user))
+  .map(company=>({...company,access_url:accessUrl?.(company),can_support:true,can_edit:true,can_delete:Number(company.id)!==Number(context.user.companyId)}));
  const users=platformUsers(context);
- const deleted_companies=all('SELECT id,name,slug,deleted_at FROM company_profiles WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC').filter(company=>privateCompanyAllowed(company.id,context.user));
+ const deleted_companies=all('SELECT id,name,slug,deleted_at FROM company_profiles WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC').filter(company=>visibleCompany(company,context.user));
  const count=status=>companies.filter(company=>company.status===status).length;
  const revision=String(process.env.VERCEL_GIT_COMMIT_SHA||'');
  return {platform:{title:'Administração Atenva',is_owner:isPlatformOwner(context),email:context.user.email||get('SELECT email FROM users WHERE id=?',[context.user.id])?.email,
