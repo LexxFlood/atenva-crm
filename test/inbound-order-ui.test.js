@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {sortInboundActivity,mergeInboundOrder,createScopedWrites} from '../public/assets/inbound-order.js';
+import {createWorkspaceIntentReads} from '../public/assets/workspace-intent-reads.js';
 const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8'),fn=name=>app.match(new RegExp(`function ${name}\\([^]*?\\n}`))[0];
 const deal=(id,ms)=>({id,contact_id:id,workflow_uuid:`business-${id}`,stage_id:10,status:'open',last_inbound_at:`2026-11-23T12:00:${String(ms).padStart(2,'0')}Z`,last_inbound_id:id,inbound_sort_ms:ms});
 const row=item=>Object.fromEntries(['id','contact_id','workflow_uuid','record_version','stage_id','status','last_inbound_at','last_inbound_id','inbound_sort_ms','deleted_archive_id'].filter(key=>key in item).map(key=>[key,item[key]]));
@@ -22,7 +23,7 @@ test('write counters are isolated by company/user/session and late completions c
 });
 test('the actual API write guard isolates a pending old-company mutation and invalidates at begin and finish',async()=>{
  const state={view:'pipeline',user:{id:1,companyId:1}},writes=createScopedWrites(),finish=[];
- const context={state,pipelineLiveRevision:0,pipelineWrites:writes,pipelineWriteScope:()=>`${state.user.companyId}:${state.user.id}`,apiRequest:()=>new Promise(resolve=>finish.push(resolve))};
+ const context={state,requestPool:{intentReads:createWorkspaceIntentReads()},pipelineLiveRevision:0,pipelineWrites:writes,pipelineWriteScope:()=>`${state.user.companyId}:${state.user.id}`,apiRequest:()=>new Promise(resolve=>finish.push(resolve))};
  const api=runInNewContext(`(${fn('api')})`,context),old=api('/api/deals/1',{method:'PATCH',body:{owner_id:2}});assert.equal(context.pipelineLiveRevision,1);assert.equal(writes.pending('1:1'),1);
  state.user={id:2,companyId:2};assert.equal(writes.pending('2:2'),0);const current=api('/api/deals/2',{method:'PATCH',body:{owner_id:3}});assert.equal(context.pipelineLiveRevision,2);finish[0]({id:1});await old;assert.equal(writes.pending('2:2'),1);assert.equal(context.pipelineLiveRevision,2,'The old scope completion cannot invalidate the new company');finish[1]({id:2});await current;assert.equal(writes.pending('2:2'),0);assert.equal(context.pipelineLiveRevision,3);
 });

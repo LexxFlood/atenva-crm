@@ -13,7 +13,7 @@ export function readPlatformIntelligenceSettings(value,companyId){
  return {company_id:Number(value.company_id),revision:value.revision,conversation_summary:{enabled:summary.enabled,detail:summary.detail,focus:summary.focus},channel_attribution:{enabled:channel.enabled,min_confidence:channel.min_confidence,instructions:channel.instructions},capabilities:{edit:value.capabilities?.edit===true},runtime:readIntelligenceRuntime(value.runtime)};
 }
 
-export function mountPlatformIntelligenceSettings(root,{api,companyId,isCurrent=()=>true,canEdit=()=>true,escapeHtml=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char])),icon=()=>'',toast=()=>{},document=globalThis.document,onChange=()=>{},onOpenAdvancement=null,canManageRevenue=()=>false,mountRevenueSettings=null}={}){
+export function mountPlatformIntelligenceSettings(root,{api,companyId,initialRead=null,isCurrent=()=>true,canEdit=()=>true,escapeHtml=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char])),icon=()=>'',toast=()=>{},document=globalThis.document,onChange=()=>{},onOpenAdvancement=null,canManageRevenue=()=>false,mountRevenueSettings=null}={}){
  let destroyed=false,generation=0,loading=false,saving=false,settings=null,drafts=null,error='',needsRefresh=false,notice='',savingFeature=null,modal=null,qualificationDraft=null,externalController=null,opening=0;
  const valid=()=>!destroyed&&root.isConnected!==false&&isCurrent();
  const editable=()=>valid()&&canEdit()&&settings?.capabilities.edit===true;
@@ -80,7 +80,7 @@ export function mountPlatformIntelligenceSettings(root,{api,companyId,isCurrent=
  }
  async function load(){
   if(!valid()||loading||saving)return;const ticket=++generation;loading=true;error='';notice='';paint();
-  try{const result=readPlatformIntelligenceSettings(await api('/api/company/intelligence',{fresh:true}),companyId);if(!valid()||ticket!==generation)return;const retained=settings&&drafts?Object.fromEntries(featureKeys.filter(dirty).map(key=>[key,clone(drafts[key])])):{};settings=result;drafts={conversation_summary:clone(result.conversation_summary),channel_attribution:clone(result.channel_attribution),...retained};needsRefresh=false;notice=Object.keys(retained).length?'Dados atualizados. Suas alterações ainda não salvas foram mantidas.':'';}
+  try{const first=initialRead;initialRead=null;const response=first?await first:{value:await api('/api/company/intelligence',{fresh:true})};if(response.error)throw response.error;const result=readPlatformIntelligenceSettings(response.value,companyId);if(!valid()||ticket!==generation)return;const retained=settings&&drafts?Object.fromEntries(featureKeys.filter(dirty).map(key=>[key,clone(drafts[key])])):{};settings=result;drafts={conversation_summary:clone(result.conversation_summary),channel_attribution:clone(result.channel_attribution),...retained};needsRefresh=false;notice=Object.keys(retained).length?'Dados atualizados. Suas alterações ainda não salvas foram mantidas.':'';}
   catch(problem){if(valid()&&ticket===generation)error=problem.message||'Não foi possível carregar as configurações de inteligência.';}
   finally{if(ticket===generation){loading=false;paint();}}
  }

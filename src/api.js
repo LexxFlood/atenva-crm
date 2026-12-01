@@ -1,4 +1,4 @@
-import {resolveAgentChannel,conversationAgentChannel,conversationAgentChannels,agentChannelCatalog,messageAgentPhoneSql,readChannelAgentConfig} from './agent-channel-scope.js';
+import {resolveAgentChannel,conversationAgentChannel,agentChannelCatalog,messageAgentPhoneSql,conversationAgentFieldMap} from './agent-channel-scope.js';
 import {agentWorkspaceApi,isAgentWorkspacePath,requestAgentChannel} from './agent-workspace-api.js';
 import {knowledgeDocuments,createKnowledgeDocument,updateKnowledgeDocument,archiveKnowledgeDocument} from './knowledge-channel.js';
 import {platformIntelligenceRuntime} from './intelligence-status.js';
@@ -520,22 +520,12 @@ function dashboard(url, companyId) {
   return { metrics, stages, recentActivities, tasks, conversations: conversationList(companyId, { limit: 5, report:true,range }), trend, range, metricDetails,lead_channels,loss_reasons:lossReasonMetrics(companyId,range) };
 }
 
-function conversationAgentFields(companyId,conversation,profiles=new Map(),channels=null){
+function conversationAgentFields(companyId,conversation){
  const id=typeof conversation==='object'?conversation.id:conversation;
- try{
-  const phone=channels?channels.get(id):conversationAgentChannel(companyId,id);
-  if(phone!==undefined){
-   if(!profiles.has(phone))profiles.set(phone,readChannelAgentConfig(companyId,phone)||{enabled:0,autonomy_level:0,name:'Atenva'});
-   const config=profiles.get(phone);
-   return {agent_available:config.enabled!==0&&Number(config.autonomy_level)>0,agent_name:config.name||'Atenva',agent_phone_number_id:phone};
-  }
- }catch{}
- return {agent_available:false,agent_name:'Atenva',agent_phone_number_id:null};
+ try{return conversationAgentFieldMap(companyId,[id]).get(Number(id))||{agent_available:false,agent_name:'Atenva',agent_phone_number_id:null};}
+ catch{return {agent_available:false,agent_name:'Atenva',agent_phone_number_id:null};}
 }
-function withConversationAgentFields(companyId,rows){
- const profiles=new Map(),channels=conversationAgentChannels(companyId,rows.map(row=>row.id));
- return rows.map(row=>({...row,...conversationAgentFields(companyId,row,profiles,channels)}));
-}
+function withConversationAgentFields(companyId,rows){const fields=conversationAgentFieldMap(companyId,rows.map(row=>row.id));return rows.map(row=>({...row,...fields.get(Number(row.id))}));}
 function conversationAgentAvailable(companyId,conversationId){return conversationAgentFields(companyId,conversationId).agent_available;}
 
 
@@ -2507,7 +2497,8 @@ async function routeApiHandler(request, response, url, body, context) {
   if (method === 'GET' && path === '/api/users') {
     requireScopedCompany(context);
     if(url.searchParams.get('scope')==='owners')return companyOwnerCandidates(context.user.companyId);
-    return companyTeam(context.user.companyId,accountCapabilities(context).manage_team).map(user=>companyTeamFlags(context,user));
+    const capabilities=accountCapabilities(context);
+    return companyTeam(context.user.companyId,capabilities.manage_team).map(user=>companyTeamFlags(context,user,capabilities));
   }
   if (method === 'POST' && path === '/api/users') {
     requirePlatformAdmin(context);

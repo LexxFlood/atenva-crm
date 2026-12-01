@@ -15,7 +15,7 @@ function subject({dirty=true,viewLoads={run:(_key,load)=>load()}}={}){
  let scope='company-a:user-a';const flushes=[],rendered=[],headings=[],loads=[],historyChanges=[],cleanups=[],reportSchedules=[];
  const controller={isDirty:()=>dirty,flush:()=>{const pending=deferred();flushes.push(pending);return pending.promise;}};
  const state={view:'overview',user:{id:3,companyId:1,companySlug:'company-a',role:'admin',companyRole:'owner',isMaster:false,isGeneralAdmin:false,isPlatformAdmin:false,isPlatformOwner:false,permissions:{'account.view':true}},activeDealId:null};
- const classList=()=>({toggle(){},add(){},remove(){}}),viewNames=['overview','pipeline','contacts','tasks','qualification'],nodes=Object.fromEntries(viewNames.map(view=>[view,{children:[],classList:classList(),querySelector:()=>null}]));
+ const classList=()=>{const values=new Set();return {toggle(name,on){if(on)values.add(name);else values.delete(name);},add:name=>values.add(name),remove:name=>values.delete(name),contains:name=>values.has(name)};},viewNames=['overview','pipeline','contacts','tasks','qualification'],nodes=Object.fromEntries(viewNames.map(view=>[view,{children:[],classList:classList(),querySelector:()=>null}]));
  const context={state,companySwitchInProgress:false,isPlatformOperator,hasActiveCompany,canOpenAccountSettings,reportsSync:createReportSync({isVisible:()=>false,refresh:async()=>{}}),overviewLayoutController:controller,dealWorkspaceController:null,formsWorkspace:null,padockWorkspace:null,CONTENT_APPROVAL_COMPANY_SLUG:'approval-company',
   scopedPreference:key=>scope+':'+key,renderers:Object.fromEntries(viewNames.map(view=>[view,async()=>{rendered.push({view,scope});}])),
   workspaceRoutes:{overview:'visao-geral',pipeline:'funis',contacts:'contatos',tasks:'tarefas',qualification:'relatorios'},dealIdFromHash:()=>null,dealHash:id=>'#negocio/'+id,
@@ -26,7 +26,7 @@ function subject({dirty=true,viewLoads={run:(_key,load)=>load()}}={}){
  };
  const schedule=context.reportsSync.schedule;context.reportsSync.schedule=wait=>{reportSchedules.push(wait);return schedule(wait);};
  runInNewContext('let navigationToken=0,navigationIntent=0;\n'+navigateSource+'\nthis.go=navigate;',context);
- return {state,controller,flushes,rendered,headings,loads,historyChanges,cleanups,reportSchedules,go:context.go,reuse:view=>{nodes[view].children=[{}];context.recentViews.set(view,Date.now());},setRenderer:(view,render)=>context.renderers[view]=render,setScope:value=>scope=value,setController:value=>context.overviewLayoutController=value};
+ return {state,nodes,controller,flushes,rendered,headings,loads,historyChanges,cleanups,reportSchedules,go:context.go,reuse:view=>{nodes[view].children=[{}];context.recentViews.set(view,Date.now());},setRenderer:(view,render)=>context.renderers[view]=render,setScope:value=>scope=value,setController:value=>context.overviewLayoutController=value};
 }
 
 test('leaving Overview waits for its pending layout save before switching the active view or painting its destination',async()=>{
@@ -79,4 +79,13 @@ test('a reused Overview appears immediately and schedules a fresh background val
  const page=subject({dirty:false});page.state.view='contacts';page.reuse('overview');await page.go('overview');
  assert.equal(page.state.view,'overview');assert.deepEqual(page.rendered,[],'reuse must keep the existing fast paint');assert.deepEqual(page.loads,[]);
  assert.deepEqual(page.reportSchedules,[0],'the cached paint must immediately revalidate current server facts');assert.equal(page.flushes.length,0);
+});
+
+test('reopening committed menus clears an abandoned background loading indicator without blocking reuse',async()=>{
+ for(const view of ['overview','pipeline','contacts']){
+  const page=subject({dirty:false});page.state.view='tasks';page.reuse(view);page.nodes[view].classList.add('is-loading');
+  await page.go(view);
+  assert.equal(page.nodes[view].classList.contains('is-loading'),false,view);
+  assert.equal(page.state.view,view);assert.deepEqual(page.rendered,[]);assert.deepEqual(page.loads,[]);
+ }
 });

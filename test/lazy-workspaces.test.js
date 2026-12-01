@@ -3,12 +3,13 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {createAgentWorkspace} from '../public/assets/agent-workspace.js';
+import {createAgentChannelSelection} from '../public/assets/agent-channel-selection.js';
 const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const line=name=>source.split('\n').find(value=>value.startsWith(name));
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
 function fixture(view='agent'){
  const calls=[],notices=[],data=deferred(),code=deferred(),host={innerHTML:''};const context={state:{user:{id:1,companyId:1,role:'admin',companyRole:'owner',permissions:{}},view,agentConfig:null,agentCommandSessionId:null},csrfToken:'session1',navigationToken:1,
- api:(path,options)=>{calls.push({path,options});return data.promise;},toast:(...args)=>notices.push(args),scopedPreference:()=>`${context.state.user?.companyId}:${context.state.user?.id}`,URLSearchParams};
+ api:(path,options)=>{calls.push({path,options});return data.promise;},toast:(...args)=>notices.push(args),scopedPreference:()=>`${context.state.user?.companyId}:${context.state.user?.id}`,URLSearchParams,createAgentChannelSelection,localStorage:{getItem:()=>null,setItem(){},removeItem(){}}};
  const capture=runInNewContext('('+line('function lazyWorkspaceContext(')+')',context);context.lazyWorkspaceContext=capture;
  const document={querySelector:selector=>selector==='#view-agent'?host:null,querySelectorAll:()=>[]};
  const runtime={state:context.state,api:context.api,toast:context.toast,captureContext:capture,document,scopedPreference:context.scopedPreference,setLoading(){},setPageHeading(){},updateAgentNavigation(){},bindViewLinks(){},icon:()=>'',initials:()=>'',relativeTime:()=>'',escapeHtml:value=>String(value??'')};
@@ -35,7 +36,7 @@ test('the Administration wrapper passes its already-started observed read to the
  }
 });
 test('workspace wrappers render once after code is ready and preserve explicit Agent session queries',async()=>{
- const f=fixture();f.context.state.agentCommandSessionId=7;let renders=0;const render=runInNewContext('('+line('async function renderAgent()')+')',f.context),pending=render();assert.equal(f.calls[0].path,'/api/agent/workspace?session_id=7');f.code.resolve({render:()=>{renders++;}});f.data.resolve({});await pending;assert.equal(renders,1);
+ const f=fixture();createAgentChannelSelection({state:f.context.state,scopedPreference:f.context.scopedPreference,storage:f.context.localStorage}).session(7);let renders=0;const render=runInNewContext('('+line('async function renderAgent()')+')',f.context),pending=render();assert.equal(f.calls[0].path,'/api/agent/workspace?session_id=7');f.code.resolve({render:()=>{renders++;}});f.data.resolve({});await pending;assert.equal(renders,1);
 });
 test('the actual code loader shares an import and clears failed imports for an explicit retry',async()=>{
  const f=fixture();let count=0;f.context.agentWorkspace=null;f.context.loadAgentWorkspace=()=>{count++;return count===1?Promise.reject(new Error('Chunk missing')):Promise.resolve({createAgentWorkspace:()=>({render(){}})});};

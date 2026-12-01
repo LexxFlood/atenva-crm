@@ -27,7 +27,7 @@ import {bindMobileViewport} from './assets/mobile-viewport.js';
 import {systemTourSteps,productTourVersion} from './assets/product-tour.js';
 import {bindFunnelDropdown} from './assets/funnel-dropdown.js';
 import {gmailInboxPath} from './assets/gmail-page.js?v=20261109.5';
-import {workspaceReadMaxAge,workspaceReadKey,mutationAffectedViews,workspaceWarmReads,padockWarmReads,workspaceWarmReadOptions,warmWorkspaceCode,createIdleCodeWarmup,createViewLoads} from './assets/workspace-performance.js';
+import {workspaceReadMaxAge,workspaceReadKey,workspaceIntentMaxAge,mutationAffectedViews,workspaceWarmReads,padockWarmReads,workspaceWarmReadOptions,warmWorkspaceCode,createIdleCodeWarmup,createViewLoads} from './assets/workspace-performance.js';
 import {decorateInsights,companyAvatar,bindCompanyAvatarFallbacks} from './assets/workspace-visuals.js';
 import {bindTaskCellEditors} from './assets/task-cell-editor.js';
 import {taskTable} from './assets/task-table.js';
@@ -72,6 +72,7 @@ import { createPollingPolicy } from './polling-policy.js';
 import { singleFlight, recoverSession, transientSessionError } from './session-recovery.js?v=20261107.3';
 import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261110.3';
 import { createRequestPool } from './request-pool.js?v=20261108.1';
+import {createWorkspaceIntentReads} from './assets/workspace-intent-reads.js';
 import {createChatImageCache} from './assets/chat-image-cache.js';
 import {readMessageSendProgress} from './assets/message-send-progress.js';
 import { dateFromUtc } from './date-utils.js';
@@ -79,6 +80,7 @@ import { bindSidebarHover } from './assets/sidebar.js?v=20261109.3';
 
 bindMobileViewport();
 const requestPool = createRequestPool();
+requestPool.intentReads=createWorkspaceIntentReads();
 const viewLoads=createViewLoads();
 const conversationReads=createReadCache({ttl:45000,maxEntries:24});
 const conversationSnapshots=createReadCache({ttl:300000,maxEntries:32});
@@ -634,15 +636,20 @@ async function refreshSession() {
 
 function api(path, options = {}) {
   const method = (options.method || 'GET').toUpperCase();
+  if(!['GET','HEAD'].includes(method))requestPool.intentReads?.clear();
   if(method!=='GET'&&state.view==='pipeline'){const scope=pipelineWriteScope(),finish=pipelineWrites.start(scope);pipelineLiveRevision++;return apiRequest(path,options).finally(()=>{finish();if(scope===pipelineWriteScope())pipelineLiveRevision++;});}
   if (method !== 'GET' || options.signal || options.dedupe === false) return apiRequest(path, options);
   const headers = { ...companyRequestHeaders(), ...(options.headers || {}) };
   const history=path.match(/^\/api\/conversations\/(\d+)\?message_limit=50$/),row=history?state.conversations.find(item=>Number(item.id)===Number(history[1])):null;
   const version=row?[row.last_message_id,row.unread_count,row.mode]:null;
   const timeouts=workspaceReadTimeouts(path,options);
-  const scope=JSON.stringify([scopedPreference('api-read'),state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),Boolean(state.user?.isPlatformAdmin),Boolean(state.user?.isPlatformOwner),state.user?.permissions]);
+  const scope=JSON.stringify([scopedPreference('api-read'),typeof csrfToken==='string'?csrfToken:'',state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),Boolean(state.user?.isPlatformAdmin),Boolean(state.user?.isPlatformOwner),state.user?.permissions]);
   const key = workspaceReadKey(path,{headers,scope,timeouts,suppressSessionExpiry:options.suppressSessionExpiry,version});
-  return requestPool.read(key, signal => recoverWorkspaceRead(timeoutMs=>apiRequest(path,{...options,headers,signal,timeoutMs}),{timeouts,signal}), { maxAge: options.fresh ? 0 : Math.max(workspaceReadMaxAge(path),referenceReads.has(path)?15000:history?6000:0) });
+  const read=()=>requestPool.read(key, signal => recoverWorkspaceRead(timeoutMs=>apiRequest(path,{...options,headers,signal,timeoutMs}),{timeouts,signal}), { maxAge: options.fresh||options.warmIntent&&workspaceIntentMaxAge(path)>0 ? 0 : Math.max(workspaceReadMaxAge(path),referenceReads.has(path)?15000:history?6000:0) });
+  if(options.warmIntent&&requestPool.intentReads&&workspaceIntentMaxAge(path)>0)return requestPool.intentReads.warm(key,read,{maxAge:workspaceIntentMaxAge(path)});
+  if(requestPool.intentReads&&typeof viewLoads!=='undefined'&&viewLoads.navigation?.()===navigationToken){const warmed=requestPool.intentReads.consume(key);if(warmed)return warmed;}
+  if(options.fresh)requestPool.intentReads?.discard(key);
+  return read();
 }
 
 async function apiRequest(path, options = {}) {
@@ -655,7 +662,7 @@ async function apiRequest(path, options = {}) {
     const context=workflowContext(),prepared=await prepareWorkflowMutation(Number(workflowMutation[1]),options.body);if(!context.isCurrent())throw Object.assign(new Error('A sessão foi alterada.'),{staleRequest:true});options={...options,body:prepared,headers:{...options.headers,'Idempotency-Key':options.headers?.['Idempotency-Key']||crypto.randomUUID()}};
   }
   const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),Number(options.timeoutMs)||12_000);
-  const {timeoutMs,dedupe,fresh,_authRetried=false,suppressSessionExpiry=false,onProviderAccepted,...fetchOptions}=options;
+  const {timeoutMs,dedupe,fresh,warmIntent,_authRetried=false,suppressSessionExpiry=false,onProviderAccepted,...fetchOptions}=options;
   const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
   const initialUser=state.user,initialCsrf=csrfToken;
   const handoff=typeof window==='undefined'?null:takeInitialAuthResponse({target:window,path,method,headers:options.headers,user:state.user,signal,isCurrent:()=>state.user===initialUser&&csrfToken===initialCsrf});
@@ -2122,13 +2129,13 @@ let funnelDropdown;
 let pipelineFilter={scope:'',status:'open',preset:'all',mode:'kanban',start:'',end:''};
 function pipelineReadPath(){const filter=pipelineFilter.scope===scopedPreference('pipeline-filters')?pipelineFilter:{status:'open'};const params=new URLSearchParams();if(state.selectedPipelineId)params.set('pipeline_id',state.selectedPipelineId);params.set('status',filter.status);params.set('include','workspace');if(filter.start&&filter.end){params.set('start',filter.start);params.set('end',filter.end);}return `/api/pipeline?${params}`;}
 async function renderPipeline({reuse=false,preserve=false,fresh=false}={}) {
-  const requestVersion=++pipelineRenderVersion;
+  const requestVersion=++pipelineRenderVersion,navigation=typeof navigationToken==='number'?navigationToken:null;
   pipelineLiveRevision++;
   funnelDropdown?.destroy();
   if(!preserve)pipelineSelected.clear();
   setLoading('#view-pipeline');
   const scope=scopedPreference('pipeline-filters');if(pipelineFilter.scope!==scope)pipelineFilter={scope,status:'open',preset:'all',mode:'kanban',start:'',end:''};
-  const stillCurrent = () => requestVersion===pipelineRenderVersion && state.view==='pipeline' && scope===scopedPreference('pipeline-filters');
+  const stillCurrent = () => requestVersion===pipelineRenderVersion && state.view==='pipeline' && scope===scopedPreference('pipeline-filters') && (typeof navigationToken!=='number'||navigation===navigationToken);
   let pipeline;
   try {
     const readKey=scope+':'+pipelineReadPath();pipeline=reuse&&pipelineDataKey===readKey&&state.pipeline?state.pipeline:await api(pipelineReadPath(),fresh?{fresh:true}:{});
@@ -2701,6 +2708,7 @@ let taskRenderVersion=0;
 let taskPaintFrame=null;
 function scheduleTaskPaint(){if(taskPaintFrame!==null)return;taskPaintFrame=requestAnimationFrame(()=>{taskPaintFrame=null;if(state.view==='tasks')paintTasks();});}
 function invalidateViewData(path=''){
+ requestPool.intentReads?.clear();
  const views=mutationAffectedViews(path);
  if(views===null||views.includes('qualification')||views.includes('overview')){reportsSync.changed();if(path)reportChanges.publish();}
  const conversationWrite=path.match(/^\/api\/conversations\/(\d+)\/(?:messages|attachments|audio|list-actions)$/);
@@ -3164,7 +3172,7 @@ async function renderSupport(){
 let agentWorkspace;
 const loadAgentWorkspace=()=>import('./assets/agent-workspace.js');
 function getAgentWorkspace(){return agentWorkspace||= loadAgentWorkspace().then(({createAgentWorkspace})=>createAgentWorkspace({state,api,bindViewLinks,document,escapeHtml,icon,initials,relativeTime,scopedPreference,setLoading,setPageHeading,toast,updateAgentNavigation,captureContext:lazyWorkspaceContext,get csrfToken(){return csrfToken;},get navigationToken(){return navigationToken;}})).catch(error=>{agentWorkspace=null;throw error;});}
-async function renderAgent(){const context=lazyWorkspaceContext('agent');if(!context.isCurrent())return;const query=new URLSearchParams(),phone=state.agentChannelScope===scopedPreference('agent-channel')?state.agentPhoneNumberId:null;if(phone)query.set('phone_number_id',phone);if(state.agentCommandSessionId)query.set('session_id',state.agentCommandSessionId);const initialRead=context.api(`/api/agent/workspace?${query}`,{fresh:true}).then(value=>({value}),error=>({error}));try{const workspace=await getAgentWorkspace();if(context.isCurrent())return await workspace.render({initialRead,initialPhoneNumberId:phone});}catch(error){if(context.isCurrent())throw error;}}
+async function renderAgent(){const context=lazyWorkspaceContext('agent');if(!context.isCurrent())return;const selection=createAgentChannelSelection({state,scopedPreference,storage:localStorage}),query=new URLSearchParams(),phone=selection.current(),session=selection.session();if(phone)query.set('phone_number_id',phone);if(session)query.set('session_id',session);const initialRead=context.api(`/api/agent/workspace?${query}`,{fresh:true}).then(value=>({value}),error=>({error}));try{const workspace=await getAgentWorkspace();if(context.isCurrent())return await workspace.render({initialRead,initialPhoneNumberId:phone});}catch(error){if(context.isCurrent())throw error;}}
 
 let knowledgeRenderVersion=0,knowledgeFormContext=null,knowledgeSaveSequence=0;
 async function renderKnowledge() {
@@ -3355,8 +3363,9 @@ async function navigate(view, payload, {force=false,fromHistory=false}={}) {
   const reusable=!force&&!payload&&['overview','pipeline','contacts'].includes(view)&&
     !(view==='overview'&&state.user?.companySlug==='padock-camiseteria')&&
     Date.now()-(recentViews.get(view)||0)<15000&&target?.children.length&&!target.querySelector('.view-load-error');
-  if(reusable){if(view==='overview')reportsSync.schedule(0);if(view==='pipeline'){pipelinePolling.activity();schedulePipelineLive(0);}scheduleWorkspaceCodeWarmup(view,token);return;}
+  if(reusable){target.classList.remove('is-loading');if(view==='overview')reportsSync.schedule(0);if(view==='pipeline'){pipelinePolling.activity();schedulePipelineLive(0);}scheduleWorkspaceCodeWarmup(view,token);return;}
   if(view!=='tasks')setLoading(`#view-${view}`);
+  const finishReadIntent=viewLoads.beginNavigation?.(!force&&!payload?token:null);
   try {
     if(payload)await renderers[view](payload);
     else await viewLoads.run(loadKey(),()=>token===navigationToken?renderers[view](['overview','qualification'].includes(view)?{reuseRead:!force}:undefined):undefined);
@@ -3371,6 +3380,7 @@ async function navigate(view, payload, {force=false,fromHistory=false}={}) {
       toast('Não foi possível carregar', error.message, 'error');
     }
   } finally {
+    finishReadIntent?.();
     if (token === navigationToken || state.view !== view) target?.classList.remove('is-loading');
     if (token === navigationToken && target) {
       if(view==='inbox')scheduleInboxLive();
@@ -3393,11 +3403,12 @@ function scheduleWorkspaceCodeWarmup(view,token){
 }
 function warmWorkspace(view){
  if(!state.user||state.view===view||document.hidden||navigator.connection?.saveData||workspaceWarmCount>=2)return;
- const key=`${scopedPreference('workspace-warm')}:${view}`;if(workspaceWarmJobs.has(key))return workspaceWarmJobs.get(key);
+ const selected=['agent','knowledge'].includes(view)?createAgentChannelSelection({state,scopedPreference,storage:localStorage}).current():null;
+ const key=JSON.stringify([scopedPreference('workspace-warm'),csrfToken,view,selected,state.user.role,state.user.companyRole,state.user.permissions]);if(workspaceWarmJobs.has(key))return workspaceWarmJobs.get(key);
  workspaceWarmCount++;
  const padock=state.user.companySlug==='padock-camiseteria';
- const jobs=((padock&&padockWarmReads[view])||workspaceWarmReads[view]||[]).map(path=>api(path,workspaceWarmReadOptions(path)).catch(()=>{}));
- const warm=path=>jobs.push(api(path).catch(()=>{}));
+ const jobs=((padock&&padockWarmReads[view])||workspaceWarmReads[view]||[]).map(path=>api(path,{...workspaceWarmReadOptions(path),warmIntent:true}).catch(()=>{}));
+ const warm=path=>jobs.push(api(path,{warmIntent:true}).catch(()=>{}));
  if(view==='pipeline')warm(pipelineReadPath());
  if(view==='contacts'){
   const {initialQuery,contactScope,browserPrefs,activeFilters}=contactReadQuery();
@@ -3405,10 +3416,10 @@ function warmWorkspace(view){
   if(!companies)warm(`/api/contacts/page?${initialQuery}`);
   if(companies||activeFilters.company)warm('/api/organizations');
  }
- if(view==='agent'){const params=new URLSearchParams();if(state.agentChannelScope===scopedPreference('agent-channel')&&state.agentPhoneNumberId)params.set('phone_number_id',state.agentPhoneNumberId);if(state.agentCommandSessionId)params.set('session_id',state.agentCommandSessionId);warm(`/api/agent/workspace?${params}`);}
+ if(view==='agent'){const selection=createAgentChannelSelection({state,scopedPreference,storage:localStorage}),params=new URLSearchParams(),phone=selection.current(),session=selection.session();if(phone)params.set('phone_number_id',phone);if(session)params.set('session_id',session);warm(`/api/agent/workspace?${params}`);}
  if(view==='knowledge'){
   const phone=createAgentChannelSelection({state,scopedPreference,storage:localStorage}).current();
-  jobs.push(api(agentChannelPath('/api/knowledge?include=channels',phone),{fresh:true}).catch(()=>{}));
+  warm(agentChannelPath('/api/knowledge?include=channels',phone));
  }
  if(view==='qualification'){let filters={};try{filters=JSON.parse(localStorage.getItem(scopedPreference('insights-report-filters'))||'{}')||{};}catch{}filters=normalizeReportFilter(filters);warm('/api/insights/dashboard?'+new URLSearchParams(Object.entries(filters).filter(([key,value])=>['start','end','owner','pipeline'].includes(key)&&value)));}
  if(view==='tasks'&&state.taskView==='list'){const params=new URLSearchParams({start:'0001-01-01',end:'9999-12-31',internal_only:'1',include_undated:'1',all_dates:'1'});if(state.taskOwnerFilter)params.set('assigned_to',state.taskOwnerFilter);warm('/api/tasks?'+params);}

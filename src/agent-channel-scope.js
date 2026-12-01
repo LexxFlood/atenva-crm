@@ -112,3 +112,57 @@ export function conversationAgentChannels(companyId,conversationIds){
  }
  return channels;
 }
+
+
+export function conversationAgentFieldMap(companyId,conversationIds=[]){
+ companyId=companyValue(companyId);
+ const ids=[...new Set(conversationIds.map(Number).filter(id=>Number.isSafeInteger(id)&&id>0))],fallback=()=>({agent_available:false,agent_name:'Atenva',agent_phone_number_id:null}),fields=new Map(ids.map(id=>[id,fallback()]));
+ if(!ids.length)return fields;
+ const company=get(`SELECT p.id,d.phone_number_id AS legacy_phone,a.name AS agent_name,a.enabled,a.autonomy_level
+  FROM company_profiles p LEFT JOIN agent_channel_defaults d ON d.company_id=p.id
+  LEFT JOIN company_agent_config a ON a.company_id=p.id WHERE p.id=?`,[companyId]);
+ if(!company)return fields;
+ // All state is copied for this synchronous read. Nothing, including decrypted
+ // credentials, survives into the next request or another organization's read.
+ const phones=phonesFor(companyId),registered=new Set(phones),original=phoneValue(company.legacy_phone)||null,baseline=company.agent_name===null?null:{name:company.agent_name,enabled:company.enabled,autonomy_level:company.autonomy_level};
+ const profiles=new Map(all('SELECT phone_number_id,config_json FROM agent_channel_configs WHERE company_id=?',[companyId]).map(row=>{
+  const parsed=asJson(row.config_json,null);return[row.phone_number_id,parsed&&typeof parsed==='object'&&!Array.isArray(parsed)?parsed:null];
+ })),resolved=new Map();
+ const profileFields=phone=>{
+  if(!resolved.has(phone)){
+   const stored=phone===null?null:profiles.get(phone),config=(baseline||stored)?{...baseline,...(phone!==null&&phone!==original?{enabled:0}:{}),...stored}:{enabled:0,autonomy_level:0,name:'Atenva'};
+   resolved.set(phone,{agent_available:config.enabled!==0&&Number(config.autonomy_level)>0,agent_name:config.name||'Atenva',agent_phone_number_id:phone});
+  }
+  return resolved.get(phone);
+ };
+ const rawPhone=alias=>`CASE WHEN json_valid(${alias}.metadata) THEN CAST(json_extract(${alias}.metadata,'$.phone_number_id') AS TEXT) END`;
+ for(let offset=0;offset<ids.length;offset+=250){
+  const batch=ids.slice(offset,offset+250),marks=batch.map(()=>'?').join(',');
+  const conversations=all(`SELECT c.id,c.phone_number_id,ib.conversation_id AS instagram_conversation_id,
+   incoming.id AS latest_message_id,julianday(incoming.created_at) AS latest_time,NULLIF(${rawPhone('incoming')},'') AS latest_phone
+   FROM conversations c JOIN contacts ct ON ct.id=c.contact_id
+   LEFT JOIN instagram_bindings ib ON ib.conversation_id=c.id
+   LEFT JOIN messages incoming ON incoming.id=(SELECT recent.id FROM messages recent
+    WHERE recent.conversation_id=c.id AND recent.direction='inbound' ORDER BY julianday(recent.created_at) DESC,recent.id DESC LIMIT 1)
+   WHERE ct.company_id=? AND c.id IN(${marks})`,[companyId,...batch]);
+  if(!conversations.length)continue;
+  const owned=conversations.map(row=>row.id),ownedMarks=owned.map(()=>'?').join(',');
+  const evidence=new Map(all(`SELECT m.conversation_id,MIN(${rawPhone('m')}) AS first_phone,MAX(${rawPhone('m')}) AS last_phone,
+   MAX(CASE WHEN julianday(m.created_at) IS NOT NULL THEN NULLIF(${rawPhone('m')},'') END) AS chronological_phone
+   FROM messages m WHERE m.conversation_id IN(${ownedMarks}) AND m.direction='inbound'
+   GROUP BY m.conversation_id`,owned).map(row=>[row.conversation_id,row]));
+  for(const conversation of conversations){
+   if(conversation.instagram_conversation_id!==null){fields.set(conversation.id,profileFields(null));continue;}
+   const history=evidence.get(conversation.id);
+   // Keep the same conservative mixed-history policy as the sending guard.
+   // Empty explicit IDs still participate in that guard; malformed JSON does not.
+   if(history&&history.first_phone!==history.last_phone)continue;
+   let phone=conversation.latest_phone||(conversation.latest_time!==null?history?.chronological_phone:null)||conversation.phone_number_id||original;
+   if(conversation.phone_number_id&&phone&&conversation.phone_number_id!==phone)continue;
+   if(phone){if(!registered.has(phone))continue;}
+   else{if(phones.length>1)continue;phone=phones[0]||null;}
+   fields.set(conversation.id,profileFields(phone));
+  }
+ }
+ return fields;
+}

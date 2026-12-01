@@ -2,7 +2,7 @@ const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&
 const positive=value=>Number.isSafeInteger(Number(value))&&Number(value)>0?Number(value):null;
 
 // This catalog is local to the active company and is requested only when its menu opens.
-export function mountWhatsAppNumbersAdmin(root,{api,isCurrent=()=>true,canManage=false,canConnect=false,icon=()=>'',openModal,closeModals,toast=()=>{},onFacebook,document=root.ownerDocument}){
+export function mountWhatsAppNumbersAdmin(root,{api,initialRead=null,isCurrent=()=>true,canManage=false,canConnect=false,icon=()=>'',openModal,closeModals,toast=()=>{},onFacebook,document=root.ownerDocument}){
  if(!document.querySelector('link[data-whatsapp-numbers-style]')){const link=document.createElement('link');link.rel='stylesheet';link.href='/assets/whatsapp-numbers-admin.css?v=20261124.2';link.dataset.whatsappNumbersStyle='true';document.head.append(link);}
  let catalog=null,loading=false,disposed=false,ticket=0,senderBusy=false;
  const busy=new Set(),drafts=new Map();
@@ -78,10 +78,10 @@ export function mountWhatsAppNumbersAdmin(root,{api,isCurrent=()=>true,canManage
  async function load(){
   if(!current()||loading||busy.size||senderBusy)return;loading=true;const version=++ticket;
   if(!catalog)root.innerHTML='<p role="status">Carregando números de WhatsApp…</p>';else{root.setAttribute('aria-busy','true');root.inert=true;root.querySelector('[data-whatsapp-refresh]').disabled=true;}
-  try{const next=validate(await api('/api/administration/whatsapp',{fresh:true}));if(!current()||version!==ticket)return;catalog=next;paint();}
+  try{const first=initialRead;initialRead=null;const response=first?await first:{value:await api('/api/administration/whatsapp',{fresh:true})};if(response.error)throw response.error;const next=validate(response.value);if(!current()||version!==ticket)return;catalog=next;paint();}
   catch(error){if(current()&&version===ticket){if(catalog){const box=root.querySelector('[data-whatsapp-panel-error]');box.hidden=false;box.textContent=error.message;}else{root.innerHTML=`<p role="alert">${escape(error.message)}</p><button type="button" class="ghost-button" data-whatsapp-retry>Tentar novamente</button>`;root.querySelector('[data-whatsapp-retry]').onclick=()=>void load();}}}
   finally{loading=false;if(current()){root.inert=false;root.setAttribute('aria-busy','false');root.querySelectorAll('[data-whatsapp-phone]').forEach(controls);const refresh=root.querySelector('[data-whatsapp-refresh]');if(refresh)refresh.disabled=false;}}
  }
- void load();
- return {reload:load,destroy(){disposed=true;ticket++;}};
+ const ready=load();
+ return {ready,reload:load,destroy(){disposed=true;ticket++;}};
 }

@@ -3,6 +3,9 @@ const references=new Set(['/api/loss-reasons','/api/users','/api/users?scope=tea
 const localReads=new Set(['/api/dashboard','/api/insights/dashboard','/api/pipeline','/api/contacts/page','/api/knowledge','/api/agent/workspace','/api/companies','/api/administration/workspace','/api/platform/workspace','/api/companies/deleted','/api/invitations','/api/platform/users','/api/forms','/api/integrations/status','/api/automations/overview','/api/cadences','/api/pipeline-automations',
  '/api/padock/summary','/api/padock/orders','/api/padock/quotes','/api/padock/clients','/api/padock/finance','/api/padock/fiscal','/api/padock/fiscal/config']);
 export function workspaceReadMaxAge(path){const pathname=path.split('?')[0];return references.has(path)?15000:localReads.has(pathname)?5000:pathname==='/api/tasks'&&new URLSearchParams(path.split('?')[1]||'').get('internal_only')==='1'?2000:0;}
+// Intent reuse applies once to a fresh navigation read, never live inbox data
+// or reference catalogs whose ordinary cache already has its own lifetime.
+export function workspaceIntentMaxAge(path){if(path.split('?')[0]==='/api/agent/channels')return 5000;const age=workspaceReadMaxAge(path);return age>=15000?0:Math.min(5000,age);}
 // Equivalent GETs share data even when callers build their query or header
 // objects in a different order. Transport/auth policies, all header values and
 // tenant/user/role scope still distinguish requests.
@@ -56,5 +59,5 @@ export function createIdleCodeWarmup({load=warmWorkspaceCode,schedule=callback=>
   const next=()=>{pending=schedule(async()=>{pending=null;if(version!==generation||!isCurrent())return;const view=queue.shift();if(!view){completedScope=scope;return;}try{await load(view);}catch{}if(version!==generation||!isCurrent())return;if(queue.length)next();else completedScope=scope;});};next();
  }};
 }
-export function createViewLoads(){const pending=new Map();let generation=0;return {get:key=>pending.get(key),run(key,loader){if(pending.has(key))return pending.get(key);const version=generation;const promise=Promise.resolve().then(loader).then(result=>{if(version!==generation)throw Object.assign(new Error('A visualização foi alterada.'),{staleRequest:true});return result;}).finally(()=>{if(pending.get(key)===promise)pending.delete(key);});pending.set(key,promise);return promise;},clear(){generation++;pending.clear();}};}
+export function createViewLoads(){const pending=new Map();let generation=0,navigation=null;return {get:key=>pending.get(key),navigation:()=>navigation,beginNavigation(token){navigation=token;return ()=>{if(navigation===token)navigation=null;};},run(key,loader){if(pending.has(key))return pending.get(key);const version=generation;const promise=Promise.resolve().then(loader).then(result=>{if(version!==generation)throw Object.assign(new Error('A visualização foi alterada.'),{staleRequest:true});return result;}).finally(()=>{if(pending.get(key)===promise)pending.delete(key);});pending.set(key,promise);return promise;},clear(){generation++;navigation=null;pending.clear();}};}
 

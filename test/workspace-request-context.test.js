@@ -67,7 +67,7 @@ test('switching companies opens the new view without waiting for an optional hea
 test('the real Reports warm-up uses renderer-normalized dates, preserving period, owner and pipeline',async()=>{
  const now=new Date('2026-11-23T12:00:00Z'),normalize=value=>normalizeReportFilter(value,{now});
  for(const saved of [{},{period:'month',owner:7,pipeline:3},{period:'custom',start:'2026-01-02',end:'2026-02-05',owner:8,pipeline:4}]){
-  const calls=[],warm=runInNewContext(`(${appFunction('warmWorkspace')})`,{state:{user:{id:8,companyId:1},view:'overview'},document:{hidden:false},navigator:{connection:{}},workspaceWarmCount:0,workspaceWarmJobs:new Map(),scopedPreference:key=>`${key}:1:8`,workspaceWarmReads,workspaceWarmReadOptions:()=>({}),warmWorkspaceCode:()=>Promise.resolve(),localStorage:{getItem:()=>JSON.stringify(saved)},normalizeReportFilter:normalize,URLSearchParams,api:async path=>{calls.push(path);return {};}});
+  const calls=[],warm=runInNewContext(`(${appFunction('warmWorkspace')})`,{state:{user:{id:8,companyId:1},view:'overview'},csrfToken:'session-one',document:{hidden:false},navigator:{connection:{}},workspaceWarmCount:0,workspaceWarmJobs:new Map(),scopedPreference:key=>`${key}:1:8`,workspaceWarmReads,workspaceWarmReadOptions:()=>({}),warmWorkspaceCode:()=>Promise.resolve(),localStorage:{getItem:()=>JSON.stringify(saved)},normalizeReportFilter:normalize,URLSearchParams,api:async path=>{calls.push(path);return {};}});
   await warm('qualification');const expected='/api/insights/dashboard?'+new URLSearchParams(Object.entries(normalize(saved)).filter(([key,value])=>['start','end','owner','pipeline'].includes(key)&&value));assert.deepEqual(calls,[expected]);
  }
 });

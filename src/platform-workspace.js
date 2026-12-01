@@ -64,8 +64,8 @@ export function assertCompanyUserChange(context,target,membership,{role,active,r
   if(!remaining)throw fail('Mantenha ao menos um administrador ativo nesta empresa.',409);
  }
 }
-export function companyTeamFlags(context,target){
- const caps=accountCapabilities(context),own=Number(context.user.id)===Number(target.id),actorRole=context.user.companyRole||context.user.role;
+export function companyTeamFlags(context,target,capabilities=null){
+ const caps=capabilities||accountCapabilities(context),own=Number(context.user.id)===Number(target.id),actorRole=context.user.companyRole||context.user.role;
  const manageable=caps.manage_team&&!own&&!target.is_master&&(actorRole!=='manager'||target.company_role==='agent');
  return {...target,can_manage_access:manageable,can_edit_role:manageable,can_edit_identity:manageable&&Boolean(target.identity_editable)};
 }
