@@ -30,35 +30,48 @@ export function createWhatsAppWebhookBatch({ withWrite, stage, persist, maxBatch
     void commit(batch);
   }
 
+  async function writeBatch(batch, markAdmitted) {
+    await withWrite(async () => {
+      markAdmitted();
+      if (collecting === batch) collecting = null;
+      // Only work waiting for the write lease can expire.
+      const admitted = batch.filter(job => !expired(job));
+      for (const job of admitted) clearTimer(job.timer);
+      const accepted = [];
+      for (const [index, job] of admitted.entries()) {
+        try {
+          const result = await stage(job.process, index);
+          if (result) accepted.push({ job, result });
+        } catch (error) {
+          settle(job, error);
+        }
+      }
+      if (!accepted.length) return;
+      await persist();
+      for (const { job, result } of accepted) {
+        try { job.confirm(result); }
+        catch (error) { settle(job, error); }
+      }
+    });
+  }
+
   async function commit(batch) {
+    let admitted = false;
+    const markAdmitted = () => { admitted = true; };
     try {
-      await withWrite(async () => {
-        if (collecting === batch) collecting = null;
-        // Once admitted under the write lease, persistence must finish. Only
-        // jobs still waiting can time out, never an already started mutation.
-        const admitted = batch.filter(job => !expired(job));
-        for (const job of admitted) clearTimer(job.timer);
-        const accepted = [];
-        for (const [index, job] of admitted.entries()) {
-          try {
-            const result = await stage(job.process, index);
-            if (result) accepted.push({ job, result });
-          } catch (error) {
-            settle(job, error);
-          }
-        }
-        if (!accepted.length) return;
-        await persist();
-        for (const { job, result } of accepted) {
-          try { job.confirm(result); }
-          catch (error) { settle(job, error); }
-        }
-      });
+      try {
+        await writeBatch(batch, markAdmitted);
+      } catch (error) {
+        // A busy admission never ran the transaction. Give the same batch a
+        // second opportunity, keeping each request's original deadline.
+        if (admitted || error?.code !== 'SNAPSHOT_BUSY' || !batch.filter(job => !expired(job)).length) throw error;
+        await writeBatch(batch, markAdmitted);
+      }
       for (const job of batch) settle(job);
     } catch (error) {
-      if (collecting === batch) collecting = null;
       for (const job of batch) settle(job, error);
     } finally {
+      if (collecting === batch) collecting = null;
       running = false;
       startNext();
     }

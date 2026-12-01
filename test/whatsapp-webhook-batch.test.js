@@ -173,3 +173,54 @@ test('the actual server savepoint staging isolates invalid webhooks while valid 
     assert.equal(saves, 1); assert.deepEqual(confirmed, [1, 4]); assert.deepEqual(durable, [1, 4]);
   } finally { upload.resolve(); lease.resolve(); database.close(); }
 });
+
+test('snapshot contention retries admission once and only acknowledges after saving', async () => {
+  const clock = fakeClock();
+  const saved = Promise.withResolvers(), startedSaving = Promise.withResolvers();
+  const staged = [], confirmed = [];
+  let attempts = 0;
+  const receive = createWhatsAppWebhookBatch({
+    ...clock, maxWaitMs: 45_000,
+    withWrite: async callback => {
+      if (++attempts === 1) {
+        clock.advance(20_000);
+        throw Object.assign(new Error('writer busy'), {code: 'SNAPSHOT_BUSY'});
+      }
+      await callback();
+    },
+    stage: process => process(),
+    persist: async () => { startedSaving.resolve(); await saved.promise; }
+  });
+  const notification = id => receive(() => { staged.push(id); return id; }, id => confirmed.push(id));
+  const accepted = [notification(1), notification(2)];
+  await startedSaving.promise;
+  assert.equal(attempts, 2);
+  assert.deepEqual(staged, [1, 2]);
+  assert.deepEqual(confirmed, []);
+  saved.resolve();
+  await Promise.all(accepted);
+  assert.deepEqual(confirmed, [1, 2]);
+});
+
+test('snapshot-busy after admission cannot restart a mutation', async () => {
+  let attempts = 0, staged = 0;
+  const receive = createWhatsAppWebhookBatch({
+    withWrite: async callback => { attempts++; await callback(); },
+    stage: process => process(),
+    persist: async () => { throw Object.assign(new Error('write result unknown'), {code: 'SNAPSHOT_BUSY'}); }
+  });
+  await assert.rejects(receive(() => ++staged, () => assert.fail('uncommitted webhook confirmed')), /write result unknown/);
+  assert.equal(attempts, 1);
+  assert.equal(staged, 1);
+});
+
+test('persistent contention gives up after the second admission attempt', async () => {
+  let attempts = 0;
+  const receive = createWhatsAppWebhookBatch({
+    withWrite: async () => { attempts++; throw Object.assign(new Error('writer busy'), {code: 'SNAPSHOT_BUSY'}); },
+    stage: process => process(),
+    persist: () => assert.fail('no lease available')
+  });
+  await assert.rejects(receive(() => assert.fail('no lease available'), () => assert.fail('uncommitted webhook confirmed')), /writer busy/);
+  assert.equal(attempts, 2);
+});

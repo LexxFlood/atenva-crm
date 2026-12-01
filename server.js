@@ -880,6 +880,8 @@ async function handleGoogleReadRequest(request,response,url) {
 }
 
 const receiveWhatsAppWebhook=createWhatsAppWebhookBatch({
+ // Allow one bounded re-admission when the shared snapshot writer is busy.
+ maxWaitMs:45_000,
  withWrite:callback=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},callback),
  stage:async(process,index)=>{
   const savepoint=`incoming_whatsapp_${index}`;
