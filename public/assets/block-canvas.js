@@ -1,7 +1,7 @@
 import {blockColumns,blockGap,maxBlockY,resolveBlockLayout,resizeBlockRect} from './block-layout-geometry.js';
 function styles(){if(document.querySelector('#block-canvas-style')||getComputedStyle(document.documentElement).getPropertyValue('--block-canvas-ready').trim()==='1')return;const link=document.createElement('link');link.id='block-canvas-style';link.rel='stylesheet';link.href='/assets/block-canvas.css?v=20261122';document.head.append(link);}
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
-export function bindBlockCanvas({grid,entries,getConfig,onChange,onCommit,onReorder,isEditing=()=>false,isCurrent=()=>grid.isConnected}){
+export function bindBlockCanvas({grid,entries,getConfig,onChange,onCommit,onReorder,deferInitialRefresh=false,isEditing=()=>false,isCurrent=()=>grid.isConnected}){
  styles();const abort=new AbortController(),byId=new Map(entries.map(entry=>[entry.id,entry])),byNode=new Map(entries.map(entry=>[entry.node,entry])),originalHeight=new Map();
  let destroyed=false,active=null,frame=null,refreshFrame=null,scrollFrame=null,rects=[],compact=false,lastWidth=-1,layoutUnit=1;
  const setStyle=(node,name,value)=>{if(node.style.getPropertyValue(name)!==value)node.style.setProperty(name,value);};
@@ -101,6 +101,6 @@ export function bindBlockCanvas({grid,entries,getConfig,onChange,onCommit,onReor
  }
  const observer=typeof ResizeObserver==='undefined'?null:new ResizeObserver(()=>{if(grid.clientWidth!==lastWidth||!active)queueRefresh();});observer?.observe(grid);for(const entry of entries)observer?.observe(entry.node);
  window.addEventListener('resize',queueRefresh,{signal:abort.signal});document.addEventListener('keydown',event=>{if(event.key==='Escape'&&active){event.preventDefault();cancel();}},{signal:abort.signal});
- refresh();
+ if(!deferInitialRefresh)refresh();
  return {refresh,bindDrag(handle,id){const entry=byId.get(id);if(entry)bindHandle(handle,entry,'move');},bindResize(handle,{node,direction,...limits}){const entry=byNode.get(node);if(entry)bindHandle(handle,entry,'resize',direction,limits);},destroy(){cancel();destroyed=true;abort.abort();observer?.disconnect();if(frame!==null)cancelAnimationFrame(frame);if(refreshFrame!==null)cancelAnimationFrame(refreshFrame);if(scrollFrame!==null)cancelAnimationFrame(scrollFrame);live.remove();grid.classList.remove('dashboard-block-canvas','is-compact');for(const entry of entries){entry.node.removeAttribute('data-dashboard-tile');entry.node.style.height=originalHeight.get(entry.id)||'';}}};
 }

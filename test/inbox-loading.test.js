@@ -8,7 +8,7 @@ const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 function inboxLoader(){
  const state={user:{id:1,companyId:1},view:'inbox',inboxRequestId:0,conversations:[],conversationsLoadedAt:0,selectedConversation:null},paints=[],reads=[],toasts=[];let scope='company-a:user-a',resolve;
  const context={state,Date,URLSearchParams,sortInboundActivity,csrfToken:'current-session',navigationToken:1,inboxDetailPending:null,scheduleInboxLive:()=>{},inboxSelectionDismissed:false,window:{matchMedia:()=>({matches:false})},scopedPreference:()=>scope,structuredClone,refreshingConversationSnapshots:new WeakSet(),conversationSnapshot:()=>undefined,conversationReads:{get:()=>undefined},conversationReadKey:id=>String(id),document:{querySelector:()=>null},paintInbox:(...args)=>paints.push(args),api:(path,options)=>{reads.push({path,options});return new Promise(done=>{resolve=done;});},rememberConversation:()=>{},acknowledgeInboxRead:()=>{},contactDetailsAreOpen:()=>false,toast:(...args)=>toasts.push(args)};
- runInNewContext(app.slice(app.indexOf('async function renderInbox('),app.indexOf('async function previewInboxConversation('))+';this.load=renderInbox;',context);
+ runInNewContext(app.slice(app.indexOf('function inboxBootstrapPath('),app.indexOf('async function previewInboxConversation('))+';this.load=renderInbox;',context);
  return {state,context,paints,reads,toasts,load:context.load,scope:value=>scope=value,finish:value=>resolve(value)};
 }
 test('a delayed inbox bootstrap cannot replace data after changing company, view or selected request',async()=>{

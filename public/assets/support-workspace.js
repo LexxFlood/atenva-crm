@@ -33,7 +33,7 @@ export function createSupportWorkspace({state,document:doc=document,captureConte
  const clearImages=()=>{draft.images.forEach(item=>revoke(item.preview));draft.images=[];};
  const reset=()=>{clearImages();for(const url of urls)URL.revokeObjectURL(url);urls.clear();draft={description:'',images:[],requestId:crypto.randomUUID()};};
  function destroy(){generation++;identity='';reset();}
- async function render(){
+ async function render({initialRead}={}){
   const nextIdentity=`${state.user?.id}:${state.user?.companyId}`;if(identity!==nextIdentity){reset();identity=nextIdentity;}
   const version=++generation,context=captureContext?.('support'),host=doc.querySelector('#view-support');
   const draftPreviews=new Set(draft.images.map(item=>item.preview));for(const url of urls)if(!draftPreviews.has(url))revoke(url);
@@ -60,11 +60,11 @@ export function createSupportWorkspace({state,document:doc=document,captureConte
    catch(problem){if(current()){showError(problem.message);previews();}}
    finally{preparing=false;if(current()){status.textContent='';controls();}}
   };
-  async function loadTickets(offset=0){
+  async function loadTickets(offset=0,initial=null){
    const load=++historyVersion,history=host.querySelector('[data-support-history]');
    try{
     const query=new URLSearchParams({limit:'21',offset:String(offset)});if(historyStatus)query.set('status',historyStatus);
-    const data=await request('/api/support/tickets?'+query,{fresh:true});if(!current()||load!==historyVersion)return;const rows=Array.isArray(data)?data:data.tickets;
+    const result=initial?await initial:{value:await request('/api/support/tickets?'+query,{fresh:true})};if(!current()||load!==historyVersion)return;if(result.error)throw result.error;const data=result.value,rows=Array.isArray(data)?data:data.tickets;
     if(!Array.isArray(rows))throw Error('Não foi possível carregar as solicitações.');
     for(const url of historyUrls)revoke(url);historyUrls.clear();const hasMore=rows.length>20,tickets=rows.slice(0,20);
     history.innerHTML=tickets.length?tickets.map(ticket=>`<article class="support-ticket"><header><strong>Solicitação #${Number(ticket.id)}</strong><span class="support-status ${ticket.status==='completed'?'is-completed':''}">${ticket.status==='completed'?'Suporte Concluído':'Em aberto'}</span></header><p>${escape(ticket.description)}</p><small>${escape(ticket.created_by_name||ticket.creator_name||'Equipe')} · ${escape(date(ticket.created_at))}</small>${ticket.status==='completed'&&ticket.completed_at?`<small>Concluído em ${escape(date(ticket.completed_at))}</small>`:''}${ticket.attachments?.length?`<button class="ghost-button" type="button" data-support-ticket-images="${Number(ticket.id)}">Ver ${ticket.attachments.length} imagem(ns)</button><div class="support-ticket-images" data-support-images="${Number(ticket.id)}"></div>`:''}</article>`).join(''):'<p class="support-empty">Nenhuma solicitação por aqui ainda.</p>';
@@ -89,7 +89,7 @@ export function createSupportWorkspace({state,document:doc=document,captureConte
    }catch(problem){if(current()){showError(problem.message);status.textContent='';}}
    finally{saving=false;if(current()){controls();form.elements.description.disabled=false;}}
   };
-  void loadTickets();
+  void loadTickets(0,initialRead);
  }
  return {render,destroy};
 }
