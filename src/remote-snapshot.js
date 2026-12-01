@@ -379,7 +379,7 @@ export async function persistDatabaseSnapshot(databasePath, database) {
 
 const leaseWaitBudget=value=>Math.min(45_000,Math.max(20_000,Number(value)||20_000));
 
-async function acquireDatabaseLease(leaseWaitMs=20_000) {
+async function acquireDatabaseLease(leaseWaitMs=20_000, refreshWhileBusy) {
   const config = configuration();
   if (!config) return null;
   const owner = randomUUID();
@@ -387,7 +387,7 @@ async function acquireDatabaseLease(leaseWaitMs=20_000) {
   const budget=leaseWaitBudget(leaseWaitMs);
   if(budget>20_000)for(let planned=delays.reduce((total,value)=>total+value,0);planned+6_000<budget;planned+=6_000)delays.push(6_000);
   const signal = AbortSignal.timeout(budget);
-  let lastError;
+  let lastError, busyResponses=0;
   try{
   for (const delay of delays) {
     if (delay) await wait(delay,signal);
@@ -400,8 +400,21 @@ async function acquireDatabaseLease(leaseWaitMs=20_000) {
       body: JSON.stringify({ owner }), signal:AbortSignal.any([signal,bodyAbort.signal])
     });
     if (response.status === 423) {
+      await response.body?.cancel().catch(()=>{});
       lastError = new Error('Outro processo está atualizando os dados. Tentando novamente.');
       lastError.code = 'SNAPSHOT_BUSY';
+      // On sustained contention, transfer committed blocks before claiming
+      // the lease. Hydration under the eventual grant still verifies its head.
+      if (config.provider==='supabase-delta'&&++busyResponses===2&&refreshWhileBusy) {
+        const refreshDone=new AbortController();
+        try {
+          await Promise.race([
+            refreshWhileBusy(),
+            wait(budget,AbortSignal.any([signal,refreshDone.signal]))
+          ]);
+        } catch { /* The acquired head remains authoritative. */ }
+        finally { refreshDone.abort(); }
+      }
       continue;
     }
     if (!response.ok) throw new Error(`Falha ao reservar banco persistente (${response.status})`);
@@ -508,7 +521,9 @@ export function withSynchronizedDatabase({ write = false, reload, onTiming=()=>{
     if(expired)return;
     if(performance.now()>=admissionDeadline){reportTiming('db_write_queue',performance.now()-queuedAt);throw admissionError();}
     admitted=true;clearTimeout(admissionTimer);
-    const start=performance.now();reportTiming('db_write_queue',start-queuedAt);const lease=await acquireDatabaseLease(leaseWaitMs);reportTiming('db_lease',performance.now()-start);
+    const start=performance.now();reportTiming('db_write_queue',start-queuedAt);
+    const refreshWhileBusy=()=>withSynchronizedDatabase({reload},()=>{});
+    const lease=await acquireDatabaseLease(leaseWaitMs,refreshWhileBusy);reportTiming('db_lease',performance.now()-start);
     let lastBlockingLocal=activeLocalOperation;
     const blockingLocal=()=>activeLocalOperation||(lastBlockingLocal||null);
     const watchdog=lease?watchSnapshotLease({activeLocalType:()=>{lastBlockingLocal=blockingLocal();return lastBlockingLocal?.kind;},activeLocalRoute:()=>blockingLocal()?.route}):null;
