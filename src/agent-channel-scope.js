@@ -1,4 +1,4 @@
-import {get,run,asJson,db,transaction,now} from './db.js';
+import {all,get,run,asJson,db,transaction,now} from './db.js';
 import {metaConfig} from './integrations.js';
 import {whatsappNumberRouting} from './whatsapp-number-routing.js';
 import {initializeAgentChannelProfiles} from './agent-channel-schema.js';
@@ -68,10 +68,47 @@ export function conversationAgentChannel(companyId,conversationId,messageId=null
  if(messageId===null&&Number(get("SELECT COUNT(DISTINCT CAST(json_extract(metadata,'$.phone_number_id') AS TEXT)) AS count FROM messages WHERE conversation_id=? AND direction='inbound' AND json_valid(metadata) AND json_extract(metadata,'$.phone_number_id') IS NOT NULL",[conversationId]).count)>1)throw fail('Esta conversa histórica contém mais de um número de WhatsApp.',409);
  const message=messageId!==null?get(`SELECT ${messageAgentPhoneSql(companyId)} AS phone FROM messages m WHERE m.id=? AND m.conversation_id=?`,[messageId,conversationId]):get(`SELECT ${messageAgentPhoneSql(companyId)} AS phone FROM messages m WHERE m.conversation_id=? AND m.direction='inbound' ORDER BY julianday(m.created_at) DESC,m.id DESC LIMIT 1`,[conversationId]);
  if(messageId!==null&&!message)throw fail('Mensagem não encontrada.',404);
+ return resolveConversationChannel(conversation,message,()=>legacyAgentChannel(companyId),()=>phonesFor(companyId),phone=>resolveAgentChannel(companyId,phone));
+}
+
+function resolveConversationChannel(conversation,message,legacyPhone,registeredPhones,resolve){
  if(message&&message.phone===null)throw fail('Não foi possível identificar o número desta mensagem histórica.',409);
- const selected=message?.phone||conversation.phone_number_id||legacyAgentChannel(companyId);
+ const selected=message?.phone||conversation.phone_number_id||legacyPhone();
  if(conversation.phone_number_id&&selected&&conversation.phone_number_id!==selected)throw fail('A mensagem não pertence ao número vinculado à conversa.',409);
- if(selected)return resolveAgentChannel(companyId,selected);
- if(phonesFor(companyId).length>1)throw fail('A conversa ainda não está vinculada a um número de WhatsApp.',409);
- return resolveAgentChannel(companyId);
+ if(!selected&&registeredPhones().length>1)throw fail('A conversa ainda não está vinculada a um número de WhatsApp.',409);
+ return resolve(selected||undefined);
+}
+
+export function conversationAgentChannels(companyId,conversationIds){
+ const channels=new Map();
+ if(!conversationIds.length)return channels;
+ companyId=companyValue(companyId);
+ const original=legacyAgentChannel(companyId);
+ let phones;
+ const registered=()=>phones??=phonesFor(companyId);
+ const resolve=phone=>{
+  if(phone===undefined)return registered().includes(original)?original:[...registered()].sort()[0]||null;
+  const id=phoneValue(phone);
+  if(!id||!registered().includes(id))throw fail('Este número não pertence à empresa ativa.',404);
+  return id;
+ };
+ const rows=all(`SELECT c.id,c.phone_number_id,ib.conversation_id AS instagram_id,m.id AS message_id,
+   CASE WHEN ib.conversation_id IS NULL AND m.id IS NOT NULL THEN ${messageAgentPhoneSql(companyId)} END AS phone,
+   CASE WHEN ib.conversation_id IS NULL THEN (SELECT COUNT(DISTINCT CAST(json_extract(inbound.metadata,'$.phone_number_id') AS TEXT))
+    FROM messages inbound WHERE inbound.conversation_id=c.id AND inbound.direction='inbound' AND json_valid(inbound.metadata)
+    AND json_extract(inbound.metadata,'$.phone_number_id') IS NOT NULL) END AS phone_count
+   FROM conversations c JOIN contacts ct ON ct.id=c.contact_id
+   LEFT JOIN instagram_bindings ib ON ib.conversation_id=c.id
+   LEFT JOIN messages m ON m.id=(SELECT latest.id FROM messages latest
+    WHERE latest.conversation_id=c.id AND latest.direction='inbound' ORDER BY julianday(latest.created_at) DESC,latest.id DESC LIMIT 1)
+   WHERE ct.company_id=? AND c.id IN (SELECT value FROM json_each(?))`,[companyId,JSON.stringify(conversationIds)]);
+ for(const row of rows){
+  if(row.instagram_id){channels.set(row.id,null);continue;}
+  if(row.phone_count>1)continue;
+  try{
+   const message=row.message_id===null?null:{phone:row.phone};
+   channels.set(row.id,resolveConversationChannel(row,message,()=>original,registered,resolve));
+  }catch(error){if(!error.statusCode)throw error;}
+ }
+ return channels;
 }

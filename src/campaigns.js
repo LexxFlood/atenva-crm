@@ -243,11 +243,17 @@ export function updateCampaignDelivery(externalId, status, companyId = null) {
   const mapped = ['sent', 'delivered', 'read', 'failed'].includes(status) ? status : 'sent';
   const recipient = get(`SELECT r.campaign_id FROM campaign_recipients r JOIN campaigns c ON c.id=r.campaign_id WHERE r.whatsapp_message_id=? ${companyId===null?'':'AND c.company_id=?'}`, companyId===null?[externalId]:[externalId,companyId]);
   if (!recipient) return;
-  run('UPDATE campaign_recipients SET status=? WHERE whatsapp_message_id=? AND campaign_id=?', [mapped, externalId, recipient.campaign_id]);
-  run(`UPDATE campaigns SET sent_count=(SELECT COUNT(*) FROM campaign_recipients WHERE campaign_id=? AND status IN ('sent','delivered','read')),
-    delivered_count=(SELECT COUNT(*) FROM campaign_recipients WHERE campaign_id=? AND status IN ('delivered','read')),
-    read_count=(SELECT COUNT(*) FROM campaign_recipients WHERE campaign_id=? AND status='read'),
-    failed_count=(SELECT COUNT(*) FROM campaign_recipients WHERE campaign_id=? AND status='failed') WHERE id=?`, [recipient.campaign_id, recipient.campaign_id, recipient.campaign_id, recipient.campaign_id, recipient.campaign_id]);
+  run('UPDATE campaign_recipients SET status=? WHERE whatsapp_message_id=? AND campaign_id=? AND status IS NOT ?', [mapped, externalId, recipient.campaign_id,mapped]);
+  run(`WITH counts AS (
+    SELECT COUNT(*) FILTER (WHERE status IN ('sent','delivered','read')) AS sent,
+      COUNT(*) FILTER (WHERE status IN ('delivered','read')) AS delivered,
+      COUNT(*) FILTER (WHERE status='read') AS read,
+      COUNT(*) FILTER (WHERE status='failed') AS failed
+    FROM campaign_recipients WHERE campaign_id=?
+  )
+  UPDATE campaigns SET sent_count=counts.sent,delivered_count=counts.delivered,read_count=counts.read,failed_count=counts.failed
+  FROM counts WHERE id=? AND (sent_count IS NOT counts.sent OR delivered_count IS NOT counts.delivered
+    OR read_count IS NOT counts.read OR failed_count IS NOT counts.failed)`,[recipient.campaign_id,recipient.campaign_id]);
 }
 
 export function approvedTemplates(companyId = 1) {

@@ -12,7 +12,7 @@ import {contactSortOptions,contactSortValue,sortContactRecords} from './assets/c
 import { CONTENT_APPROVAL_COMPANY_SLUG } from './assets/content-approval-scope.js';
 import {canUse} from './assets/role-permission-policy.js';
 import {isPlatformOperator,hasActiveCompany,canOpenAccountSettings} from './assets/account-access-policy.js';
-import {applyPermissionControls} from './assets/permission-controls.js';
+import {applyPermissionControls,observePermissionControls} from './assets/permission-controls.js';
 import {lossReasonReport} from './assets/loss-reason-report.js';
 import {padockIcons,companyProductTour} from './assets/padock-tour.js';
 import {workspaceReadTimeouts,recoverWorkspaceRead} from './assets/workspace-read-recovery.js';
@@ -27,7 +27,7 @@ import {bindMobileViewport} from './assets/mobile-viewport.js';
 import {systemTourSteps,productTourVersion} from './assets/product-tour.js';
 import {bindFunnelDropdown} from './assets/funnel-dropdown.js';
 import {gmailInboxPath} from './assets/gmail-page.js?v=20261109.5';
-import {workspaceReadMaxAge,workspaceReadKey,mutationAffectedViews,workspaceWarmReads,workspaceWarmReadOptions,warmWorkspaceCode,createIdleCodeWarmup,createViewLoads} from './assets/workspace-performance.js';
+import {workspaceReadMaxAge,workspaceReadKey,mutationAffectedViews,workspaceWarmReads,padockWarmReads,workspaceWarmReadOptions,warmWorkspaceCode,createIdleCodeWarmup,createViewLoads} from './assets/workspace-performance.js';
 import {decorateInsights,companyAvatar,bindCompanyAvatarFallbacks} from './assets/workspace-visuals.js';
 import {bindTaskCellEditors} from './assets/task-cell-editor.js';
 import {taskTable} from './assets/task-table.js';
@@ -1136,7 +1136,7 @@ function overviewQuery(){
   }
   return new URLSearchParams({...state.dashboardRange,include:'preferences'});
 }
-async function renderOverview({background=false}={}) {
+async function renderOverview({background=false,reuseRead=false}={}) {
   const version=++overviewRenderVersion,scope=scopedPreference('overview-layout'),context=lazyWorkspaceContext('overview'),dataRevision=reportsSync.revision();
   if(!context.isCurrent())return;
   if(background&&!canRefreshOverview()){reportsSync.schedule();return;}
@@ -1146,7 +1146,7 @@ async function renderOverview({background=false}={}) {
   if(!background)setLoading('#view-overview');
   const query = overviewQuery();
   let dashboard;
-  try{dashboard=await context.api(`/api/dashboard?${query}`,{fresh:true,...(hadEdits?{dedupe:false}:{})});}
+  try{dashboard=await context.api(`/api/dashboard?${query}`,{fresh:!reuseRead||background,...(hadEdits?{dedupe:false}:{})});}
   catch(error){
     if(version!==overviewRenderVersion||!context.isCurrent()||error.staleRequest||error.sessionExpired)return;
     if(!background)throw error;
@@ -3085,7 +3085,7 @@ function canRefreshQualification(){
  const root=document.querySelector('#view-qualification');if(!root||qualificationFilterDraft||qualificationLayoutController?.isEditing?.()||document.querySelector('dialog[open],.modal-backdrop:not([hidden]),.insights-format-menu'))return false;
  const active=document.activeElement;return !root.contains(active)||!active?.matches('input,select,textarea,[contenteditable="true"]');
 }
-async function renderQualification({background=false}={}) {
+async function renderQualification({background=false,reuseRead=false}={}) {
   const requestVersion=++qualificationRequestVersion,filterScope=scopedPreference('insights-report-filters'),context=lazyWorkspaceContext('qualification'),dataRevision=reportsSync.revision();
   if(!context.isCurrent())return;
   reportsSync.stop();if(!background){qualificationFilterDraft=false;setLoading('#view-qualification');}
@@ -3097,7 +3097,7 @@ async function renderQualification({background=false}={}) {
     import('./assets/insights-dashboard.js?v=20261111.2'),
     import('./assets/insights-layout.js?v=20261111.4'),
     canViewRevenue?import('./assets/insights-revenue.js'):null,
-    context.api(`/api/insights/dashboard?${reportQuery}`,{fresh:true}).catch(error=>({error:error.message,status:error.status,retryAfterMs:error.retryAfterMs,range:reportFilters}))
+    context.api(`/api/insights/dashboard?${reportQuery}`,{fresh:!reuseRead||background}).catch(error=>({error:error.message,status:error.status,retryAfterMs:error.retryAfterMs,range:reportFilters}))
   ]);
   if(requestVersion!==qualificationRequestVersion||!context.isCurrent())return;
   if(!reportsSync.isCurrent(dataRevision)||background&&!canRefreshQualification()){reportsSync.schedule();return;}
@@ -3173,12 +3173,14 @@ async function renderKnowledge() {
   const current=()=>version===knowledgeRenderVersion&&base.isCurrent()&&host.isConnected&&selection.matches(snapshot);setLoading('#view-knowledge');ensureAgentChannelStyles(document);
   try{
     let catalog;
-    try{catalog=await base.api(agentChannelPath('/api/agent/channels',initialPhone),{fresh:true});}
-    catch(error){if(error.status!==404||!base.isCurrent()||initialScope!==selection.scope()||!selection.matches(snapshot))throw error;catalog=await base.api('/api/agent/channels',{fresh:true});}
+    const path='/api/knowledge?include=channels';
+    try{catalog=await base.api(agentChannelPath(path,initialPhone),{fresh:true});}
+    catch(error){if(!initialPhone||error.status!==404||!current()||initialScope!==selection.scope())throw error;catalog=await base.api(path,{fresh:true});}
     if(!current())return;selection.catalog(catalog);snapshot=selection.snapshot();
     const phoneNumberId=selection.current(),read=async(path,options)=>{if(!current())throw Object.assign(new Error('O número ou a visualização foi alterado.'),{staleRequest:true});const value=await base.api(agentChannelPath(path,phoneNumberId),options);if(!current())throw Object.assign(new Error('O número ou a visualização foi alterado.'),{staleRequest:true});return value;};
     context={...base,api:read,isCurrent:current,phoneNumberId};
-    const documents=await read('/api/knowledge',{fresh:true});if(!current())return;state.knowledge=documents;
+    if(catalog.selected_phone_number_id!==phoneNumberId||!Array.isArray(catalog.documents))throw new Error('O número do conhecimento mudou. Atualize a visualização.');
+    state.knowledge=catalog.documents;
   }catch(error){if(!current())return;host.classList.remove('is-loading');host.innerHTML=`<div class="section-head"><div><h2>Conhecimento</h2><p>Playbooks e informações usadas pelo agente deste número.</p></div></div><div class="knowledge-load-error">${icon('info')}<div><h3>Não foi possível carregar o conhecimento</h3><p>${escapeHtml(error.message)}</p><button class="primary-button" id="retry-knowledge">Tentar novamente</button></div></div>`;host.querySelector('#retry-knowledge').addEventListener('click',renderKnowledge);return;}
   host.classList.remove('is-loading');
   const agentName=state.agentConfig?.phone_number_id===selection.current()?state.agentConfig.name:'Atenva',learningContext=context,canLearn=['admin','manager'].includes(state.user?.role)||['owner','admin','manager'].includes(state.user?.companyRole),channel=selection.channels().find(item=>item.phone_number_id===selection.current()),channelLabel=channel?.display_phone_number||channel?.phone_number_id||'';
@@ -3290,7 +3292,7 @@ async function renderApprovalWorkspace(){
   }});
 }
 
-const renderers = { 'content-approval':renderApprovalWorkspace, 'padock-orders':()=>renderPadock('padock-orders'),'padock-quotes':()=>renderPadock('padock-quotes'),'padock-clients':()=>renderPadock('padock-clients'),'padock-finance':()=>renderPadock('padock-finance'),'padock-fiscal':()=>renderPadock('padock-fiscal'),'padock-print':()=>renderPadock('padock-print'), forms:renderForms, overview: ()=>state.user?.companySlug==='padock-camiseteria'?renderPadock('overview'):renderOverview(), inbox: renderInbox, email:renderEmail, deal:renderDealPage, pipeline: renderPipeline, qualification: renderQualification, contacts: renderContacts, automations:renderAutomations, tasks: renderTasks, agent: renderAgent, knowledge: renderKnowledge, 'meta-ads': renderChannels, meta: renderMeta, administration: renderAdministration, 'platform-administration': renderPlatformAdministration, support:renderSupport };
+const renderers = { 'content-approval':renderApprovalWorkspace, 'padock-orders':()=>renderPadock('padock-orders'),'padock-quotes':()=>renderPadock('padock-quotes'),'padock-clients':()=>renderPadock('padock-clients'),'padock-finance':()=>renderPadock('padock-finance'),'padock-fiscal':()=>renderPadock('padock-fiscal'),'padock-print':()=>renderPadock('padock-print'), forms:renderForms, overview: options=>state.user?.companySlug==='padock-camiseteria'?renderPadock('overview'):renderOverview(options), inbox: renderInbox, email:renderEmail, deal:renderDealPage, pipeline: renderPipeline, qualification: renderQualification, contacts: renderContacts, automations:renderAutomations, tasks: renderTasks, agent: renderAgent, knowledge: renderKnowledge, 'meta-ads': renderChannels, meta: renderMeta, administration: renderAdministration, 'platform-administration': renderPlatformAdministration, support:renderSupport };
 const titles = { 'content-approval':'Aprovação de conteúdo', 'padock-orders':'Pedidos','padock-quotes':'Orçamentos','padock-clients':'Clientes','padock-finance':'Financeiro','padock-fiscal':'Notas fiscais','padock-print':'Ordens de produção', forms:'Formulários', overview: 'Visão geral', inbox: 'Conversas', email:'E-mail', deal:'Negócio', pipeline: 'Funis', qualification: 'Relatórios', contacts: 'Contatos', automations:'Automações', tasks: 'Tarefas', agent: 'Agente Atenva', knowledge: 'Conhecimento', 'meta-ads': 'Canais', meta: 'Integrações', administration: 'Configurações da Conta', 'platform-administration': 'Administração Atenva', support:'Contato com suporte' };
 
 function rememberedWorkspaceView(){
@@ -3353,11 +3355,11 @@ async function navigate(view, payload, {force=false,fromHistory=false}={}) {
   const reusable=!force&&!payload&&['overview','pipeline','contacts'].includes(view)&&
     !(view==='overview'&&state.user?.companySlug==='padock-camiseteria')&&
     Date.now()-(recentViews.get(view)||0)<15000&&target?.children.length&&!target.querySelector('.view-load-error');
-  if(reusable){if(view==='overview')reportsSync.schedule(0);if(view==='pipeline'){pipelinePolling.activity();schedulePipelineLive(0);}target.classList.remove('view-enter');requestAnimationFrame(()=>{if(token===navigationToken)target.classList.add('view-enter');});scheduleWorkspaceCodeWarmup(view,token);return;}
+  if(reusable){if(view==='overview')reportsSync.schedule(0);if(view==='pipeline'){pipelinePolling.activity();schedulePipelineLive(0);}scheduleWorkspaceCodeWarmup(view,token);return;}
   if(view!=='tasks')setLoading(`#view-${view}`);
   try {
     if(payload)await renderers[view](payload);
-    else await viewLoads.run(loadKey(),()=>token===navigationToken?renderers[view]():undefined);
+    else await viewLoads.run(loadKey(),()=>token===navigationToken?renderers[view](['overview','qualification'].includes(view)?{reuseRead:!force}:undefined):undefined);
     if(token===navigationToken&&(view!=='qualification'||reportsSync.isFresh()))recentViews.set(view,Date.now());
     if (token !== navigationToken) return;
     bindViewLinks();
@@ -3371,8 +3373,6 @@ async function navigate(view, payload, {force=false,fromHistory=false}={}) {
   } finally {
     if (token === navigationToken || state.view !== view) target?.classList.remove('is-loading');
     if (token === navigationToken && target) {
-      target.classList.remove('view-enter');
-      requestAnimationFrame(() => { if(token === navigationToken) target.classList.add('view-enter'); });
       if(view==='inbox')scheduleInboxLive();
       if(view==='pipeline')schedulePipelineLive();
       scheduleWorkspaceCodeWarmup(view,token);
@@ -3395,7 +3395,8 @@ function warmWorkspace(view){
  if(!state.user||state.view===view||document.hidden||navigator.connection?.saveData||workspaceWarmCount>=2)return;
  const key=`${scopedPreference('workspace-warm')}:${view}`;if(workspaceWarmJobs.has(key))return workspaceWarmJobs.get(key);
  workspaceWarmCount++;
- const jobs=(workspaceWarmReads[view]||[]).map(path=>api(path,workspaceWarmReadOptions(path)).catch(()=>{}));
+ const padock=state.user.companySlug==='padock-camiseteria';
+ const jobs=((padock&&padockWarmReads[view])||workspaceWarmReads[view]||[]).map(path=>api(path,workspaceWarmReadOptions(path)).catch(()=>{}));
  const warm=path=>jobs.push(api(path).catch(()=>{}));
  if(view==='pipeline')warm(pipelineReadPath());
  if(view==='contacts'){
@@ -3405,10 +3406,14 @@ function warmWorkspace(view){
   if(companies||activeFilters.company)warm('/api/organizations');
  }
  if(view==='agent'){const params=new URLSearchParams();if(state.agentChannelScope===scopedPreference('agent-channel')&&state.agentPhoneNumberId)params.set('phone_number_id',state.agentPhoneNumberId);if(state.agentCommandSessionId)params.set('session_id',state.agentCommandSessionId);warm(`/api/agent/workspace?${params}`);}
+ if(view==='knowledge'){
+  const phone=createAgentChannelSelection({state,scopedPreference,storage:localStorage}).current();
+  jobs.push(api(agentChannelPath('/api/knowledge?include=channels',phone),{fresh:true}).catch(()=>{}));
+ }
  if(view==='qualification'){let filters={};try{filters=JSON.parse(localStorage.getItem(scopedPreference('insights-report-filters'))||'{}')||{};}catch{}filters=normalizeReportFilter(filters);warm('/api/insights/dashboard?'+new URLSearchParams(Object.entries(filters).filter(([key,value])=>['start','end','owner','pipeline'].includes(key)&&value)));}
  if(view==='tasks'&&state.taskView==='list'){const params=new URLSearchParams({start:'0001-01-01',end:'9999-12-31',internal_only:'1',include_undated:'1',all_dates:'1'});if(state.taskOwnerFilter)params.set('assigned_to',state.taskOwnerFilter);warm('/api/tasks?'+params);}
- if(view==='overview')jobs.push(api(`/api/dashboard?${overviewQuery()}`).catch(()=>{}));
- jobs.push(warmWorkspaceCode(view));
+ if(view==='overview'&&!padock)warm(`/api/dashboard?${overviewQuery()}`);
+ jobs.push(warmWorkspaceCode(view,{padock}));
  const pending=Promise.allSettled(jobs).finally(()=>{workspaceWarmCount--;if(workspaceWarmJobs.get(key)===pending)workspaceWarmJobs.delete(key);});workspaceWarmJobs.set(key,pending);return pending;
 }
 document.querySelectorAll('.nav-item').forEach(button=>{
@@ -3645,6 +3650,7 @@ let modalOrigin=null,activeRecordSearchCleanup=null;
 function openModal(id) {
   const overlay=document.querySelector(`#${id}`);
   if(!document.querySelector('.modal-backdrop:not([hidden])'))modalOrigin=document.activeElement;
+  if(state.user)applyPermissionControls(overlay,state.user);
   overlay.hidden=false;
   const dialog=overlay.querySelector('.modal')||overlay.firstElementChild;
   if(dialog){dialog.setAttribute('role','dialog');dialog.setAttribute('aria-modal','true');const title=dialog.querySelector('h2');if(title){title.id||=`${id}-title`;dialog.setAttribute('aria-labelledby',title.id);}}
@@ -4079,9 +4085,23 @@ else if(publicFormRoute){const {showPublicForm}=await import('./assets/forms.js'
 
 
 let permissionRefreshPending=false;
-async function refreshLevelPermissions(){if(!state.user||document.hidden||permissionRefreshPending)return;permissionRefreshPending=true;const scope=scopedPreference('permissions');try{const result=await api('/api/user/permissions',{fresh:true,suppressSessionExpiry:true});if(scope===scopedPreference('permissions')){state.user.permissions=result.permissions;applyPermissionControls(document,state.user);}}catch{}finally{permissionRefreshPending=false;}}
+async function refreshLevelPermissions(){
+ if(!state.user||document.hidden||permissionRefreshPending)return;
+ permissionRefreshPending=true;
+ const user=state.user,session=csrfToken;
+ try{
+  const {permissions}=await api('/api/user/permissions',{fresh:true,suppressSessionExpiry:true});
+  if(state.user!==user||session!==csrfToken)return;
+  const previous=user.permissions||{};
+  const entries=Object.entries(permissions);
+  if(entries.length===Object.keys(previous).length&&entries.every(([key,value])=>previous[key]===value))return;
+  user.permissions=permissions;
+  recentViews.clear();
+  applyPermissionControls(document,user);
+ }catch{}finally{permissionRefreshPending=false;}
+}
 window.addEventListener('focus',()=>void refreshLevelPermissions());setInterval(()=>void refreshLevelPermissions(),30000);
-let permissionPaintQueued=false;new MutationObserver(()=>{if(permissionPaintQueued||!state.user)return;permissionPaintQueued=true;queueMicrotask(()=>{permissionPaintQueued=false;applyPermissionControls(document,state.user);const gear=document.querySelector('#manage-task-types');if(gear)gear.hidden=!['create','edit','delete','reorder'].some(action=>canUse(state.user,`task_types.${action}`));});}).observe(document.querySelector('#app-shell'),{subtree:true,childList:true});
+observePermissionControls(document.querySelector('#app-shell'),()=>state.user);
 
 async function openManualConversation(){if(!canUse(state.user,'conversations.create'))return;const dialog=document.createElement('dialog');dialog.className='task-types-dialog';dialog.innerHTML=`<header><h2>Nova conversa</h2><button type="button" data-close aria-label="Fechar">×</button></header><p>Informe o WhatsApp com DDI e DDD. Nenhuma mensagem será enviada ao criar a conversa.</p><form><label>Nome<input name="name" required minlength="2" maxlength="120" autocomplete="name"></label><label>WhatsApp<input name="phone" type="tel" required placeholder="55 11 99999-9999" autocomplete="tel"></label><p role="alert" data-error></p><button type="submit" class="primary-button">Criar conversa</button></form>`;document.body.append(dialog);dialog.querySelector('[data-close]').onclick=()=>dialog.close();dialog.onclose=()=>dialog.remove();dialog.showModal();const scope=scopedPreference('conversation-create'),headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken};dialog.querySelector('form').onsubmit=async event=>{event.preventDefault();const button=event.target.querySelector('[type=submit]');button.disabled=true;try{const created=await api('/api/conversations',{method:'POST',headers,body:Object.fromEntries(new FormData(event.target))});dialog.close();if(scope===scopedPreference('conversation-create')){state.inboxQuery='';state.inboxFolder='inbox';state.inboxFilter='all';await renderInbox(created.id);}}catch(error){dialog.querySelector('[data-error]').textContent=error.message;button.disabled=false;}};}
 

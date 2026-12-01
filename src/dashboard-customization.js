@@ -4,8 +4,9 @@ import {responseTurnsCte} from './response-time.js';
 // Report dates are civil days in São Paulo. All-day values already identify a
 // civil day; only timestamps must be converted from their stored UTC instant.
 export const reportDateSql=column=>`CASE WHEN length(${column})=10 THEN date(${column}) ELSE date(${column},'-3 hours') END`;
+const reportDayFormat=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'});
 export function reportDateRange(url,{days=30,maxSpanDays=365}={}){
- const today=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+ const today=reportDayFormat.format(new Date());
  const valid=value=>/^\d{4}-\d{2}-\d{2}$/.test(value||'')&&Number.isFinite(Date.parse(value))&&new Date(`${value}T12:00:00Z`).toISOString().slice(0,10)===value;
  const end=url.searchParams.get('end')||today;
  if(!valid(end))throw Object.assign(new Error('Selecione um período válido.'),{statusCode:400});

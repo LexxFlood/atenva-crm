@@ -16,7 +16,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { hydrateDatabaseFile, canReadOracleSnapshotDuringUpload, readOracleChatSnapshot, withSynchronizedDatabase } from './remote-snapshot.js';
+import { hydrateDatabaseFile, canReadSnapshotDuringUpload, readChatSnapshotDuringUpload, withSynchronizedDatabase } from './remote-snapshot.js';
 import { migrateCompanyContactIdentity } from './contact-schema.js';
 import {receivedMessageSql} from './received-message-policy.js';
 
@@ -35,11 +35,17 @@ let activeChatReader = null;
 let chatReplica = null;
 let pendingChatReplica = null;
 
+function closeChatReplica(replica){
+  if(!replica)return;
+  replica.reader.close();
+  if(replica.path)rmSync(replica.path,{force:true});
+}
+
 function loadChatReplica() {
   if (!pendingChatReplica) {
     pendingChatReplica = (async () => {
-      const snapshot = await readOracleChatSnapshot(chatReplica?.etag);
-      if (!snapshot || !canReadOracleSnapshotDuringUpload()) return null;
+      const snapshot = await readChatSnapshotDuringUpload(chatReplica?.etag);
+      if (!snapshot || !canReadSnapshotDuringUpload()) return null;
       if (!snapshot.bytes) return chatReplica;
       const path = `${databasePath}.chat-read-${crypto.randomUUID()}`;
       let reader;
@@ -51,12 +57,14 @@ function loadChatReplica() {
         reader.prepare('SELECT name FROM sqlite_schema LIMIT 1').get();
       } catch (error) {
         reader?.close();
-        throw error;
-      } finally {
         rmSync(path, { force: true });
+        throw error;
       }
-      chatReplica?.reader.close();
-      chatReplica = { reader, etag: snapshot.etag };
+      // Windows keeps an open SQLite file locked until the reader closes.
+      const replicaPath=process.platform==='win32'?path:null;
+      if(!replicaPath)rmSync(path,{force:true});
+      closeChatReplica(chatReplica);
+      chatReplica = { reader, path:replicaPath, etag: snapshot.etag };
       return chatReplica;
     })().finally(() => { pendingChatReplica = null; });
   }
@@ -64,10 +72,10 @@ function loadChatReplica() {
 }
 
 export async function withChatDatabaseRead(callback, onTiming = () => {}) {
-  if (canReadOracleSnapshotDuringUpload()) {
+  if (canReadSnapshotDuringUpload()) {
     const started = performance.now();
     const replica = await loadChatReplica().catch(() => null);
-    if (replica && replica === chatReplica && canReadOracleSnapshotDuringUpload()) {
+    if (replica && replica === chatReplica && canReadSnapshotDuringUpload()) {
       try {
         activeChatReader = replica.reader;
         const result = callback();
@@ -507,7 +515,7 @@ export function ensureCompanyPipelines(companyId, templateCompanyId = 1) {
 }
 
 export function closeDatabase() {
-  chatReplica?.reader.close();
+  closeChatReplica(chatReplica);
   chatReplica = null;
   preparedStatements.clear();
   db.close();

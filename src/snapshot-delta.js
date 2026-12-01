@@ -4,13 +4,11 @@ import { createHash } from 'node:crypto';
 export const deltaBlockBytes = 524288;
 export const deltaMaxBytes = 128_000_000;
 const baselineMaxBytes = 50_000_000;
-// Uploads stay near 1.4 MiB JSON; reads use one 512 KiB block so a slow block
-// cannot hold another verified block behind it in the same PostgREST frame.
+// Uploads stay near 1.4 MiB JSON. Cold restores keep single-block reads and
+// preserve progress one block at a time on slow connections.
 const batchSize = 2;
-const readBatchSize = 1;
-// Bound each restoration to one frame in flight. Parallel cold workers already
-// share PostgREST; do not multiply that pressure within a single worker.
-const batchConcurrency = 1;
+const warmReadBatchSize = 2;
+const maxWarmMissingBlocks = 8;
 const validHash = /^[a-f0-9]{64}$/;
 export const snapshotDigest = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -146,22 +144,38 @@ export async function readDeltaBytes({ head, cached, request, loadBaseline, veri
     if (reused && reused.length === lengths.get(hash) && snapshotDigest(reused) === hash) retain(hash,reused);
     else missing.push(hash);
   }
-  const parts = batches(missing,readBatchSize);
-  for (let offset = 0; offset < parts.length; offset += batchConcurrency) {
-    await Promise.all(parts.slice(offset, offset + batchConcurrency).map(async hashes => {
-      const response=await request('blocks',hashes);
-      if(response.ok&&response.headers.get('content-type')?.includes('application/octet-stream')){
-        for(const [hash,block]of await readBinaryBlocks(response,hashes,lengths))retain(hash,block);
-        return;
-      }
-      const reply = await requireJson(response);
-      for (const hash of hashes) {
-        if (typeof reply.blocks?.[hash] !== 'string') throw new Error('Bloco do banco persistente ausente.');
-        const block = Buffer.from(reply.blocks[hash], 'base64');
-        if (snapshotDigest(block) !== hash) throw new Error('Checksum do bloco persistente inválido.');
-        retain(hash, block);
-      }
-    }));
+  async function readFrame(hashes,signal){
+    const response=await request('blocks',hashes,signal);
+    if(response.ok&&response.headers.get('content-type')?.includes('application/octet-stream')){
+      for(const [hash,block]of await readBinaryBlocks(response,hashes,lengths))retain(hash,block);
+      return;
+    }
+    const retryIndividually=hashes.length>1&&[408,422,429,500,502,503,504].includes(response.status);
+    if(retryIndividually){
+      await response.body?.cancel().catch(()=>{});
+      throw Object.assign(new Error('Frame persistente indisponível.'),{retryIndividually:true});
+    }
+    const reply=await requireJson(response);
+    for(const hash of hashes){
+      if(typeof reply.blocks?.[hash]!=='string')throw new Error('Bloco do banco persistente ausente.');
+      const block=Buffer.from(reply.blocks[hash],'base64');
+      if(snapshotDigest(block)!==hash)throw new Error('Checksum do bloco persistente inválido.');
+      retain(hash,block);
+    }
+  }
+  // Transfer small warm updates with fewer round trips. Only one frame is
+  // in flight. A slow frame falls back to the existing single-block policy.
+  let frameSize=cached&&missing.length<=maxWarmMissingBlocks?warmReadBatchSize:1;
+  for(let offset=0;offset<missing.length;){
+    const hashes=missing.slice(offset,offset+frameSize);
+    const deadline=hashes.length>1?AbortSignal.timeout(2500):undefined;
+    try{
+      await readFrame(hashes,deadline);
+      offset+=hashes.length;
+    }catch(error){
+      if(!deadline||(!deadline.aborted&&!error.retryIndividually))throw error;
+      frameSize=1;
+    }
   }
   const pieces = head.hashes.map(hash => blocks.get(hash));
   const length = pieces.reduce((sum, block) => sum + block.length, 0);

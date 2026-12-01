@@ -45,7 +45,7 @@ test('warming uses the actual task catalog and keeps lazy administration history
  assert.ok(workspaceWarmReads.tasks.includes('/api/task-types?include_inactive=1'));assert.ok(!workspaceWarmReads.tasks.includes('/api/task-types'));
  assert.equal(workspaceReadMaxAge('/api/task-types?include_inactive=1'),15000);
  assert.ok(!workspaceWarmReads.administration.includes('/api/invitations'));assert.ok(!workspaceWarmReads.administration.includes('/api/companies/deleted'));
- assert.deepEqual(workspaceWarmReads.knowledge,['/api/knowledge']);
+ assert.deepEqual(workspaceWarmReads.knowledge,[]);
 });
 
 test('integration intent warm-up and the real status helper share transport policy and one request',async()=>{

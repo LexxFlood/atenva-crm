@@ -11,7 +11,7 @@ const {db,run,get,all,ensureCompanyPipelines}=await import('../src/db.js');
 const {seed}=await import('../src/seed.js');seed();
 const {selectWhatsAppNumber}=await import('../src/integrations.js');
 const {applyAgentChannelSchema}=await import('../src/agent-channel-schema.js');
-const {agentChannelCatalog,resolveAgentChannel,legacyAgentChannel,ensureAgentChannels,readChannelAgentConfig,writeChannelAgentConfig,channelSettingKey,agentChannelStorageId,agentChannelRowSql,messageAgentPhoneSql,conversationAgentChannel}=await import('../src/agent-channel-scope.js');
+const {agentChannelCatalog,resolveAgentChannel,legacyAgentChannel,ensureAgentChannels,readChannelAgentConfig,writeChannelAgentConfig,channelSettingKey,agentChannelStorageId,agentChannelRowSql,messageAgentPhoneSql,conversationAgentChannel,conversationAgentChannels}=await import('../src/agent-channel-scope.js');
 after(()=>{db.close();rmSync(folder,{recursive:true,force:true});});
 let serial=0;
 function tenant(){const company=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES('Channel company',?,'active')",['channel-scope-'+ ++serial]).lastInsertRowid);ensureCompanyPipelines(company);run("INSERT INTO company_agent_config(company_id,name,tone,enabled) VALUES(?,'Original agent','Original tone',1)",[company]);return {company,a:String(company*100+11),b:String(company*100+12)};}
@@ -85,4 +85,22 @@ test('profile initialization snapshots a complete baseline even before the legac
  run("UPDATE company_agent_config SET tone='Changed legacy Instagram tone' WHERE company_id=?",[f.company]);
  assert.equal(readChannelAgentConfig(f.company,f.a).tone,first.tone);assert.equal(readChannelAgentConfig(f.company,f.b).tone,second.tone);
  assert.equal(get('SELECT value FROM settings WHERE key=?',[channelSettingKey('agent-behavior',f.company,f.a)]),undefined,'An absent old behavior remains absent rather than inheriting later edits.');
+});
+
+test('bulk inbox channel lookup matches individual ownership and history checks',()=>{
+ const f=tenant(),foreign=tenant();credentials(f);credentials(foreign);ensureAgentChannels(f.company);
+ const pinned=conversation(f,f.b),unbound=conversation(f),mixed=conversation(f),incorrect=conversation(f,f.a),
+  instagram=conversation(f),outside=conversation(foreign,foreign.a);
+ for(const [id,phone] of [[pinned,f.b],[mixed,f.a],[mixed,f.b],[incorrect,f.b]])message(id,phone,'2026-12-01T12:00:00Z');
+ run("INSERT INTO instagram_bindings(conversation_id,company_id,instagram_id,sender_id,last_inbound_at) VALUES(?,?,'synthetic-inbox-ig','synthetic-sender',CURRENT_TIMESTAMP)",[instagram,f.company]);
+ const ids=[pinned,unbound,mixed,incorrect,instagram,outside];
+ const expected=new Map();
+ for(const id of ids){
+  try{expected.set(id,conversationAgentChannel(f.company,id));}
+  catch(error){assert.ok([404,409].includes(error.statusCode));}
+ }
+ assert.deepEqual(conversationAgentChannels(f.company,ids),expected);
+ assert.deepEqual(expected,new Map([[pinned,f.b],[unbound,f.a],[instagram,null]]));
+ credentials(f,{phones:[f.a],active:f.a});
+ assert.equal(conversationAgentChannels(f.company,ids).has(pinned),false);
 });

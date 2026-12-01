@@ -1,4 +1,4 @@
-import {resolveAgentChannel,conversationAgentChannel,agentChannelCatalog,messageAgentPhoneSql,readChannelAgentConfig} from './agent-channel-scope.js';
+import {resolveAgentChannel,conversationAgentChannel,conversationAgentChannels,agentChannelCatalog,messageAgentPhoneSql,readChannelAgentConfig} from './agent-channel-scope.js';
 import {agentWorkspaceApi,isAgentWorkspacePath,requestAgentChannel} from './agent-workspace-api.js';
 import {knowledgeDocuments,createKnowledgeDocument,updateKnowledgeDocument,archiveKnowledgeDocument} from './knowledge-channel.js';
 import {platformIntelligenceRuntime} from './intelligence-status.js';
@@ -382,6 +382,27 @@ function dashboardPreferences(user){
  return {...asJson(get('SELECT value FROM settings WHERE key=?',[`dashboard:${user.id}`])?.value,{cards:['new_contacts','open_conversations','unanswered_conversations','response_minutes','pending_tasks']}),layout:overviewLayout(user.companyId,user.id)};
 }
 
+const reportReads=new Map();
+let reportConnection,reportWrites,reportExternalVersion;
+function readCompanyReport(url,companyId,read){
+  // The remote snapshot was verified before the API callback. SQLite version
+  // checks also cover local writes and changes from a separate connection.
+  const {writes,version}=get('SELECT total_changes() AS writes,data_version AS version FROM pragma_data_version');
+  if(db!==reportConnection||writes!==reportWrites||version!==reportExternalVersion){
+    reportReads.clear();
+    reportConnection=db;reportWrites=writes;reportExternalVersion=version;
+  }
+  const query=new URLSearchParams(url.searchParams);query.sort();
+  const key=JSON.stringify([companyId,url.pathname,query.toString()]);
+  const hit=reportReads.get(key),requested=performance.now();
+  if(hit&&requested-hit.at<2000)return structuredClone(hit.data);
+  const data=read();
+  reportReads.delete(key);
+  if(reportReads.size>=24)reportReads.delete(reportReads.keys().next().value);
+  reportReads.set(key,{at:performance.now(),data:structuredClone(data)});
+  return data;
+}
+
 function dashboard(url, companyId) {
   const range = reportDateRange(url);
   const conversationPeriod=`(${reportDateSql('c.created_at')} BETWEEN :start AND :end OR EXISTS(SELECT 1 FROM messages period_message WHERE period_message.conversation_id=c.id AND ${reportMessageSql('period_message')} AND ${reportDateSql('period_message.created_at')} BETWEEN :start AND :end))`;
@@ -499,12 +520,22 @@ function dashboard(url, companyId) {
   return { metrics, stages, recentActivities, tasks, conversations: conversationList(companyId, { limit: 5, report:true,range }), trend, range, metricDetails,lead_channels,loss_reasons:lossReasonMetrics(companyId,range) };
 }
 
-function conversationAgentFields(companyId,conversation,profiles=new Map()){
+function conversationAgentFields(companyId,conversation,profiles=new Map(),channels=null){
  const id=typeof conversation==='object'?conversation.id:conversation;
- try{const phone=conversationAgentChannel(companyId,id);if(!profiles.has(phone))profiles.set(phone,readChannelAgentConfig(companyId,phone)||{enabled:0,autonomy_level:0,name:'Atenva'});const config=profiles.get(phone);return {agent_available:config.enabled!==0&&Number(config.autonomy_level)>0,agent_name:config.name||'Atenva',agent_phone_number_id:phone};}
- catch{return {agent_available:false,agent_name:'Atenva',agent_phone_number_id:null};}
+ try{
+  const phone=channels?channels.get(id):conversationAgentChannel(companyId,id);
+  if(phone!==undefined){
+   if(!profiles.has(phone))profiles.set(phone,readChannelAgentConfig(companyId,phone)||{enabled:0,autonomy_level:0,name:'Atenva'});
+   const config=profiles.get(phone);
+   return {agent_available:config.enabled!==0&&Number(config.autonomy_level)>0,agent_name:config.name||'Atenva',agent_phone_number_id:phone};
+  }
+ }catch{}
+ return {agent_available:false,agent_name:'Atenva',agent_phone_number_id:null};
 }
-function withConversationAgentFields(companyId,rows){const profiles=new Map();return rows.map(row=>({...row,...conversationAgentFields(companyId,row,profiles)}));}
+function withConversationAgentFields(companyId,rows){
+ const profiles=new Map(),channels=conversationAgentChannels(companyId,rows.map(row=>row.id));
+ return rows.map(row=>({...row,...conversationAgentFields(companyId,row,profiles,channels)}));
+}
 function conversationAgentAvailable(companyId,conversationId){return conversationAgentFields(companyId,conversationId).agent_available;}
 
 
@@ -526,7 +557,33 @@ function getConversation(id, companyId, window = null, { includeSummary = true }
     .map(item=>({...item,payload:asJson(item.payload,{})}));
   // The grounded summary already loads the same complete contact task list.
   // Reuse it instead of executing the relationship union a second time.
-  return { ...conversation,...(includeSummary?contactSummaryFields(companyId,id):{}), chatbot_run:conversationChatbotState(companyId,id),...conversationAgentFields(companyId,conversation),rich_media_enabled:true, messages, tags, activities, schedules, ...(messagePage?{message_page:messagePage}:{}) };
+  return { ...conversation,...(includeSummary?contactSummaryFields(companyId,id):{}), chatbot_run:conversationChatbotState(companyId,id),rich_media_enabled:true, messages, tags, activities, schedules, ...(messagePage?{message_page:messagePage}:{}) };
+}
+
+export function readInboxWorkspace(url,context){
+  const path=url.pathname;
+  guardPrivateRoute('GET',path,{},context);
+  enforceActionPermissions('GET',path,{},context);
+  requireScopedCompany(context);
+  if(path==='/api/inbox/bootstrap'){
+    const conversations=decorateInbox(context.user.companyId,context.user.id,conversationList(context.user.companyId));
+    const selected=url.searchParams.get('conversation_id')?parseId(url.searchParams.get('conversation_id')):url.searchParams.get('open_first')==='1'?conversations[0]?.id:null;
+    const conversation=selected?{...getConversation(selected,context.user.companyId,{limit:50,before:null}),inbox_preferences:inboxPreference(context.user.companyId,context.user.id,selected),message_preferences:messagePreferences(context.user.companyId,context.user.id,selected)}:null;
+    return {...inboxListDelta(conversations,context,{enabled:url.searchParams.get('list_delta')==='1',bootstrap:true}),conversation};
+  }
+  if(path==='/api/inbox/updates'){
+    const conversations=decorateInbox(context.user.companyId,context.user.id,conversationList(context.user.companyId));
+    const selectedId=url.searchParams.get('conversation_id')?parseId(url.searchParams.get('conversation_id')):null;
+    const afterId=Number(url.searchParams.get('after_id')||0);
+    if(!Number.isSafeInteger(afterId)||afterId<0)throw Object.assign(new Error('Cursor inválido.'),{statusCode:400});
+    const selected=selectedId?conversations.find(item=>item.id===selectedId):null;
+    if(selectedId&&!selected)throw Object.assign(new Error('Conversa não encontrada.'),{statusCode:404});
+    const messages=selectedId?all(`SELECT m.*,u.name AS sender_name,u.avatar AS sender_avatar FROM messages m LEFT JOIN users u ON u.id=m.sender_id
+      WHERE m.conversation_id=? AND m.id>? ORDER BY m.id LIMIT 100`,[selectedId,afterId]).map(messageForClient):[];
+    const statuses=selectedId?all("SELECT id,status,whatsapp_message_id,json_extract(metadata,'$.reaction') AS reaction,json_extract(metadata,'$.reaction_received') AS reaction_received FROM messages WHERE conversation_id=? AND id<=? ORDER BY id DESC LIMIT 100",[selectedId,afterId]):[];
+    const list=inboxListDelta(conversations,context,{enabled:url.searchParams.get('list_delta')==='1',previousVersion:url.searchParams.get('list_version')||''});
+    return {...list,funnel_stages:inboxFunnelStages(context.user.companyId),conversation:selected?{...selected,...(url.searchParams.get('contact_details')==='1'?contactSummaryFields(context.user.companyId,selectedId):{}),chatbot_run:conversationChatbotState(context.user.companyId,selectedId),inbox_preferences:inboxPreference(context.user.companyId,context.user.id,selectedId),message_preferences:messagePreferences(context.user.companyId,context.user.id,selectedId)}:null,messages,statuses,cursor:Math.max(afterId,...messages.map(message=>message.id))};
+  }
 }
 
 export function readConversationPage(url, context) {
@@ -838,10 +895,26 @@ async function processWebhook(payload, {resolveCompany = companyForMetaIdentifie
       const mapped = event.status==='played'?'read':['sent', 'delivered', 'read', 'failed'].includes(event.status) ? event.status : 'sent';
       bufferAudioReceipt(companyId,event,mapped);
       bufferTextReceipt(companyId,event,mapped);
-      run(`UPDATE messages SET status=? WHERE whatsapp_message_id=? AND conversation_id IN
-        (SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=?)`, [mapped, event.externalId,companyId]);
-      const timestamp=Number(event.raw?.timestamp);if(Number.isFinite(timestamp)&&timestamp>0&&timestamp<8640000000000)run(`UPDATE messages SET metadata=json_set(COALESCE(metadata,'{}'),?,?) WHERE whatsapp_message_id=? AND conversation_id IN (SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=?)`,[`$.delivery_times.${event.status==='played'?'played':mapped}`,new Date(timestamp*1000).toISOString(),event.externalId,companyId]);
-      if(mapped==='failed'&&event.raw?.errors?.length){const reason=event.raw.errors[0];run(`UPDATE messages SET metadata=json_set(COALESCE(metadata,'{}'),'$.delivery_error',?) WHERE whatsapp_message_id=? AND conversation_id IN (SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.company_id=?)`,[JSON.stringify({code:reason.code||null,message:String(reason.error_data?.details||reason.message||reason.title||'Falha no envio').slice(0,500)}),event.externalId,companyId]);}
+      const timestamp=Number(event.raw?.timestamp);
+      const validTime=Number.isFinite(timestamp)&&timestamp>0&&timestamp<8640000000000;
+      const reason=mapped==='failed'?event.raw?.errors?.[0]:null;
+      const timePath=`$.delivery_times.${event.status==='played'?'played':mapped}`;
+      const deliveryError=reason?JSON.stringify({code:reason.code||null,message:String(reason.error_data?.details||reason.message||reason.title||'Falha no envio').slice(0,500)}):null;
+      run(`WITH receipt AS MATERIALIZED (
+        SELECT m.id,
+          CASE WHEN :deliveryError IS NULL THEN metadata_with_time
+            ELSE json_set(COALESCE(metadata_with_time,'{}'),'$.delivery_error',:deliveryError) END AS next_metadata
+        FROM (
+          SELECT m.id,
+            CASE WHEN :deliveredAt IS NULL THEN m.metadata
+              ELSE json_set(COALESCE(m.metadata,'{}'),:timePath,:deliveredAt) END AS metadata_with_time
+          FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id
+          WHERE m.whatsapp_message_id=:externalId AND ct.company_id=:companyId
+        ) m
+      )
+      UPDATE messages SET status=:status,metadata=receipt.next_metadata FROM receipt
+      WHERE messages.id=receipt.id AND (messages.status IS NOT :status OR messages.metadata IS NOT receipt.next_metadata)`,
+      {status:mapped,deliveryError,deliveredAt:validTime?new Date(timestamp*1000).toISOString():null,timePath,externalId:event.externalId,companyId});
       updateCampaignDelivery(event.externalId, mapped, companyId);
       outcomes.push({ kind: 'status', id: event.externalId, status: mapped });
       continue;
@@ -1389,7 +1462,8 @@ async function routeApiHandler(request, response, url, body, context) {
   if(method==='GET'&&path==='/api/notifications/agenda')return agendaNotices(context.user.companyId);
   if(method==='GET'&&path==='/api/dashboard/response-trend')return responseTrend(context.user.companyId,{start:url.searchParams.get('start'),end:url.searchParams.get('end')});
   if (method === 'GET' && path === '/api/dashboard') {
-    const data=dashboard(url,context.user.companyId);
+    const companyId=context.user.companyId;
+    const data=readCompanyReport(url,companyId,()=>dashboard(url,companyId));
     if(url.searchParams.get('include')==='preferences')data.preferences=dashboardPreferences(context.user);
     return data;
   }
@@ -1419,12 +1493,7 @@ async function routeApiHandler(request, response, url, body, context) {
   }
   const conversationMedia=path.match(/^\/api\/conversations\/(\d+)\/messages\/(\d+)\/media$/);
   if(method==='GET'&&conversationMedia)return prepareConversationMedia(context.user.companyId,conversationMedia[1],conversationMedia[2],{playback:url.searchParams.get('playback')==='1'})();
-  if(method==='GET'&&path==='/api/inbox/bootstrap'){
-    const conversations=decorateInbox(context.user.companyId,context.user.id,conversationList(context.user.companyId));
-    const selected=url.searchParams.get('conversation_id')?parseId(url.searchParams.get('conversation_id')):url.searchParams.get('open_first')==='1'?conversations[0]?.id:null;
-    const conversation=selected?{...getConversation(selected,context.user.companyId,{limit:50,before:null}),inbox_preferences:inboxPreference(context.user.companyId,context.user.id,selected),message_preferences:messagePreferences(context.user.companyId,context.user.id,selected)}:null;
-    return {...inboxListDelta(conversations,context,{enabled:url.searchParams.get('list_delta')==='1',bootstrap:true}),conversation};
-  }
+  if(method==='GET'&&(path==='/api/inbox/bootstrap'||path==='/api/inbox/updates'))return readInboxWorkspace(url,context);
   if(method==='POST'&&path==='/api/conversations')return createManualConversation(context.user.companyId,context.user.id,body);
   const conversationTransfer=path.match(/^\/api\/conversations\/(\d+)\/transfer$/);
   if(conversationTransfer&&method==='GET')return conversationTransferOptions(context,parseId(conversationTransfer[1]));
@@ -1442,19 +1511,6 @@ async function routeApiHandler(request, response, url, body, context) {
   const contactTags=path.match(/^\/api\/contacts\/(\d+)\/tags$/);
   if(method==='PATCH'&&contactTags)return toggleInboxContactTag(context.user.companyId,parseId(contactTags[1]),body);
   if(method==='PUT'&&contactTags)return {tags:setInboxContactTags(context.user.companyId,parseId(contactTags[1]),body?.tags)};
-  if(method==='GET'&&path==='/api/inbox/updates'){
-    const conversations=decorateInbox(context.user.companyId,context.user.id,conversationList(context.user.companyId));
-    const selectedId=url.searchParams.get('conversation_id')?parseId(url.searchParams.get('conversation_id')):null;
-    const afterId=Number(url.searchParams.get('after_id')||0);
-    if(!Number.isSafeInteger(afterId)||afterId<0)throw Object.assign(new Error('Cursor inválido.'),{statusCode:400});
-    const selected=selectedId?conversations.find(item=>item.id===selectedId):null;
-    if(selectedId&&!selected)throw Object.assign(new Error('Conversa não encontrada.'),{statusCode:404});
-    const messages=selectedId?all(`SELECT m.*,u.name AS sender_name,u.avatar AS sender_avatar FROM messages m LEFT JOIN users u ON u.id=m.sender_id
-      WHERE m.conversation_id=? AND m.id>? ORDER BY m.id LIMIT 100`,[selectedId,afterId]).map(messageForClient):[];
-    const statuses=selectedId?all("SELECT id,status,whatsapp_message_id,json_extract(metadata,'$.reaction') AS reaction,json_extract(metadata,'$.reaction_received') AS reaction_received FROM messages WHERE conversation_id=? AND id<=? ORDER BY id DESC LIMIT 100",[selectedId,afterId]):[];
-    const list=inboxListDelta(conversations,context,{enabled:url.searchParams.get('list_delta')==='1',previousVersion:url.searchParams.get('list_version')||''});
-    return {...list,funnel_stages:inboxFunnelStages(context.user.companyId),conversation:selected?{...selected,...(url.searchParams.get('contact_details')==='1'?contactSummaryFields(context.user.companyId,selectedId):{}),chatbot_run:conversationChatbotState(context.user.companyId,selectedId),...conversationAgentFields(context.user.companyId,selected),inbox_preferences:inboxPreference(context.user.companyId,context.user.id,selectedId),message_preferences:messagePreferences(context.user.companyId,context.user.id,selectedId)}:null,messages,statuses,cursor:Math.max(afterId,...messages.map(message=>message.id))};
-  }
   if(method==='GET'&&path==='/api/email/inbox')return gmailInbox(context.user.companyId,{query:url.searchParams.get('q')||'',maxResults:url.searchParams.get('limit')||30,folder:url.searchParams.get('folder')||'inbox',start:url.searchParams.get('start')||'',end:url.searchParams.get('end')||'',pageToken:url.searchParams.get('page_token')||'',force:url.searchParams.get('refresh')==='1'});
   let emailMessageMatch=path.match(/^\/api\/email\/messages\/([A-Za-z0-9_-]+)$/);
   if(method==='GET'&&emailMessageMatch)return gmailMessage(context.user.companyId,emailMessageMatch[1]);
@@ -1826,7 +1882,10 @@ async function routeApiHandler(request, response, url, body, context) {
     if(method==='PUT'){if(body?.conversation_id)requirePermission(context,'conversations.edit');return saveMessageSignature(context.user.companyId,context.user.id,body||{},{syncDeals:effectivePermissions(context.user)['deals.edit']});}
   }
 
-  if (method === 'GET' && path === '/api/insights/dashboard') return insightsDashboard(context.user.companyId,url);
+  if (method === 'GET' && path === '/api/insights/dashboard'){
+    const companyId=context.user.companyId;
+    return readCompanyReport(url,companyId,()=>insightsDashboard(companyId,url));
+  }
 
   if (method === 'GET' && path === '/api/insights') {
     const reasons=lossReasonMetrics(context.user.companyId);
@@ -1933,6 +1992,11 @@ async function routeApiHandler(request, response, url, body, context) {
 
   if(path==='/api/knowledge'||/^\/api\/knowledge\/\d+$/.test(path)){
     const companyId=context.user.companyId,phone=requestAgentChannel(companyId,url,body),documentId=path.match(/^\/api\/knowledge\/(\d+)$/)?.[1];
+    if(method==='GET'&&!documentId&&url.searchParams.get('include')==='channels'){
+      guardPrivateRoute('GET','/api/agent/channels',{},context);
+      const catalog=agentChannelCatalog(companyId,phone);
+      return {...catalog,documents:knowledgeDocuments(companyId,catalog.selected_phone_number_id)};
+    }
     if(method==='GET'&&!documentId)return knowledgeDocuments(companyId,phone);
     if(['POST','PUT','DELETE'].includes(method))requireRole(context,['admin','manager']);
     if(method==='DELETE'&&documentId)return archiveKnowledgeDocument(companyId,documentId,phone);

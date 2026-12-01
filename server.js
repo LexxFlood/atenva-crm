@@ -48,14 +48,14 @@ import {instagramChallenge,verifyInstagramSignature} from './src/instagram.js';
 import { createServer } from 'node:http';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { beginAgentCommandMessage, refreshAgentCommandMessage, finishAgentCommandMessage, prepareConversationTextDelivery, finishConversationTextDelivery, prepareConversationAttachmentDelivery, finishConversationAttachmentDelivery, processScheduledMessages, prepareConversationMedia, prepareConversationTranscription, saveConversationTranscription, readConversationPage, routeApi } from './src/api.js';
+import { beginAgentCommandMessage, refreshAgentCommandMessage, finishAgentCommandMessage, prepareConversationTextDelivery, finishConversationTextDelivery, prepareConversationAttachmentDelivery, finishConversationAttachmentDelivery, processScheduledMessages, prepareConversationMedia, prepareConversationTranscription, saveConversationTranscription, readConversationPage, readInboxWorkspace, routeApi } from './src/api.js';
 import { seed } from './src/seed.js';
 import { verifyChallenge, verifySignature, whatsappDeliveryStatus } from './src/whatsapp.js';
 import { authenticate, clearCookie, ensureAdminCredentials, prepareLogin, finishLogin, logout, promoteConfiguredMasters, refreshCookie, requireRole } from './src/auth.js';
 import { completeMetaAuthorization, metaIsConfigured, metaOauthStatus, verifyMetaLeadChallenge, verifyMetaLeadSignature } from './src/integrations.js';
 import { recalculateQualifications } from './src/qualification.js';
 import { db, databasePath, get, run, now, reloadDatabaseFromSnapshot, withChatDatabaseRead } from './src/db.js';
-import { persistDatabaseSnapshot, withSynchronizedDatabase } from './src/remote-snapshot.js';
+import { canReadSnapshotDuringUpload, persistDatabaseSnapshot, withSynchronizedDatabase } from './src/remote-snapshot.js';
 import { completeGoogleAuthorization, prepareGoogleRead, executeGoogleRead, finishGoogleRead } from './src/google-calendar.js';
 import { agentModelStatus, completeAgentCommand, completeAgentPreview, prepareAgentPreview, processPendingInboundMessagesWithDatabase, queueInboundMessage } from './src/agent.js';
 import {agentBehaviorVersion} from './src/agent-runtime.js';
@@ -1152,13 +1152,14 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
     const challenge=managedWhatsAppChallenge(Object.fromEntries(url.searchParams));
     if(challenge!==null){response.writeHead(200,securityHeaders('text/plain; charset=utf-8'));return response.end(challenge);}
   }
-  if(request.method==='GET'&&/^\/api\/conversations\/\d+$/.test(url.pathname)){
+  const inboxWorkspace=(url.pathname==='/api/inbox/bootstrap'||url.pathname==='/api/inbox/updates')&&canReadSnapshotDuringUpload();
+  if(request.method==='GET'&&(inboxWorkspace||/^\/api\/conversations\/\d+$/.test(url.pathname))){
     if(!allowRate(`global:${clientIp(request)}`,240,60000))return sendJson(response,429,{error:'Muitas solicitações. Aguarde um minuto.'},{'Retry-After':'60'});
     try {
       const payload=await withChatDatabaseRead(()=>{
         const auth=authenticate(request);
         if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});
-        return readConversationPage(url,auth);
+        return inboxWorkspace?readInboxWorkspace(url,auth):readConversationPage(url,auth);
       },(name,duration)=>recordDatabaseTiming(response,name,duration));
       return sendJson(response,200,payload);
     } catch(error) {

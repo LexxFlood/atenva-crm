@@ -13,12 +13,30 @@ import {registerBackgroundTask} from './background-task.js';
 const compressSnapshot = promisify(gzip);
 let oracleUpload = null;
 let committedOracleSnapshot = null;
+let deltaUpload = null;
 
-export function canReadOracleSnapshotDuringUpload() {
-  return Boolean(oracleUpload);
+export function canReadSnapshotDuringUpload() {
+  return Boolean(oracleUpload || deltaUpload);
 }
 
-export async function readOracleChatSnapshot(etag = '') {
+export async function readChatSnapshotDuringUpload(etag = '') {
+  if (!deltaUpload) return readOracleChatSnapshot(etag);
+  const upload=deltaUpload;
+  const {config,candidate}=upload;
+  const head=async()=>{
+    const response=await fetch(`${config.endpoint}?company=${encodeURIComponent(config.company)}`,{
+      headers:headers(config,{'x-atenva-snapshot-known':candidate.etag}),
+      redirect:'error',signal:AbortSignal.any([AbortSignal.timeout(2200),upload.done.signal])
+    });
+    if(!response.ok){await response.body?.cancel();return null;}
+    return response.json();
+  };
+  const verified=await head();
+  if(deltaUpload!==upload||verified?.unchanged!==true||verified.etag!==candidate.etag)return null;
+  return etag===candidate.etag?{etag}:{etag:candidate.etag,bytes:candidate.bytes};
+}
+
+async function readOracleChatSnapshot(etag = '') {
   const config = configuration();
   const upload = oracleUpload;
   if (!upload || config?.provider !== 'oracle') return null;
@@ -189,8 +207,9 @@ function deltaRestoreProgress(identity,config,head){
 }
 
 function deltaRequest(config, leaseToken = '') {
-  return (action, payload) => fetchWithRetry(`${config.endpoint}?company=${encodeURIComponent(config.company)}&action=${action}`, {
+  return (action, payload, signal) => fetchWithRetry(`${config.endpoint}?company=${encodeURIComponent(config.company)}&action=${action}`, {
     method: 'POST',
+    signal,
     headers: headers(config, {
       'content-type': 'application/json',
       ...(action==='blocks'?{accept:'application/octet-stream'}:{}),
@@ -337,11 +356,18 @@ export async function persistDatabaseSnapshot(databasePath, database) {
     if (config.provider === 'supabase-delta') {
       if (!activeLeaseToken) throw new Error('Gravação Supabase sem reserva distribuída.');
       const cached = fullDeltaCache(identity,config);
-      const {head,etag} = await writeDeltaBytes({bytes,previous:cached?.head,request:deltaRequest(config,activeLeaseToken)});
-      deltaCache={identity,credentialIdentity:deltaCredentialIdentity(config),head,bytes};
-      downloadedDigests.set(identity,{digest,etag});
-      downloadedVersions.set(identity,etag);
-      return true;
+      const done=new AbortController();
+      if(cached){
+        const etag=`"delta-${cached.head.version}-${cached.head.sha256.slice(0,16)}"`;
+        deltaUpload={config,candidate:{etag,bytes:cached.bytes},done};
+      }
+      try{
+        const {head,etag}=await writeDeltaBytes({bytes,previous:cached?.head,request:deltaRequest(config,activeLeaseToken)});
+        deltaCache={identity,credentialIdentity:deltaCredentialIdentity(config),head,bytes};
+        downloadedDigests.set(identity,{digest,etag});
+        downloadedVersions.set(identity,etag);
+        return true;
+      }finally{deltaUpload=null;done.abort();}
     }
     // Keep the digest and capacity checks on the original SQLite bytes.
     const compressed = config.provider === 'oracle' && gzipUploads.has(identity) && bytes.length >= 64 * 1024

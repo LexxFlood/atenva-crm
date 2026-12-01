@@ -1,6 +1,7 @@
 // Short, in-memory reuse only. Tenant/user headers remain part of every API key.
 const references=new Set(['/api/loss-reasons','/api/users','/api/users?scope=team','/api/pipelines','/api/pipeline-stages','/api/dashboard/preferences','/api/company/profile','/api/organizations','/api/task-types','/api/task-types?include_inactive=1','/api/qualification/config','/api/forms/palette','/api/invitation-email/status']);
-const localReads=new Set(['/api/dashboard','/api/insights/dashboard','/api/pipeline','/api/contacts/page','/api/knowledge','/api/agent/workspace','/api/companies','/api/administration/workspace','/api/platform/workspace','/api/companies/deleted','/api/invitations','/api/platform/users','/api/forms','/api/integrations/status','/api/automations/overview','/api/cadences','/api/pipeline-automations']);
+const localReads=new Set(['/api/dashboard','/api/insights/dashboard','/api/pipeline','/api/contacts/page','/api/knowledge','/api/agent/workspace','/api/companies','/api/administration/workspace','/api/platform/workspace','/api/companies/deleted','/api/invitations','/api/platform/users','/api/forms','/api/integrations/status','/api/automations/overview','/api/cadences','/api/pipeline-automations',
+ '/api/padock/summary','/api/padock/orders','/api/padock/quotes','/api/padock/clients','/api/padock/finance','/api/padock/fiscal','/api/padock/fiscal/config']);
 export function workspaceReadMaxAge(path){const pathname=path.split('?')[0];return references.has(path)?15000:localReads.has(pathname)?5000:pathname==='/api/tasks'&&new URLSearchParams(path.split('?')[1]||'').get('internal_only')==='1'?2000:0;}
 // Equivalent GETs share data even when callers build their query or header
 // objects in a different order. Transport/auth policies, all header values and
@@ -16,8 +17,17 @@ export function mutationAffectedViews(path=''){
  if(path==='/api/user/preferences/sidebar-order'||/^\/api\/companies\/\d+\/activate$/.test(path))return [];
  return null; // Unknown writes invalidate everything; never guess dependencies.
 }
-export const workspaceWarmReads={'content-approval':[],'padock-orders':[],'padock-quotes':[],'padock-clients':[],'padock-finance':[],'padock-fiscal':[],'padock-print':[],overview:[],inbox:[],email:[],pipeline:['/api/loss-reasons'],qualification:[],contacts:[],forms:['/api/forms?summary=1'],automations:['/api/automations/overview?offset=0&segment=all'],tasks:['/api/task-types?include_inactive=1','/api/users?scope=team'],agent:[],knowledge:['/api/knowledge'], 'meta-ads':[],meta:['/api/integrations/status'],administration:['/api/administration/workspace'],'platform-administration':['/api/platform/workspace'],support:[]};
+export const workspaceWarmReads={'content-approval':[],'padock-orders':[],'padock-quotes':[],'padock-clients':[],'padock-finance':[],'padock-fiscal':[],'padock-print':[],overview:[],inbox:[],email:[],pipeline:['/api/loss-reasons'],qualification:[],contacts:[],forms:['/api/forms?summary=1'],automations:['/api/automations/overview?offset=0&segment=all'],tasks:['/api/task-types?include_inactive=1','/api/users?scope=team'],agent:[],knowledge:[], 'meta-ads':[],meta:['/api/integrations/status'],administration:['/api/administration/workspace'],'platform-administration':['/api/platform/workspace'],support:[]};
 export function workspaceWarmReadOptions(path){return path==='/api/integrations/status'?{timeoutMs:5000,suppressSessionExpiry:true}:{};}
+const padockOrdersRead=['/api/padock/orders'];
+export const padockWarmReads={
+ overview:['/api/padock/summary',...padockOrdersRead],
+ 'padock-orders':padockOrdersRead,
+ 'padock-print':padockOrdersRead,
+ 'padock-quotes':['/api/padock/quotes'],
+ 'padock-finance':['/api/padock/finance'],
+ 'padock-fiscal':['/api/padock/fiscal/config','/api/padock/fiscal']
+};
 const workspaceCodeWarmers={
  support:()=>import('./support-workspace.js'),
  administration:()=>import('./administration-workspace.js'),
@@ -30,7 +40,12 @@ const workspaceCodeWarmers={
  meta:()=>import('./integrations-workspace.js'),
  'meta-ads':()=>Promise.all([import('./integrations-workspace.js'),import('./meta-report-view.js')])
 };
-export function warmWorkspaceCode(view){return workspaceCodeWarmers[view]?.()||Promise.resolve();}
+export function warmWorkspaceCode(view,{padock=false}={}){
+ if(padock&&(view==='overview'||view.startsWith('padock-')))return import('./padock-workspace.js');
+ if(view==='content-approval')return import('./content-approval.js');
+ if(view==='deal')return import('./deal-workspace.js');
+ return workspaceCodeWarmers[view]?.()||Promise.resolve();
+}
 // Public code only: idle work never fetches CRM records or calls a provider.
 // Navigation cancels work that has not started; at most two sections are warmed.
 export function createIdleCodeWarmup({load=warmWorkspaceCode,schedule=callback=>globalThis.requestIdleCallback?requestIdleCallback(callback):setTimeout(callback,0),cancel=handle=>globalThis.cancelIdleCallback?cancelIdleCallback(handle):clearTimeout(handle)}={}){

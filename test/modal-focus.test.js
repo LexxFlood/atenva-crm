@@ -15,9 +15,10 @@ test('modal focus wraps in both directions and returns to its origin on close',(
  document.querySelector=s=>s==='dialog[open]'?(nativeDialogOpen?{}:null):s==='#detail-modal'?overlay:s==='#global-search'?fallback:overlay.hidden?null:overlay;
  document.querySelectorAll=s=>s==='.modal-backdrop'?[overlay]:overlay.hidden?[]:[overlay];
  document.addEventListener=()=>{};
- const ctx=createContext({document,organizationRefreshPending:false,stopTutorial(){}});runInContext(code,ctx);
+ const user={id:1};let permissionChecks=0;
+ const ctx=createContext({document,state:{user},applyPermissionControls(root,actor){assert.equal(root,overlay);assert.equal(actor,user);assert.equal(overlay.hidden,true);permissionChecks++;},organizationRefreshPending:false,stopTutorial(){}});runInContext(code,ctx);
  runInContext("openModal('detail-modal')",ctx);
- assert.equal(document.activeElement,first);assert.equal(attrs.role,'dialog');assert.equal(attrs['aria-modal'],'true');
+ assert.equal(document.activeElement,first);assert.equal(attrs.role,'dialog');assert.equal(attrs['aria-modal'],'true');assert.equal(permissionChecks,1);
  last.focus();let prevented=false;
  ctx.event={key:'Tab',shiftKey:false,preventDefault(){prevented=true;}};runInContext('trapModalFocus(event)',ctx);
  assert.equal(prevented,true);assert.equal(document.activeElement,first);

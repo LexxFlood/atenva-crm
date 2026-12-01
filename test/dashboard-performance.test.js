@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 const root=mkdtempSync(join(tmpdir(),'atenva-preview-query-'));
 process.env.DATABASE_PATH=join(root,'fixture.sqlite');
@@ -94,4 +95,22 @@ test('dashboard counters keep each status, date window and company independent',
     pipeline_value:0,won_deals:0,sales_value_cents:0,ai_resolutions:1,total_runs:3,pending_tasks:0,completed_tasks:0,overdue_tasks:0,undated_tasks:0,human_conversations:1,ai_conversations:0,closed_conversations:0,unread_in_period:1,received_messages:1,sent_messages:0,active_days:1,response_minutes:null,response_samples:0
   });
   assert.deepEqual({...((await read('2026-11-10')).metrics)},{...metrics,new_contacts:0,open_conversations:0,unanswered_conversations:0,handoffs:0,human_conversations:0,unread_in_period:0,received_messages:0,active_days:0});
+});
+
+test('dashboard reuse keeps user preferences separate and sees writes from another SQLite connection',async()=>{
+  const company=45,period='/api/dashboard?start=2026-11-20&end=2026-11-20&include=preferences';
+  run("INSERT INTO company_profiles(id,name,slug,status) VALUES(?,'Cache verification','dashboard-cache','active')",[company]);
+  const query=id=>routeApi({method:'GET'},null,new URL('http://fixture'+period),{},{user:{...context.user,id,companyId:company}});
+  run("INSERT INTO settings(key,value) VALUES('dashboard:101','{\"cards\":[\"new_contacts\"]}'),('dashboard:102','{\"cards\":[\"pipeline_value\"]}')");
+  const initial=await query(101);
+  initial.metrics.new_contacts=999;
+  const reused=await query(102);
+  assert.equal(reused.metrics.new_contacts,0);
+  assert.deepEqual(reused.preferences.cards,['pipeline_value']);
+  const other=new DatabaseSync(process.env.DATABASE_PATH);
+  try{other.prepare("INSERT INTO contacts(company_id,name,phone,created_at) VALUES(?,'Synthetic lead','report-cache-fixture','2026-11-20')").run(company);}
+  finally{other.close();}
+  assert.equal((await query(101)).metrics.new_contacts,1);
+  run("INSERT INTO contacts(company_id,name,phone,created_at) VALUES(?,'Another synthetic lead','report-cache-another-fixture','2026-11-20')",[company]);
+  assert.equal((await query(102)).metrics.new_contacts,2);
 });

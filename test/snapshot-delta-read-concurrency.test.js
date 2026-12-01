@@ -61,3 +61,25 @@ test('a failed first delta frame does not leave sibling downloads running or sta
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls, 1);
 });
+
+test('warm updates frame two new blocks together and fall back to separate reads when the frame is unavailable',async()=>{
+  const previousBytes=randomBytes(deltaBlockBytes*3);
+  const currentBytes=Buffer.concat([previousBytes.subarray(0,deltaBlockBytes),randomBytes(deltaBlockBytes*2)]);
+  const previous=snapshotBlocks(previousBytes),current=snapshotBlocks(currentBytes);
+  for(const unavailable of [false,true]){
+    const requests=[];
+    const restored=await readDeltaBytes({
+      head:{...current.manifest,version:2},
+      cached:{head:previous.manifest,bytes:previousBytes},
+      request:async(action,hashes,signal)=>{
+        assert.equal(action,'blocks');
+        assert.equal(Boolean(signal),hashes.length>1);
+        requests.push(hashes.length);
+        if(unavailable&&hashes.length>1)return new Response(null,{status:503});
+        return new Response(Buffer.concat(hashes.map(hash=>current.blocks.get(hash))),{headers:{'content-type':'application/octet-stream'}});
+      }
+    });
+    assert.deepEqual(restored,currentBytes);
+    assert.deepEqual(requests,unavailable?[2,1,1]:[2]);
+  }
+});
