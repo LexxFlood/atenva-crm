@@ -82,6 +82,20 @@
       }
     },
     {
+      "src": "/gestao/(gestao\\.(?:css|js))",
+      "dest": "/gestao/$1",
+      "headers": {
+        "Cache-Control": "public, max-age=0, must-revalidate"
+      }
+    },
+    {
+      "src": "/(?:gestao|gest(?:ão|%[cC]3%[aA]3o)|atenva-gestao)(?:/[a-z0-9-]+)?/?",
+      "dest": "/gestao/index.html",
+      "headers": {
+        "Cache-Control": "no-store"
+      }
+    },
+    {
       "src": "/(.*)",
       "dest": "/build/index.html",
       "headers": {

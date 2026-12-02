@@ -56,6 +56,7 @@ import { beginAgentCommandMessage, refreshAgentCommandMessage, finishAgentComman
 import { seed } from './src/seed.js';
 import { verifyChallenge, verifySignature, whatsappDeliveryStatus } from './src/whatsapp.js';
 import { authenticate, clearCookie, ensureAdminCredentials, prepareLogin, finishLogin, logout, managementAccessError, promoteConfiguredMasters, refreshCookie, requireRole } from './src/auth.js';
+import { isManagementApi, managementWorkspaceApi } from './src/management-workspace.js';
 import { completeMetaAuthorization, metaIsConfigured, metaOauthStatus, verifyMetaLeadChallenge, verifyMetaLeadSignature } from './src/integrations.js';
 import { recalculateQualifications } from './src/qualification.js';
 import { db, databasePath, get, run, now, reloadDatabaseFromSnapshot, withChatDatabaseRead } from './src/db.js';
@@ -347,6 +348,7 @@ function sendJson(response, status, payload, additionalHeaders = {}) {
 
 const requestBodyReads=new WeakMap();
 function requestBodyLimit(path,method){
+  if(/^\/api\/gestao(?:\/|$)/.test(path))return 32768;
   if(/^\/api\/public\/attribution-revoke\/[A-Za-z0-9_-]{32}$/.test(path))return 2000;
   if(/^\/api\/public\/attribution-sessions\/[A-Za-z0-9_-]{32}$/.test(path)||method==='POST'&&/^\/api\/(?:pipeline-events|revenue)\/inbound\/\d+$/.test(path))return 16000;
   if(method==='POST'&&/^\/api\/conversations\/\d+\/(?:attachments|audio)$/.test(path))return MAX_CHAT_UPLOAD_REQUEST_BYTES;
@@ -536,7 +538,9 @@ async function handleRequest(request, response, deferWebhookResponse) {
         return sendJson(response, 200, { loggedOut: true }, { 'Set-Cookie': clearCookie(), 'Clear-Site-Data': '"cache"' });
       }
 
-      const payload = await routeApi(request, response, url, body, auth);
+      const payload = isManagementApi(url.pathname)
+        ? managementWorkspaceApi(request.method, url.pathname, body, auth)
+        : await routeApi(request, response, url, body, auth);
       if (deferWebhookResponse) { deferWebhookResponse(payload); return; }
       if (unsafeMethods.has(request.method)) await persistDatabaseSnapshot(databasePath, db);
       if(request.method==='POST'&&url.pathname==='/api/knowledge/conversation-learning'&&payload?.id&&process.env.NODE_ENV!=='test')scheduleConversationLearning(auth.user.companyId,payload.id);
@@ -547,9 +551,13 @@ async function handleRequest(request, response, deferWebhookResponse) {
     }
 
     if (request.method !== 'GET' && request.method !== 'HEAD') return sendJson(response, 405, { error: 'Método não permitido' });
-    serveStatic(request, response, url.pathname);
+    const managementPage = /^\/(?:gestao|gest%c3%a3o|atenva-gestao)(?:\/[a-z0-9-]+)?\/?$/i.test(url.pathname);
+    serveStatic(request, response, managementPage ? '/gestao/index.html' : url.pathname);
   } catch (error) {
     if (error.code === managementAccessError.code) return sendJson(response, 403, managementAccessError);
+    if (isManagementApi(url.pathname) && error.statusCode >= 400 && error.statusCode < 500) {
+      return sendJson(response, error.statusCode, { error: error.message });
+    }
     // A permanent provider rejection updates only this number's connection
     // health. Save that state before returning the validation error so another
     // worker does not keep reporting the expired credential as connected.

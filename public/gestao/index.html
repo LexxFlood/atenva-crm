@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#14291e">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Atenva Gestão</title>
+  <link rel="icon" href="/assets/atenva-mark-green.webp" type="image/webp">
+  <link rel="stylesheet" href="/gestao/gestao.css">
+  <script src="/gestao/gestao.js" type="module"></script>
+</head>
+<body>
+  <main id="access" class="access" aria-labelledby="access-title">
+    <section class="access-card">
+      <div class="brand"><img src="/assets/atenva-mark-green.webp" alt=""><span>Atenva <strong>Gestão</strong></span></div>
+      <h1 id="access-title">Atenva Gestão</h1>
+      <p id="access-note" role="status">Abrindo seu painel…</p>
+      <form id="login" hidden>
+        <label>E-mail<input name="email" type="email" autocomplete="username" required></label>
+        <label>Senha<input name="password" type="password" autocomplete="current-password" required></label>
+        <button class="button primary" type="submit">Entrar</button>
+      </form>
+      <button class="button" id="retry" type="button" hidden>Tentar novamente</button>
+    </section>
+  </main>
+  <div id="workspace" class="workspace" hidden>
+    <aside class="sidebar">
+      <div class="brand"><img src="/assets/atenva-mark-green.webp" alt=""><span>Atenva <strong>Gestão</strong></span></div>
+      <nav aria-label="Áreas do Atenva Gestão">
+        <a href="#pauta" data-tab="pauta"><span class="nav-icon" aria-hidden="true">▦</span>Pauta/Agenda</a>
+        <a href="#clientes" data-tab="clientes"><span class="nav-icon" aria-hidden="true">◇</span>Clientes</a>
+        <a href="#financeiro" data-tab="financeiro"><span class="nav-icon" aria-hidden="true">▤</span>Administração/Financeiro</a>
+      </nav>
+      <footer class="session">
+        <span class="session-avatar" id="session-avatar" aria-hidden="true"></span>
+        <span class="session-name" id="session-name"></span>
+        <button class="logout" id="logout" type="button" aria-label="Sair do Atenva Gestão" title="Sair">↗</button>
+      </footer>
+    </aside>
+    <main class="main" id="main">
+      <header class="page-header">
+        <div><h1 id="page-title"></h1><p id="page-description"></p></div>
+        <div id="page-actions" class="page-actions"></div>
+      </header>
+      <div id="content"></div>
+    </main>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <section class="dialog-content" id="dialog-content"></section>
+  </dialog>
+  <p class="toast" id="toast" role="status" hidden></p>
+</body>
+</html>

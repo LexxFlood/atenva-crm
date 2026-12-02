@@ -53,24 +53,69 @@ test('Atenva Gestão requires an Onboarding Manager and keeps tasks scoped to th
   };
   try {
     assert.equal((await read('/api/auth/me', platform)).status, 401);
+    assert.equal((await read('/api/gestao', platform)).status, 401);
     for (const email of ['owner@management.test', 'tenant@management.test']) {
       await rejected(await login(email, platform));
       const normal = await login(email);
       assert.equal(normal.status, 200);
       await rejected(await read('/api/auth/me', platform, cookie(normal)));
       await rejected(await read('/api/tasks', companyContext, cookie(normal)));
+      await rejected(await read('/api/gestao', {}, cookie(normal)));
     }
     const allowed = await login('onboarding@management.test', platform);
     assert.equal(allowed.status, 200);
-    assert.equal((await allowed.json()).user.isOnboardingManager, true);
+    const identity = await allowed.json();
+    assert.equal(identity.user.isOnboardingManager, true);
     const session = cookie(allowed);
     const admin = await read('/api/platform/workspace', platform, session);
     assert.equal(admin.status, 200);
     const tasks = await read('/api/tasks?all_dates=1&include_undated=1', companyContext, session);
     assert.equal(tasks.status, 200);
     assert.deepEqual((await tasks.json()).map(task => task.title), ['Tarefa da empresa A']);
+
+    const page = await read('/gestao', {});
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /\/gestao\/gestao\.js/);
+    const readManagement = async () => {
+      const response = await read('/api/gestao', platform, session);
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const mutate = (path, method, body, csrf = identity.csrfToken) => fetch(origin + '/api/gestao' + path, {
+      method, headers: { ...platform, Cookie: session, Origin: origin, 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+      body: JSON.stringify(body)
+    });
+    const records = await readManagement();
+    assert.deepEqual(records.clients.map(item => item.name), ['Catedral','Gostinho Mineiro','Cobel','Vilas Boas Advogados Associados','Olimpo']);
+    assert.deepEqual(records.finance, []);
+    assert.deepEqual(records.tasks, []);
+    const newTask = { revision: 0, clientId: 'catedral', date: '2026-12-06', title: 'Produzir arte', status: 'a-fazer' };
+    assert.equal((await mutate('/tarefas', 'POST', newTask, 'invalid')).status, 403);
+    const savedTask = await mutate('/tarefas', 'POST', newTask);
+    assert.equal(savedTask.status, 200);
+    const withTask = await savedTask.json();
+    assert.equal(withTask.tasks[0].title, newTask.title);
+    assert.equal(withTask.tasks[0].clientId, 'catedral');
+    const duplicate = await mutate('/tarefas', 'POST', newTask);
+    assert.equal(duplicate.status, 409);
+    const clientInput = { revision: 1, name: 'Catedral', fonts: 'Inter', logoUrl: 'https://assets.example.test/catedral.png', driveUrl: 'https://drive.google.com/drive/folders/test' };
+    assert.equal((await mutate('/clientes/catedral', 'PATCH', { ...clientInput, driveUrl: 'javascript:alert(1)' })).status, 400);
+    assert.equal((await mutate('/clientes/catedral', 'PATCH', clientInput)).status, 200);
+    const invoice = { revision: 2, revenueCents: 145999, entryDate: '2026-11-20', invoiceStatus: 'emitida', invoiceNumber: '006', paymentStatus: 'recebido' };
+    assert.equal((await mutate('/financeiro/catedral/2026-12', 'PATCH', invoice)).status, 200);
+    assert.equal((await mutate('/financeiro/catedral/2027-01', 'PATCH', { ...invoice, revision: 3, revenueCents: null })).status, 200);
+    const persisted = await readManagement();
+    assert.equal(persisted.clients[0].fonts, 'Inter');
+    assert.equal(persisted.clients[0].entryDate, '2026-11-20');
+    assert.equal(persisted.finance[0].revenueCents, 145999);
+    assert.equal(persisted.finance[1].revenueCents, null);
+    assert.equal(persisted.finance[1].month, '2027-01');
+    assert.equal(persisted.tasks.length, 1);
+    assert.equal((await mutate('/tarefas/' + withTask.tasks[0].id, 'DELETE', { revision: 4 })).status, 200);
+    assert.deepEqual((await readManagement()).tasks, []);
     run('UPDATE users SET is_master=0 WHERE id=?', [manager]);
     await rejected(await read('/api/auth/me', platform, session));
+    assert.equal((await read('/api/gestao', {}, session)).status, 401);
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
