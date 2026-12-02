@@ -23,6 +23,10 @@ window.addEventListener('error', event => {
 (() => {
   try {
     const location=window.location,route=location.pathname+location.search;
+    if (/^\/(?:gestao|gest%c3%a3o|atenva-gestao)(?:\/[a-z0-9-]+)?\/?$/i.test(location.pathname)) {
+      document.documentElement.dataset.atenvaManagement = 'true';
+      return;
+    }
     if(!['http:','https:'].includes(location.protocol)||new URLSearchParams(location.search).has('invite')||/^\/(?:f\/[a-f0-9-]{36}|aprovar\/[A-Za-z0-9_-]{43})\/?$/.test(location.pathname))return;
     const key=Symbol.for('atenva.initial-auth.v1');
     window[key]?.dispose?.();

@@ -242,7 +242,7 @@ function normalizedCompanySlug(name) {
 
 const reservedCompanySlugs = new Set([
   'api', 'assets', 'favicon', 'login', 'logout', 'admin', 'administracao',
-  'integracoes', 'convites', 'c', 'atenva'
+  'integracoes', 'convites', 'c', 'atenva', 'gestao', 'atenva-gestao'
 ]);
 
 function uniqueCompanySlug(name) {

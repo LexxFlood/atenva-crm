@@ -198,8 +198,13 @@ export function platformActivationSession(actor,csrfToken){
   });
 }
 
-function loginAccess(user, requestedSlug) {
+const managementAccessMessage = 'O Atenva Gestão é exclusivo para Onboarding Managers.';
+export const managementAccessError = Object.freeze({ error: managementAccessMessage, code: 'MANAGEMENT_ACCESS_REQUIRED' });
+const isOnboardingManagerUser = user => isPlatformAdminUser(user) && !isPlatformOwnerUser(user);
+
+function loginAccess(user, requestedSlug, management) {
   if (user.locked_until && new Date(user.locked_until) > new Date()) return { locked: true };
+  if (management && (!isOnboardingManagerUser(user) || isPrivateCompany(requestedSlug))) return { managementDenied: true };
   let companyId=user.is_master?null:user.active_company_id;
   if (requestedSlug) {
     const requestedCompany = get(`SELECT cp.id FROM company_profiles cp
@@ -224,17 +229,17 @@ function loginAccess(user, requestedSlug) {
 // write reservation. The private proof is never serialized or trusted as an
 // authorization decision: completion reads the current user and access again.
 const preparedLogins=new WeakMap();
-export function prepareLogin({ email, password, ip, userAgent, companySlug = '' }) {
+export function prepareLogin({ email, password, ip, userAgent, companySlug = '', management = false }) {
   const normalizedEmail=String(email||'').trim().toLowerCase().slice(0,254);
   const user=get('SELECT * FROM users WHERE lower(email)=?',[normalizedEmail]);
   const suppliedPassword=String(password||'');
   const passwordMatches=verifyPassword(suppliedPassword.slice(0,256),user?.password_hash||dummyHash)&&suppliedPassword.length<=256;
   const requestedSlug=String(companySlug||'').trim().toLowerCase().slice(0,100);
-  const access=user?.is_active&&passwordMatches?loginAccess(user,requestedSlug):undefined;
+  const access=user?.is_active&&passwordMatches?loginAccess(user,requestedSlug,management):undefined;
   const promotionPending=user&&!user.is_master&&configuredMasterEmails().includes(normalizedEmail);
-  const writeRequired=promotionPending||access===undefined||Boolean(access&&!access.locked&&!access.tenantDenied);
+  const writeRequired=promotionPending||access===undefined||Boolean(access&&!access.locked&&!access.tenantDenied&&!access.managementDenied);
   const prepared=Object.freeze({writeRequired:Boolean(writeRequired),result:writeRequired?undefined:access});
-  preparedLogins.set(prepared,{normalizedEmail,userId:user?.id??null,passwordHash:user?.password_hash??null,passwordMatches,requestedSlug,hashedIp:ipHash(ip),userAgent:String(userAgent||'').slice(0,300)});
+  preparedLogins.set(prepared,{normalizedEmail,userId:user?.id??null,passwordHash:user?.password_hash??null,passwordMatches,requestedSlug,management,hashedIp:ipHash(ip),userAgent:String(userAgent||'').slice(0,300)});
   return prepared;
 }
 
@@ -243,7 +248,7 @@ export function finishLogin(prepared) {
   if(!proof)throw new TypeError('Verificação de acesso inválida.');
   preparedLogins.delete(prepared);
   return transaction(()=>{
-  const {normalizedEmail,passwordMatches,requestedSlug,hashedIp,userAgent}=proof;
+  const {normalizedEmail,passwordMatches,requestedSlug,management,hashedIp,userAgent}=proof;
   const user=get('SELECT * FROM users WHERE lower(email)=?',[normalizedEmail]);
   // A reset, rename or replacement while awaiting the writer invalidates the
   // derivation. The caller may prepare again outside the reservation.
@@ -257,8 +262,8 @@ export function finishLogin(prepared) {
     run(`INSERT INTO security_events (user_id, event_type, ip_hash, details) VALUES (?, 'login_failed', ?, ?)`,[user.id,hashedIp,JSON.stringify({attempts:failures})]);
     return lockedUntil?{locked:true}:null;
   }
-  const access=loginAccess(user,requestedSlug);
-  if(!access||access.locked||access.tenantDenied)return access;
+  const access=loginAccess(user,requestedSlug,management);
+  if(!access||access.locked||access.tenantDenied||access.managementDenied)return access;
   if(Number(access.companyId)!==Number(user.active_company_id))run('UPDATE users SET active_company_id=? WHERE id=?',[access.companyId,user.id]);
 
   // Um novo login não deve expulsar as outras abas ou dispositivos do mesmo
@@ -295,6 +300,10 @@ export function authenticate(request) {
   if (!user?.is_active) return null;
   const requestedSlug = String(request.headers['x-atenva-company'] || '').trim().toLowerCase();
   const requestedContext=String(request.headers['x-atenva-context']||'').trim().toLowerCase();
+  if (request.headers['x-atenva-workspace'] === 'management' &&
+      (!isOnboardingManagerUser(user) || isPrivateCompany(requestedSlug || (!requestedContext && user.company_slug)))) {
+    throw Object.assign(new Error(managementAccessMessage), { statusCode: 403, code: managementAccessError.code });
+  }
   if(requestedContext){
     if(requestedContext!=='platform'||requestedSlug||!isPlatformAdminUser(user))throw Object.assign(new Error('Contexto da administração da plataforma inválido.'),{statusCode:403});
     user=userWithCompany(claims.u,null);

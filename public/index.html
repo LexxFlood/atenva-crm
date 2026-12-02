@@ -2,7 +2,7 @@
 <html lang="pt-BR">
   <head>
     <meta charset="UTF-8" />
-    <script src="/assets/bootstrap.js?v=20261108.1"></script>
+    <script src="/assets/bootstrap.js?v=20261202.1"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
     <meta name="google-site-verification" content="qnO6cg3HPcOG_l4KjpQBwVDtAYaktX5JUiWLuWKXNvI" />
     <meta name="theme-color" content="#efefe7" />
@@ -67,6 +67,7 @@
 <link rel="stylesheet" href="/assets/conversation-chatbot.css?v=20261129.1" />
 <link rel="stylesheet" href="/assets/contact-owner-transfer.css?v=20261129.1" />
     <link rel="stylesheet" href="/assets/password-visibility.css" />
+    <link rel="stylesheet" href="/assets/management.css" />
   </head>
   <body>
     <section class="app-boot" id="app-boot" aria-live="polite">
@@ -78,8 +79,9 @@
     </section>
     <section class="login-screen" id="login-screen" hidden>
       <div class="login-visual">
-        <div class="login-brand"><img class="brand-mark-image" src="/assets/atenva-mark-green.webp" alt="" /><strong>Atenva <small>CRM IA</small></strong></div>
+        <div class="login-brand"><img class="brand-mark-image" src="/assets/atenva-mark-green.webp" alt="" /><strong>Atenva <small class="crm-brand-label">CRM IA</small><small class="management-brand-label">Gestão</small></strong></div>
         <div class="login-copy"><span class="login-pill"><i></i> IA trabalhando agora</span><h1>Conversas que<br />viram negócios.</h1><p>WhatsApp, CRM e inteligência artificial no mesmo fluxo, com sua equipe sempre no controle.</p></div>
+        <div class="login-copy management-copy"><h1>Administração e tarefas</h1><p>Área de trabalho dos Onboarding Managers do Atenva.</p></div>
         <div class="login-proof"><div class="proof-avatars"><span>AM</span><span>LR</span><span>IA</span></div><p><strong>Atendimento contínuo</strong><small>A Atenva qualifica enquanto sua equipe vende.</small></p></div>
       </div>
       <div class="login-panel">
@@ -151,7 +153,7 @@
       <aside class="sidebar" id="sidebar">
         <div class="brand">
           <img class="brand-mark-image" src="/assets/atenva-mark-green.webp" alt="" />
-          <div><strong>Atenva</strong><small>CRM IA</small></div>
+          <div><strong>Atenva</strong><small class="crm-brand-label">CRM IA</small><small class="management-brand-label">Gestão</small></div>
           <button class="sidebar-collapse" id="sidebar-collapse" type="button" aria-label="Expandir menu lateral" title="Expandir menu lateral" aria-expanded="false" aria-controls="sidebar"><i data-icon="chevron"></i></button>
         </div>
 
@@ -389,7 +391,7 @@
     </div>
 
     <div class="toast-region" id="toasts" aria-live="polite"></div>
-    <script type="module" src="/app.js?v=20261113.4"></script>
+    <script type="module" src="/app.js?v=20261202.1"></script>
   </body>
 </html>
 

@@ -89,7 +89,7 @@ export function formsApi(method,path,body,context,searchParams=new URLSearchPara
     transaction(()=>{
       if(config.publicPath){
         let first;try{first=decodeURIComponent(config.publicPath).split('/')[1].toLowerCase();}catch{fail('Caminho do formulário inválido.');}
-        if(['api','assets','build','f','login','logout','admin','administracao','integracoes','convites','c','atenva','favicon','privacidade','termos','exclusao-de-dados'].includes(first)||get('SELECT id FROM company_profiles WHERE lower(slug)=?',[first]))fail('Este caminho já é usado pelo Atenva. Escolha outro nome.',409);
+        if(['api','assets','build','f','login','logout','admin','administracao','integracoes','convites','c','atenva','gestao','gestão','atenva-gestao','favicon','privacidade','termos','exclusao-de-dados'].includes(first)||get('SELECT id FROM company_profiles WHERE lower(slug)=?',[first]))fail('Este caminho já é usado pelo Atenva. Escolha outro nome.',409);
         const host=new URL(config.publicOrigin).hostname;
         const existing=get('SELECT form_id FROM crm_form_links WHERE host=? AND path=?',[host,config.publicPath]);
         if(existing&&existing.form_id!==id)fail('Este endereço já pertence a outro formulário. Escolha outro nome.',409);

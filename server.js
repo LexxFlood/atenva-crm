@@ -54,7 +54,7 @@ import { fileURLToPath } from 'node:url';
 import { beginAgentCommandMessage, refreshAgentCommandMessage, finishAgentCommandMessage, prepareConversationTextDelivery, finishConversationTextDelivery, prepareConversationAttachmentDelivery, finishConversationAttachmentDelivery, processScheduledMessages, prepareConversationMedia, prepareConversationTranscription, saveConversationTranscription, readConversationPage, readInboxWorkspace, routeApi } from './src/api.js';
 import { seed } from './src/seed.js';
 import { verifyChallenge, verifySignature, whatsappDeliveryStatus } from './src/whatsapp.js';
-import { authenticate, clearCookie, ensureAdminCredentials, prepareLogin, finishLogin, logout, promoteConfiguredMasters, refreshCookie, requireRole } from './src/auth.js';
+import { authenticate, clearCookie, ensureAdminCredentials, prepareLogin, finishLogin, logout, managementAccessError, promoteConfiguredMasters, refreshCookie, requireRole } from './src/auth.js';
 import { completeMetaAuthorization, metaIsConfigured, metaOauthStatus, verifyMetaLeadChallenge, verifyMetaLeadSignature } from './src/integrations.js';
 import { recalculateQualifications } from './src/qualification.js';
 import { db, databasePath, get, run, now, reloadDatabaseFromSnapshot, withChatDatabaseRead } from './src/db.js';
@@ -548,6 +548,7 @@ async function handleRequest(request, response, deferWebhookResponse) {
     if (request.method !== 'GET' && request.method !== 'HEAD') return sendJson(response, 405, { error: 'Método não permitido' });
     serveStatic(request, response, url.pathname);
   } catch (error) {
+    if (error.code === managementAccessError.code) return sendJson(response, 403, managementAccessError);
     // A permanent provider rejection updates only this number's connection
     // health. Save that state before returning the validation error so another
     // worker does not keep reporting the expired credential as connected.
@@ -932,6 +933,7 @@ const receiveWhatsAppWebhook=createWhatsAppWebhookBatch({
 });
 
 function sendLoginResult(response,result){
+  if(result?.managementDenied)return sendJson(response,403,managementAccessError);
   if(!result||result.locked||result.tenantDenied){
     const status=result?.locked?423:result?.tenantDenied?403:401;
     const error=result?.locked?'Conta temporariamente bloqueada. Aguarde 15 minutos.':result?.tenantDenied?'Este acesso não pertence a esta empresa.':'E-mail ou senha incorretos.';
@@ -949,7 +951,7 @@ async function handleLogin(request,response){
     try{body=JSON.parse((await readBody(request,{maxBytes:requestBodyLimit('/api/auth/login','POST')})).toString('utf8'));}
     catch(error){return sendJson(response,error.statusCode||400,{error:error.statusCode===413?error.message:'JSON inválido'});}
     if(!body||typeof body!=='object'||Array.isArray(body))return sendJson(response,400,{error:'Informe os dados de acesso.'});
-    const input={email:body.email,password:body.password,companySlug:body.company_slug,ip,userAgent:request.headers['user-agent']};
+    const input={email:body.email,password:body.password,companySlug:body.company_slug,ip,userAgent:request.headers['user-agent'],management:request.headers['x-atenva-workspace']==='management'};
     const timings=(name,duration)=>recordDatabaseTiming(response,name,duration);
     for(let attempt=0;attempt<2;attempt++){
       const prepared=await withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot,onTiming:timings},()=>{
