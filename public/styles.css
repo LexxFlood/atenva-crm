@@ -1919,3 +1919,10 @@ html[data-theme="dark"] .message-bubble a.message-link{color:#7dcfff}
 #view-administration .admin-menu>.admin-section>summary>span>strong,
 #view-administration .admin-menu>.admin-section>.company-preference-row>span>strong{font-size:var(--account-section-title-size);line-height:1.35;font-weight:750}
 @media(max-width:640px){#view-administration .admin-menu{--account-section-title-size:.625rem}}
+
+/* Align the official-source checkbox with its title, above the help text. */
+#knowledge-form .automation-toggle{display:grid!important;grid-template-columns:18px minmax(0,1fr);column-gap:10px;row-gap:3px;align-items:center;cursor:pointer}
+#knowledge-form .automation-toggle>input[type=checkbox]{grid-column:1;grid-row:1;width:18px!important;height:18px!important;min-height:18px!important;margin:0;padding:0}
+#knowledge-form .automation-toggle>span{display:contents}
+#knowledge-form .automation-toggle strong{grid-column:2;grid-row:1;line-height:1.4}
+#knowledge-form .automation-toggle small{grid-column:2;grid-row:2;margin:0}
