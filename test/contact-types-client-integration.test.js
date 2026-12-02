@@ -11,7 +11,7 @@ const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const between=(start,end)=>{const first=app.indexOf(start);assert.ok(first>=0,start);const last=app.indexOf(end,first);assert.ok(last>first,end);return app.slice(first,last);};
 const helpers=between('let companyContactTypes=','\nlet taskCatalog=').replace("await import('./assets/contact-types-editor.js')",'await loadContactTypesEditor()');
 const lazy=app.split('\n').find(line=>line.startsWith('function lazyWorkspaceContext('));
-const renderGuard=app.split('\n').find(line=>line.startsWith("for(const view of ['inbox','pipeline','contacts','deal','administration'])"));
+const renderGuard=app.split('\n').find(line=>line.startsWith("for(const view of ['pipeline','contacts','deal','administration'])"));
 const warm=between('function warmWorkspace(view){',"\ndocument.querySelectorAll('.nav-item').forEach(button=>{");
 const controls=between('function dealContactTypeControl(deal){','\nfunction bindDealClassificationControls(');
 const rows=between('function contactRows(items) {','\nfunction bindContactRows(');

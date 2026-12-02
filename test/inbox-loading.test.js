@@ -20,6 +20,25 @@ test('a delayed inbox bootstrap cannot replace data after changing company, view
 test('a late Inbox caller outside the view or session starts no read or paint',async()=>{
  for(const invalidate of [subject=>subject.state.view='contacts',subject=>subject.state.user=null]){const subject=inboxLoader();invalidate(subject);subject.context.api=()=>assert.fail('A stale caller must not read Inbox');await subject.load(7);assert.equal(subject.state.inboxRequestId,0);assert.equal(subject.paints.length,0);}
 });
+test('initial Inbox reads start together and wait for the current organization labels before painting',async()=>{
+ for(const stale of [false,true]){
+  const subject=inboxLoader(),catalog=Promise.withResolvers(),conversation={id:1,messages:[]};
+  let catalogReads=0;
+  subject.context.ensureContactTypes=()=>{catalogReads++;return catalog.promise;};
+  const pending=subject.load(undefined,{loadContactTypes:true});
+  assert.equal(catalogReads,1);
+  assert.equal(subject.reads.length,1,'Bootstrap starts even while the catalog is pending');
+  subject.finish({conversations:[{id:1}],conversation,list_version:'new'});
+  await Promise.resolve();
+  assert.deepEqual(subject.paints,[]);
+  if(stale)subject.scope('another-company');
+  catalog.resolve([]);
+  await pending;
+  assert.equal(subject.reads.length,1);
+  assert.equal(subject.state.selectedConversation,stale?null:conversation);
+  assert.equal(subject.paints.length,stale?0:2);
+ }
+});
 test('the bootstrap selected conversation paints directly without another list-sized loading render or detail request',async()=>{
  const subject=inboxLoader(),conversation={id:1,messages:[{id:2,content:'Mensagem atual'}]},pending=subject.load();subject.finish({conversations:[{id:1,name:'Atual'}],conversation,list_version:'fresh'});await pending;
  assert.equal(subject.paints.length,2);assert.equal(subject.paints[0][1].listLoading,true);assert.equal(subject.paints[1][0],1);assert.equal(subject.paints[1][1],undefined,'Bootstrap detail goes directly to a ready paint, without a second loading frame');assert.equal(subject.state.selectedConversation,conversation);assert.equal(subject.state.inboxListVersion,'fresh');assert.equal(subject.reads.length,1,'The selected conversation reuses the bootstrap payload without a detail request');assert.match(subject.reads[0].path,/^\/api\/inbox\/bootstrap\?/);assert.deepEqual(subject.toasts,[],'A ready paint must not mask an exception and fall back to the empty chat');

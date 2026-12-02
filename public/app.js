@@ -1514,7 +1514,7 @@ function inboxBootstrapPath(selectedId,mobile){
   return `/api/inbox/bootstrap?${query}`;
 }
 
-async function renderInbox(preselectedId) {
+async function renderInbox(preselectedId, {loadContactTypes = false} = {}) {
   if(!state.user||state.view!=='inbox')return;
   if(preselectedId)inboxSelectionDismissed=false;
   const requestId = ++state.inboxRequestId;
@@ -1524,6 +1524,16 @@ async function renderInbox(preselectedId) {
   const listIsFresh = state.conversations.length && Date.now() - state.conversationsLoadedAt < 30000;
   const refreshListFirst = !listIsFresh && (!preselectedId || !state.conversations.length);
   let selectedId = preselectedId || (!mobile&&!inboxSelectionDismissed ? state.selectedConversation?.id || state.conversations[0]?.id : null);
+
+  let bootstrapRead;
+  if(loadContactTypes){
+    const catalogRead=ensureContactTypes();
+    if(refreshListFirst){
+      bootstrapRead=api(inboxBootstrapPath(selectedId,mobile)).then(value=>({value}),error=>({error}));
+    }
+    await catalogRead;
+    if(!isCurrent())return;
+  }
 
   const fresh=selectedId?conversationReads.get(conversationReadKey(selectedId)):null;
   const warm=fresh||(selectedId?conversationSnapshot(selectedId):null);
@@ -1546,7 +1556,9 @@ async function renderInbox(preselectedId) {
   let loadedConversation=null;
   if (refreshListFirst) {
     try {
-      const bootstrap=await api(inboxBootstrapPath(selectedId,mobile));
+      const result=bootstrapRead?await bootstrapRead:{value:await api(inboxBootstrapPath(selectedId,mobile))};
+      if(result.error)throw result.error;
+      const bootstrap=result.value;
       if(!isCurrent())return;
       state.conversations=sortInboundActivity(bootstrap.conversations);state.inboxListVersion=bootstrap.list_version||'';loadedConversation=bootstrap.conversation;
       state.conversationsLoadedAt = Date.now();
@@ -3363,8 +3375,8 @@ async function renderApprovalWorkspace(){
   }});
 }
 
-const renderers = { 'content-approval':renderApprovalWorkspace, 'padock-orders':()=>renderPadock('padock-orders'),'padock-quotes':()=>renderPadock('padock-quotes'),'padock-clients':()=>renderPadock('padock-clients'),'padock-finance':()=>renderPadock('padock-finance'),'padock-fiscal':()=>renderPadock('padock-fiscal'),'padock-print':()=>renderPadock('padock-print'), forms:renderForms, overview: options=>state.user?.companySlug==='padock-camiseteria'?renderPadock('overview'):renderOverview(options), inbox: renderInbox, email:renderEmail, deal:renderDealPage, pipeline: renderPipeline, qualification: renderQualification, contacts: renderContacts, automations:renderAutomations, tasks: renderTasks, agent: renderAgent, knowledge: renderKnowledge, 'meta-ads': renderChannels, meta: renderMeta, administration: renderAdministration, 'platform-administration': renderPlatformAdministration, support:renderSupport };
-for(const view of ['inbox','pipeline','contacts','deal','administration']){const render=renderers[view];renderers[view]=async(...args)=>{const token=navigationToken,scope=contactTypesScope();await ensureContactTypes();if(token!==navigationToken||scope!==contactTypesScope()||state.view!==view)return;return render(...args);};}
+const renderers = { 'content-approval':renderApprovalWorkspace, 'padock-orders':()=>renderPadock('padock-orders'),'padock-quotes':()=>renderPadock('padock-quotes'),'padock-clients':()=>renderPadock('padock-clients'),'padock-finance':()=>renderPadock('padock-finance'),'padock-fiscal':()=>renderPadock('padock-fiscal'),'padock-print':()=>renderPadock('padock-print'), forms:renderForms, overview: options=>state.user?.companySlug==='padock-camiseteria'?renderPadock('overview'):renderOverview(options), inbox: preselectedId=>renderInbox(preselectedId,{loadContactTypes:true}), email:renderEmail, deal:renderDealPage, pipeline: renderPipeline, qualification: renderQualification, contacts: renderContacts, automations:renderAutomations, tasks: renderTasks, agent: renderAgent, knowledge: renderKnowledge, 'meta-ads': renderChannels, meta: renderMeta, administration: renderAdministration, 'platform-administration': renderPlatformAdministration, support:renderSupport };
+for(const view of ['pipeline','contacts','deal','administration']){const render=renderers[view];renderers[view]=async(...args)=>{const token=navigationToken,scope=contactTypesScope();await ensureContactTypes();if(token!==navigationToken||scope!==contactTypesScope()||state.view!==view)return;return render(...args);};}
 const titles = { 'content-approval':'Aprovação de conteúdo', 'padock-orders':'Pedidos','padock-quotes':'Orçamentos','padock-clients':'Clientes','padock-finance':'Financeiro','padock-fiscal':'Notas fiscais','padock-print':'Ordens de produção', forms:'Formulários', overview: 'Visão geral', inbox: 'Conversas', email:'E-mail', deal:'Negócio', pipeline: 'Funis', qualification: 'Relatórios', contacts: 'Contatos', automations:'Automações', tasks: 'Tarefas', agent: 'Agente Atenva', knowledge: 'Conhecimento', 'meta-ads': 'Canais', meta: 'Integrações', administration: 'Configurações da Conta', 'platform-administration': 'Administração Atenva', support:'Contato com suporte' };
 
 function rememberedWorkspaceView(){
