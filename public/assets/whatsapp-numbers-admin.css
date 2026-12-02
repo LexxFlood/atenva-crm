@@ -63,9 +63,10 @@
  .whatsapp-number-actions .link-button{flex-basis:100%;margin:0;text-align:left}
 }
 
-.whatsapp-number-name-form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px 14px;align-items:end;margin-top:18px;padding-bottom:16px;border-bottom:1px solid var(--line)}
-.whatsapp-number-name-form label{display:grid;gap:7px;min-width:0;color:var(--muted);font-size:.8125rem;font-weight:600;line-height:1.4}
-.whatsapp-number-name-form input{width:100%;min-width:0;min-height:44px;padding:10px 12px;border:1px solid var(--line-strong);border-radius:10px;background:var(--surface-soft);color:var(--text);font:inherit}
-.whatsapp-number-name-form label small{font-size:.75rem;font-weight:400;line-height:1.5}
+.whatsapp-number-name-form{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;margin-top:18px;padding-bottom:16px;border-bottom:1px solid var(--line)}
+.whatsapp-number-name-form label{min-width:0;color:var(--muted);font-size:.8125rem;font-weight:600;line-height:1.4}
+.whatsapp-number-name-controls{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:stretch;gap:14px;min-width:0}
+.whatsapp-number-name-controls input{width:100%;min-width:0;min-height:44px;padding:10px 12px;border:1px solid var(--line-strong);border-radius:10px;background:var(--surface-soft);color:var(--text);font:inherit;font-size:.8125rem;font-weight:600;line-height:1.4}
+.whatsapp-number-name-controls button{min-height:44px}
+.whatsapp-number-name-form .whatsapp-number-name-hint{color:var(--muted);font-size:.75rem;font-weight:400;line-height:1.5}
 .whatsapp-number-name-form .whatsapp-number-message{grid-column:1/-1}
-@media(max-width:640px){.whatsapp-number-name-form{grid-template-columns:minmax(0,1fr)}.whatsapp-number-name-form button{justify-self:start}}
