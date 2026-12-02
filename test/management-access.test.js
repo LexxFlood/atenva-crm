@@ -52,13 +52,16 @@ test('Atenva Gestão requires an Onboarding Manager and keeps tasks scoped to th
     assert.equal((await response.json()).code, 'MANAGEMENT_ACCESS_REQUIRED');
   };
   try {
+    const bootstrapPath = '/api/auth/me?include=management-workspace';
     assert.equal((await read('/api/auth/me', platform)).status, 401);
+    assert.equal((await read(bootstrapPath, platform)).status, 401);
     assert.equal((await read('/api/gestao', platform)).status, 401);
     for (const email of ['owner@management.test', 'tenant@management.test']) {
       await rejected(await login(email, platform));
       const normal = await login(email);
       assert.equal(normal.status, 200);
       await rejected(await read('/api/auth/me', platform, cookie(normal)));
+      await rejected(await read(bootstrapPath, platform, cookie(normal)));
       await rejected(await read('/api/tasks', companyContext, cookie(normal)));
       await rejected(await read('/api/gestao', {}, cookie(normal)));
     }
@@ -86,6 +89,16 @@ test('Atenva Gestão requires an Onboarding Manager and keeps tasks scoped to th
       body: JSON.stringify(body)
     });
     const records = await readManagement();
+    const bootstrap = await read(bootstrapPath, platform, session);
+    assert.equal(bootstrap.status, 200);
+    assert.equal(bootstrap.headers.get('Cache-Control'), 'no-store');
+    const bootstrapData = await bootstrap.json();
+    assert.equal(bootstrapData.user.id, manager);
+    assert.equal(bootstrapData.csrfToken, identity.csrfToken);
+    assert.deepEqual(bootstrapData.workspace, records);
+    const ordinaryIdentity = await read(bootstrapPath, {}, session);
+    assert.equal(ordinaryIdentity.status, 200);
+    assert.equal((await ordinaryIdentity.json()).workspace, undefined);
     assert.deepEqual(records.clients.map(item => item.name), ['Catedral','Gostinho Mineiro','Cobel','Vilas Boas Advogados Associados','Olimpo']);
     assert.deepEqual(records.finance, []);
     assert.deepEqual(records.tasks, []);

@@ -2174,7 +2174,11 @@ async function renderPipeline({reuse=false,preserve=false,fresh=false}={}) {
   const stillCurrent = () => requestVersion===pipelineRenderVersion && state.view==='pipeline' && scope===scopedPreference('pipeline-filters') && (typeof navigationToken!=='number'||navigation===navigationToken);
   let pipeline;
   try {
-    const readKey=scope+':'+pipelineReadPath();pipeline=reuse&&pipelineDataKey===readKey&&state.pipeline?state.pipeline:await api(pipelineReadPath(),fresh?{fresh:true}:{});
+    const path=pipelineReadPath(),readKey=scope+':'+path;
+    [pipeline]=await Promise.all([
+      reuse&&pipelineDataKey===readKey&&state.pipeline?state.pipeline:api(path,fresh?{fresh:true}:{}),
+      ensureContactTypes()
+    ]);
   } finally {
     if (stillCurrent()) document.querySelector('#view-pipeline').classList.remove('is-loading');
   }
@@ -2522,7 +2526,8 @@ async function renderContacts() {
   try{
     [initialContacts,organizations]=await Promise.all([
       companies?null:api(`/api/contacts/page?${initialQuery}`),
-      companies||activeFilters.company?api('/api/organizations'):null
+      companies||activeFilters.company?api('/api/organizations'):null,
+      ensureContactTypes()
     ]);
   }finally{if(current())document.querySelector('#view-contacts').classList.remove('is-loading');}
   if(!current())return;
@@ -3378,7 +3383,7 @@ async function renderApprovalWorkspace(){
 }
 
 const renderers = { 'content-approval':renderApprovalWorkspace, 'padock-orders':()=>renderPadock('padock-orders'),'padock-quotes':()=>renderPadock('padock-quotes'),'padock-clients':()=>renderPadock('padock-clients'),'padock-finance':()=>renderPadock('padock-finance'),'padock-fiscal':()=>renderPadock('padock-fiscal'),'padock-print':()=>renderPadock('padock-print'), forms:renderForms, overview: options=>state.user?.companySlug==='padock-camiseteria'?renderPadock('overview'):renderOverview(options), inbox: preselectedId=>renderInbox(preselectedId,{loadContactTypes:true}), email:renderEmail, deal:renderDealPage, pipeline: renderPipeline, qualification: renderQualification, contacts: renderContacts, automations:renderAutomations, tasks: renderTasks, agent: renderAgent, knowledge: renderKnowledge, 'meta-ads': renderChannels, meta: renderMeta, administration: renderAdministration, 'platform-administration': renderPlatformAdministration, support:renderSupport };
-for(const view of ['pipeline','contacts','deal','administration']){const render=renderers[view];renderers[view]=async(...args)=>{const token=navigationToken,scope=contactTypesScope();await ensureContactTypes();if(token!==navigationToken||scope!==contactTypesScope()||state.view!==view)return;return render(...args);};}
+for(const view of ['deal','administration']){const render=renderers[view];renderers[view]=async(...args)=>{const token=navigationToken,scope=contactTypesScope();await ensureContactTypes();if(token!==navigationToken||scope!==contactTypesScope()||state.view!==view)return;return render(...args);};}
 const titles = { 'content-approval':'Aprovação de conteúdo', 'padock-orders':'Pedidos','padock-quotes':'Orçamentos','padock-clients':'Clientes','padock-finance':'Financeiro','padock-fiscal':'Notas fiscais','padock-print':'Ordens de produção', forms:'Formulários', overview: 'Visão geral', inbox: 'Conversas', email:'E-mail', deal:'Negócio', pipeline: 'Funis', qualification: 'Relatórios', contacts: 'Contatos', automations:'Automações', tasks: 'Tarefas', agent: 'Agente Atenva', knowledge: 'Conhecimento', 'meta-ads': 'Canais', meta: 'Integrações', administration: 'Configurações da Conta', 'platform-administration': 'Administração Atenva', support:'Contato com suporte' };
 
 function rememberedWorkspaceView(){

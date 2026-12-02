@@ -88,3 +88,69 @@ test('avisos da agenda não seguram a fila de contatos enquanto o Google está l
  try{await started;const response=await Promise.race([originalFetch(base+'/api/contacts',{headers}),new Promise((_,reject)=>setTimeout(()=>reject(Error('Agenda bloqueou outras áreas.')),3000))]);assert.equal(response.status,200);await response.arrayBuffer();const saving=await Promise.race([originalFetch(base+'/api/user/preferences/sidebar-order',{method:'PUT',headers:{...headers,'content-type':'application/json','x-csrf-token':session.csrfToken},body:JSON.stringify({order:{main:[],intelligence:[]}})}),new Promise((_,reject)=>setTimeout(()=>reject(Error('Agenda bloqueou a gravação de preferências.')),3000))]);assert.equal(saving.status,200);await saving.arrayBuffer();}finally{gate=null;entered=null;release();}
  const result=await reading;assert.equal(result.status,200);assert.ok(Array.isArray((await result.json()).items));
 });
+
+test('event pages start while Google is still loading calendar colors', async () => {
+  const fetch = globalThis.fetch;
+  let releaseColors, eventRequested, timeout;
+  const colorsPending = new Promise(resolve => { releaseColors = resolve; });
+  const eventsStarted = new Promise(resolve => { eventRequested = resolve; });
+  globalThis.fetch = async (url, options) => {
+    const address = String(url);
+    if (address.includes('/colors')) {
+      await colorsPending;
+      return reply({ event: { '1': { background: '#ff0000' } } });
+    }
+    if (address.includes('/events')) {
+      eventRequested();
+      return reply({ items: [{ id: 'meeting', colorId: '1', start: { date: '2026-11-03' }, end: { date: '2026-11-04' } }] });
+    }
+    return fetch(url, options);
+  };
+  const prepared = prepareGoogleRead(session.user.companyId);
+  const pending = executeGoogleRead(prepared, () => googleCalendarView(session.user.companyId, '2026-11-01', '2026-11-08'));
+  const result = pending.then(value => ({ value }), error => ({ error }));
+  try {
+    await Promise.race([
+      eventsStarted,
+      new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('Events waited for the palette')), 1000); })
+    ]);
+  } finally {
+    clearTimeout(timeout);
+    releaseColors();
+    await result;
+    finishGoogleRead(prepared);
+    globalThis.fetch = fetch;
+  }
+  const { value, error } = await result;
+  if (error) throw error;
+  assert.equal(value.events[0].event_color, '#ff0000');
+});
+
+test('a transient Google token error leaves the connection available for retry', async () => {
+  const oauthState = new URL(googleAuthorizationUrl(session.user)).searchParams.get('state');
+  tokenLifetime = 10;
+  try {
+    await completeGoogleAuthorization({ code: 'transient-refresh-fixture', state: oauthState, user: session.user });
+  } finally {
+    tokenLifetime = 3600;
+  }
+  const fetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => String(url).includes('/token')
+    ? Response.json({ error: 'temporarily_unavailable' }, { status: 503 })
+    : fetch(url, options);
+  try {
+    const degraded = await originalFetch(base + '/api/integrations/google/view?start=2026-11-01&end=2026-11-08', { headers });
+    assert.equal(degraded.status, 200);
+    const { status } = await degraded.json();
+    assert.equal(status.connected, true);
+    assert.equal(status.needs_reconnect, false);
+    assert.match(status.sync_error, /renovar a conexão/);
+    assert.equal(googleStatus(session.user.companyId).connected, true);
+    assert.equal(googleStatus(session.user.companyId).needs_reconnect, false);
+  } finally {
+    globalThis.fetch = fetch;
+  }
+  const retried = await originalFetch(base + '/api/integrations/google/view?start=2026-11-01&end=2026-11-08', { headers });
+  assert.equal(retried.status, 200);
+  assert.equal((await retried.json()).status.connected, true);
+});

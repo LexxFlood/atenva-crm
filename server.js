@@ -497,8 +497,12 @@ async function handleRequest(request, response, deferWebhookResponse) {
       }
       if (url.pathname === '/api/auth/me' && request.method === 'GET') {
         if (!auth) return sendJson(response, 401, { error: 'Sessão não autenticada' });
+        const identity = { user: auth.user, csrfToken: auth.csrfToken };
+        if (request.headers['x-atenva-workspace'] === 'management' && url.searchParams.get('include') === 'management-workspace') {
+          identity.workspace = managementWorkspaceApi('GET', '/api/gestao', null, auth);
+        }
         const renewedCookie = refreshCookie(request);
-        return sendJson(response, 200, { user: auth.user, csrfToken: auth.csrfToken }, renewedCookie ? { 'Set-Cookie': renewedCookie } : {});
+        return sendJson(response, 200, identity, renewedCookie ? { 'Set-Cookie': renewedCookie } : {});
       }
       if (url.pathname === '/api/health' && request.method === 'GET') {
         const companyId=auth?.user?.companyId||1;

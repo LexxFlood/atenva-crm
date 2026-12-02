@@ -144,8 +144,11 @@ async function refreshAccessToken(companyId) {
   const current = stored(companyId); if (current.access_token && current.expires_at > Date.now() + 60_000) return current.access_token;
   if (!current.refresh_token) throw Object.assign(new Error('Conecte a Agenda Google primeiro.'), { statusCode: 401 });
   const cfg = config(); const response = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', signal:AbortSignal.timeout(15000), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: cfg.clientId, client_secret: cfg.clientSecret, refresh_token: current.refresh_token, grant_type: 'refresh_token' }) });
-  const token = await response.json();
-  if (!response.ok) {
+  const token = await response.json().catch(() => ({}));
+  if (!response.ok || typeof token?.access_token !== 'string' || !token.access_token) {
+    if (response.status !== 400 || token?.error !== 'invalid_grant') {
+      throw Object.assign(new Error('Não foi possível renovar a conexão com o Google. Tente novamente.'), { statusCode: 503 });
+    }
     const message = 'A autorização do Google expirou ou foi revogada. Reconecte a conta para continuar sincronizando.';
     save(companyId, { ...current, access_token: null, expires_at: 0, revoked_at: now(), sync_error: message, last_sync_attempt_at: now() });
     throw Object.assign(new Error(message), { statusCode: 401, needsReconnect: true });
@@ -205,17 +208,36 @@ export async function googleCalendars(companyId) {
 }
 
 export async function googleCalendarView(companyId, start, end) {
-  const [calendars, palette] = await Promise.all([googleCalendars(companyId), googleGet(companyId, '/colors')]);
-  const events = [];
-  await Promise.all(calendars.filter(item => item.selected).map(async calendar => {
-    let pageToken = '';
-    do {
-      const payload = await googleGet(companyId, `/calendars/${encodeURIComponent(calendar.id)}/events`, { timeMin: new Date(`${start}T00:00:00-03:00`).toISOString(), timeMax: new Date(`${end}T23:59:59-03:00`).toISOString(), singleEvents: 'true', orderBy: 'startTime', maxResults: '2500', ...(pageToken ? { pageToken } : {}) });
-      events.push(...(payload.items || []).filter(item => item.status !== 'cancelled').map(item => normalizeCalendarEvent(item,calendar,palette)));
-      pageToken = payload.nextPageToken || '';
-    } while (pageToken);
-  }));
-  return {events:events.sort((left, right) => String(left.due_at).localeCompare(String(right.due_at))),calendars,colors:palette.event||{}};
+  const timeMin = new Date(`${start}T00:00:00-03:00`).toISOString();
+  const timeMax = new Date(`${end}T23:59:59-03:00`).toISOString();
+  const agenda = googleCalendars(companyId).then(async calendars => {
+    const groups = await mapLimited(calendars.filter(item => item.selected), 6, async calendar => {
+      const items = [];
+      let pageToken = '';
+      do {
+        const payload = await googleGet(companyId, `/calendars/${encodeURIComponent(calendar.id)}/events`, {
+          timeMin, timeMax, singleEvents: 'true', orderBy: 'startTime', maxResults: '2500',
+          ...(pageToken ? { pageToken } : {})
+        });
+        for (const item of payload.items || []) {
+          if (item.status !== 'cancelled') items.push(item);
+        }
+        pageToken = payload.nextPageToken || '';
+      } while (pageToken);
+      return { calendar, items };
+    });
+    return { calendars, groups };
+  });
+  // Fetch colors independently of the event pages. Wait for both branches
+  // before releasing the detached integration state used by the reads.
+  const [agendaResult, paletteResult] = await Promise.allSettled([agenda, googleGet(companyId, '/colors')]);
+  if (agendaResult.status === 'rejected') throw agendaResult.reason;
+  if (paletteResult.status === 'rejected') throw paletteResult.reason;
+  const { calendars, groups } = agendaResult.value;
+  const palette = paletteResult.value;
+  const events = groups.flatMap(({ calendar, items }) => items.map(item => normalizeCalendarEvent(item, calendar, palette)));
+  events.sort((left, right) => String(left.due_at).localeCompare(String(right.due_at)));
+  return { events, calendars, colors: palette.event || {} };
 }
 
 export async function googleCalendarEvents(companyId,start,end){return (await googleCalendarView(companyId,start,end)).events;}

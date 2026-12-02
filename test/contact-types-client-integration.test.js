@@ -12,7 +12,7 @@ const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const between=(start,end)=>{const first=app.indexOf(start);assert.ok(first>=0,start);const last=app.indexOf(end,first);assert.ok(last>first,end);return app.slice(first,last);};
 const helpers=between('let companyContactTypes=','\nlet taskCatalog=').replace("await import('./assets/contact-types-editor.js')",'await loadContactTypesEditor()');
 const lazy=app.split('\n').find(line=>line.startsWith('function lazyWorkspaceContext('));
-const renderGuard=app.split('\n').find(line=>line.startsWith("for(const view of ['pipeline','contacts','deal','administration'])"));
+const renderGuard=app.split('\n').find(line=>line.startsWith("for(const view of ['deal','administration'])"));
 const warm=between('function warmWorkspace(view){',"\ndocument.querySelectorAll('.nav-item').forEach(button=>{");
 const controls=between('function dealContactTypeControl(deal){','\nfunction bindDealClassificationControls(');
 const rows=between('function contactRows(items) {','\nfunction bindContactRows(');
@@ -34,7 +34,7 @@ function fixture(){
 }
 
 test('warm reads and real guarded renderers share the catalog and render only after organization labels arrive',async()=>{
- const f=fixture(),warming=f.warmWorkspace('contacts');assert.equal(f.reads.length,1);f.state.view='contacts';const render=f.runtime.renderers.contacts({page:2});assert.equal(f.renders.length,0);assert.equal(f.reads.length,1);
+ const f=fixture(),warming=f.warmWorkspace('contacts');assert.equal(f.reads.length,1);f.state.view='deal';const render=f.runtime.renderers.deal({dealId:2});assert.equal(f.renders.length,0);assert.equal(f.reads.length,1);
  f.reads[0].pending.resolve(catalog('Oportunidade atual'));await Promise.all([warming,render]);assert.equal(f.renders.length,1);assert.equal(f.renders[0].types[0][1],'Oportunidade atual');assert.equal(f.reads[0].options.fresh,true);await f.ensureContactTypes();assert.equal(f.reads.length,1);
 });
 test('an organization switch immediately restores defaults and ignores late catalog results from the prior organization',async()=>{
@@ -80,4 +80,24 @@ test('retired labels stay visible only for the current contact while active sele
  const f=fixture();setContactTypes([{key:'customer',label:'Cliente anterior'},{key:'custom_first',label:'Primeiro ativo'},{key:'lead',label:'Lead anterior'},{key:'custom_retired',label:'Fornecedor <retirado>',is_active:false,retired:true}]);
  const active=f.dealContactTypeControl({id:10,contact_id:1,title:'Ativo',commercial_type:'lead',status:'open'});assert.ok(active.indexOf('value="customer"')<active.indexOf('value="custom_first"'));assert.ok(active.indexOf('value="custom_first"')<active.indexOf('value="lead"'));assert.doesNotMatch(active,/value="custom_retired"/);
  const contact={id:11,phone:'123',commercial_type:'custom_retired'},current=f.dealContactTypeControl({...contact,contact_id:11,title:'Histórico',status:'open'});assert.match(current,/value="custom_retired" selected/);assert.match(current,/Fornecedor &lt;retirado&gt;/);assert.equal(contactTypeLabel(contact),'Fornecedor <retirado>');assert.equal(contactTypes.some(([key])=>key==='custom_retired'),false);assert.match(f.contactRows([contact]),/Fornecedor &lt;retirado&gt;/);
+});
+
+test('Contatos inicia a leitura da página enquanto o catálogo ainda carrega', async () => {
+  const catalog = deferred(), page = deferred(), calls = [];
+  const runtime = {
+    contactRenderVersion: 0, refreshVisibleContactPage: null, navigationToken: 1,
+    state: { view: 'contacts' }, setLoading() {},
+    contactReadQuery: () => ({ contactScope: 'company-one', browserPrefs: {}, initialQuery: 'page=1', activeFilters: {} }),
+    scopedPreference: () => 'company-one',
+    api(path) { calls.push(path); return page.promise; },
+    ensureContactTypes() { calls.push('/api/contact-types'); return catalog.promise; }
+  };
+  const source = between('async function renderContacts() {', '\nfunction contactPage(');
+  const render = runInNewContext(`(${source.trim()})`, runtime);
+  const loading = render();
+  assert.deepEqual(calls, ['/api/contacts/page?page=1', '/api/contact-types']);
+  runtime.navigationToken += 1;
+  page.resolve({});
+  catalog.resolve([]);
+  await loading;
 });

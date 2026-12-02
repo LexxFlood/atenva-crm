@@ -41,6 +41,7 @@ let agendaMonth = firstDate.slice(0, 7);
 let financeMonth = agendaMonth;
 let clientQuery = '';
 let data;
+let clientIndex, taskIndex, tasksByDate, tasksByClient, financeByMonth;
 let session;
 let toastTimer;
 let sidebarPinned = false;
@@ -89,12 +90,36 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, character => ({
 const initials = name => String(name || '').trim().split(/\s+/).slice(0, 2).map(word => word[0] || '').join('').toUpperCase();
 const normalize = value => value.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().trim();
 const tab = () => Object.hasOwn(tabs, location.hash.slice(1)) ? location.hash.slice(1) : 'pauta';
-const findClient = id => data.clients.find(item => item.id === id);
-const financeRecord = (id, month = financeMonth) => data.finance.find(item => item.clientId === id && item.month === month);
+const findClient = id => clientIndex.get(id)?.client;
+const financeRecord = id => financeByMonth.get(financeMonth)?.get(id);
 const money = cents => cents == null ? noData : currency.format(cents / 100);
 const sorted = tasks => [...tasks].sort((a, b) => a.date.localeCompare(b.date) || (a.time || '24:00').localeCompare(b.time || '24:00') || a.title.localeCompare(b.title, 'pt-BR'));
 const badge = (code, labels) => `<span class="status" data-kind="${esc(code)}">${esc(labels[code] || labels[''] || noData)}</span>`;
 const options = (labels, value) => Object.entries(labels).map(([code, label]) => `<option value="${esc(code)}"${code === value ? ' selected' : ''}>${esc(label)}</option>`).join('');
+
+function updateWorkspace(records) {
+  data = records;
+  clientIndex = new Map(records.clients.map((client, order) => [client.id, {
+    client, order, searchName: normalize(client.name), openTasks: 0
+  }]));
+  taskIndex = new Map();
+  tasksByDate = new Map();
+  tasksByClient = new Map();
+  for (const task of sorted(records.tasks)) {
+    taskIndex.set(task.id, task);
+    if (!tasksByDate.has(task.date)) tasksByDate.set(task.date, []);
+    tasksByDate.get(task.date).push(task);
+    if (!tasksByClient.has(task.clientId)) tasksByClient.set(task.clientId, []);
+    tasksByClient.get(task.clientId).push(task);
+    const entry = clientIndex.get(task.clientId);
+    if (entry && task.status !== 'concluida') entry.openTasks += 1;
+  }
+  financeByMonth = new Map();
+  for (const record of records.finance) {
+    if (!financeByMonth.has(record.month)) financeByMonth.set(record.month, new Map());
+    financeByMonth.get(record.month).set(record.clientId, record);
+  }
+}
 
 async function request(path, method = 'GET', body) {
   const response = await fetch(path, {
@@ -115,7 +140,7 @@ async function request(path, method = 'GET', body) {
 function showAccess(message, { canLogin = false, canRetry = false } = {}) {
   if (dialog.open) dialog.close();
   session = undefined;
-  data = undefined;
+  data = clientIndex = taskIndex = tasksByDate = tasksByClient = financeByMonth = undefined;
   workspace.hidden = true;
   content.replaceChildren();
   access.hidden = false;
@@ -130,8 +155,8 @@ function handleAccessError(error) {
   else showAccess(error.message, { canRetry: true });
 }
 
-async function openWorkspace(identity) {
-  data = await request(apiRoot);
+async function openWorkspace({ workspace: records, ...identity }) {
+  updateWorkspace(records ?? await request(apiRoot));
   session = identity;
   $('#session-name').textContent = identity.user.name;
   $('#session-avatar').textContent = initials(identity.user.name);
@@ -142,7 +167,7 @@ async function openWorkspace(identity) {
 
 async function start() {
   showAccess('Abrindo seu painel…');
-  try { await openWorkspace(await request('/api/auth/me')); }
+  try { await openWorkspace(await request('/api/auth/me?include=management-workspace')); }
   catch (error) { handleAccessError(error); }
 }
 
@@ -183,7 +208,7 @@ function toast(message) {
 }
 
 function avatar(client) {
-  const index = data.clients.indexOf(client);
+  const index = clientIndex.get(client.id).order;
   return `<span class="avatar tone-${index % 5}" aria-hidden="true">${esc(initials(client.name))}${client.logoUrl ? `<img src="${esc(client.logoUrl)}" alt="" loading="lazy">` : ''}</span>`;
 }
 
@@ -220,7 +245,7 @@ function periodControls(key, prefix, { today = false } = {}) {
 }
 
 function taskList(tasks, { withDate = false } = {}) {
-  return `<div class="task-list">${sorted(tasks).map(task => {
+  return `<div class="task-list">${tasks.map(task => {
     const client = findClient(task.clientId);
     const summary = [withDate ? displayDate.format(toDate(task.date)) : '', task.time, withDate ? task.owner : client?.name].filter(Boolean).join(' · ');
     return `<button type="button" class="task-row" data-action="edit-task" data-id="${esc(task.id)}">
@@ -233,11 +258,6 @@ function renderAgenda() {
   const start = monthDate(agendaMonth);
   start.setUTCDate(1 - ((start.getUTCDay() + 6) % 7));
   const today = todayKey();
-  const tasksByDate = new Map();
-  for (const task of sorted(data.tasks)) {
-    if (!tasksByDate.has(task.date)) tasksByDate.set(task.date, []);
-    tasksByDate.get(task.date).push(task);
-  }
   const cells = [];
   for (let index = 0; index < 42; index += 1) {
     const date = new Date(start);
@@ -268,9 +288,8 @@ function renderAgenda() {
 
 function renderClientCards() {
   const query = normalize(clientQuery);
-  const clients = data.clients.filter(client => normalize(client.name).includes(query));
-  $('#clients-grid').innerHTML = clients.length ? clients.map(client => {
-    const active = data.tasks.filter(task => task.clientId === client.id && task.status !== 'concluida').length;
+  const clients = [...clientIndex.values()].filter(entry => entry.searchName.includes(query));
+  $('#clients-grid').innerHTML = clients.length ? clients.map(({ client, openTasks: active }) => {
     const count = active === 1 ? '1 demanda aberta' : `${active} demandas abertas`;
     return `<button class="client-card card" type="button" data-action="client" data-id="${esc(client.id)}">
       <span class="client-heading">${avatar(client)}<strong>${esc(client.name)}</strong></span>
@@ -285,7 +304,7 @@ function renderClients() {
 }
 
 function renderFinance() {
-  const current = data.finance.filter(record => record.month === financeMonth && record.revenueCents !== null);
+  const current = [...(financeByMonth.get(financeMonth)?.values() ?? [])].filter(record => record.revenueCents !== null);
   const total = current.reduce((sum, item) => sum + item.revenueCents, 0);
   content.innerHTML = `<section class="finance-panel" aria-label="Financeiro mensal">
     ${periodControls(financeMonth, 'finance')}
@@ -332,7 +351,7 @@ function notes(label, name, value, max) {
 }
 
 function showClient(client) {
-  const tasks = data.tasks.filter(task => task.clientId === client.id);
+  const tasks = tasksByClient.get(client.id) || [];
   openDialog(client.name, `<div class="client-detail">
     <header>${avatar(client)}<button type="button" class="button" data-action="edit-client" data-id="${esc(client.id)}">Editar cliente</button></header>
     <dl>
@@ -423,11 +442,11 @@ document.addEventListener('click', event => {
   if (action === 'finance') showFinance(findClient(id));
   if (action === 'new-task') showTaskForm(null, client);
   if (action === 'edit-task') {
-    const task = data.tasks.find(item => item.id === id);
+    const task = taskIndex.get(id);
     showTaskForm(task, dialog.open && tab() === 'clientes' ? task.clientId : undefined);
   }
   if (action === 'ask-delete') {
-    const task = data.tasks.find(item => item.id === id);
+    const task = taskIndex.get(id);
     openDialog('Excluir tarefa?', `<form class="form-grid" data-form="delete-task" data-id="${esc(id)}">
       <p class="full">A tarefa <strong>${esc(task.title)}</strong> será removida da pauta e das demandas do cliente.</p>
       <p class="form-error" role="alert" hidden></p><div class="form-actions">
@@ -475,8 +494,11 @@ dialog.addEventListener('submit', async event => {
   }
   submit.disabled = true;
   alert.hidden = true;
+  const authority = session;
   try {
-    data = await request(path, target[1], { ...fields, revision: data.revision });
+    const records = await request(path, target[1], { ...fields, revision: data.revision });
+    if (session !== authority) return;
+    updateWorkspace(records);
     if (tab() === 'pauta' && kind === 'task') {
       selectedDay = fields.date;
       agendaMonth = fields.date.slice(0, 7);
@@ -489,11 +511,17 @@ dialog.addEventListener('submit', async event => {
     }
     toast(kind === 'delete-task' ? 'Tarefa excluída.' : 'Alterações salvas.');
   } catch (error) {
+    if (session !== authority) return;
     if (error.status === 401 || error.code === 'MANAGEMENT_ACCESS_REQUIRED') handleAccessError(error);
     else {
       if (error.status === 409) {
-        try { data = await request(apiRoot); render(); } catch (readError) {
-          if (readError.status === 401 || readError.code === 'MANAGEMENT_ACCESS_REQUIRED') handleAccessError(readError);
+        try {
+          const records = await request(apiRoot);
+          if (session !== authority || records.revision < data.revision) return;
+          updateWorkspace(records);
+          render();
+        } catch (readError) {
+          if (session === authority && (readError.status === 401 || readError.code === 'MANAGEMENT_ACCESS_REQUIRED')) handleAccessError(readError);
         }
       }
       alert.textContent = error.message;
