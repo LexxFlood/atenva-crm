@@ -1,3 +1,5 @@
+import { bindSidebarHover } from '/assets/sidebar.js?v=20261109.3';
+
 const $ = selector => document.querySelector(selector);
 const apiRoot = '/api/gestao';
 const access = $('#access');
@@ -5,6 +7,10 @@ const accessNote = $('#access-note');
 const login = $('#login');
 const retry = $('#retry');
 const workspace = $('#workspace');
+const sidebar = $('#sidebar');
+const sidebarNav = $('#sidebar-nav');
+const sidebarToggle = $('#sidebar-toggle');
+const mobileSidebar = matchMedia('(max-width: 820px)');
 const content = $('#content');
 const dialog = $('#dialog');
 const dialogContent = $('#dialog-content');
@@ -37,6 +43,45 @@ let clientQuery = '';
 let data;
 let session;
 let toastTimer;
+let sidebarPinned = false;
+let sidebarHovered = false;
+let mobileNavOpen = false;
+
+function renderSidebar() {
+  const mobile = mobileSidebar.matches;
+  const expanded = mobile ? mobileNavOpen : sidebarPinned || sidebarHovered;
+  const label = expanded ? 'Recolher menu lateral' : 'Expandir menu lateral';
+  sidebar.dataset.expanded = String(expanded);
+  workspace.dataset.sidebarPinned = String(!mobile && sidebarPinned);
+  sidebarToggle.setAttribute('aria-expanded', String(expanded));
+  sidebarToggle.setAttribute('aria-label', label);
+  sidebarToggle.title = label;
+}
+
+sidebarToggle.addEventListener('click', () => {
+  if (mobileSidebar.matches) mobileNavOpen = !mobileNavOpen;
+  else sidebarPinned = !sidebarPinned;
+  sidebarHovered = false;
+  renderSidebar();
+});
+sidebarNav.addEventListener('click', event => {
+  if (mobileNavOpen && event.target.closest('[data-tab]')) {
+    mobileNavOpen = false;
+    renderSidebar();
+    sidebarToggle.focus();
+  }
+});
+mobileSidebar.addEventListener('change', () => {
+  sidebarHovered = false;
+  mobileNavOpen = false;
+  renderSidebar();
+});
+bindSidebarHover({
+  sidebar: sidebarNav, viewport: window, document,
+  expand: () => { if (!sidebarHovered) { sidebarHovered = true; renderSidebar(); } },
+  collapse: () => { if (sidebarHovered) { sidebarHovered = false; renderSidebar(); } }
+});
+renderSidebar();
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, character => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'

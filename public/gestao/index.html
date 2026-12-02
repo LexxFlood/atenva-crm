@@ -8,8 +8,8 @@
   <meta name="robots" content="noindex,nofollow">
   <title>Atenva Gestão</title>
   <link rel="icon" href="/assets/atenva-mark-green.webp" type="image/webp">
-  <link rel="stylesheet" href="/gestao/gestao.css">
-  <script src="/gestao/gestao.js" type="module"></script>
+  <link rel="stylesheet" href="/gestao/gestao.css?v=20261202.1">
+  <script src="/gestao/gestao.js?v=20261202.1" type="module"></script>
 </head>
 <body>
   <main id="access" class="access" aria-labelledby="access-title">
@@ -26,12 +26,17 @@
     </section>
   </main>
   <div id="workspace" class="workspace" hidden>
-    <aside class="sidebar">
-      <div class="brand"><img src="/assets/atenva-mark-green.webp" alt=""><span>Atenva <strong>Gestão</strong></span></div>
-      <nav aria-label="Áreas do Atenva Gestão">
-        <a href="#pauta" data-tab="pauta"><span class="nav-icon" aria-hidden="true">▦</span>Pauta/Agenda</a>
-        <a href="#clientes" data-tab="clientes"><span class="nav-icon" aria-hidden="true">◇</span>Clientes</a>
-        <a href="#financeiro" data-tab="financeiro"><span class="nav-icon" aria-hidden="true">▤</span>Administração/Financeiro</a>
+    <aside class="sidebar" id="sidebar" data-expanded="false">
+      <div class="sidebar-header">
+        <div class="brand"><img src="/assets/atenva-mark-green.webp" alt=""><span class="brand-name">Atenva <strong>Gestão</strong></span></div>
+        <button class="sidebar-toggle" id="sidebar-toggle" type="button" aria-controls="sidebar-nav" aria-label="Expandir menu lateral" aria-expanded="false" title="Expandir menu lateral">
+          <span aria-hidden="true"></span>
+        </button>
+      </div>
+      <nav id="sidebar-nav" aria-label="Áreas do Atenva Gestão">
+        <a href="#pauta" data-tab="pauta" aria-label="Pauta/Agenda" title="Pauta/Agenda"><span class="nav-icon" aria-hidden="true">▦</span><span class="nav-label">Pauta/Agenda</span></a>
+        <a href="#clientes" data-tab="clientes" aria-label="Clientes" title="Clientes"><span class="nav-icon" aria-hidden="true">◇</span><span class="nav-label">Clientes</span></a>
+        <a href="#financeiro" data-tab="financeiro" aria-label="Administração/Financeiro" title="Administração/Financeiro"><span class="nav-icon" aria-hidden="true">▤</span><span class="nav-label">Administração/Financeiro</span></a>
       </nav>
       <footer class="session">
         <span class="session-avatar" id="session-avatar" aria-hidden="true"></span>
