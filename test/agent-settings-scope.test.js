@@ -88,3 +88,13 @@ test('a legacy disabled autonomy setting presents an explicit activation action 
   await f.workspace.render();assert.match(f.host.markup,/Ativar Agente de IA/);assert.match(f.host.markup,/aria-checked="false"/);await f.powerButton.click({currentTarget:f.powerButton});const request=f.calls.find(call=>call.options.method==='PUT');assert.deepEqual(request.options.body,{enabled:true});
  }finally{f.restore();}
 });
+
+
+test('delegated attendants can open agent settings while a revoked workspace grant cannot open a new dialog',async()=>{
+ const f=fixture();try{
+  f.state.user={...f.state.user,role:'agent',companyRole:'agent',permissions:{'agent.access':true}};
+  await f.workspace.render();const dialog=f.open();assert.ok(dialog);assert.match(dialog.markup,/Configurações do Agente/);
+  dialog.close();const count=f.dialogs.length;f.state.user.permissions['agent.access']=false;f.open();assert.equal(f.dialogs.length,count);
+ }finally{f.restore();}
+ const denied=fixture();try{denied.state.user={...denied.state.user,role:'manager',companyRole:'manager',permissions:{'agent.access':false}};await denied.workspace.render();assert.equal(denied.open(),undefined);}finally{denied.restore();}
+});

@@ -1,3 +1,4 @@
+import {bindLiveOrderGestures} from './live-order-preview.js';
 import {metaMetrics} from './meta-campaign-metrics.js';
 
 // Short lived, memory-only and partitioned by the current company and user.
@@ -66,16 +67,8 @@ export function bindReportSelects(root){
  }
  return ()=>cleanups.forEach(clean=>clean());
 }
-export function bindMetricOrder(root,{save,announce=()=>{}}){
+export function bindMetricOrder(root,{save,announce=()=>{},isCurrent=()=>true}){
  const grid=root.querySelector('[data-metric-grid]');if(!grid)return ()=>{};
- const cards=()=>[...grid.querySelectorAll('[data-metric-card]')];
- const persist=()=>{save(cards().map(card=>card.dataset.metricCard));announce('Ordem dos indicadores salva.');};
- const move=(source,target)=>{if(!target||source===target)return;const items=cards();grid.insertBefore(source,items.indexOf(source)<items.indexOf(target)?target.nextSibling:target);persist();};
- let active=null,target=null,pointer;
- const finish=event=>{if(!active)return;const source=active;if(event.type==='pointerup')move(source,target);source.classList.remove('is-dragging');target?.classList.remove('is-drop-target');active=null;target=null;};
- const down=event=>{const handle=event.target.closest('[data-metric-drag]');if(!handle||event.button!==0)return;event.preventDefault();active=handle.closest('[data-metric-card]');pointer=event.pointerId;active.classList.add('is-dragging');handle.setPointerCapture?.(pointer);};
- const over=event=>{if(!active||event.pointerId!==pointer)return;event.preventDefault();const hit=root.ownerDocument.elementFromPoint(event.clientX,event.clientY)?.closest('[data-metric-card]');target?.classList.remove('is-drop-target');target=hit&&grid.contains(hit)&&hit!==active?hit:null;target?.classList.add('is-drop-target');};
- const key=event=>{const handle=event.target.closest('[data-metric-drag]');if(!handle||!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key))return;event.preventDefault();const source=handle.closest('[data-metric-card]'),items=cards(),offset=['ArrowLeft','ArrowUp'].includes(event.key)?-1:1;move(source,items[items.indexOf(source)+offset]);handle.focus();};
- grid.addEventListener('pointerdown',down);grid.addEventListener('pointermove',over);grid.addEventListener('pointerup',finish);grid.addEventListener('pointercancel',finish);grid.addEventListener('keydown',key);
- return ()=>{finish({type:'pointercancel'});grid.removeEventListener('pointerdown',down);grid.removeEventListener('pointermove',over);grid.removeEventListener('pointerup',finish);grid.removeEventListener('pointercancel',finish);grid.removeEventListener('keydown',key);};
+ const sorting=bindLiveOrderGestures(grid,{itemSelector:'[data-metric-card]',handleSelector:'[data-metric-drag]',key:card=>card.dataset.metricCard,pointerMouse:true,axis:'grid',isCurrent:()=>isCurrent()&&grid.isConnected,scrollContainer:grid.parentElement||grid,onCommit:async keys=>{try{const result=await save(keys);if(result===false){announce('Não foi possível salvar a ordem dos indicadores.');return false;}if(isCurrent())announce('Ordem dos indicadores salva.');return true;}catch{if(isCurrent())announce('Não foi possível salvar a ordem dos indicadores.');return false;}}});
+ return ()=>sorting.destroy();
 }

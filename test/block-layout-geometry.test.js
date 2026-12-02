@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {blockColumns,blockGap,maxBlockY,blocksIntersect,resolveBlockLayout,resizeBlockRect} from '../public/assets/block-layout-geometry.js';
+import {blockColumns,blockGap,maxBlockY,blocksIntersect,resolveBlockLayout,reflowBlockLayout,resizeBlockRect} from '../public/assets/block-layout-geometry.js';
 
 function validLayout(items){
  for(const item of items){for(const key of ['x','y','span','height'])assert.ok(Number.isInteger(item[key]),`${item.id}.${key} must be integral`);assert.ok(item.x>=0&&item.x+item.span<=blockColumns);assert.ok(item.y>=0&&item.y<=maxBlockY);assert.ok(item.span>=6&&item.span<=blockColumns);assert.ok(item.height>=100&&item.height<=1000);}
@@ -56,4 +56,31 @@ test('all eight resize handles anchor the opposite edges and respect width, heig
  assert.deepEqual(rect,before);
  const bottom={id:'bottom',x:0,y:maxBlockY,span:60,height:500};for(const direction of directions)validLayout([resizeBlockRect(bottom,direction,-999999,999999,10)]);
  const limits={minSpan:12,minHeight:160};assert.equal(resizeBlockRect(rect,'e',-99999,0,10,limits).span,12);assert.equal(resizeBlockRect(rect,'w',99999,0,10,limits).span,12);assert.equal(resizeBlockRect(rect,'s',0,-99999,10,limits).height,160);assert.equal(resizeBlockRect(rect,'n',0,99999,10,limits).height,160);
+});
+
+test('live dragging reuses the released slot instead of sending a neighbour off the current row',()=>{
+ const start=[{id:'a',x:0,y:0,span:30,height:180},{id:'b',x:30,y:0,span:30,height:180},{id:'below',x:0,y:600,span:60,height:220}],before=structuredClone(start);
+ const preview=reflowBlockLayout(start.map(item=>item.id==='a'?{...item,x:30}:item),{pinnedId:'a',origin:start[0]});validLayout(preview);
+ assert.equal(preview.find(item=>item.id==='a').x,30);assert.equal(preview.find(item=>item.id==='b').x,0);assert.equal(preview.find(item=>item.id==='b').y,0);
+ assert.deepEqual(preview.map(({id})=>id),start.map(({id})=>id));assert.equal(preview.find(item=>item.id==='below').y,600);assert.deepEqual(start,before);
+ const returned=reflowBlockLayout(start,{pinnedId:'a',origin:start[0]});assert.deepEqual(returned.map(({x,y})=>({x,y})),start.map(({x,y})=>({x,y})));
+});
+
+test('resizing fills nearby row space and preserves every visible block without accumulating preview displacement',()=>{
+ const start=[{id:'a',x:0,y:0,span:20,height:180},{id:'b',x:20,y:0,span:20,height:180},{id:'c',x:40,y:0,span:20,height:180},{id:'d',x:0,y:196,span:20,height:180}];
+ for(const width of [25,40,50,60,35,20]){
+  const result=reflowBlockLayout(start.map(item=>item.id==='a'?{...item,span:width}:item),{pinnedId:'a'});validLayout(result);
+  assert.equal(result.length,start.length);assert.equal(result[0].span,width);assert.ok(Math.max(...result.map(item=>item.y))<=392,'Neighbours stay close to the adjusted row');
+ }
+ const restored=reflowBlockLayout(start,{pinnedId:'a'});assert.deepEqual(restored.map(({x,y})=>({x,y})),start.map(({x,y})=>({x,y})));
+});
+
+test('interactive layouts remain bounded and stable through mixed dense previews, and exhaustion never drops tiles',()=>{
+ const start=resolveBlockLayout(Array.from({length:24},(_,id)=>({id,span:12+(id%3)*6,height:120+(id%4)*30,autoPosition:true})));
+ for(let step=0;step<50;step++){
+  const id=step%start.length,origin=start[id],preview=start.map(item=>item.id===id?{...item,x:step%25,y:step*13,span:Math.min(60-step%25,12+(step%4)*6)}:item);
+  const result=reflowBlockLayout(preview,{pinnedId:id,origin});validLayout(result);assert.deepEqual(result.map(item=>item.id),start.map(item=>item.id));
+ }
+ const full=Array.from({length:40},(_,id)=>({id,x:id%2?30:0,y:Math.floor(id/2)*1016,span:30,height:1000}));
+ assert.throws(()=>reflowBlockLayout(full.map(item=>item.id===0?{...item,span:60}:item),{pinnedId:0}),/Não há espaço/);
 });

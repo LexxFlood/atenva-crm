@@ -1,3 +1,4 @@
+import {canAccessAgentKnowledge} from './agent-knowledge-access-policy.js';
 import {agentChannelPath,createAgentChannelSelection,agentChannelPicker,ensureAgentChannelStyles} from './agent-channel-selection.js';
 import {bindAgentComposer} from './agent-composer.js';
 import {linkifyMessageText} from './message-links.js';
@@ -131,7 +132,7 @@ function bindAgentCommand(context){
 }
 
 function openAgentSettings(context){
- if(!context.isCurrent()||!['admin','manager'].includes(state.user.role))return;
+ if(!context.isCurrent()||!canAccessAgentKnowledge(state.user,'agent'))return;
  const config=state.agentConfig,scope=scopedPreference('agent-settings')+':'+(context.phoneNumberId||'legacy');
  if(settingsDraftScope!==scope){settingsDraftScope=scope;settingsDraft=settingsDrafts.get(scope)||null;}
  const value=settingsDraft||{name:config.name,objective:config.objective,behavior:agentBehaviorFormValue(config)};

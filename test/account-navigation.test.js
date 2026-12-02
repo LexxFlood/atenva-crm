@@ -15,6 +15,7 @@ test('account visibility requires a company and honors delegated read access wit
  assert.equal(isPlatformOperator(staff),true);assert.equal(isPlatformOwner(staff),false);assert.equal(hasActiveCompany(staff),false);assert.equal(canOpenAccountSettings(staff),false);
  const admin=actor('admin',{'account.view':false});assert.equal(canOpenAccountSettings(admin),true);assert.equal(isPlatformOperator(admin),false);
  assert.equal(canOpenAccountSettings(actor('manager')),true);assert.equal(canOpenAccountSettings(actor('manager',{'account.view':false})),false);assert.equal(canOpenAccountSettings(actor('agent')),false);assert.equal(canOpenAccountSettings(actor('agent',{'account.view':true})),true);
+ for(const key of ['contact_types.create','contact_types.edit','contact_types.delete','contact_types.reorder'])assert.equal(canOpenAccountSettings(actor('agent',{[key]:true,'account.view':false})),true,key);
  assert.equal(isPlatformOperator({...admin,isMaster:true,isPlatformAdmin:false}),false,'the explicit fresh platform flag overrides a legacy master hint');assert.equal(isPlatformOperator({...staff,isPlatformAdmin:undefined}),true,'legacy verified DTOs retain their compatibility flag');
  for(const companyId of [null,undefined,0,-1,1.5,Infinity])assert.equal(hasActiveCompany({...admin,companyId}),false);
 });

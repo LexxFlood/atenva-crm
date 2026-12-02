@@ -155,3 +155,18 @@ test('signed private webhooks reject foreign-number batches before any write and
   response=await post(incoming);assert.equal(response.status,200);await response.json();assert.equal(get('SELECT COUNT(*) AS n FROM messages WHERE whatsapp_message_id=?',[change(incoming).value.messages[0].id]).n,1);
  }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await Promise.all(handling);}
 });
+
+
+test('account number names persist per owned number and appear in Agent and Knowledge selection metadata without rerouting traffic',async()=>{
+ const f=await fixture(),other=await fixture(),namePath=phone=>`/api/administration/whatsapp/numbers/${phone}/name`,vault=get('SELECT value FROM settings WHERE key=?',[`integration:meta-whatsapp:${f.company}`]).value,active=metaConfig(f.company).activePhoneNumberId;
+ await setRoute(f,f.first,f.custom.id,f.customStages[0].id);const routeBefore=get('SELECT value FROM settings WHERE key=?',[`whatsapp-number-routing:${f.company}`]).value,countsBefore=counts(f.company);
+ const renamed=await api(f.company,'PUT',namePath(f.first),{friendly_name:'  Produtora   Comercial '});assert.equal(numberRow(renamed,f.first).friendly_name,'Produtora Comercial');assert.equal(numberRow(renamed,f.second).friendly_name,null);
+ const catalog=await api(f.company,'GET','/api/agent/channels');assert.equal(catalog.channels.find(number=>number.phone_number_id===f.first).friendly_name,'Produtora Comercial');assert.equal(numberRow(await api(f.company,'GET','/api/administration/whatsapp'),f.first).friendly_name,'Produtora Comercial');
+ assert.equal(numberRow(await api(other.company,'GET','/api/administration/whatsapp'),other.first).friendly_name,null);
+ await assert.rejects(()=>api(f.company,'PUT',namePath(other.first),{friendly_name:'Outra conta'}),error=>error.statusCode===404);
+ await assert.rejects(()=>api(f.company,'PUT',namePath(f.first),{friendly_name:'Sem permissão'},'agent'),error=>error.statusCode===403);
+ await assert.rejects(()=>api(f.company,'PUT',namePath(f.first),{friendly_name:'x'.repeat(81)}),error=>error.statusCode===400);
+ assert.equal(numberRow(await api(f.company,'GET','/api/administration/whatsapp'),f.first).friendly_name,'Produtora Comercial');
+ assert.equal(get('SELECT value FROM settings WHERE key=?',[`integration:meta-whatsapp:${f.company}`]).value,vault);assert.equal(metaConfig(f.company).activePhoneNumberId,active);assert.equal(get('SELECT value FROM settings WHERE key=?',[`whatsapp-number-routing:${f.company}`]).value,routeBefore);assert.deepEqual(counts(f.company),countsBefore);
+ const cleared=await api(f.company,'PUT',namePath(f.first),{friendly_name:''});assert.equal(numberRow(cleared,f.first).friendly_name,null);assert.equal(numberRow(cleared,f.first).route.stage_id,f.customStages[0].id);
+});

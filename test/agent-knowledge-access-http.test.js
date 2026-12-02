@@ -68,9 +68,9 @@ const deferred=()=>{let resolve;const promise=new Promise(yes=>{resolve=yes;});r
 async function bounded(promise,message){let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(message)),5000);})]);}finally{clearTimeout(timer);}}
 async function withoutBusinessReads(action){const statements=[];observed=statements;try{await action();}finally{observed=null;}assert.deepEqual(statements,[],'Denied access must precede agent/knowledge/profile/activity queries.');}
 
-test('the fixed access policy uses fresh database membership and never trusts elevated DTOs or configurable grants',()=>{
+test('the configurable access policy uses fresh database memberships and grants and never trusts elevated DTOs',()=>{
  const f=company(),actor=member(f,'agent');
- run('INSERT INTO settings(key,value) VALUES(?,?)',[`company-role-permissions:${f.company}`,JSON.stringify({revision:1,roles:{agent:Object.fromEntries(permissionKeys.map(key=>[key,true]))}})]);
+ run('INSERT INTO settings(key,value) VALUES(?,?)',[`company-role-permissions:${f.company}`,JSON.stringify({revision:1,roles:{agent:Object.fromEntries(permissionKeys.map(key=>[key,!['agent.access','knowledge.access'].includes(key)]))}})]);
  denied(()=>requireAgentKnowledgeAccess(context(actor)));
  for(const role of ['owner','admin','manager']){run('UPDATE user_company_memberships SET role=? WHERE user_id=? AND company_id=?',[role,actor.user,f.company]);assert.doesNotThrow(()=>requireAgentKnowledgeAccess(context(actor,{role:'agent',companyRole:'agent',isMaster:false,isPlatformAdmin:false,isGeneralAdmin:false})));}
  run("UPDATE user_company_memberships SET role='agent' WHERE user_id=? AND company_id=?",[actor.user,f.company]);denied(()=>requireAgentKnowledgeAccess(context(actor)));
@@ -88,7 +88,7 @@ test('the fixed access policy uses fresh database membership and never trusts el
 
 test('attendants receive 403 for every Agent and Knowledge HTTP surface before profile reads, mutations or provider calls',async()=>{
  const f=company(),admin=await signed(member(f,'admin')),agent=await signed(member(f,'agent'));
- run('INSERT INTO settings(key,value) VALUES(?,?)',[`company-role-permissions:${f.company}`,JSON.stringify({revision:1,roles:{agent:Object.fromEntries(permissionKeys.map(key=>[key,true]))}})]);
+ run('INSERT INTO settings(key,value) VALUES(?,?)',[`company-role-permissions:${f.company}`,JSON.stringify({revision:1,roles:{agent:Object.fromEntries(permissionKeys.map(key=>[key,!['agent.access','knowledge.access'].includes(key)]))}})]);
  const document=await call(admin,'POST',scoped('/api/knowledge',f.a),{title:sentinel,content:sentinel}),session=await call(admin,'POST',scoped('/api/agent/command/sessions',f.a),{title:sentinel});
  const endpoints=[['GET','/api/agent'],['GET','/api/agent/channels'],['GET','/api/agent/config'],['PUT','/api/agent/config',{name:'Forbidden'}],['GET','/api/agent/workspace'],['GET','/api/agent/runs'],['GET','/api/agent/learning'],['POST','/api/agent/learning',{instruction:'Forbidden'}],['PATCH','/api/agent/learning/999999',{status:'approved'}],['DELETE','/api/agent/learning/999999'],['GET','/api/agent/command/sessions'],['POST','/api/agent/command/sessions',{title:'Forbidden'}],['GET',`/api/agent/command/sessions/${session.id}`],['POST',`/api/agent/command/sessions/${session.id}/messages`,{content:'Sempre use linguagem clara.'}],['POST','/api/agent/command/actions/999999/apply',{}],['POST','/api/agent/command/actions/999999/reject',{}],['POST','/api/agent/preview',{question:'Oi'}],['POST','/api/agent/transcriptions',{mime_type:'audio/wav',audio_base64:Buffer.from('RIFF0000WAVEsynthetic').toString('base64')}],['GET','/api/knowledge'],['POST','/api/knowledge',{title:'Forbidden',content:'Forbidden'}],['GET',`/api/knowledge/${document.id}`],['PUT',`/api/knowledge/${document.id}`,{title:'Forbidden',content:'Forbidden'}],['DELETE',`/api/knowledge/${document.id}`],['GET','/api/knowledge/conversation-learning'],['POST','/api/knowledge/conversation-learning',{}],['POST','/api/knowledge/conversation-learning/999999/process',{}],['GET','/api/agent/models'],['POST','/api/agent/uploads',{}],['GET','/api/agent/documents/999999/download'],['GET','/api/agent/media/999999'],['POST','/api/knowledge/uploads',{}],['GET','/api/knowledge/documents/999999/download'],['GET','/api/knowledge/media/999999']];
  const beforeCalls=providerCalls.length,beforeDocument={...get('SELECT * FROM knowledge_documents WHERE id=?',[document.id])},beforeSessions=get('SELECT COUNT(*) n FROM agent_command_sessions WHERE company_id=?',[f.company]).n;
@@ -153,4 +153,69 @@ test('a membership demotion immediately denies later requests and discards both 
 test('the protected prefixes include unknown future descendants while runtime and conversation intelligence remain independent',()=>{
  for(const path of ['/api/agent','/api/agent/','/api/agent/channels','/api/agent/runs','/api/agent/models','/api/agent/uploads','/api/knowledge','/api/knowledge/','/api/knowledge/conversation-learning/1/process','/api/knowledge/documents/1/download','/api/knowledge/media/1'])assert.equal(isAgentKnowledgePath(path),true,path);
  for(const path of ['/api/agents','/api/knowledgeable','/api/company/intelligence','/api/conversations/1/summary','/api/conversations/1/messages','/api/conversations/1/messages/2/media','/api/padock/quotes/review','/api/webhooks/whatsapp','/api/webhooks/meta-client/fixture/whatsapp','/api/cron/automations','/api/cron/whatsapp','/api/search'])assert.equal(isAgentKnowledgePath(path),false,path);
+});
+
+async function configureGrants(admin,role,patch){
+ const matrix=await call(admin,'GET','/api/company/role-permissions');Object.assign(matrix.roles[role],patch);
+ return call(admin,'PUT','/api/company/role-permissions',{revision:matrix.revision,roles:matrix.roles});
+}
+
+test('administrators independently delegate Agent and Knowledge to existing attendant sessions without crossing channels or workspaces',async()=>{
+ const f=company(),admin=await signed(member(f,'owner')),agent=await signed(member(f,'agent'));
+ await configureGrants(admin,'agent',{'agent.access':true,'knowledge.access':false});
+ assert.equal((await call(agent,'GET','/api/agent/channels')).channels.length,2);
+ await call(agent,'GET',scoped('/api/agent/config',f.a));
+ await call(agent,'PUT',scoped('/api/agent/config',f.a),{name:'Delegated agent'});
+ await call(agent,'GET',scoped('/api/agent/workspace',f.a));
+ const preview=await call(agent,'POST',scoped('/api/agent/preview',f.a),{question:'Oi'});assert.equal(preview.generation.live,true);
+ const session=await call(agent,'POST',scoped('/api/agent/command/sessions',f.a),{title:'Delegated command'});
+ const result=await call(agent,'POST',scoped(`/api/agent/command/sessions/${session.id}/messages`,f.a),{content:'Qual a configuração atual?',client_request_id:randomUUID()});assert.equal(result.message.role,'assistant');
+ await call(agent,'POST',scoped('/api/agent/transcriptions',f.a),{mime_type:'audio/wav',audio_base64:Buffer.from('RIFF0000WAVEsynthetic').toString('base64')});
+ await call(agent,'GET',scoped('/api/knowledge',f.a),undefined,403);
+ await call(agent,'POST',scoped('/api/knowledge/extract',f.a),{filename:'playbook.txt',data_base64:Buffer.from('Forbidden upload').toString('base64')},403);
+ await configureGrants(admin,'agent',{'agent.access':false,'knowledge.access':true});
+ assert.equal((await call(agent,'GET','/api/agent/channels')).channels.length,2,'Knowledge-only access can select its number using metadata');
+ for(const path of ['/api/agent/config','/api/agent/workspace','/api/agent/command/sessions'])await call(agent,'GET',scoped(path,f.a),undefined,403);
+ const extracted=await call(agent,'POST',scoped('/api/knowledge/extract',f.a),{filename:'playbook.txt',data_base64:Buffer.from('A source only for this number.').toString('base64')});assert.equal(extracted.content,'A source only for this number.');assert.equal(extracted.phone_number_id,f.a);
+ const doc=await call(agent,'POST',scoped('/api/knowledge',f.a),{title:'Delegated knowledge',content:extracted.content});
+ assert.ok((await call(agent,'GET',scoped('/api/knowledge',f.a))).some(item=>item.id===doc.id));assert.deepEqual(await call(agent,'GET',scoped('/api/knowledge',f.b)),[]);
+ await call(agent,'PUT',scoped('/api/knowledge/'+doc.id,f.a),{title:'Updated delegated knowledge',content:'Updated scoped source.'});
+ await call(agent,'GET',scoped('/api/knowledge/conversation-learning',f.a));
+ assert.ok((await call(agent,'GET','/api/search?q=Updated%20delegated%20knowledge')).results.some(item=>item.type==='knowledge'&&item.id===doc.id));
+ await call(agent,'DELETE',scoped('/api/knowledge/'+doc.id,f.a));
+ await configureGrants(admin,'agent',{'knowledge.access':false});
+ await withoutBusinessReads(()=>call(agent,'GET',scoped('/api/knowledge',f.a),undefined,403));
+ denied(()=>requireAgentKnowledgeAccess(context(agent),'knowledge'));
+});
+
+test('manager grants can be revoked and an in-flight attendant model response cannot commit after matrix revocation',async()=>{
+ const f=company(),admin=await signed(member(f,'admin')),manager=await signed(member(f,'manager')),agent=await signed(member(f,'agent'));
+ await configureGrants(admin,'manager',{'agent.access':false,'knowledge.access':false});
+ await withoutBusinessReads(async()=>{await call(manager,'GET',scoped('/api/agent/config',f.a),undefined,403);await call(manager,'GET',scoped('/api/knowledge',f.a),undefined,403);});
+ await configureGrants(admin,'agent',{'agent.access':true});
+ const session=await call(agent,'POST',scoped('/api/agent/command/sessions',f.a),{title:'Pending grant revocation'}),entered=deferred(),release=deferred();
+ providerBehavior=async()=>{entered.resolve();return release.promise;};
+ const pending=request(agent,'POST',scoped(`/api/agent/command/sessions/${session.id}/messages`,f.a),{content:'Qual é a configuração atual?',client_request_id:randomUUID()});
+ try{await bounded(entered.promise,'Synthetic model was not reached');await configureGrants(admin,'agent',{'agent.access':false});release.resolve(modelAnswer());const response=await bounded(pending,'Revoked response did not finish');assert.equal(response.status,403);}
+ finally{release.resolve(modelAnswer());providerBehavior=null;await pending;}
+ assert.equal(get("SELECT COUNT(*) n FROM agent_command_messages WHERE session_id=? AND role='assistant'",[session.id]).n,0);
+ assert.equal(get('SELECT COUNT(*) n FROM agent_action_proposals WHERE session_id=?',[session.id]).n,0);
+});
+
+test('delegated contact-type actions are independent and allow only the catalog settings required by the current grant',async()=>{
+ const f=company(),admin=await signed(member(f,'owner')),agent=await signed(member(f,'agent'));
+ await configureGrants(admin,'agent',{'account.view':false,'contact_types.create':true,'contact_types.edit':false,'contact_types.delete':false,'contact_types.reorder':false});
+ const workspace=await call(agent,'GET','/api/administration/workspace');assert.equal(workspace.capabilities.view_settings,true);assert.equal(workspace.capabilities.view_account_settings,false);assert.equal(workspace.capabilities.view_team,false);assert.equal(workspace.capabilities.view_permissions,false);assert.equal(workspace.capabilities.edit_profile,false);assert.equal(workspace.capabilities.manage_permissions,false);assert.deepEqual(workspace.capabilities.contact_types,{create:true,edit:false,delete:false,reorder:false});assert.equal(Object.hasOwn(workspace,'email'),false);
+ for(const path of ['/api/company/intelligence','/api/company/role-permissions','/api/invitation-email/status'])await call(agent,'GET',path,undefined,403);
+ const catalog=await call(agent,'POST','/api/contact-types',{label:'Delegated contact'}),type=catalog.find(item=>item.label==='Delegated contact');assert.ok(type);
+ await call(agent,'PATCH','/api/contact-types/'+type.key,{label:'Denied rename'},403);await call(agent,'DELETE','/api/contact-types/'+type.key,undefined,403);
+ await call(agent,'PUT','/api/contact-types/order',{keys:catalog.filter(item=>item.is_active).map(item=>item.key)},403);
+ await configureGrants(admin,'agent',{'contact_types.create':false,'contact_types.edit':true,'contact_types.delete':true,'contact_types.reorder':true});
+ await call(agent,'POST','/api/contact-types',{label:'Creation revoked'},403);
+ const renamed=await call(agent,'PATCH','/api/contact-types/'+type.key,{label:'Renamed delegated contact'});assert.ok(renamed.some(item=>item.key===type.key&&item.label==='Renamed delegated contact'));
+ const keys=renamed.filter(item=>item.is_active).map(item=>item.key).reverse();const ordered=await call(agent,'PUT','/api/contact-types/order',{keys});assert.deepEqual(ordered.filter(item=>item.is_active).map(item=>item.key),keys);
+ await call(agent,'PATCH','/api/contact-types/lead',{label:'Permanent'},409);await call(agent,'DELETE','/api/contact-types/customer',undefined,409);
+ const removed=await call(agent,'DELETE','/api/contact-types/'+type.key);assert.equal(removed.find(item=>item.key===type.key).retired,true);
+ await configureGrants(admin,'agent',{'contact_types.edit':false,'contact_types.delete':false,'contact_types.reorder':false});
+ await call(agent,'GET','/api/administration/workspace',undefined,403);await call(agent,'PATCH','/api/contact-types/lead',{label:'Stale UI cannot rename'},403);
 });

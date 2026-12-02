@@ -5,6 +5,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createCipheriv,createHash,randomBytes} from 'node:crypto';
+import {knowledgePdf,knowledgeDocx} from '../test-support/knowledge-files.js';
 
 const folder=mkdtempSync(join(tmpdir(),'knowledge-channel-http-'));
 for(const key of Object.keys(process.env))if(/^(ORACLE_|SUPABASE_|SNAPSHOT_|AI_|WHATSAPP_)/.test(key)||key==='ATENVA_SNAPSHOT_PROVIDER'||key==='VERCEL_OIDC_TOKEN')delete process.env[key];
@@ -16,6 +17,7 @@ const {default:handler}=await import('../server.js');
 const {run,get,closeDatabase}=await import('../src/db.js');
 const {hashPassword}=await import('../src/auth.js');
 const {ensureAgentChannels,writeChannelAgentConfig}=await import('../src/agent-channel-scope.js');
+const {prepareAgentPreview}=await import('../src/agent.js');
 const server=createServer(handler);await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 const base=`http://127.0.0.1:${server.address().port}`;process.env.PUBLIC_URL=base;
 after(async()=>{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));globalThis.fetch=nativeFetch;closeDatabase();rmSync(folder,{recursive:true,force:true});});
@@ -61,6 +63,28 @@ test('authenticated knowledge routes enforce selected-number CRUD, conflicts and
  const official=await call(actor,'POST',path('knowledge',actor.b),body);assert.equal(official.phone_number_id,actor.b);assert.deepEqual({...get('SELECT * FROM company_agent_config WHERE company_id=?',[actor.company])},original);
  credentials(actor,actor.b);ensureAgentChannels(actor.company);await call(actor,'GET','/api/knowledge',undefined,409);assert.ok((await call(actor,'GET',path('knowledge',actor.a))).some(row=>row.id===a.id));assert.ok(!(await call(actor,'GET',path('knowledge',actor.a))).some(row=>row.id===b.id));
  await call(actor,'DELETE',path(`knowledge/${b.id}`,actor.b));assert.equal(get('SELECT status FROM knowledge_documents WHERE id=?',[b.id]).status,'archived');assert.equal(get('SELECT status FROM knowledge_documents WHERE id=?',[a.id]).status,'active');
+});
+
+test('TXT, MD, CSV, PDF and DOCX previews save as real sources consumed by only the selected number agent',async()=>{
+ const actor=await signed(fixture()),foreign=await signed(fixture()),beforeRequests=requests.length;
+ for(const [extension,bytes]of[['txt',Buffer.from('Importacao TXT: atendimento claro.')],['md',Buffer.from('# Importacao MD\nUma pergunta por vez.')],['csv',Buffer.from('produto;valor\nConsultoria;100')],['pdf',knowledgePdf('Importacao PDF atendimento consultivo')],['docx',knowledgeDocx('Importação DOCX: atendimento acolhedor.')]]){
+  const count=get('SELECT COUNT(*) n FROM knowledge_documents WHERE company_id=?',[actor.company]).n;
+  const preview=await call(actor,'POST',path('knowledge/extract',actor.a),{filename:`playbook.${extension}`,data_base64:bytes.toString('base64')});assert.equal(preview.phone_number_id,actor.a);assert.ok(preview.content.length>10);assert.equal(get('SELECT COUNT(*) n FROM knowledge_documents WHERE company_id=?',[actor.company]).n,count,'Preview cannot silently create a source.');
+  const source=await call(actor,'POST',path('knowledge',actor.a),{title:`Fonte importada ${extension}`,category:'Playbook',content:preview.content,is_authoritative:true});
+  assert.equal((await call(actor,'GET',path('knowledge',actor.a))).find(item=>item.id===source.id).content,preview.content);
+  assert.equal((await call(actor,'GET',path('knowledge',actor.b))).some(item=>item.id===source.id),false);
+  assert.ok(prepareAgentPreview({companyId:actor.company,phoneNumberId:actor.a,question:`Fonte importada ${extension}`}).knowledge.some(item=>item.id===source.id&&item.content===preview.content));
+  assert.equal(prepareAgentPreview({companyId:actor.company,phoneNumberId:actor.b,question:`Fonte importada ${extension}`}).knowledge.some(item=>item.id===source.id),false);
+ }
+ assert.equal(requests.length,beforeRequests,'Import and source retrieval must never call the model.');
+ const input={filename:'playbook.txt',data_base64:Buffer.from('Fonte privada de teste.').toString('base64')};
+ await call(actor,'POST',path('knowledge/extract',foreign.a),input,404);
+ assert.equal((await request(actor,'POST',path('knowledge/extract',actor.a),input,'bad-csrf')).status,403);
+ await call(actor,'POST','/api/knowledge/extract',input,409);
+ await call(null,'POST',path('knowledge/extract',actor.a),input,401);
+ const attendant=await signed(fixture('agent'));await call(attendant,'POST',path('knowledge/extract',attendant.a),input,403);
+ const count=get('SELECT COUNT(*) n FROM knowledge_documents WHERE company_id=?',[actor.company]).n;
+ await call(actor,'POST',path('knowledge',actor.a),{title:'Do not truncate',content:'a'.repeat(100001)},400);assert.equal(get('SELECT COUNT(*) n FROM knowledge_documents WHERE company_id=?',[actor.company]).n,count);
 });
 
 test('HTTP multi-number workspaces withhold profiles, knowledge and commands until selection, including the global bootstrap config slot',async()=>{

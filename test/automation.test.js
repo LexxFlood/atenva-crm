@@ -335,8 +335,8 @@ test('falhas ficam visíveis e nova tentativa exige revisão explícita e empres
 test('controle de energia valida booleanos, respeita permissão e preserva autonomia',async()=>{
   assert.throws(()=>validateAgentConfig({enabled:'false'}),/ligado ou desligado/);
   const url=new URL('http://local/api/agent/config');
-  await assert.rejects(()=>routeApi({method:'PUT'},{},url,{enabled:false},{user:{...context.user,role:'sales'}}));
   const membership=get('SELECT role FROM user_company_memberships WHERE company_id=1 AND user_id=1'),before=get('SELECT enabled,autonomy_level FROM company_agent_config WHERE company_id=1');
+  const current=await routeApi({method:'PUT'},{},url,{enabled:Boolean(before.enabled)},{user:{...context.user,role:'sales'}});assert.equal(current.autonomy_level,before.autonomy_level,'The current database membership outranks an old role DTO.');
   run("UPDATE user_company_memberships SET role='agent' WHERE company_id=1 AND user_id=1");
   try{await assert.rejects(()=>routeApi({method:'PUT'},{},url,{enabled:false},context),{statusCode:403});assert.deepEqual(get('SELECT enabled,autonomy_level FROM company_agent_config WHERE company_id=1'),before);}finally{run('UPDATE user_company_memberships SET role=? WHERE company_id=1 AND user_id=1',[membership.role]);}
   const result=await routeApi({method:'PUT'},{},url,{enabled:false},context);

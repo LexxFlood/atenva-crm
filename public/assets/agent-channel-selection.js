@@ -1,3 +1,4 @@
+import {whatsappNumberOptionLabel} from './whatsapp-number-label.js';
 const phone=value=>value==null||value===''?null:/^\d{1,40}$/.test(String(value))?String(value):null;
 const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
@@ -44,7 +45,7 @@ export function createAgentChannelSelection({state,scopedPreference,storage=null
 
 export function agentChannelPicker(channels,selected,{attribute='data-agent-channel',label='Número de WhatsApp'}={}){
  if(!Array.isArray(channels)||channels.length<2)return '';
- return `<label class="agent-channel-picker">${escape(label)}<select ${attribute} aria-label="${escape(label)}">${channels.map(item=>`<option value="${escape(item.phone_number_id)}" ${String(item.phone_number_id)===selected?'selected':''}>${escape([item.display_phone_number||item.phone_number_id,item.verified_name].filter(Boolean).join(' · '))}</option>`).join('')}</select><small>O agente e o conhecimento são próprios deste número.</small></label>`;
+ return `<label class="agent-channel-picker">${escape(label)}<select ${attribute} aria-label="${escape(label)}">${channels.map(item=>`<option value="${escape(item.phone_number_id)}" ${String(item.phone_number_id)===selected?'selected':''}>${escape(whatsappNumberOptionLabel(item))}</option>`).join('')}</select><small>O agente e o conhecimento são próprios deste número.</small></label>`;
 }
 
 export function ensureAgentChannelStyles(document){

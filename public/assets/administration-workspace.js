@@ -6,14 +6,14 @@ async function renderAdministration({initialRead,intelligence=null}={}) {
   const context=runtime.captureContext('administration'),{api,toast}=context;if(!context.isCurrent())return;
   const version=++administrationRenderVersion,scope=scopedPreference('administration-load'),session=runtime.csrfToken,navigation=runtime.navigationToken,headers={...companyRequestHeaders(),'X-CSRF-Token':session},sameContext=()=>scope===scopedPreference('administration-load')&&session===runtime.csrfToken&&navigation===runtime.navigationToken&&state.view==='administration'&&context.isCurrent(),current=()=>version===administrationRenderVersion&&sameContext();
   const expandedSection=document.querySelector('#view-administration .admin-section[open]')?.id;
-  if (!canUse(state.user,'account.view')) throw new Error('Você não tem acesso às configurações desta conta.');
+  if (!canUse(state.user,'account.view')&&!['create','edit','delete','reorder'].some(action=>canUse(state.user,`contact_types.${action}`))) throw new Error('Você não tem acesso às configurações desta conta.');
   const initial=initialRead?await initialRead:{value:await api('/api/administration/workspace')};
   if(!current())return;
   if(initial.error)throw initial.error;
   whatsAppNumbersController?.destroy();whatsAppNumbersController=null;intelligenceSettingsController?.destroy();intelligenceSettingsController=null;
   const {profile,email:emailStatus={configured:false},capabilities:rawCapabilities={},company}=initial.value;
   const cap={...rawCapabilities};for(const key of ['view_settings','edit_profile','view_team','manage_team','invite','view_history','view_permissions','manage_permissions','manage_whatsapp'])cap[key]=rawCapabilities[key]===true;
-  const readOnlyAccount=(state.user?.companyRole||state.user?.role)==='agent';
+  const readOnlyAccount=(state.user?.companyRole||state.user?.role)==='agent',catalogOnly=!canUse(state.user,'account.view');
   if(readOnlyAccount)for(const key of ['edit_profile','manage_team','invite','manage_permissions','manage_whatsapp'])cap[key]=false;
   const companyId=Number(initial.value.company_id||company?.id||profile?.id);let companyName=String(company?.name||profile?.name||state.user?.companyName||'Sua empresa');
   if(!cap.view_settings||!Number.isSafeInteger(companyId)||companyId!==Number(state.user?.companyId)||!profile)throw new Error('Não foi possível confirmar as configurações da empresa ativa.');
@@ -48,6 +48,10 @@ async function renderAdministration({initialRead,intelligence=null}={}) {
   const preferencesSection=document.querySelector('#admin-company-preferences');
   preferencesSection.insertAdjacentHTML('afterend',`<details name="administration-section" class="admin-section" id="admin-whatsapp-numbers"><summary><span class="admin-section-icon">${icon('whatsapp')}</span><span><strong>Configuração de Fluxo por Número</strong><small>Conecte números e defina o funil e a etapa de entrada de cada um</small></span>${icon('chevron')}</summary><div class="admin-section-body" data-whatsapp-numbers-body><p>Abra esta seção para carregar os números da empresa.</p></div></details>`);
   preferencesSection.insertAdjacentHTML('afterend',`<details name="administration-section" class="admin-section" id="admin-intelligence-settings"><summary><span class="admin-section-icon">${icon('spark')}</span><span><strong>Configurações de Inteligência</strong><small>Ative e configure as funções de inteligência da plataforma</small></span>${icon('chevron')}</summary><div class="admin-section-body" data-intelligence-settings-body><p>Abra esta seção para consultar e configurar a inteligência desta organização.</p></div></details>`);
+  if(catalogOnly){
+   for(const id of ['admin-customization','admin-intelligence-settings','admin-whatsapp-numbers']){const node=document.querySelector('#'+id);if(node)node.hidden=true;}
+   for(const id of ['admin-text-size','company-loss-reasons','company-task-types','company-lead-sources','company-role-permissions']){const node=document.querySelector('#'+id)?.closest?.('[role=listitem]');if(node)node.hidden=true;}
+  }
   const intelligenceSection=document.querySelector('#admin-intelligence-settings');let intelligenceLoading=false;
   async function loadIntelligenceSettings(){
    if(!current()||intelligenceLoading)return;if(intelligenceSettingsController){if(!intelligenceSettingsController.isDirty())void intelligenceSettingsController.refresh();return;}
@@ -65,14 +69,14 @@ async function renderAdministration({initialRead,intelligence=null}={}) {
    finally{whatsAppLoading=false;}
   }
   whatsAppSection.addEventListener('toggle',()=>{if(whatsAppSection.open)void loadWhatsAppNumbers();});
-  async function openPreference(editor){if(!current())return;try{await editor({readOnly:readOnlyAccount});}catch(error){if(current())toast('Não foi possível abrir a preferência',error.message,'error');}}
+  async function openPreference(editor,{readOnly=readOnlyAccount}={}){if(!current())return;try{await editor({readOnly});}catch(error){if(current())toast('Não foi possível abrir a preferência',error.message,'error');}}
   document.querySelector('#company-lead-sources').onclick=()=>void openPreference(manageLeadSources);
 
   document.querySelector('#company-role-permissions')?.addEventListener('click',async()=>{if(!current()||!cap.manage_permissions||readOnlyAccount)return;const scope=scopedPreference('role-permissions'),headers={...companyRequestHeaders(),'X-CSRF-Token':runtime.csrfToken};try{const {openRolePermissions}=await import('./role-permissions-ui.js');await openRolePermissions({api:(path,options={})=>api(path,{...options,headers}),companyName,isCurrent:()=>current()&&scope===scopedPreference('role-permissions')});}catch(error){toast('Não foi possível abrir as permissões',error.message,'error');}});
   document.querySelector('#company-loss-reasons').onclick=()=>void openPreference(manageLossReasons);
   document.querySelector('#company-task-types').onclick=()=>void openPreference(manageCompanyTaskTypes);
-  document.querySelector('#company-contact-types').onclick=()=>void openPreference(manageContactTypes);
-  if(!readOnlyAccount&&canUse(state.user,'deals.create')){
+  document.querySelector('#company-contact-types').onclick=()=>void openPreference(manageContactTypes,{readOnly:!['create','edit','delete','reorder'].some(action=>canUse(state.user,`contact_types.${action}`))});
+  if(!catalogOnly&&!readOnlyAccount&&canUse(state.user,'deals.create')){
     whatsAppSection.insertAdjacentHTML('afterend',`<div class="admin-section"><button type="button" class="company-preference-row" id="admin-business-import" style="padding:22px"><span class="admin-section-icon">${icon('pipeline')}</span><span><strong>Importar negócios</strong><small>Importe uma planilha, escolha o funil e valide os dados antes de salvar.</small></span>${icon('chevron')}</button></div>`);
     document.querySelector('#admin-business-import').onclick=async event=>{const button=event.currentTarget,scope=scopedPreference('business-import'),headers={...companyRequestHeaders(),'X-CSRF-Token':runtime.csrfToken},isCurrent=()=>scope===scopedPreference('business-import')&&state.view==='administration'&&context.isCurrent();button.disabled=true;try{const {openBusinessImport}=await import('./business-import.js');if(!isCurrent())return;await openBusinessImport({isCurrent,showToast:toast,api:(path,options={})=>{if(!isCurrent())throw Error('A empresa ativa mudou. Abra a importação novamente.');return api(path,{...options,headers:{...headers,...options.headers}});}});}catch(error){if(isCurrent())toast('Não foi possível abrir a importação',error.message,'error');}finally{if(button.isConnected)button.disabled=false;}};
   }

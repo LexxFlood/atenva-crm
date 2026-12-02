@@ -5,8 +5,10 @@ const fail=(message,statusCode=400)=>Object.assign(new Error(message),{statusCod
 const id=value=>{const parsed=Number(value);if(!Number.isSafeInteger(parsed)||parsed<1)throw fail('Documento inválido.');return parsed;};
 const scope=(companyId,phoneNumberId)=>phoneNumberId===null?null:resolveAgentChannel(companyId,phoneNumberId);
 function fields(input={}){
- const title=String(input.title??'').trim().slice(0,160),content=String(input.content??'').trim().slice(0,100000);
+ const title=String(input.title??'').trim(),content=String(input.content??'').trim();
  if(!title||!content)throw fail('Título e conteúdo são obrigatórios.');
+ if(title.length>160)throw fail('O título pode ter até 160 caracteres.');
+ if(content.length>100000)throw fail('O conteúdo ultrapassa 100.000 caracteres. Divida-o em fontes menores.');
  const priority=input.priority==null||input.priority===''?50:Number(input.priority);
  if(!Number.isFinite(priority))throw fail('Prioridade inválida.');
  return {title,content,category:String(input.category||'Geral').trim().slice(0,60)||'Geral',priority:Math.max(0,Math.min(100,priority)),is_authoritative:input.is_authoritative?1:0};

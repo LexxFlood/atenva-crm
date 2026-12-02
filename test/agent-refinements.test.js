@@ -45,7 +45,9 @@ test('command completion rejects stale behavior, preserves tenant guards and is 
  assert.equal(result.message.id,again.message.id);assert.equal(again.actions[0].status,'applied');assert.equal(get("SELECT count(*) n FROM agent_learning_rules WHERE company_id=1 AND instruction='Sempre use uma linguagem clara.'").n,1);
  assert.equal(result.actions[0].arguments.applies_to,'Todas as conversas e respostas');
  assert.equal(get("SELECT count(*) n FROM agent_command_messages WHERE session_id=? AND role='user'",[session.id]).n,1);
- await assert.rejects(()=>api('POST',`/api/agent/command/sessions/${session.id}/messages`,{content:'Mude o tom'},{user:{...admin.user,role:'agent',companyRole:'agent'}}),{statusCode:403});
+ run("UPDATE user_company_memberships SET role='agent' WHERE company_id=1 AND user_id=?",[admin.user.id]);
+ try{await assert.rejects(()=>api('POST',`/api/agent/command/sessions/${session.id}/messages`,{content:'Mude o tom'},admin),{statusCode:403});}
+ finally{run("UPDATE user_company_memberships SET role='owner' WHERE company_id=1 AND user_id=?",[admin.user.id]);}
 });
 
 test('CRM questions and operational instructions cannot authorize model-invented automatic refinements',async()=>{

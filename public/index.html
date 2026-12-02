@@ -247,13 +247,16 @@
         <p>O agente usará este conteúdo para responder clientes. Escreva informações claras e verificadas.</p>
         <form id="knowledge-form">
           <input type="hidden" name="id" />
-          <label>Título<input name="title" placeholder="Ex.: Política de cancelamento" required /></label>
-          <label>Contexto livre<input name="category" list="knowledge-context-options" placeholder="Ex.: Negociação, Onboarding ou Objeção de preço" required /><small>Use qualquer contexto que faça sentido para o seu processo; não há categorias obrigatórias.</small></label>
+          <label>Título<input name="title" maxlength="160" placeholder="Ex.: Política de cancelamento ou nome do arquivo" /><small>Ao anexar um arquivo, usamos o nome dele se o título estiver vazio.</small></label>
+          <label>Contexto livre<input name="category" maxlength="60" list="knowledge-context-options" placeholder="Ex.: Negociação, Onboarding ou Objeção de preço" /><small>Opcional. Use o contexto que fizer sentido para o seu processo.</small></label>
           <datalist id="knowledge-context-options"><option value="Toda a jornada comercial"><option value="Entrada e abordagem"><option value="Qualificação"><option value="Negociação"><option value="Fechamento"><option value="Follow-up"><option value="Objeções"><option value="Oferta e serviços"></datalist>
-          <label>Conteúdo<textarea name="content" rows="6" required></textarea></label>
+          <label>Conteúdo<textarea name="content" rows="6" maxlength="100000" placeholder="Escreva as orientações ou escolha um arquivo abaixo."></textarea><small>Opcional ao anexar um arquivo. Se preencher os dois, os textos serão salvos juntos. Até 100.000 caracteres por fonte.</small></label>
           <label>Prioridade da fonte<input name="priority" type="number" min="0" max="100" value="50" /><small>Fontes com maior prioridade prevalecem quando houver conflito.</small></label>
           <label class="automation-toggle"><input name="is_authoritative" type="checkbox" /><span><strong>Fonte oficial</strong><small>Use para políticas, preços e regras que devem prevalecer.</small></span></label>
-          <label>Ou anexar playbook (.txt, .md ou .csv)<input type="file" name="playbook" accept=".txt,.md,.csv,text/plain,text/markdown,text/csv" /></label>
+          <label>Anexar playbook ou documento<input type="file" name="playbook" accept=".txt,.md,.csv,.pdf,.docx,text/plain,text/markdown,text/csv,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" /><small>TXT, MD, CSV, PDF com texto selecionável ou DOCX. Até 2 MB. Confira a prévia antes de salvar.</small></label>
+          <p data-knowledge-file-status role="status" aria-live="polite" hidden></p>
+          <p data-knowledge-file-error role="alert" hidden></p>
+          <details data-knowledge-file-preview hidden><summary>Prévia do texto importado</summary><pre data-knowledge-file-text style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;font:inherit"></pre></details>
           <div class="modal-actions"><button type="button" class="ghost-button" data-close-modal>Cancelar</button><button type="submit" class="primary-button" id="knowledge-submit">Salvar fonte</button></div>
         </form>
       </div>

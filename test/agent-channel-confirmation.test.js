@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createAgentChannelConfirmation} from '../public/assets/agent-channel-confirmation.js';
-import {createAgentChannelSelection} from '../public/assets/agent-channel-selection.js';
+import {agentChannelPicker,createAgentChannelSelection} from '../public/assets/agent-channel-selection.js';
 
 const channels=[{phone_number_id:'111',display_phone_number:'+55 11 1111',verified_name:'Canal A'},{phone_number_id:'222',display_phone_number:'+55 22 2222',verified_name:'Canal B'}];
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
@@ -68,4 +68,11 @@ test('leaving while metadata is loading never presents or authorizes the old gat
 test('metadata failures offer a safe retry and still require confirmation before opening',async()=>{
  const f=fixture();f.read(()=>Promise.reject(Error('Sem conexão')));const pending=f.enter();await tick();assert.match(f.host.markup,/Tentar novamente/);assert.equal(f.gate.context('agent'),null);assert.equal(f.state.agentConfig,null);
  f.read(null);f.controls.retry.listeners.click();await tick();assert.match(f.host.markup,/Confirmar número/);assert.equal(f.gate.context('agent'),null);f.confirm('111');assert.equal((await pending).phoneNumberId,'111');assert.deepEqual(f.calls.map(call=>call.path),['/api/agent/channels','/api/agent/channels']);
+});
+
+
+test('friendly names lead both number confirmation and shared pickers while phone IDs retain their scope',async()=>{
+ const numbers=[{...channels[0],friendly_name:'Comercial <Produção>'},{...channels[1],friendly_name:'Suporte'}],f=fixture({numbers}),pending=f.enter('knowledge');await tick();
+ assert.match(f.host.markup,/>Comercial &lt;Produção&gt; · \+55 11 1111 · Canal A<\/option>/);assert.match(f.host.markup,/>Suporte · \+55 22 2222 · Canal B<\/option>/);
+ assert.doesNotMatch(f.host.markup,/<Produção>/);assert.match(agentChannelPicker(numbers,'222'),/>Suporte · \+55 22 2222 · Canal B<\/option>/);f.confirm('222');assert.equal((await pending).phoneNumberId,'222');
 });

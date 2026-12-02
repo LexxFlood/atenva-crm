@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {contactTypes,contactType,contactTypeLabel,contactTypeOptions,setContactTypes,resetContactTypes,defaultContactTypes} from '../public/assets/contact-type-policy.js';
+import {canUse} from '../public/assets/role-permission-policy.js';
 import {hasActiveCompany,isPlatformOperator} from '../public/assets/account-access-policy.js';
 import {isAgentKnowledgeView,canAccessAgentKnowledge} from '../public/assets/agent-knowledge-access-policy.js';
 import {inboxBusinessPayload,inboxBusinessPill} from '../public/assets/inbox-business.js';
@@ -22,7 +23,7 @@ afterEach(()=>resetContactTypes());
 function fixture(){
  resetContactTypes();const reads=[],renders=[],editors=[],invalidations=[],state={user:{id:7,companyId:1,role:'admin',companyRole:'admin',isPlatformAdmin:false,permissions:{}},view:'administration',selectedContacts:new Set()};let moduleRead=null;
  const runtime={state,csrfToken:'session-one',navigationToken:1,contactTypes,contactType,contactTypeLabel,contactTypeOptions,setContactTypes,resetContactTypes,hasActiveCompany,isPlatformOperator,isAgentKnowledgeView,canAccessAgentKnowledge,escapeHtml:escape,
-  scopedPreference:key=>`${key}:${state.user?.companyId}:${state.user?.id}`,canUse:()=>true,contactAvatar:()=>'',money:String,
+  scopedPreference:key=>`${key}:${state.user?.companyId}:${state.user?.id}`,canUse,contactAvatar:()=>'',money:String,
   api:(path,options={})=>{if(path!=='/api/contact-types')return Promise.resolve({});const pending=deferred();reads.push({path,options,pending});return pending.promise;},toast(){},invalidateViewData:path=>invalidations.push(path),
   loadContactTypesEditor:()=>moduleRead?.promise||Promise.resolve({openContactTypes:options=>{editors.push(options);return options;}}),
   renderers:Object.fromEntries(['inbox','pipeline','contacts','deal','administration'].map(view=>[view,async options=>renders.push({view,options,types:contactTypes.map(item=>[...item])})])),
@@ -48,11 +49,24 @@ test('session, user, permission and authority changes invalidate an in-flight ca
 test('invalid catalog data never replaces protected defaults, and a failed read can be retried',async()=>{
  const f=fixture(),bad=f.ensureContactTypes();f.reads[0].pending.resolve([{key:'custom_bad',label:'Incomplete'}]);await assert.rejects(bad,/Catálogo/);assert.deepEqual(contactTypes,defaultContactTypes.map(item=>[...item]));const retry=f.ensureContactTypes();assert.equal(f.reads.length,2);f.reads[1].pending.resolve(catalog());await retry;assert.equal(contactTypes[0][0],'lead');
 });
-test('the real editor entry uses tenant capability, read-only mode, and current context for saved catalog changes',async()=>{
- for(const [role,platform,readOnly,allowed] of [['admin',false,false,true],['owner',false,false,true],['manager',false,false,false],['agent',false,false,false],['agent',true,false,true],['admin',true,true,false]]){
-  const f=fixture();Object.assign(f.state.user,{role,companyRole:role,isPlatformAdmin:platform});await f.manageContactTypes({readOnly});assert.equal(f.editors.length,1);const editor=f.editors[0];assert.deepEqual({...editor.permissions},{create:allowed,edit:allowed,delete:allowed});editor.onChange(catalog('Nome salvo','custom_saved'));assert.equal(contactTypes[0][1],'Nome salvo');assert.equal(f.cache().items[0].label,'Nome salvo');assert.deepEqual(f.invalidations,['/api/contact-types']);f.state.user={...f.state.user,companyId:2};editor.onChange(catalog('Resposta antiga','custom_stale'));assert.equal(contactTypes.some(([key])=>key==='custom_stale'),false);
+test('the real editor entry uses granular tenant grants, read-only mode and current context for saved catalog changes',async()=>{
+ const all={create:true,edit:true,delete:true,reorder:true},none={create:false,edit:false,delete:false,reorder:false};
+ const cases=[
+  {role:'admin',expected:all},{role:'owner',expected:all},
+  {role:'manager',expected:none},{role:'agent',expected:none},
+  {role:'agent',platform:true,master:true,expected:none},
+  {role:'agent',permissions:{'contact_types.create':true,'contact_types.reorder':true},expected:{create:true,edit:false,delete:false,reorder:true}},
+  {role:'manager',permissions:{'contact_types.edit':true},expected:{create:false,edit:true,delete:false,reorder:false}},
+  {role:'agent',readOnly:true,permissions:{'contact_types.create':true,'contact_types.edit':true,'contact_types.delete':true,'contact_types.reorder':true},expected:none},
+  {role:'admin',readOnly:true,expected:none}
+ ];
+ for(const {role,platform=false,master=false,readOnly=false,permissions={},expected} of cases){
+  const f=fixture();Object.assign(f.state.user,{role,companyRole:role,isPlatformAdmin:platform,isMaster:master,permissions});await f.manageContactTypes({readOnly});assert.equal(f.editors.length,1);const editor=f.editors[0];assert.deepEqual({...editor.permissions},expected);
+  editor.onChange(catalog('Nome salvo','custom_saved'));assert.equal(contactTypes[0][1],'Nome salvo');assert.equal(f.cache().items[0].label,'Nome salvo');assert.deepEqual(f.invalidations,['/api/contact-types']);
+  f.state.user={...f.state.user,companyId:2};editor.onChange(catalog('Resposta antiga','custom_stale'));assert.equal(contactTypes.some(([key])=>key==='custom_stale'),false);await assert.rejects(()=>editor.api('/api/contact-types'),error=>error.staleRequest===true);
  }
  const f=fixture(),module=f.blockModule(),opening=f.manageContactTypes();f.state.user.companyRole='agent';module.resolve({openContactTypes:options=>f.editors.push(options)});await opening;assert.equal(f.editors.length,0);
+ const grant=fixture();grant.state.user={...grant.state.user,role:'agent',companyRole:'agent',permissions:{'contact_types.create':true}};const deferredModule=grant.blockModule(),pending=grant.manageContactTypes();grant.state.user.permissions['contact_types.create']=false;deferredModule.resolve({openContactTypes:options=>grant.editors.push(options)});await pending;assert.equal(grant.editors.length,0,'A revoked grant cannot open a delayed editor.');
 });
 test('the real selectors escape organization labels and preserve an unknown current type instead of presenting Lead',()=>{
  const f=fixture();setContactTypes([{key:'lead',label:'Lead <script>'},{key:'customer',label:'Cliente'},{key:'custom_known',label:'<img src=x onerror=alert(1)>'}]);

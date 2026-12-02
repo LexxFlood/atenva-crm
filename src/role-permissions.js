@@ -1,5 +1,7 @@
 import {get,run,asJson,now,transaction} from './db.js';
-import {permissionKeys,configurableRoles,defaultRolePermissions,accountWritePermissions,canUse} from '../public/assets/role-permission-policy.js';
+import {privateCompanyAllowed} from './private-company.js';
+import {isPlatformAdmin} from './access-levels.js';
+import {permissionKeys,configurableRoles,defaultRolePermissions,accountWritePermissions,canUse,isDelegatedWorkspacePermission} from '../public/assets/role-permission-policy.js';
 const key=company=>`company-role-permissions:${company}`,fail=(message,statusCode=400)=>Object.assign(new Error(message),{statusCode});
 export function companyRolePermissions(companyId){
  const record=asJson(get('SELECT value FROM settings WHERE key=?',[key(companyId)])?.value,{});
@@ -12,7 +14,31 @@ export function companyRolePermissions(companyId){
   ]))];
  }))};
 }
-export function effectivePermissions(user){if(user?.isMaster||user?.role==='admin'||['owner','admin'].includes(user?.companyRole))return Object.fromEntries(permissionKeys.map(name=>[name,true]));return companyRolePermissions(user?.companyId).roles[user?.role]||Object.fromEntries(permissionKeys.map(name=>[name,false]));}
+export function effectivePermissions(user){
+ const role=user?.companyRole??user?.role,privileged=Boolean(user?.isMaster||user?.role==='admin'||['owner','admin'].includes(user?.companyRole));
+ let matrix;const roleValues=()=>matrix??=companyRolePermissions(user?.companyId).roles[role]||{};
+ return Object.fromEntries(permissionKeys.map(name=>[name,isDelegatedWorkspacePermission(name)?['owner','admin'].includes(role)||Boolean(user?.companyRole==null&&user?.isMaster)||roleValues()[name]===true:privileged||roleValues()[name]===true]));
+}
+// Authorize configurable tenant workspaces against the current database role
+// and matrix, including revocation during long-running operations.
+export function currentCompanyPermissionActor(context){
+ const userId=Number(context?.user?.id),companyId=Number(context?.user?.companyId);
+ if(!Number.isSafeInteger(userId)||userId<1||!Number.isSafeInteger(companyId)||companyId<1)throw fail('Selecione uma empresa para continuar.',403);
+ const user=get('SELECT * FROM users WHERE id=? AND is_active=1',[userId]);
+ const company=get("SELECT id FROM company_profiles WHERE id=? AND deleted_at IS NULL AND (status='active' OR(status='trial' AND(trial_ends_at IS NULL OR datetime(trial_ends_at)>datetime('now'))))",[companyId]);
+ const membership=user&&company&&get('SELECT role,is_active FROM user_company_memberships WHERE user_id=? AND company_id=?',[userId,companyId]);
+ const role=membership?(Number(membership.is_active)===1?membership.role:null):isPlatformAdmin(context)?'admin':null;
+ if(!user||!company||!['owner','admin','manager','agent'].includes(role)||!privateCompanyAllowed(companyId,user))throw fail('Seu acesso não permite esta configuração da empresa.',403);
+ return {companyId,userId,role};
+}
+export function currentCompanyPermissionAllowed(actor,name){
+ return permissionKeys.includes(name)&&(['owner','admin'].includes(actor.role)||companyRolePermissions(actor.companyId).roles[actor.role]?.[name]===true);
+}
+export function requireCurrentCompanyPermission(context,name){
+ const actor=currentCompanyPermissionActor(context);
+ if(!currentCompanyPermissionAllowed(actor,name))throw fail('Seu nível de acesso não permite esta ação. Consulte o administrador da empresa.',403);
+ return actor;
+}
 export function requirePermission(context,name){const user=context?.user;if(!canUse(user&&{...user,permissions:effectivePermissions(user)},name))throw fail('Seu nível de acesso não permite esta ação. Consulte o Administrador Geral.',403);}
 export function saveCompanyRolePermissions(companyId,actorId,body){return transaction(()=>{
  const current=companyRolePermissions(companyId);
@@ -27,6 +53,8 @@ export function saveCompanyRolePermissions(companyId,actorId,body){return transa
 export function enforceActionPermissions(method,path,body,context){
  if(!context?.user||!['POST','PUT','PATCH','DELETE'].includes(method))return;
  let needed=[];
+ const contactTypeAction=path==='/api/contact-types'&&method==='POST'?'create':path==='/api/contact-types/order'&&method==='PUT'?'reorder':/^\/api\/contact-types\/[^/]+$/.test(path)&&['PATCH','DELETE'].includes(method)?method==='DELETE'?'delete':'edit':null;
+ if(contactTypeAction)requireCurrentCompanyPermission(context,`contact_types.${contactTypeAction}`);
  if(path==='/api/user/preferences/sidebar-order'&&method==='PUT')needed=['menu.organize'];
  if(path==='/api/deals'&&method==='POST')needed=['deals.create'];
  if(/^\/api\/deals\/\d+$/.test(path))needed=[method==='DELETE'?'deals.delete':'deals.edit'];

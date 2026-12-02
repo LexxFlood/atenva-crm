@@ -10,11 +10,12 @@ export function accountCapabilities(context){
  const scoped=Number.isSafeInteger(Number(user?.companyId))&&Number(user.companyId)>0;
  const admin=scoped&&(isPlatformAdmin(context)||['owner','admin'].includes(role));
  const manager=scoped&&role==='manager',permissions=scoped?effectivePermissions(user):{};
- const view=admin||Boolean(scoped&&permissions['account.view']);
- return {view_settings:view,edit_profile:admin,view_team:view,
+ const contactTypes=Object.fromEntries(['create','edit','delete','reorder'].map(action=>[action,Boolean(scoped&&permissions[`contact_types.${action}`])]));
+ const accountView=admin||Boolean(scoped&&permissions['account.view']),view=accountView||Object.values(contactTypes).some(Boolean);
+ return {view_settings:view,view_account_settings:accountView,edit_profile:admin,view_team:accountView,contact_types:contactTypes,
   manage_team:admin||Boolean(manager&&permissions['account.users.manage']),
   invite:admin||Boolean(manager&&permissions['account.invite']),
-  view_permissions:view,manage_permissions:admin,manage_whatsapp:admin,
+  view_permissions:accountView,manage_permissions:admin,manage_whatsapp:admin,
   manage_intelligence:admin||Boolean(manager&&permissions['account.intelligence.manage']),
   platform_admin:isPlatformAdmin(context),invite_roles:admin?['admin','manager','agent']:manager?['manager','agent']:[]};
 }

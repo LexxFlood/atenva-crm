@@ -1,5 +1,6 @@
 import {all,get,run,asJson,now,transaction} from './db.js';
 import {metaConfig,metaIsConfigured} from './integrations.js';
+import {whatsappNumberNames,whatsappNumberNamesKey,withWhatsAppNumberNames} from './whatsapp-number-names.js';
 import {defaultWorkflowStage} from '../public/assets/pipeline-workflow-policy.js';
 
 const fail=(message,statusCode=400)=>Object.assign(new Error(message),{statusCode});
@@ -42,13 +43,13 @@ export function whatsappNumberRouting(company){
  company=companyId(company);
  const {config,numbers}=numbersFor(company),stored=routesFor(company),stages=stagesFor(company),pipelines=new Map();
  for(const stage of stages){if(!pipelines.has(stage.pipeline_id))pipelines.set(stage.pipeline_id,{id:stage.pipeline_id,name:stage.pipeline_name,stages:[]});pipelines.get(stage.pipeline_id).stages.push({id:stage.id,name:stage.name});}
- return {numbers:numbers.map(number=>{
+ return {numbers:withWhatsAppNumberNames(company,numbers.map(number=>{
   const phone=String(number.phoneNumberId),configured=Object.hasOwn(stored.routes,phone),route=configured?selectedRoute(stages,stored.routes[phone]):null;
   return {phone_number_id:phone,display_phone_number:number.displayPhoneNumber||null,verified_name:number.verifiedName||null,
    connected:metaIsConfigured(company,phone)||(!config.numbers?.length&&phone===config.phoneNumberId&&metaIsConfigured(company)),
    active:phone===String(config.activePhoneNumberId||config.phoneNumberId||''),route:publicRoute(route),
    route_state:stored.invalid||configured&&!route?'invalid':configured?'configured':'default'};
- }),pipelines:[...pipelines.values()]};
+ })),pipelines:[...pipelines.values()]};
 }
 
 export function saveWhatsAppNumberRoute(company,phone,body){return transaction(()=>{
@@ -65,6 +66,18 @@ export function saveWhatsAppNumberRoute(company,phone,body){return transaction((
   routes[phone]={pipeline_id:stage.pipeline_id,stage_id:stage.id};
  }
  run('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[key(company),JSON.stringify({version:1,routes}),now()]);
+ return whatsappNumberRouting(company);
+});}
+
+export function saveWhatsAppNumberName(company,phone,body){return transaction(()=>{
+ company=companyId(company);phone=phoneId(phone);
+ if(!phone)throw fail('Número de WhatsApp inválido.');
+ if(!numbersFor(company).numbers.some(number=>String(number.phoneNumberId)===phone))throw fail('Este número não pertence à empresa ativa.',404);
+ if(!object(body)||typeof body.friendly_name!=='string')throw fail('Informe um nome para este número.');
+ const name=body.friendly_name.normalize('NFKC').trim().replace(/\s+/g,' ');
+ if(name.length>80||/[\u0000-\u001f\u007f]/.test(body.friendly_name))throw fail('Use um nome de até 80 caracteres, sem quebras de linha.');
+ const names=whatsappNumberNames(company);if(name)names[phone]=name;else delete names[phone];
+ run('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[whatsappNumberNamesKey(company),JSON.stringify({version:1,names}),now()]);
  return whatsappNumberRouting(company);
 });}
 

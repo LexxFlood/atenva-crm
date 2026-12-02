@@ -1,3 +1,4 @@
+import {whatsappNumberNames} from './whatsapp-number-names.js';
 import {metaRowMetrics,campaignProfile,rankCampaignAds,aggregateMetaRows} from '../public/assets/meta-campaign-metrics.js';
 import {businessAssets,assertBusinessAccount,scopedAsset,scopedCampaigns} from './meta-business-scope.js';
 import {clientMetaApp,clientMetaAppStatus,storeClientMetaApp,removeClientMetaApp,validateClientMetaApp} from './meta-client-app.js';
@@ -195,7 +196,7 @@ function rejectWhatsAppCredentials(companyId,config,payload,fallback) {
 }
 
 export function publicMetaConfig(companyId = 1) {
-  const config = metaConfig(companyId);
+  const config = metaConfig(companyId),numberNames=whatsappNumberNames(companyId);
   const marketing = metaMarketingConfig(companyId);
   return {
     connected: metaIsConfigured(companyId),
@@ -211,6 +212,7 @@ export function publicMetaConfig(companyId = 1) {
     lead_pages_subscribed: marketing.pages.filter(page => page.leadWebhookSubscribed).length,
     phone_number_id: config.phoneNumberId ? `••••${config.phoneNumberId.slice(-4)}` : null,
     business_account_id: config.businessAccountId ? `••••${config.businessAccountId.slice(-4)}` : null,
+    friendly_name:numberNames[String(config.phoneNumberId)]||null,
     verified_name: config.verifiedName,
     display_phone_number: config.displayPhoneNumber,
     quality_rating: config.qualityRating,
@@ -229,7 +231,7 @@ export function publicMetaConfig(companyId = 1) {
     history_sync_error: storedMetaConfig(companyId).historySyncError || null,
     whatsapp_numbers: config.numbers.map(number=>({
       phone_number_id:String(number.phoneNumberId||''),business_account_id:String(number.businessAccountId||''),
-      verified_name:number.verifiedName||null,display_phone_number:number.displayPhoneNumber||null,quality_rating:number.qualityRating||null,
+      friendly_name:numberNames[String(number.phoneNumberId)]||null,verified_name:number.verifiedName||null,display_phone_number:number.displayPhoneNumber||null,quality_rating:number.qualityRating||null,
       ...publicWhatsAppCredentialHealth(number),
       connected_at:number.connectedAt||null,active:String(number.phoneNumberId||'')===String(config.activePhoneNumberId||config.phoneNumberId)
     }))

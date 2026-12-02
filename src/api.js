@@ -36,7 +36,7 @@ import {captureLeadEvidence,trackingLinks,saveTrackingLink,archiveTrackingLink,e
 import {leadSources,sourceByCode,editLeadSources,setDealLeadFields,validateDealLeadFields,decorateDealSources} from './lead-sources.js';
 import { contentApprovalApi } from './content-approval.js';
 import {createManualConversation} from './manual-conversations.js';
-import {companyRolePermissions,saveCompanyRolePermissions,effectivePermissions,enforceActionPermissions,requirePermission} from './role-permissions.js';
+import {companyRolePermissions,saveCompanyRolePermissions,effectivePermissions,enforceActionPermissions,requirePermission,requireCurrentCompanyPermission} from './role-permissions.js';
 import {lossReasons,resolveLossReason,recordLossNote,editLossReasons,lossReasonMetrics} from './loss-reasons.js';
 import {ensureCompanyLossReasons} from './loss-reason-schema.js';
 import {rememberInvitationUrl,invitationUrl,beginInvitationEmail,finishInvitationEmail} from './invitation-delivery.js';
@@ -57,7 +57,7 @@ import {contactTypeSql,commercialContactSql,inboundLeadSql} from './contact-life
 import {commercialDealSql,historicalSalesSql} from './contact-reporting-policy.js';
 import {overviewLayout,saveOverviewLayout,responseTrend,reportDateSql,reportDateRange} from './dashboard-customization.js';
 import {persistWhatsAppReaction} from './whatsapp-reactions.js';
-import {whatsappNumberRouting,saveWhatsAppNumberRoute,inboundWhatsAppStage} from './whatsapp-number-routing.js';
+import {whatsappNumberRouting,saveWhatsAppNumberRoute,saveWhatsAppNumberName,inboundWhatsAppStage} from './whatsapp-number-routing.js';
 import {companyCreationAttempt} from './company-creation.js';
 import {formsApi} from './forms.js';
 import {inboxNotifications,notificationSummary} from './notification-summary.js';
@@ -1422,7 +1422,7 @@ async function routeApiHandler(request, response, url, body, context) {
 
   if(path==='/api/company/role-permissions'){requireScopedCompany(context);if(method==='GET'){requireAccountCapability(context,'view_permissions');return companyRolePermissions(context.user.companyId);}if(method==='PUT'){requireCompanyAdmin(context);return saveCompanyRolePermissions(context.user.companyId,context.user.id,body);}}
   if(path==='/api/company/intelligence'){
-    requireScopedCompany(context);requireAccountCapability(context,'view_settings');
+    requireScopedCompany(context);requireAccountCapability(context,'view_account_settings');
     if(!['GET','PUT'].includes(method))throw Object.assign(new Error('Método não permitido.'),{statusCode:405});
     if(method==='PUT')requireAccountCapability(context,'manage_intelligence');
     const settings=method==='PUT'?transaction(()=>{const saved=saveIntelligenceSettings(context.user.companyId,context.user.id,body);if(saved.channel_attribution.enabled)seedCompanyChannelIntelligence(context.user.companyId,{limit:100});if(saved.conversation_summary.enabled)seedCompanyConversationSummaries(context.user.companyId,{limit:100});else cancelConversationSummaryJobs(context.user.companyId);return saved;}):intelligenceSettings(context.user.companyId);
@@ -1820,7 +1820,7 @@ async function routeApiHandler(request, response, url, body, context) {
   const classification=path.match(/^\/api\/contacts\/(\d+)\/commercial-type$/);
   if(method==='PATCH'&&classification){if(body?.expected_deal_uuid!==undefined){const source=get('SELECT d.* FROM deals d JOIN contacts ct ON ct.id=d.contact_id WHERE d.id=? AND d.contact_id=? AND ct.company_id=?',[Number(body.source_deal_id),parseId(classification[1]),context.user.companyId]);if(!source||source.workflow_uuid!==body.expected_deal_uuid||body.expected_version&&workflowEtag(source)!==body.expected_version)throw Object.assign(new Error('O negócio mudou. Atualize a página antes de classificar.'),{statusCode:409});}return classifyContact(context.user.companyId,context.user.id,parseId(classification[1]),body?.commercial_type,{sourceDealId:body?.source_deal_id});}
   if(method==='GET'&&path==='/api/contacts/page')return contactBrowser(context.user.companyId,url);
-  if(method==='GET'&&path==='/api/search')return searchRecords(context.user.companyId,url.searchParams.get('q'),{includeKnowledge:canAccessAgentKnowledge(context)});
+  if(method==='GET'&&path==='/api/search')return searchRecords(context.user.companyId,url.searchParams.get('q'),{includeKnowledge:canAccessAgentKnowledge(context,'knowledge')});
   const dealPeople=path.match(/^\/api\/deals\/(\d+)\/people(?:\/(\d+))?$/),dealCompany=path.match(/^\/api\/deals\/(\d+)\/company$/);
   if(dealPeople){const id=parseId(dealPeople[1]);if(method==='GET'&&!dealPeople[2])return {deal_id:id,...dealPeopleFields(context.user.companyId,id)};if(['POST','PATCH','DELETE'].includes(method)){if(method==='POST'&&dealPeople[2]||method!=='POST'&&!dealPeople[2])throw Object.assign(new Error('Selecione a pessoa do negócio.'),{statusCode:400});const result=mutateDealPerson({...context,workflowExpectedVersion:request.headers?.['if-match'],workflowIdempotencyKey:request.headers?.['idempotency-key']},{method,dealId:id,personId:dealPeople[2]?parseId(dealPeople[2]):null,body});return dealRecords(context.user.companyId,[result])[0];}}
   if(dealCompany&&method==='PATCH'){const result=mutateDealCompany({...context,workflowExpectedVersion:request.headers?.['if-match'],workflowIdempotencyKey:request.headers?.['idempotency-key']},parseId(dealCompany[1]),body);return dealRecords(context.user.companyId,[result])[0];}
@@ -1974,7 +1974,7 @@ async function routeApiHandler(request, response, url, body, context) {
 
   if (method === 'GET' && path === '/api/tags') return all('SELECT * FROM tag_definitions ORDER BY category,name');
   if (method === 'GET' && path === '/api/qualification/config') {
-    requireAccountCapability(context,'view_settings');
+    requireAccountCapability(context,'view_account_settings');
     const pipeline = get("SELECT id,name FROM pipelines WHERE company_id=? AND archived_at IS NULL AND kind='sales' ORDER BY is_default DESC,id LIMIT 1",[context.user.companyId]);
     const stages = all(`SELECT s.id,COALESCE(ps.display_name,s.display_name,s.name) AS name,COALESCE(ps.local_position,s.local_position,s.position) AS local_position,s.pipeline_id,p.name AS pipeline_name FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=? LEFT JOIN pipeline_stage_settings ps ON ps.company_id=p.company_id AND ps.stage_id=s.id WHERE s.company_id=p.company_id AND p.archived_at IS NULL AND COALESCE(ps.is_visible,1)=1 ORDER BY p.is_default DESC,p.id,local_position,s.id`,[context.user.companyId]);
     const config=qualificationConfig(context.user.companyId);return {company_id:context.user.companyId,config,config_version:qualificationConfigVersion(config),pipeline,stages,totals:qualificationTotals(context.user.companyId),capabilities:{edit:accountCapabilities(context).manage_intelligence}};
@@ -2009,7 +2009,7 @@ async function routeApiHandler(request, response, url, body, context) {
       return {...catalog,documents:knowledgeDocuments(companyId,catalog.selected_phone_number_id)};
     }
     if(method==='GET'&&!documentId)return knowledgeDocuments(companyId,phone);
-    if(['POST','PUT','DELETE'].includes(method))requireRole(context,['admin','manager']);
+    if(['POST','PUT','DELETE'].includes(method))requireAgentKnowledgeAccess(context,'knowledge');
     if(method==='DELETE'&&documentId)return archiveKnowledgeDocument(companyId,documentId,phone);
     if(method==='POST'&&!documentId||method==='PUT'&&documentId){const document=documentId?updateKnowledgeDocument(companyId,context.user.id,documentId,body,phone):createKnowledgeDocument(companyId,context.user.id,body,phone);if(phone===null&&document.category.toLowerCase()==='playbook')syncPlaybook(document.content,companyId);return document;}
   }
@@ -2029,11 +2029,11 @@ async function routeApiHandler(request, response, url, body, context) {
     requireScopedCompany(context);
     if(method==='GET'&&!contactTypeRoute[1]){const catalog=listContactTypes(db,context.user.companyId,{includeRetired:true});return accountCapabilities(context).view_settings?catalog:catalog.map(({usage_count,...item})=>item);}
     if(method==='PUT'&&contactTypeRoute[1]==='order'){
-      requireAccountCapability(context,'edit_profile');
+      requireCurrentCompanyPermission(context,'contact_types.reorder');
       return reorderContactTypes(db,context.user.companyId,body?.keys);
     }
     if((method==='POST'&&!contactTypeRoute[1])||(['PATCH','DELETE'].includes(method)&&contactTypeRoute[1])){
-      requireAccountCapability(context,'edit_profile');
+      requireCurrentCompanyPermission(context,`contact_types.${({POST:'create',PATCH:'edit',DELETE:'delete'})[method]}`);
       return editContactTypes(db,context.user.companyId,method,contactTypeRoute[1]?decodeURIComponent(contactTypeRoute[1]):null,body,{actorId:context.user.id});
     }
     throw Object.assign(new Error('Método não permitido.'),{statusCode:405});
@@ -2238,6 +2238,11 @@ async function routeApiHandler(request, response, url, body, context) {
     ensureCompanyPipelines(context.user.companyId);
     return saveWhatsAppNumberRoute(context.user.companyId,whatsappRouteMatch[1],body||{});
   }
+  const whatsappNameMatch=path.match(/^\/api\/administration\/whatsapp\/numbers\/(\d{1,40})\/name$/);
+  if(method==='PUT'&&whatsappNameMatch){
+    requireRole(context,['admin','manager']);
+    return saveWhatsAppNumberName(context.user.companyId,whatsappNameMatch[1],body||{});
+  }
 
   if(path==='/api/integrations/meta/own-app'){
     requireRole(context,['admin']);
@@ -2359,7 +2364,7 @@ async function routeApiHandler(request, response, url, body, context) {
   const profileDelete=path.match(/^\/api\/companies\/(\d+)$/);if(method==='DELETE'&&profileDelete){requirePlatformAdmin(context);return deleteCompanyProfile(context,parseId(profileDelete[1]),body);}
   const profileRestore=path.match(/^\/api\/companies\/(\d+)\/restore$/);if(method==='POST'&&profileRestore){requirePlatformAdmin(context);return restoreCompanyProfile(context,parseId(profileRestore[1]));}
   if(method==='GET'&&path==='/api/administration/workspace'){
-    return companyWorkspace(context,{accessUrl:company=>companyAccessUrl(request,company),email:invitationEmailStatus()});
+    return companyWorkspace(context,{accessUrl:company=>companyAccessUrl(request,company),email:accountCapabilities(context).view_account_settings?invitationEmailStatus():undefined});
   }
   if(method==='GET'&&path==='/api/companies')return accessibleCompanyProfiles(request,context.user);
   if(method==='GET'&&path==='/api/company/profile')return activeCompanyProfile(context.user.companyId);
@@ -2470,7 +2475,7 @@ async function routeApiHandler(request, response, url, body, context) {
     return {...companyActivationSession(context.user,companyId,context.csrfToken),active_company_id:companyId};
   }
   if (method === 'GET' && path === '/api/invitations') {
-    if(platformInvitation)requirePlatformAdmin(context);else requireAccountCapability(context,'view_settings');
+    if(platformInvitation)requirePlatformAdmin(context);else requireAccountCapability(context,'view_account_settings');
     const where=platformInvitation?'':'WHERE i.company_id=?',params=platformInvitation?[]:[context.user.companyId];
     return all(`SELECT i.id,i.invitation_name AS name,i.email,i.role,i.company_id,i.expires_at,i.accepted_at,i.revoked_at,i.created_at,delivery.status AS email_status,delivery.sent_at AS email_sent_at,delivery.last_error AS email_error,
       c.name AS company_name,u.name AS inviter_name
@@ -2504,7 +2509,7 @@ async function routeApiHandler(request, response, url, body, context) {
     return deliverInvitation({...invitation,invite_url:link},context.user.name);
   }
   if(method==='GET'&&path==='/api/invitation-email/status'){
-    requireAccountCapability(context,'view_settings');return invitationEmailStatus();
+    requireAccountCapability(context,'view_account_settings');return invitationEmailStatus();
   }
   const revokeMatch=path.match(/^\/api\/invitations\/(\d+)\/revoke$/);
   if(method==='POST'&&revokeMatch){
@@ -2651,7 +2656,7 @@ registerQualificationAdvancementHandler(applyQualificationWorkflowTransition);
 registerWorkflowSummaryHandler((companyId,conversationId,options)=>Boolean(queueConversationSummary(companyId,conversationId,options)));
 registerWorkflowOutcomeHandler(({companyId,deal,outcome,actorId})=>{const target=configuredOutcomeTarget(companyId,deal.pipeline_id,outcome);if(target)createOutcomeFollowup(deal,target,outcome,actorId);});
 export async function routeApi(...args){
- if(isAgentKnowledgePath(args[2]?.pathname))requireAgentKnowledgeAccess(args[4]);
+ if(isAgentKnowledgePath(args[2]?.pathname))requireAgentKnowledgeAccess(args[4],args[2].pathname);
  const activityCursor=['POST','PATCH','PUT','DELETE'].includes(args[0].method)?Number(get('SELECT COALESCE(MAX(id),0) AS id FROM activities').id):null;
  const result=await routeApiHandler(...args),method=args[0].method,path=String(args[2]?.pathname||'');
  const readCompany=args[4]?.user?.companyId;if(method==='GET'&&readCompany&&Array.isArray(result?.deals))result.deals=decorateDealScores(readCompany,result.deals);

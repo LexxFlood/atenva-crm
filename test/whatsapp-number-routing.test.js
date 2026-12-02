@@ -10,8 +10,8 @@ Object.assign(process.env,{DATABASE_PATH:join(folder,'db'),INTEGRATION_ENCRYPTIO
 for(const name of ['ORACLE_SNAPSHOT_URL','ORACLE_SNAPSHOT_KEY','SUPABASE_SNAPSHOT_URL'])delete process.env[name];
 const {db,run,get,all,ensureCompanyPipelines}=await import('../src/db.js');
 const {seed}=await import('../src/seed.js');seed();
-const {metaConfig}=await import('../src/integrations.js');
-const {whatsappNumberRouting,saveWhatsAppNumberRoute,inboundWhatsAppStage}=await import('../src/whatsapp-number-routing.js');
+const {metaConfig,publicMetaConfig}=await import('../src/integrations.js');
+const {whatsappNumberRouting,saveWhatsAppNumberRoute,saveWhatsAppNumberName,inboundWhatsAppStage}=await import('../src/whatsapp-number-routing.js');
 after(()=>{db.close();rmSync(folder,{recursive:true,force:true});});
 let serial=0;
 function credentials(company,{legacy=false}={}){
@@ -91,4 +91,24 @@ test('a configured custom route works without an eligible default; absent routes
  const scope=tenant(),custom=pipeline(scope);saveWhatsAppNumberRoute(scope.company,scope.a,{pipeline_id:custom.id,stage_id:custom.stages[0]});
  run("UPDATE pipeline_stages SET is_closed=1 WHERE company_id=? AND pipeline_id IN(SELECT id FROM pipelines WHERE company_id=? AND kind='sales')",[scope.company,scope.company]);
  assert.equal(inboundWhatsAppStage(scope.company,scope.a).id,custom.stages[0]);assert.equal(inboundWhatsAppStage(scope.company,scope.b),null);assert.equal(inboundWhatsAppStage(scope.company,''),null);
+});
+
+
+test('friendly names are local metadata across owned catalogs and never change routing, credentials or sending identity',async()=>{
+ const scope=tenant(),foreign=tenant(),custom=pipeline(scope);saveWhatsAppNumberRoute(scope.company,scope.a,{pipeline_id:custom.id,stage_id:custom.stages[1]});
+ const vault=get('SELECT value FROM settings WHERE key=?',[`integration:meta-whatsapp:${scope.company}`]).value,route=saved(scope),fallback=inboundWhatsAppStage(scope.company,scope.a);
+ const catalog=saveWhatsAppNumberName(scope.company,scope.a,{friendly_name:'  Comercial   da Produtora  '});
+ assert.equal(catalog.numbers.find(number=>number.phone_number_id===scope.a).friendly_name,'Comercial da Produtora');assert.equal(catalog.numbers.find(number=>number.phone_number_id===scope.b).friendly_name,null);
+ const {agentChannelCatalog}=await import('../src/agent-channel-scope.js');assert.equal(agentChannelCatalog(scope.company,scope.a).channels.find(number=>number.phone_number_id===scope.a).friendly_name,'Comercial da Produtora');
+ assert.equal(publicMetaConfig(scope.company).whatsapp_numbers.find(number=>number.phone_number_id===scope.a).friendly_name,'Comercial da Produtora');assert.equal(publicMetaConfig(scope.company).friendly_name,null);
+ assert.equal(whatsappNumberRouting(foreign.company).numbers[0].friendly_name,null);assert.equal(get('SELECT value FROM settings WHERE key=?',[`integration:meta-whatsapp:${scope.company}`]).value,vault);assert.equal(saved(scope),route);assert.deepEqual(inboundWhatsAppStage(scope.company,scope.a),fallback);assert.equal(metaConfig(scope.company).activePhoneNumberId,scope.b);
+ const cleared=saveWhatsAppNumberName(scope.company,scope.a,{friendly_name:'  '});assert.equal(cleared.numbers.find(number=>number.phone_number_id===scope.a).friendly_name,null);assert.equal(cleared.numbers.find(number=>number.phone_number_id===scope.a).display_phone_number,'+55 11 90000-0001');
+});
+
+test('friendly names reject foreign or removed numbers and invalid text atomically, while one-number legacy accounts work',()=>{
+ const scope=tenant(),foreign=tenant();saveWhatsAppNumberName(scope.company,scope.a,{friendly_name:'Equipe A'});const row=()=>get('SELECT value FROM settings WHERE key=?',[`whatsapp-number-names:${scope.company}`]).value,before=row();
+ for(const body of [null,[],{},true,{friendly_name:5},{friendly_name:'x'.repeat(81)},{friendly_name:'Nome\nindevido'},{friendly_name:'A\u0000B'}]){assert.throws(()=>saveWhatsAppNumberName(scope.company,scope.a,body),error=>error.statusCode===400);assert.equal(row(),before);}
+ assert.throws(()=>saveWhatsAppNumberName(scope.company,foreign.a,{friendly_name:'Invasão'}),error=>error.statusCode===404);assert.equal(row(),before);
+ run('DELETE FROM settings WHERE key=?',[`integration:meta-whatsapp:${scope.company}`]);assert.throws(()=>saveWhatsAppNumberName(scope.company,scope.a,{friendly_name:'Removido'}),error=>error.statusCode===404);assert.equal(row(),before);
+ const legacy=tenant({legacy:true});const named=saveWhatsAppNumberName(legacy.company,legacy.a,{friendly_name:'Atendimento único'});assert.equal(named.numbers.length,1);assert.equal(named.numbers[0].friendly_name,'Atendimento único');assert.equal(publicMetaConfig(legacy.company).friendly_name,'Atendimento único');
 });

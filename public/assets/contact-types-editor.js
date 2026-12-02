@@ -1,3 +1,4 @@
+import {createLiveOrderPreview,scrollSortableAt} from './live-order-preview.js';
 const escape=value=>String(value??'').replace(/[&<>"']/g,character=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[character]));
 const protectedType=item=>item?.protected===true||['lead','customer'].includes(item?.key);
 const activeType=item=>item?.is_active!==false&&item?.is_active!==0&&!item?.retired;
@@ -10,13 +11,15 @@ export async function openContactTypes({api,permissions={create:true,edit:true,d
  document.body.append(dialog);dialog.showModal();
  const list=dialog.querySelector('[data-contact-type-list]'),status=dialog.querySelector('[data-contact-type-status]'),error=dialog.querySelector('[data-contact-type-error]'),create=dialog.querySelector('[data-contact-type-create]');
  let allItems=[],items=[],busy=false,removing=null,dragKey=null,pointerDrag=null;
+ const preview=createLiveOrderPreview({rows:()=>[...list.querySelectorAll('[data-contact-type-row]')],key:row=>row.dataset.contactTypeRow,isCurrent:()=>current()&&!busy&&Boolean(canReorder)});
  const current=()=>dialog.isConnected&&isCurrent();
  const rowFor=node=>{const row=node?.closest?.('[data-contact-type-row]');return row&&list.contains(row)?row:null;};
  const focusHandle=key=>[...list.querySelectorAll('[data-contact-type-drag]')].find(handle=>handle.dataset.contactTypeDrag===key)?.focus();
- const clearDrag=()=>{try{pointerDrag?.handle?.releasePointerCapture?.(pointerDrag.id);}catch{}pointerDrag=null;dragKey=null;list.querySelectorAll('.is-dragging,.is-drop-target').forEach(row=>row.classList.remove('is-dragging','is-drop-target'));};
+ const clearDrag=()=>{try{pointerDrag?.handle?.releasePointerCapture?.(pointerDrag.id);}catch{}pointerDrag=null;dragKey=null;preview.cancel();list.querySelectorAll('.is-dragging,.is-drop-target').forEach(row=>row.classList.remove('is-dragging','is-drop-target'));};
+ const commitPreview=async key=>{const gesture=preview.finish();clearDrag();if(!gesture?.changed)return false;const saved=await save('order',null,{keys:gesture.keys});if(!saved&&current())preview.restore(gesture);if(current())focusHandle(key);return saved;};
  const close=()=>{if(!busy)dialog.close();};
  dialog.querySelectorAll('[data-close]').forEach(button=>button.onclick=close);
- dialog.onclose=()=>{clearDrag();dialog.remove();};dialog.oncancel=event=>{if(busy)event.preventDefault();};
+ dialog.onclose=()=>{clearDrag();document.removeEventListener?.('pointermove',pointerMove);document.removeEventListener?.('pointerup',pointerUp);document.removeEventListener?.('pointercancel',pointerCancel);dialog.remove();};dialog.oncancel=event=>{if(busy)event.preventDefault();};
  const disable=value=>{
   dialog.querySelectorAll('button,input').forEach(node=>node.disabled=value);create.hidden=!permissions.create;
   if(!value){
@@ -68,23 +71,25 @@ export async function openContactTypes({api,permissions={create:true,edit:true,d
  });
  list.addEventListener('dragstart',event=>{
   const handle=event.target.closest?.('[data-contact-type-drag]');if(!handle||busy||!canReorder||pointerDrag||!current()){event.preventDefault();return;}
-  dragKey=handle.dataset.contactTypeDrag;event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain',dragKey);rowFor(handle)?.classList.add('is-dragging');status.textContent='Arraste até a posição desejada.';
+  dragKey=handle.dataset.contactTypeDrag;preview.begin(dragKey);event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain',dragKey);rowFor(handle)?.classList.add('is-dragging');status.textContent='Arraste até a posição desejada.';
  });
- list.addEventListener('dragover',event=>{const row=rowFor(event.target);if(!dragKey||!row||busy||!current())return;event.preventDefault();list.querySelectorAll('.is-drop-target').forEach(item=>item.classList.remove('is-drop-target'));row.classList.add('is-drop-target');if(event.dataTransfer)event.dataTransfer.dropEffect='move';});
- list.addEventListener('drop',event=>{const row=rowFor(event.target),key=dragKey;if(!key||!row)return;event.preventDefault();clearDrag();void reorder(key,items.findIndex(item=>item.key===row.dataset.contactTypeRow));});
+ list.addEventListener('dragover',event=>{const row=rowFor(event.target);if(!dragKey||(!row&&!list.contains(event.target))||busy||!current())return;event.preventDefault();list.querySelectorAll('.is-drop-target').forEach(item=>item.classList.remove('is-drop-target'));row?.classList.add('is-drop-target');if(row)preview.moveAt(row.dataset.contactTypeRow,event);scrollSortableAt(dialog,event);if(event.dataTransfer)event.dataTransfer.dropEffect='move';});
+ list.addEventListener('drop',event=>{const row=rowFor(event.target),key=dragKey;if(!key||(!row&&!list.contains(event.target)))return;event.preventDefault();if(row)preview.moveAt(row.dataset.contactTypeRow,event);void commitPreview(key);});
  list.addEventListener('dragend',()=>clearDrag());
  list.addEventListener('pointerdown',event=>{
   const handle=event.target.closest?.('[data-contact-type-drag]');if(!handle||event.pointerType==='mouse'||pointerDrag||event.isPrimary===false||busy||!canReorder||!current()||event.button>0)return;
-  event.preventDefault();pointerDrag={id:event.pointerId,key:handle.dataset.contactTypeDrag,handle,startY:event.clientY,target:handle.dataset.contactTypeDrag,moved:false};try{handle.setPointerCapture?.(event.pointerId);}catch{}
+  event.preventDefault();preview.begin(handle.dataset.contactTypeDrag);pointerDrag={id:event.pointerId,key:handle.dataset.contactTypeDrag,handle,startY:event.clientY,target:handle.dataset.contactTypeDrag,moved:false};try{handle.setPointerCapture?.(event.pointerId);}catch{}
  });
- list.addEventListener('pointermove',event=>{
+ const pointerMove=event=>{
   const drag=pointerDrag;if(!drag||drag.id!==event.pointerId)return;if(!current()){clearDrag();dialog.close();return;}event.preventDefault();
   if(Math.abs(event.clientY-drag.startY)>5)drag.moved=true;if(!drag.moved)return;
-  rowFor(drag.handle)?.classList.add('is-dragging');const row=rowFor(document.elementFromPoint?.(event.clientX,event.clientY));drag.target=row?.dataset.contactTypeRow||null;list.querySelectorAll('.is-drop-target').forEach(item=>item.classList.remove('is-drop-target'));row?.classList.add('is-drop-target');
+  rowFor(drag.handle)?.classList.add('is-dragging');const row=rowFor(document.elementFromPoint?.(event.clientX,event.clientY));drag.target=row?.dataset.contactTypeRow||null;list.querySelectorAll('.is-drop-target').forEach(item=>item.classList.remove('is-drop-target'));row?.classList.add('is-drop-target');if(row)preview.moveAt(row.dataset.contactTypeRow,event);
   const bounds=dialog.getBoundingClientRect?.();if(bounds){if(event.clientY<bounds.top+40)dialog.scrollTop-=14;else if(event.clientY>bounds.bottom-40)dialog.scrollTop+=14;}status.textContent='Solte o tipo na posição desejada.';
- });
- list.addEventListener('pointerup',event=>{const drag=pointerDrag;if(!drag||drag.id!==event.pointerId)return;event.preventDefault();const row=rowFor(document.elementFromPoint?.(event.clientX,event.clientY)),target=row?.dataset.contactTypeRow;clearDrag();if(drag.moved&&target)void reorder(drag.key,items.findIndex(item=>item.key===target));});
- list.addEventListener('pointercancel',event=>{if(!pointerDrag||pointerDrag.id!==event.pointerId)return;clearDrag();if(current()&&!busy)status.textContent='Ordenação cancelada.';});
+ };
+ const pointerUp=event=>{const drag=pointerDrag;if(!drag||drag.id!==event.pointerId)return;event.preventDefault();const hit=document.elementFromPoint?.(event.clientX,event.clientY),row=rowFor(hit),target=row?.dataset.contactTypeRow;if(drag.moved&&(target||hit&&list.contains(hit))){if(target)preview.moveAt(target,event);void commitPreview(drag.key);}else clearDrag();};
+ const pointerCancel=event=>{if(!pointerDrag||pointerDrag.id!==event.pointerId)return;clearDrag();if(current()&&!busy)status.textContent='Ordenação cancelada.';};
+ list.addEventListener('pointermove',pointerMove);list.addEventListener('pointerup',pointerUp);list.addEventListener('pointercancel',pointerCancel);
+ document.addEventListener?.('pointermove',pointerMove,{passive:false});document.addEventListener?.('pointerup',pointerUp);document.addEventListener?.('pointercancel',pointerCancel);
  busy=true;disable(true);try{if(await load())render();}catch(problem){if(current()){error.textContent=problem.message;error.hidden=false;status.textContent='Não foi possível carregar os tipos de contato.';}else dialog.close();}finally{busy=false;if(current())disable(false);}
  return dialog;
 }

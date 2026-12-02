@@ -916,7 +916,7 @@ html[data-theme="dark"] .brand-mark-image { filter: drop-shadow(0 7px 16px rgba(
 .admin-menu-heading{display:flex;justify-content:space-between;align-items:center;gap:24px;margin-bottom:22px}
 .admin-menu-heading h2{margin:0 0 7px;font-size:.875rem;letter-spacing:-.02em}.admin-menu-heading p{margin:0;color:var(--muted);font-size:.5625rem;line-height:1.5}
 .admin-access-context{flex:none;padding-left:18px;border-left:2px solid var(--line);text-align:right}.admin-access-context span,.admin-access-context strong,.admin-access-context small{display:block}.admin-access-context span{font-size:.4375rem;color:var(--muted)}.admin-access-context strong{margin:4px 0;font-size:.5625rem;color:var(--green-700)}.admin-access-context small{font-size:.4375rem;color:var(--muted)}
-.admin-menu{display:grid;gap:12px}.admin-menu>.admin-section{margin:0;box-shadow:none;scroll-margin-top:90px;transition:border-color .18s}.admin-menu>.admin-section:hover,.admin-menu>.admin-section[open]{border-color:var(--line-strong)}
+.admin-menu{display:grid;gap:12px;--account-section-title-size:.6875rem}.admin-menu>.admin-section{margin:0;box-shadow:none;scroll-margin-top:90px;transition:border-color .18s}.admin-menu>.admin-section:hover,.admin-menu>.admin-section[open]{border-color:var(--line-strong)}
 .admin-menu>.admin-section>summary{grid-template-columns:40px minmax(0,1fr) auto 18px;gap:14px;min-height:76px;padding:14px 18px}.admin-menu>.admin-section>summary>svg:last-child{grid-column:4;justify-self:end}.admin-menu>.admin-section>summary:focus-visible{outline:2px solid var(--green-600);outline-offset:-4px;border-radius:14px}.admin-menu>.admin-section[open]>summary{background:var(--surface-soft)}
 .admin-reading-setting{display:flex;align-items:center;gap:12px;margin:0 18px 18px;padding-top:16px;border-top:1px solid var(--line)}.admin-reading-setting>div{flex:1;min-width:0}.admin-reading-setting strong,.admin-reading-setting small{display:block}.admin-reading-setting strong{font-size:.5625rem}.admin-reading-setting small{margin-top:4px;font-size:.5rem;color:var(--muted)}.admin-reading-setting .ghost-button{flex:none}
 @media(max-width:640px){.admin-menu-heading{align-items:flex-start;flex-direction:column;gap:14px;margin-bottom:18px}.admin-menu-heading h2{font-size:.8125rem}.admin-access-context{padding:0;border:0;text-align:left}.admin-access-context span{display:inline;margin-right:8px}.admin-access-context strong{display:inline;font-size:.53125rem}.admin-access-context small{margin-top:5px}.admin-menu{gap:10px}.admin-menu>.admin-section>summary{grid-template-columns:34px minmax(0,1fr) 16px;gap:10px;padding:14px 12px;min-height:76px}.admin-menu>.admin-section>summary>svg:last-child{grid-column:3}.admin-menu>.admin-section>summary .admin-section-icon{width:34px;height:34px}.admin-menu>.admin-section>summary strong{font-size:.625rem}.admin-menu>.admin-section>summary small{font-size:.5rem;line-height:1.5}.admin-reading-setting{flex-wrap:wrap;margin:0 16px 16px}.admin-reading-setting .ghost-button{margin-left:46px}}
@@ -1774,7 +1774,7 @@ html[data-theme="dark"] .message-bubble a.message-link{color:#7dcfff}
 .meta-ad-card.is-dragging{opacity:.65;border-style:dashed;transform:none;z-index:1}
 .meta-ad-card.is-drop-target{border-color:var(--green-700);box-shadow:0 0 0 3px var(--green-100)}
 .meta-ad-card.is-dragging .meta-metric-drag{cursor:grabbing}
-.meta-ad-card.is-dragging .meta-card-summary,.meta-ad-card.is-drop-target .meta-card-summary{display:none}
+
 .meta-ad-card>span{font-family:inherit;font-size:.75rem;line-height:1.4}
 .meta-ad-card>small{font-family:inherit;font-size:.625rem;line-height:1.4}
 .meta-ad-card>strong{font-family:inherit;font-variant-numeric:tabular-nums;letter-spacing:-.035em;font-size:clamp(1.35rem,2vw,1.8rem);white-space:nowrap}
@@ -1914,3 +1914,8 @@ html[data-theme="dark"] .message-bubble a.message-link{color:#7dcfff}
  #view-pipeline .deal-list-task-slot{height:44px}
  #view-pipeline .pipeline-list-table td.deal-select-cell{padding-top:27px}
 }
+
+/* Account section headings share one size, including button entries. */
+#view-administration .admin-menu>.admin-section>summary>span>strong,
+#view-administration .admin-menu>.admin-section>.company-preference-row>span>strong{font-size:var(--account-section-title-size);line-height:1.35;font-weight:750}
+@media(max-width:640px){#view-administration .admin-menu{--account-section-title-size:.625rem}}

@@ -1,3 +1,4 @@
+import {whatsappNumberOptionLabel} from './whatsapp-number-label.js';
 const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clone=value=>JSON.parse(JSON.stringify(value));
 const types={start:['Início','→'],text:['Mensagem','T'],delay:['Espera','◷'],options:['Opções','☷'],hours:['Horário de atendimento','◴'],agent:['Agente Atenva','A'],human:['Atendimento humano','H'],end:['Encerrar fluxo','■']};
@@ -29,7 +30,7 @@ export async function renderChatbotsWorkspace(root,{api,isCurrent=()=>true,canEd
  const activeNode=()=>bot?.graph.nodes.find(node=>node.id===selected);
  const feedback=(message,error=false)=>{if(!alive())return;const node=root.querySelector('[data-chatbot-feedback]');if(node){node.textContent=message;node.setAttribute('role',error?'alert':'status');}};
  const changed=()=>{dirty=true;feedback('Modificações ainda não salvas.');};
- const numberLabel=number=>number.display_phone_number||number.verified_name||number.phone_number_id;
+ const numberLabel=whatsappNumberOptionLabel;
  const catalogOptions=(items,value,label)=>`<option value="">${label}</option>`+items.map(item=>`<option value="${escape(item.id)}" ${String(item.id)===String(value)?'selected':''}>${escape(item.name)}</option>`).join('');
  const graphOf=data=>({version:1,start_node_id:data?.start_node_id||null,nodes:clone(data?.nodes||[]),edges:clone(data?.edges||[])});
  function canLeave(){return!dirty||confirm('Descartar as alterações não salvas deste chatbot?');}

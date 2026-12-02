@@ -1,11 +1,12 @@
+import {whatsappNumberLabel,whatsappNumberSecondary} from './whatsapp-number-label.js';
 const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const positive=value=>Number.isSafeInteger(Number(value))&&Number(value)>0?Number(value):null;
 
 // This catalog is local to the active company and is requested only when its menu opens.
 export function mountWhatsAppNumbersAdmin(root,{api,initialRead=null,isCurrent=()=>true,canManage=false,canConnect=false,icon=()=>'',openModal,closeModals,toast=()=>{},onFacebook,document=root.ownerDocument}){
- if(!document.querySelector('link[data-whatsapp-numbers-style]')){const link=document.createElement('link');link.rel='stylesheet';link.href='/assets/whatsapp-numbers-admin.css?v=20261124.2';link.dataset.whatsappNumbersStyle='true';document.head.append(link);}
+ if(!document.querySelector('link[data-whatsapp-numbers-style]')){const link=document.createElement('link');link.rel='stylesheet';link.href='/assets/whatsapp-numbers-admin.css?v=20261202.1';link.dataset.whatsappNumbersStyle='true';document.head.append(link);}
  let catalog=null,loading=false,disposed=false,ticket=0,senderBusy=false;
- const busy=new Set(),drafts=new Map();
+ const busy=new Set(),drafts=new Map(),nameDrafts=new Map();
  const current=()=>!disposed&&root.isConnected&&isCurrent();
  const message=(card,text,error=false)=>{const node=card.querySelector('[data-whatsapp-route-message]');node.textContent=text;node.setAttribute('role',error?'alert':'status');node.classList.toggle('is-error',error);};
  const routeKey=route=>`${route?.pipeline_id||''}:${route?.stage_id||''}`;
@@ -19,13 +20,15 @@ export function mountWhatsAppNumbersAdmin(root,{api,initialRead=null,isCurrent=(
   const phone=card.dataset.whatsappPhone,number=catalog.numbers.find(item=>String(item.phone_number_id)===phone),pending=busy.has(phone)||senderBusy||loading,pipeline=card.querySelector('[data-whatsapp-pipeline]'),stage=card.querySelector('[data-whatsapp-stage]');
   pipeline.disabled=pending||!canManage;stage.disabled=pending||!canManage||!pipeline.value;
   card.querySelector('[data-whatsapp-save]').disabled=pending||!canManage;
+  const nameInput=card.querySelector('[data-whatsapp-friendly-name]'),nameSave=card.querySelector('[data-whatsapp-name-save]');if(nameInput)nameInput.disabled=pending||!canManage;if(nameSave)nameSave.disabled=pending||!canManage;
   card.querySelector('[data-whatsapp-default]').disabled=pending||!canManage||(number.route_state==='default'&&!pipeline.value);
   const sender=card.querySelector('[data-whatsapp-sender]');if(sender)sender.disabled=senderBusy||busy.size>0||loading||!canManage||!number.connected;
   card.setAttribute('aria-busy',String(pending));
  }
  function cardMarkup(number){
   const phone=String(number.phone_number_id),draft=drafts.get(phone),selection=draft||number.route||{},pipelineId=selection.pipeline_id,stageId=selection.stage_id,invalid=number.route_state==='invalid';
-  return `<article class="whatsapp-number-card" data-whatsapp-phone="${escape(phone)}"><header><span class="whatsapp-number-symbol" aria-hidden="true">${icon('whatsapp')}</span><div class="whatsapp-number-identity"><h3>${escape(number.display_phone_number||'Número cadastrado')}</h3><p>${escape(number.verified_name||'Nome não informado pela Meta')}</p><small>ID do número: ${escape(phone)}</small></div><div class="whatsapp-number-badges"><span class="whatsapp-number-status ${number.connected?'is-connected':'is-pending'}">${number.connected?'Conectado':'Conexão pendente'}</span><span class="whatsapp-number-sender" ${number.active?'':'hidden'}>Padrão de envio</span></div></header>
+  return `<article class="whatsapp-number-card" data-whatsapp-phone="${escape(phone)}"><header><span class="whatsapp-number-symbol" aria-hidden="true">${icon('whatsapp')}</span><div class="whatsapp-number-identity"><h3 data-whatsapp-number-title>${escape(whatsappNumberLabel(number))}</h3><p data-whatsapp-number-secondary>${escape(whatsappNumberSecondary(number))}</p><small>ID do número: ${escape(phone)}</small></div><div class="whatsapp-number-badges"><span class="whatsapp-number-status ${number.connected?'is-connected':'is-pending'}">${number.connected?'Conectado':'Conexão pendente'}</span><span class="whatsapp-number-sender" ${number.active?'':'hidden'}>Padrão de envio</span></div></header>
+   <form class="whatsapp-number-name-form" data-whatsapp-name-form><label>Nome deste WhatsApp<input name="friendly_name" data-whatsapp-friendly-name maxlength="80" autocomplete="off" value="${escape(nameDrafts.has(phone)?nameDrafts.get(phone):number.friendly_name||'')}" placeholder="Ex.: Comercial ou Atendimento"><small>Este nome aparece primeiro ao escolher um número na Atenva.</small></label><button type="submit" class="ghost-button" data-whatsapp-name-save>Salvar nome</button><p data-whatsapp-name-message class="whatsapp-number-message" role="status">${nameDrafts.has(phone)?'Alteração de nome ainda não salva.':''}</p></form>
    ${invalid?'<p class="whatsapp-number-warning" role="status">O destino anterior não está mais disponível. Escolha um funil e uma etapa válidos ou restaure a entrada padrão.</p>':''}
    <form class="whatsapp-number-route-form" data-whatsapp-route-form><div class="whatsapp-number-fields"><label>Funil de entrada<select data-whatsapp-pipeline name="pipeline_id">${pipelineOptions(pipelineId)}</select></label><label>Etapa de entrada<select data-whatsapp-stage name="stage_id">${stageOptions(pipelineId,stageId)}</select></label></div><div class="whatsapp-number-actions"><button class="primary-button" type="submit" data-whatsapp-save>Salvar destino</button><button class="ghost-button" type="button" data-whatsapp-default>Restaurar padrão</button>${number.active?'':`<button class="link-button" type="button" data-whatsapp-sender>Usar como padrão de envio</button>`}</div><p class="whatsapp-number-message" data-whatsapp-route-message role="status">${draft?'Alterações ainda não salvas.':number.route_state==='configured'?'Novos leads entram no destino selecionado.':invalid?'':'Novos leads seguem a entrada padrão da empresa.'}</p></form></article>`;
  }
@@ -34,7 +37,9 @@ export function mountWhatsAppNumbersAdmin(root,{api,initialRead=null,isCurrent=(
   const remember=()=>{drafts.set(phone,{pipeline_id:positive(pipeline.value),stage_id:positive(stage.value)});stage.setCustomValidity('');message(card,'Alterações ainda não salvas.');controls(card);};
   pipeline.onchange=()=>{if(!current()||busy.has(phone)||!canManage)return;const target=catalog.pipelines.find(item=>Number(item.id)===Number(pipeline.value));stage.innerHTML=stageOptions(target?.id,target?.stages?.[0]?.id);remember();};
   stage.onchange=()=>{if(current()&&!busy.has(phone)&&canManage)remember();};
-  card.querySelector('form').onsubmit=event=>{event.preventDefault();void save(card,false);};
+  card.querySelector('[data-whatsapp-route-form]').onsubmit=event=>{event.preventDefault();void save(card,false);};
+  card.querySelector('[data-whatsapp-name-form]').onsubmit=event=>{event.preventDefault();void saveName(card);};
+  card.querySelector('[data-whatsapp-friendly-name]').oninput=event=>{if(!current()||!canManage||busy.has(phone))return;const number=catalog.numbers.find(item=>String(item.phone_number_id)===phone),value=event.currentTarget.value;if(value===String(number.friendly_name||''))nameDrafts.delete(phone);else nameDrafts.set(phone,value);card.querySelector('[data-whatsapp-name-message]').textContent=nameDrafts.has(phone)?'Alteração de nome ainda não salva.':'';};
   card.querySelector('[data-whatsapp-default]').onclick=()=>void save(card,true);
   card.querySelector('[data-whatsapp-sender]')?.addEventListener('click',()=>void selectSender(card));
   controls(card);
@@ -55,6 +60,21 @@ export function mountWhatsAppNumbersAdmin(root,{api,initialRead=null,isCurrent=(
    if(!next.numbers.some(item=>String(item.phone_number_id)===phone))throw Error('O número não está mais disponível. Atualize a lista.');
    catalog={...catalog,pipelines:next.pipelines,numbers:catalog.numbers.map(item=>String(item.phone_number_id)===phone?next.numbers.find(saved=>String(saved.phone_number_id)===phone):item)};drafts.delete(phone);busy.delete(phone);const saved=updateCard(phone);if(saved)message(saved,reset?'Entrada padrão restaurada.':'Destino salvo. A alteração vale para os próximos leads.');
   }catch(error){if(current()&&card.isConnected)message(card,error.message,true);}
+  finally{busy.delete(phone);if(current())root.querySelectorAll('[data-whatsapp-phone]').forEach(controls);}
+ }
+ async function saveName(card){
+  const phone=card.dataset.whatsappPhone;if(!current()||!canManage||busy.has(phone)||senderBusy||loading)return;
+  const input=card.querySelector('[data-whatsapp-friendly-name]'),feedback=card.querySelector('[data-whatsapp-name-message]'),number=catalog.numbers.find(item=>String(item.phone_number_id)===phone);
+  const notify=(text,error=false)=>{feedback.textContent=text;feedback.setAttribute('role',error?'alert':'status');feedback.classList.toggle('is-error',error);};
+  const name=input.value.trim();if(name===String(number.friendly_name||'')){nameDrafts.delete(phone);notify('Este nome já está salvo.');return;}
+  if(name.length>80||/[\u0000-\u001f\u007f]/.test(input.value)){notify('Use um nome de até 80 caracteres, sem quebras de linha.',true);return;}
+  nameDrafts.set(phone,input.value);busy.add(phone);root.querySelectorAll('[data-whatsapp-phone]').forEach(controls);notify('Salvando nome…');
+  try{const next=validate(await api(`/api/administration/whatsapp/numbers/${encodeURIComponent(phone)}/name`,{method:'PUT',body:{friendly_name:input.value}}));if(!current())return;
+   const saved=next.numbers.find(item=>String(item.phone_number_id)===phone);if(!saved)throw Error('O número não está mais disponível. Atualize a lista.');
+   number.friendly_name=saved.friendly_name||null;nameDrafts.delete(phone);input.value=number.friendly_name||'';
+   card.querySelector('[data-whatsapp-number-title]').textContent=whatsappNumberLabel(number);card.querySelector('[data-whatsapp-number-secondary]').textContent=whatsappNumberSecondary(number);
+   notify(number.friendly_name?'Nome salvo. Ele será usado nas seleções deste WhatsApp.':'Nome removido. O telefone será exibido nas seleções.');
+  }catch(error){if(current()&&card.isConnected)notify(error.message,true);}
   finally{busy.delete(phone);if(current())root.querySelectorAll('[data-whatsapp-phone]').forEach(controls);}
  }
  async function selectSender(card){

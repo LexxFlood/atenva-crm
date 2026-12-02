@@ -836,7 +836,7 @@ test('agente possui laboratório e correção viva dentro das conversas',()=>{
   assert.match(app,/import\('\.\/assets\/agent-workspace\.js'\)/);
   assert.match(agentWorkspace,/Laboratório do agente/);assert.match(agentWorkspace,/Playbook vivo/);assert.match(app,/data-correct-ai/);assert.match(app,/Autoevolução supervisionada/);assert.match(agentWorkspace,/\/api\/agent\/preview/);assert.match(agentWorkspace,/\/api\/agent\/learning/);
   assert.match(agentWorkspace,/Modelo pronto/);assert.match(agentWorkspace,/Regras realmente aplicadas/);assert.match(agentWorkspace,/Nenhuma regra evolutiva foi aplicada nesta resposta/);
-  assert.match(html,/id="knowledge-form"[\s\S]*Contexto livre/);assert.match(html,/não há categorias obrigatórias/);assert.doesNotMatch(html,/id="knowledge-form"[\s\S]{0,1200}<label>Categoria<select name="category">/);
+  assert.match(html,/id="knowledge-form"[\s\S]*Contexto livre/);assert.doesNotMatch(html.match(/<form id="knowledge-form">[\s\S]*?<\/form>/)?.[0]||'',/name="category"[^>]*\brequired\b/);assert.doesNotMatch(html,/id="knowledge-form"[\s\S]{0,1200}<label>Categoria<select name="category">/);
   assert.match(readFileSync(join(root,'public/assets/product-tour.js'),'utf8'),/selector:'\[data-add-knowledge\]'/);
   assert.match(css,/\.agent-learning-lab/);assert.match(css,/\.ai-correction-button/);
 });

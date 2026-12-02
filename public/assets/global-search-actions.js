@@ -19,7 +19,7 @@ const aliases={
 // These entries only open existing screens or forms. Selecting a search result
 // never submits a form, sends a message or changes a business automatically.
 export function buildSearchActions(user,visibleViews=[]){
- const visible=new Map(visibleViews.filter(item=>item?.view&&item?.label&&(!isAgentKnowledgeView(item.view)||canAccessAgentKnowledge(user))).map(item=>[item.view,item]));
+ const visible=new Map(visibleViews.filter(item=>item?.view&&item?.label&&(!isAgentKnowledgeView(item.view)||canAccessAgentKnowledge(user,item.view))).map(item=>[item.view,item]));
  const admin=Boolean(isPlatformOperator(user)||user?.role==='admin'||['owner','admin'].includes(user?.companyRole));
  const platform=isPlatformOperator(user),settings=canOpenAccountSettings(user),readOnly=!platform&&(user?.companyRole||user?.role)==='agent';
  if(hasActiveCompany(user))visible.set('support',{view:'support',label:'Contato com suporte'});else visible.delete('support');

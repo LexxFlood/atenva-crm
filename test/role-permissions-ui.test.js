@@ -40,3 +40,19 @@ test('a stale company permission dialog cannot send its draft',async()=>{
   current=false;await dom.save.onclick();assert.equal(calls.length,1);
  }finally{dom.restore();}
 });
+
+
+test('Agent, Knowledge and contact-type grants are independently configurable for both levels',async()=>{
+ const dom=permissionDom(),calls=[];
+ try{
+  await openRolePermissions({companyName:'Cliente',api:async(path,options={})=>{calls.push({path,options});return {revision:1,roles:options.body?.roles||roles()};}});
+  const keys=['agent.access','knowledge.access','contact_types.create','contact_types.edit','contact_types.delete','contact_types.reorder'];
+  for(const role of ['manager','agent'])for(const key of keys){
+   assert.match(dom.content.innerHTML,new RegExp(`data-role="${role}" data-permission-key="${key.replaceAll('.','\\.')}"`));
+   assert.doesNotMatch(dom.content.innerHTML,new RegExp(`data-role="${role}" data-permission-key="${key.replaceAll('.','\\.')}"[^>]*data-fixed-permission`));
+   dom.content.onchange({target:{dataset:{role,permissionKey:key},checked:role==='agent'}});
+  }
+  await dom.save.onclick();const saved=calls.find(call=>call.options.method==='PUT').options.body.roles;
+  for(const key of keys){assert.equal(saved.agent[key],true);assert.equal(saved.manager[key],false);}
+ }finally{dom.restore();}
+});

@@ -15,6 +15,8 @@ import { CONTENT_APPROVAL_COMPANY_SLUG } from './assets/content-approval-scope.j
 import {canUse} from './assets/role-permission-policy.js';
 import {isPlatformOperator,hasActiveCompany,canOpenAccountSettings} from './assets/account-access-policy.js';
 import {canAccessAgentKnowledge,isAgentKnowledgeView} from './assets/agent-knowledge-access-policy.js';
+import {whatsappNumberLabel} from './assets/whatsapp-number-label.js';
+import {bindKnowledgeFileInput,prepareKnowledgeDraft} from './assets/knowledge-file-import.js';
 import {applyPermissionControls,observePermissionControls} from './assets/permission-controls.js';
 import {lossReasonReport} from './assets/loss-reason-report.js';
 import {padockIcons,companyProductTour} from './assets/padock-tour.js';
@@ -842,10 +844,10 @@ function showApp(user) {
   document.querySelector('#profile-role').textContent = platform ? 'Administração da plataforma' : 'Perfil atual';
   document.querySelector('#profile-context-label').textContent = platform ? 'Contas de clientes' : 'Perfil da empresa';
   document.querySelectorAll('.admin-only').forEach(element => { element.hidden = !(hasCompany&&(user.role === 'admin' || ['owner','admin'].includes(user.companyRole))); });
-  document.querySelectorAll('.account-settings-only').forEach(element=>{element.hidden=!canOpenAccountSettings(user);});
+  document.querySelectorAll('.account-settings-only').forEach(element=>{element.hidden=Boolean(state.managementWorkspace)||!canOpenAccountSettings(user);});
   document.querySelectorAll('.platform-only').forEach(element=>{element.hidden=!platform;});
   document.querySelectorAll('.company-support-only').forEach(element=>{element.hidden=!hasCompany;});
-  document.querySelectorAll('.nav-item').forEach(button=>{if(isAgentKnowledgeView(button.dataset.view))button.hidden=button.hidden||!canAccessAgentKnowledge(user);});
+  document.querySelectorAll('.nav-item').forEach(button=>{if(isAgentKnowledgeView(button.dataset.view))button.hidden=button.hidden||!canAccessAgentKnowledge(user,button.dataset.view);});
   if(!hasCompany)document.querySelectorAll('.nav-item').forEach(button=>{button.hidden=button.dataset.view!=='platform-administration';});
   document.querySelectorAll('[data-nav-group]').forEach(group=>{
     group.hidden=!hasCompany&&!(state.managementWorkspace&&group.dataset.navGroup==='main');
@@ -861,7 +863,7 @@ function showApp(user) {
   document.querySelector('#eyebrow').textContent = new Intl.DateTimeFormat('pt-BR', { weekday: 'long', day: '2-digit', month: 'long' }).format(new Date());
   loadCompanySwitcher(()=>startup?startup.read('/api/companies'):api('/api/companies'));
   if(startup){
-    if(canAccessAgentKnowledge(user))startup.read('/api/agent/config').then(config=>{if(state.user!==user||appScope!==scopedPreference('app-session'))return;state.agentConfig=config;updateAgentNavigation(config);}).catch(()=>{});
+    if(canAccessAgentKnowledge(user,'agent'))startup.read('/api/agent/config').then(config=>{if(state.user!==user||appScope!==scopedPreference('app-session'))return;state.agentConfig=config;updateAgentNavigation(config);}).catch(()=>{});
     refreshNotifications(false,()=>startup.read('/api/notifications/summary'));
     void loadHealth(()=>startup.read('/api/notifications/summary'));
   }
@@ -2699,8 +2701,8 @@ async function ensureContactTypes({fresh=false}={}){
 }
 async function manageContactTypes({readOnly=false}={}){
  const context=lazyWorkspaceContext('administration'),{openContactTypes}=await import('./assets/contact-types-editor.js');if(!context.isCurrent())return;
- const role=state.user?.companyRole||state.user?.role,allowed=!readOnly&&(isPlatformOperator(state.user)||['owner','admin'].includes(role));
- return openContactTypes({api:context.api,isCurrent:context.isCurrent,permissions:{create:allowed,edit:allowed,delete:allowed},onChange:items=>{if(!context.isCurrent())return;setContactTypes(items);companyContactTypes={scope:contactTypesScope(),items,at:Date.now(),pending:null};invalidateViewData('/api/contact-types');}});
+ const permissions=Object.fromEntries(['create','edit','delete','reorder'].map(action=>[action,!readOnly&&canUse(state.user,`contact_types.${action}`)]));
+ return openContactTypes({api:context.api,isCurrent:context.isCurrent,permissions,onChange:items=>{if(!context.isCurrent())return;setContactTypes(items);companyContactTypes={scope:contactTypesScope(),items,at:Date.now(),pending:null};invalidateViewData('/api/contact-types');}});
 }
 
 let taskCatalog={scope:'',items:defaultTaskTypes,at:0,pending:null};
@@ -3223,7 +3225,7 @@ async function openAutomaticAdvancementSettings(options={}){
 }
 
 
-function lazyWorkspaceContext(view){const scope=scopedPreference('lazy-workspace'),session=csrfToken,navigation=navigationToken,permissionSignature=()=>JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),Boolean(state.user?.isPlatformAdmin),Boolean(state.user?.isPlatformOwner),state.user?.permissions]),permissions=permissionSignature();const isCurrent=()=>Boolean(state.user)&&(!isAgentKnowledgeView(view)||canAccessAgentKnowledge(state.user))&&state.view===view&&scope===scopedPreference('lazy-workspace')&&session===csrfToken&&navigation===navigationToken&&permissions===permissionSignature();const stale=()=>Object.assign(new Error('A visualização foi alterada.'),{staleRequest:true});return {isCurrent,api:async(...args)=>{if(!isCurrent())throw stale();const result=await api(...args);if(!isCurrent())throw stale();return result;},toast:(...args)=>{if(isCurrent())toast(...args);}};}
+function lazyWorkspaceContext(view){const scope=scopedPreference('lazy-workspace'),session=csrfToken,navigation=navigationToken,permissionSignature=()=>JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),Boolean(state.user?.isPlatformAdmin),Boolean(state.user?.isPlatformOwner),state.user?.permissions]),permissions=permissionSignature();const isCurrent=()=>Boolean(state.user)&&(!isAgentKnowledgeView(view)||canAccessAgentKnowledge(state.user,view))&&state.view===view&&scope===scopedPreference('lazy-workspace')&&session===csrfToken&&navigation===navigationToken&&permissions===permissionSignature();const stale=()=>Object.assign(new Error('A visualização foi alterada.'),{staleRequest:true});return {isCurrent,api:async(...args)=>{if(!isCurrent())throw stale();const result=await api(...args);if(!isCurrent())throw stale();return result;},toast:(...args)=>{if(isCurrent())toast(...args);}};}
 
 let supportWorkspace;
 async function renderSupport(){
@@ -3260,14 +3262,14 @@ async function renderKnowledge() {
     state.knowledge=catalog.documents;
   }catch(error){if(!current())return;host.classList.remove('is-loading');host.innerHTML=`<div class="section-head"><div><h2>Conhecimento</h2><p>Playbooks e informações usadas pelo agente deste número.</p></div></div><div class="knowledge-load-error">${icon('info')}<div><h3>Não foi possível carregar o conhecimento</h3><p>${escapeHtml(error.message)}</p><button class="primary-button" id="retry-knowledge">Tentar novamente</button></div></div>`;host.querySelector('#retry-knowledge').addEventListener('click',renderKnowledge);return;}
   host.classList.remove('is-loading');
-  const agentName=state.agentConfig?.phone_number_id===selection.current()?state.agentConfig.name:'Atenva',learningContext=context,canLearn=['admin','manager'].includes(state.user?.role)||['owner','admin','manager'].includes(state.user?.companyRole),channel=selection.channels().find(item=>item.phone_number_id===selection.current()),channelLabel=channel?.display_phone_number||channel?.phone_number_id||'';
+  const agentName=state.agentConfig?.phone_number_id===selection.current()?state.agentConfig.name:'Atenva',learningContext=context,canLearn=canAccessAgentKnowledge(state.user,'knowledge'),channel=selection.channels().find(item=>item.phone_number_id===selection.current()),channelLabel=channel?whatsappNumberLabel(channel):'';
   const activeDocuments=state.knowledge.filter(doc=>doc.status==='active');
   host.innerHTML = `<div class="section-head"><div><h2>Conhecimento do ${escapeHtml(agentName)}</h2><p>Regras gerais e fontes oficiais para o agente${channelLabel?' de '+escapeHtml(channelLabel):''}.</p></div><div class="section-actions">${canLearn?`<button type="button" class="ghost-button" data-learn-conversations>${icon('sparkles')} Aprender com as conversas</button>`:''}<button class="primary-button" data-add-knowledge>${icon('plus')} Adicionar fonte</button></div></div><div class="knowledge-channel-toolbar">${agentChannelPicker(selection.channels(),selection.current(),{attribute:'data-knowledge-channel',label:'Base de conhecimento por número'})}<p>As fontes definem as regras gerais. “Aprender com as conversas” reúne o estilo de atendimento deste número; os ajustes do dia a dia são definidos no chat do Agente Atenva.</p></div>${activeDocuments.length?`<div class="knowledge-grid">${activeDocuments.map(doc => `<article class="knowledge-card ${doc.conflict_count?'has-conflict':''}"><header><span class="doc-icon">${icon('book')}</span><span class="knowledge-actions"><button data-edit-doc="${doc.id}" title="Editar">${icon('settings')}</button><button data-archive-doc="${doc.id}" title="Arquivar">${icon('trash')}</button></span></header><div><span class="status-badge">${escapeHtml(doc.category)}</span>${doc.is_authoritative?'<span class="source-badge official">Fonte oficial</span>':''}${doc.conflict_count?`<span class="source-badge conflict">${doc.conflict_count} conflito(s)</span>`:''}</div><h3>${escapeHtml(doc.title)}</h3><p>${escapeHtml(doc.content)}</p><div class="knowledge-footer"><span>Prioridade ${doc.priority} · versão ${doc.version}</span><span>Atualizado ${relativeTime(doc.updated_at)}</span></div></article>`).join('')}</div>`:`<div class="knowledge-empty">${icon('book')}<h3>Comece pelo playbook deste número</h3><p>Adicione orientações comerciais, serviços, objeções, preços e regras. O ${escapeHtml(agentName)} usará esse conteúdo nos atendimentos deste número.</p><button class="primary-button" data-add-knowledge>${icon('plus')} Adicionar primeiro conhecimento</button></div>`}`;
   host.querySelector('[data-knowledge-channel]')?.addEventListener('change',async event=>{if(!current())return;knowledgeFormContext=null;try{if(!await confirmAgentChannel('knowledge',{preferredPhone:event.currentTarget.value,change:true}))return;await renderKnowledge();}catch(error){if(base.isCurrent())toast('Não foi possível abrir o conhecimento',error.message,'error');}});
   host.querySelector('[data-learn-conversations]')?.addEventListener('click',async()=>{try{const {openConversationLearning}=await import('./assets/conversation-learning.js');if(!current()||!learningContext.isCurrent())return;openConversationLearning({api:learningContext.api,isCurrent:()=>current()&&learningContext.isCurrent(),channelLabel,autoStart:true,onDocument:async()=>{if(current())await renderKnowledge();},onComplete:async job=>{if(current()){toast('Análise concluída',job.document_available?'O documento já está na lista de Conhecimento deste número.':'Leitura concluída sem padrões humanos suficientes.');await renderKnowledge();}}});}catch(error){if(current())toast('Não foi possível abrir',error.message,'error');}});
   host.querySelectorAll('[data-add-knowledge]').forEach(button=>button.addEventListener('click', () => {if(!current())return;knowledgeFormContext=context;knowledgeSaveSequence++;const form=document.querySelector('#knowledge-form');const save=form.querySelector('[type="submit"]');if(save)save.disabled=false;form.reset();form.elements.id.value='';document.querySelector('#knowledge-modal-title').textContent='Novo conhecimento'+(channelLabel?' · '+channelLabel:'');openModal('knowledge-modal'); }));
   const documentsById=new Map(activeDocuments.map(doc=>[doc.id,doc]));
-  host.querySelectorAll('[data-edit-doc]').forEach(button=>button.addEventListener('click',()=>{if(!current())return;const doc=documentsById.get(Number(button.dataset.editDoc));if(!doc)return;knowledgeFormContext=context;knowledgeSaveSequence++;const form=document.querySelector('#knowledge-form');const save=form.querySelector('[type="submit"]');if(save)save.disabled=false;form.elements.id.value=doc.id;form.elements.title.value=doc.title;form.elements.category.value=doc.category;form.elements.content.value=doc.content;form.elements.priority.value=doc.priority||50;form.elements.is_authoritative.checked=Boolean(doc.is_authoritative);document.querySelector('#knowledge-modal-title').textContent='Editar conhecimento'+(channelLabel?' · '+channelLabel:'');openModal('knowledge-modal');}));
+  host.querySelectorAll('[data-edit-doc]').forEach(button=>button.addEventListener('click',()=>{if(!current())return;const doc=documentsById.get(Number(button.dataset.editDoc));if(!doc)return;knowledgeFormContext=context;knowledgeSaveSequence++;const form=document.querySelector('#knowledge-form');const save=form.querySelector('[type="submit"]');if(save)save.disabled=false;form.reset();form.elements.id.value=doc.id;form.elements.title.value=doc.title;form.elements.category.value=doc.category;form.elements.content.value=doc.content;form.elements.priority.value=doc.priority??50;form.elements.is_authoritative.checked=Boolean(doc.is_authoritative);document.querySelector('#knowledge-modal-title').textContent='Editar conhecimento'+(channelLabel?' · '+channelLabel:'');openModal('knowledge-modal');}));
   host.querySelectorAll('[data-archive-doc]').forEach(button=>button.addEventListener('click',async()=>{
     if(!current()||button.disabled)return;button.disabled=true;
     try{await context.api(`/api/knowledge/${button.dataset.archiveDoc}`,{method:'DELETE'});if(current()){toast('Fonte arquivada','O agente deste número deixou de usar este conteúdo.');await renderKnowledge();}}
@@ -3385,7 +3387,7 @@ function rememberedWorkspaceView(){
  if(dealIdFromHash(location.hash))return 'deal';
  let saved='';try{saved=localStorage.getItem(scopedPreference('last-view'))||'';}catch{}
  const view=restoredWorkspaceView(location.hash,saved,canOpenAccountSettings(state.user),{canPlatform:isPlatformOperator(state.user),hasCompany:hasActiveCompany(state.user)});
- return isAgentKnowledgeView(view)&&!canAccessAgentKnowledge(state.user)?'overview':view;
+ return isAgentKnowledgeView(view)&&!canAccessAgentKnowledge(state.user,view)?'overview':view;
 }
 let navigationToken = 0,navigationIntent=0;
 
@@ -3397,7 +3399,7 @@ async function navigate(view, payload, {force=false,fromHistory=false}={}) {
   if(view==='platform-administration'&&!isPlatformOperator(state.user))view='overview';
   if(!state.managementWorkspace&&!hasActiveCompany(state.user)&&isPlatformOperator(state.user))view='platform-administration';
   if(view==='administration'&&!canOpenAccountSettings(state.user))view='overview';
-  if(isAgentKnowledgeView(view)&&!canAccessAgentKnowledge(state.user))view='overview';
+  if(isAgentKnowledgeView(view)&&!canAccessAgentKnowledge(state.user,view))view='overview';
   if (!renderers[view]) return;
   const loadKey = () => `${scopedPreference('view-load')}:${view}:${navigationToken}`;
   if(state.view===view&&!force&&!payload){const pending=viewLoads.get?.(loadKey());if(pending)return pending;}
@@ -3486,7 +3488,7 @@ function scheduleWorkspaceCodeWarmup(view,token){
 }
 function warmWorkspace(view){
  if(state.managementWorkspace&&!hasActiveCompany(state.user))return;
- if(!state.user||(isAgentKnowledgeView(view)&&!canAccessAgentKnowledge(state.user))||state.view===view||document.hidden||navigator.connection?.saveData||workspaceWarmCount>=2)return;
+ if(!state.user||(isAgentKnowledgeView(view)&&!canAccessAgentKnowledge(state.user,view))||state.view===view||document.hidden||navigator.connection?.saveData||workspaceWarmCount>=2)return;
  const selected=['agent','knowledge'].includes(view)?createAgentChannelSelection({state,scopedPreference,storage:localStorage}).current():null;
  const key=JSON.stringify([scopedPreference('workspace-warm'),csrfToken,view,selected,state.user.role,state.user.companyRole,state.user.permissions]);if(workspaceWarmJobs.has(key))return workspaceWarmJobs.get(key);
  workspaceWarmCount++;
@@ -3772,7 +3774,7 @@ document.addEventListener('keydown', event => { if (event.key === 'Escape'&&!doc
 let searchModulePromise=null,globalSearchTicket=0;
 function globalSearchAuthority(){return JSON.stringify([scopedPreference('record-search'),csrfToken,globalSearchTicket,state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),Boolean(state.user?.isPlatformAdmin),Boolean(state.user?.isPlatformOwner),state.user?.permissions]);}
 function globalSearchScope(){return globalSearchAuthority()+':'+navigationToken;}
-function globalSearchVisibleViews(){return [...document.querySelectorAll('.nav-item:not([hidden])')].filter(button=>!button.closest('[hidden]')&&(!isAgentKnowledgeView(button.dataset.view)||canAccessAgentKnowledge(state.user))).map(button=>({view:button.dataset.view,label:button.querySelector('span')?.textContent||button.title}));}
+function globalSearchVisibleViews(){return [...document.querySelectorAll('.nav-item:not([hidden])')].filter(button=>!button.closest('[hidden]')&&(!isAgentKnowledgeView(button.dataset.view)||canAccessAgentKnowledge(state.user,button.dataset.view))).map(button=>({view:button.dataset.view,label:button.querySelector('span')?.textContent||button.title}));}
 async function openGlobalSearch() {
   if(state.managementWorkspace)return;
   const ticket=++globalSearchTicket,scope=globalSearchScope();
@@ -3806,16 +3808,15 @@ document.querySelector('#global-search').addEventListener('click',openGlobalSear
 document.querySelector('#global-search').setAttribute('aria-label','Pesquisar no Atenva');
 const searchShortcut=document.querySelector('#global-search kbd');if(searchShortcut)searchShortcut.textContent=/Mac|iPhone|iPad/.test(navigator.platform)?'⌘ K':'Ctrl K';
 
+bindKnowledgeFileInput(document.querySelector('#knowledge-form'),{getContext:()=>knowledgeFormContext});
 document.querySelector('#knowledge-form').addEventListener('submit', async event => {
   event.preventDefault();const context=knowledgeFormContext;if(!context?.isCurrent())return;
-  const form=event.currentTarget,button=form.querySelector('[type="submit"]');if(button?.disabled)return;const saveSequence=++knowledgeSaveSequence;if(button)button.disabled=true;
+  const form=event.currentTarget,button=form.querySelector('[type="submit"]');if(button?.disabled)return;const saveSequence=++knowledgeSaveSequence,current=()=>context.isCurrent()&&knowledgeFormContext===context&&saveSequence===knowledgeSaveSequence&&!document.querySelector('#knowledge-modal')?.hidden;if(button)button.disabled=true;
   try{
-   const values=new FormData(form),file=values.get('playbook');
-   if(file?.size){values.set('content',await file.text());if(!context.isCurrent())return;if(!values.get('title'))values.set('title',file.name.replace(/\.[^.]+$/,''));values.set('category','Playbook');}
-   const data={id:values.get('id'),title:values.get('title'),category:values.get('category'),content:values.get('content'),priority:Number(values.get('priority')||50),is_authoritative:values.has('is_authoritative')};
+   const data=await prepareKnowledgeDraft(form,{api:context.api,isCurrent:current,context,values:new FormData(form)});if(!current())return;
    await context.api(data.id?`/api/knowledge/${data.id}`:'/api/knowledge',{method:data.id?'PUT':'POST',body:data});
-   if(!context.isCurrent())return;knowledgeFormContext=null;closeModals();form.reset();toast('Conhecimento atualizado','Os próximos atendimentos deste número usarão estas orientações.');await renderKnowledge();
-  }catch(error){if(context.isCurrent())toast('Não foi possível salvar o conhecimento',error.message,'error');}
+   if(!current())return;knowledgeFormContext=null;closeModals();form.reset();toast('Conhecimento atualizado','Os próximos atendimentos deste número usarão estas orientações.');await renderKnowledge();
+  }catch(error){if(current()&&!error.staleRequest)toast('Não foi possível salvar o conhecimento',error.message,'error');}
   finally{if(button&&saveSequence===knowledgeSaveSequence)button.disabled=false;}
 });
 
@@ -3892,7 +3893,7 @@ document.querySelector('#company-form').addEventListener('submit',async event=>{
 document.querySelector('#template-form').addEventListener('submit',async event=>{event.preventDefault();const button=event.currentTarget.querySelector('[type=submit]');button.disabled=true;try{await api('/api/message-templates',{method:'POST',body:Object.fromEntries(new FormData(event.currentTarget))});closeModals();toast('Modelo salvo','A mensagem já pode ser selecionada em uma campanha.');await renderCampaigns(state.selectedCampaignId);}catch(error){toast('Não foi possível salvar',error.message,'error');}finally{button.disabled=false;}});
 
 let systemTourIndex=0,systemTourPaint=0;let activeTourTarget=null;let activeTourClickHandler=null;
-const currentProductTour=()=>{const tour=companyProductTour(state.user?.companySlug,{version:productTourVersion,steps:systemTourSteps});return {...tour,steps:tour.steps.filter(step=>!isAgentKnowledgeView(step.view)||canAccessAgentKnowledge(state.user))};};
+const currentProductTour=()=>{const tour=companyProductTour(state.user?.companySlug,{version:productTourVersion,steps:systemTourSteps});return {...tour,steps:tour.steps.filter(step=>!isAgentKnowledgeView(step.view)||canAccessAgentKnowledge(state.user,step.view))};};
 const tourPreference=key=>scopedPreference(`product-tour:${currentProductTour().version}:${key}`);
 function clearTourTarget(){if(activeTourTarget&&activeTourClickHandler)activeTourTarget.removeEventListener('click',activeTourClickHandler,true);activeTourTarget?.classList.remove('tour-target');activeTourTarget=null;activeTourClickHandler=null;}
 function stopSystemTour(completed=false){systemTourPaint++;const host=document.querySelector('#product-tour');host.hidden=true;clearTourTarget();if(completed){localStorage.setItem(tourPreference('complete'),'1');localStorage.setItem(tourPreference('index'),String(currentProductTour().steps.length));toast('Tour concluído','Você pode reabrir o tutorial quando quiser.');}}
@@ -4188,6 +4189,15 @@ async function refreshLevelPermissions(){
   user.permissions=permissions;
   recentViews.clear();
   applyPermissionControls(document,user);
+  document.querySelectorAll('.nav-item').forEach(button=>{if(isAgentKnowledgeView(button.dataset.view))button.hidden=Boolean(state.managementWorkspace)||!canAccessAgentKnowledge(user,button.dataset.view);});
+  document.querySelectorAll('.account-settings-only').forEach(element=>{element.hidden=Boolean(state.managementWorkspace)||!canOpenAccountSettings(user);});
+  invalidateAgentChannelVisit();
+  if((isAgentKnowledgeView(state.view)&&!canAccessAgentKnowledge(user,state.view))||(state.view==='administration'&&!canOpenAccountSettings(user))){
+   closeModals();
+   await navigate('overview',undefined,{force:true});
+  }else if(isAgentKnowledgeView(state.view)||state.view==='administration'){
+   await navigate(state.view,undefined,{force:true});
+  }
  }catch{}finally{permissionRefreshPending=false;}
 }
 window.addEventListener('focus',()=>void refreshLevelPermissions());setInterval(()=>void refreshLevelPermissions(),30000);

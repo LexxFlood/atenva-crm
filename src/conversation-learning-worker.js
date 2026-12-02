@@ -1,17 +1,15 @@
 import {get,run,now} from './db.js';
-import {privateCompanyAllowed} from './private-company.js';
+import {requireCurrentCompanyPermission} from './role-permissions.js';
 import {claimConversationLearningBatch,completeConversationLearningBatch,applyConversationLearningBatch,failConversationLearningBatch,pendingConversationLearningJobIds} from './conversation-learning.js';
 import {resolveAgentChannel} from './agent-channel-scope.js';
 
 const denied=()=>Object.assign(new Error('Seu acesso não permite analisar as conversas desta empresa.'),{statusCode:403});
 export function requireConversationLearningAccess(context){
- const id=Number(context?.user?.id),companyId=Number(context?.user?.companyId);
- const user=get('SELECT * FROM users WHERE id=? AND is_active=1',[id]);
- const company=get("SELECT * FROM company_profiles WHERE id=? AND deleted_at IS NULL AND (status='active' OR(status='trial' AND(trial_ends_at IS NULL OR datetime(trial_ends_at)>datetime('now'))))",[companyId]);
- const membership=user&&company&&get('SELECT role FROM user_company_memberships WHERE user_id=? AND company_id=? AND is_active=1',[id,companyId]);
- if(!user||!company||!privateCompanyAllowed(companyId,user)||!user.is_master&&!['owner','admin','manager'].includes(membership?.role))throw denied();
- return {companyId,userId:user.id};
+ const user=get('SELECT is_master FROM users WHERE id=? AND is_active=1',[Number(context?.user?.id)]);
+ const {companyId,userId}=requireCurrentCompanyPermission({...context,user:{...context?.user,isMaster:Number(user?.is_master)===1}},'knowledge.access');
+ return {companyId,userId};
 }
+
 function backgroundAllowed(companyId,jobId){
  const job=get('SELECT created_by,phone_number_id FROM conversation_learning_jobs WHERE id=? AND company_id=?',[jobId,companyId]);
  if(!job)return false;
