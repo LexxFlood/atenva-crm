@@ -3383,7 +3383,7 @@ async function renderApprovalWorkspace(){
 }
 
 const renderers = { 'content-approval':renderApprovalWorkspace, 'padock-orders':()=>renderPadock('padock-orders'),'padock-quotes':()=>renderPadock('padock-quotes'),'padock-clients':()=>renderPadock('padock-clients'),'padock-finance':()=>renderPadock('padock-finance'),'padock-fiscal':()=>renderPadock('padock-fiscal'),'padock-print':()=>renderPadock('padock-print'), forms:renderForms, overview: options=>state.user?.companySlug==='padock-camiseteria'?renderPadock('overview'):renderOverview(options), inbox: preselectedId=>renderInbox(preselectedId,{loadContactTypes:true}), email:renderEmail, deal:renderDealPage, pipeline: renderPipeline, qualification: renderQualification, contacts: renderContacts, automations:renderAutomations, tasks: renderTasks, agent: renderAgent, knowledge: renderKnowledge, 'meta-ads': renderChannels, meta: renderMeta, administration: renderAdministration, 'platform-administration': renderPlatformAdministration, support:renderSupport };
-for(const view of ['deal','administration']){const render=renderers[view];renderers[view]=async(...args)=>{const token=navigationToken,scope=contactTypesScope();await ensureContactTypes();if(token!==navigationToken||scope!==contactTypesScope()||state.view!==view)return;return render(...args);};}
+renderers.deal=async payload=>{const token=navigationToken,scope=contactTypesScope();await ensureContactTypes();if(token!==navigationToken||scope!==contactTypesScope()||state.view!=='deal')return;return renderDealPage(payload);};
 const titles = { 'content-approval':'Aprovação de conteúdo', 'padock-orders':'Pedidos','padock-quotes':'Orçamentos','padock-clients':'Clientes','padock-finance':'Financeiro','padock-fiscal':'Notas fiscais','padock-print':'Ordens de produção', forms:'Formulários', overview: 'Visão geral', inbox: 'Conversas', email:'E-mail', deal:'Negócio', pipeline: 'Funis', qualification: 'Relatórios', contacts: 'Contatos', automations:'Automações', tasks: 'Tarefas', agent: 'Agente Atenva', knowledge: 'Conhecimento', 'meta-ads': 'Canais', meta: 'Integrações', administration: 'Configurações da Conta', 'platform-administration': 'Administração Atenva', support:'Contato com suporte' };
 
 function rememberedWorkspaceView(){
@@ -3500,7 +3500,7 @@ function warmWorkspace(view){
  const padock=state.user.companySlug==='padock-camiseteria';
  const jobs=(['agent','knowledge'].includes(view)?[]:(padock&&padockWarmReads[view])||workspaceWarmReads[view]||[]).map(path=>api(path,{...workspaceWarmReadOptions(path),warmIntent:true}).catch(()=>{}));
  const warm=path=>jobs.push(api(path,{warmIntent:true}).catch(()=>{}));
- if(['inbox','pipeline','contacts','deal','administration'].includes(view))jobs.push(ensureContactTypes().catch(()=>{}));
+ if(['inbox','pipeline','contacts','deal'].includes(view))jobs.push(ensureContactTypes().catch(()=>{}));
  if(view==='pipeline')warm(pipelineReadPath());
  if(view==='contacts'){
   const {initialQuery,contactScope,browserPrefs,activeFilters}=contactReadQuery();

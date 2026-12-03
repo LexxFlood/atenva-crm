@@ -171,7 +171,17 @@ async function googleGet(companyId, path, params = {}) {
 
 async function gmailRequest(companyId,path,options={}){
   const token=await accessToken(companyId);const response=await fetch(`https://gmail.googleapis.com/gmail/v1/users/me${path}`,{...options,signal:AbortSignal.timeout(15000),headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json',...(options.headers||{})}});
-  const payload=await response.json().catch(()=>({}));if(!response.ok){if(response.status===401){save(companyId,{...stored(companyId),access_token:null,expires_at:0,revoked_at:now()});gmailListCache.invalidatePrefix(`${companyId}:`);gmailMetadataCache.invalidatePrefix(`${companyId}:`);}throw Object.assign(new Error(payload.error?.message||'Não foi possível acessar a caixa de e-mail.'),{statusCode:response.status===401||response.status===403?401:400,needsReconnect:response.status===401||response.status===403});}return payload;
+  const payload = await response.json().catch(() => ({}));
+  if (response.ok) return payload;
+  const unauthorized = response.status === 401 || response.status === 403;
+  if (response.status === 401) {
+    save(companyId, { ...stored(companyId), access_token: null, expires_at: 0, revoked_at: now() });
+    gmailListCache.invalidatePrefix(`${companyId}:`);
+    gmailMetadataCache.invalidatePrefix(`${companyId}:`);
+  }
+  throw Object.assign(new Error(payload.error?.message || 'Não foi possível acessar a caixa de e-mail.'), {
+    providerStatus: response.status, statusCode: unauthorized ? 401 : 400, needsReconnect: unauthorized
+  });
 }
 
 function gmailHeaders(payload){return Object.fromEntries((payload?.headers||[]).map(item=>[String(item.name||'').toLowerCase(),String(item.value||'')]));}
@@ -179,14 +189,38 @@ function normalizedGmailMessage(message){const headers=gmailHeaders(message.payl
 
 const gmailListCache=createReadCache({ttl:20000,maxEntries:64}),gmailMetadataCache=createReadCache({ttl:90000,maxEntries:600});
 function gmailReadPrefix(companyId){const value=stored(companyId);return `${companyId}:${createHash('sha256').update(JSON.stringify([value.refresh_token||value.access_token,value.email,value.connected_at,value.scope,value.revoked_at])).digest('hex')}:`;}
+const gmailMetadataParameters = new URLSearchParams({
+  format: 'metadata',
+  fields: 'id,threadId,labelIds,snippet,internalDate,payload(headers)'
+});
+for (const name of ['From', 'To', 'Subject', 'Date', 'Message-ID', 'Reply-To']) {
+  gmailMetadataParameters.append('metadataHeaders', name);
+}
+
 export async function gmailInbox(companyId,options={}){
   const status=googleStatus(companyId);if(!status.connected||!status.gmail_connected)throw Object.assign(new Error('Reconecte o Google para liberar a caixa de e-mail.'),{statusCode:401,needsReconnect:true});
-  const params=gmailListParameters(options),prefix=gmailReadPrefix(companyId),key=prefix+params.toString();
-  return gmailListCache.load(key,async()=>{
-    const list=await gmailRequest(companyId,`/messages?${params}`);
-    const messages=await mapLimited(list.messages||[],6,item=>gmailMetadataCache.load(prefix+item.id,()=>gmailRequest(companyId,`/messages/${encodeURIComponent(item.id)}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=Message-ID&metadataHeaders=Reply-To`).then(normalizedGmailMessage),{force:options.force===true}));
-    return{messages,result_size:Number(list.resultSizeEstimate||messages.length),email:status.email,next_page_token:list.nextPageToken||null};
-  },{force:options.force===true});
+  const params = gmailListParameters(options);
+  const prefix = gmailReadPrefix(companyId);
+  const key = prefix + params.toString();
+  const force = options.force === true;
+  params.set('fields', 'messages/id,nextPageToken,resultSizeEstimate');
+  return gmailListCache.load(key, async () => {
+    const list = await gmailRequest(companyId, `/messages?${params}`);
+    const results = await mapLimited(list.messages || [], 6, async ({ id }) => {
+      try {
+        return await gmailMetadataCache.load(prefix + id, async () => {
+          const message = await gmailRequest(companyId, `/messages/${encodeURIComponent(id)}?${gmailMetadataParameters}`);
+          return normalizedGmailMessage(message);
+        }, { force });
+      } catch (error) {
+        // Gmail can remove a message after listing its ID, e.g. on another device.
+        if (error.providerStatus === 404) return null;
+        throw error;
+      }
+    });
+    const messages = results.filter(Boolean);
+    return { messages, result_size: Number(list.resultSizeEstimate || messages.length), email: status.email, next_page_token: list.nextPageToken || null };
+  }, { force });
 }
 export async function gmailMessage(companyId,id){const message=await gmailRequest(companyId,`/messages/${encodeURIComponent(String(id))}?format=full`);return normalizedGmailMessage(message);}
 export async function markGmailRead(companyId,id){await gmailRequest(companyId,`/messages/${encodeURIComponent(String(id))}/modify`,{method:'POST',body:JSON.stringify({removeLabelIds:['UNREAD']})});gmailListCache.invalidatePrefix(`${companyId}:`);gmailMetadataCache.clear(gmailReadPrefix(companyId)+id);return{read:true};}
@@ -201,7 +235,11 @@ export async function saveGmailDraft(companyId,data){const draft=await gmailRequ
 export async function googleCalendars(companyId) {
   const items = []; let pageToken = '';
   do {
-    const payload = await googleGet(companyId, '/users/me/calendarList', { maxResults: '250', minAccessRole: 'reader', ...(pageToken ? { pageToken } : {}) });
+    const payload = await googleGet(companyId, '/users/me/calendarList', {
+      maxResults: '250', minAccessRole: 'reader',
+      fields: 'nextPageToken,items(id,summary,summaryOverride,primary,selected,deleted,hidden,accessRole,backgroundColor,foregroundColor,timeZone)',
+      ...(pageToken ? { pageToken } : {})
+    });
     items.push(...(payload.items || [])); pageToken = payload.nextPageToken || '';
   } while (pageToken);
   return items.filter(item => !item.deleted && !item.hidden).map(item => ({ id: item.id, name: item.summaryOverride || item.summary || 'Agenda sem nome', primary: Boolean(item.primary), selected: item.selected !== false || Boolean(item.primary), access_role: item.accessRole || 'reader', color: item.backgroundColor || '#4285f4', foreground: item.foregroundColor || '#ffffff', time_zone: item.timeZone || null }));
@@ -217,6 +255,7 @@ export async function googleCalendarView(companyId, start, end) {
       do {
         const payload = await googleGet(companyId, `/calendars/${encodeURIComponent(calendar.id)}/events`, {
           timeMin, timeMax, singleEvents: 'true', orderBy: 'startTime', maxResults: '2500',
+          fields: 'nextPageToken,items(id,status,summary,description,location,start(date,dateTime),end(date,dateTime),colorId,htmlLink,recurringEventId)',
           ...(pageToken ? { pageToken } : {})
         });
         for (const item of payload.items || []) {

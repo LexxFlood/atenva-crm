@@ -100,7 +100,11 @@ test('event pages start while Google is still loading calendar colors', async ()
       await colorsPending;
       return reply({ event: { '1': { background: '#ff0000' } } });
     }
+    if (address.includes('/calendarList')) {
+      assert.equal(new URL(address).searchParams.get('fields'), 'nextPageToken,items(id,summary,summaryOverride,primary,selected,deleted,hidden,accessRole,backgroundColor,foregroundColor,timeZone)');
+    }
     if (address.includes('/events')) {
+      assert.equal(new URL(address).searchParams.get('fields'), 'nextPageToken,items(id,status,summary,description,location,start(date,dateTime),end(date,dateTime),colorId,htmlLink,recurringEventId)');
       eventRequested();
       return reply({ items: [{ id: 'meeting', colorId: '1', start: { date: '2026-11-03' }, end: { date: '2026-11-04' } }] });
     }

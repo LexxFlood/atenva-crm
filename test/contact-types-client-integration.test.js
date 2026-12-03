@@ -12,7 +12,7 @@ const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const between=(start,end)=>{const first=app.indexOf(start);assert.ok(first>=0,start);const last=app.indexOf(end,first);assert.ok(last>first,end);return app.slice(first,last);};
 const helpers=between('let companyContactTypes=','\nlet taskCatalog=').replace("await import('./assets/contact-types-editor.js')",'await loadContactTypesEditor()');
 const lazy=app.split('\n').find(line=>line.startsWith('function lazyWorkspaceContext('));
-const renderGuard=app.split('\n').find(line=>line.startsWith("for(const view of ['deal','administration'])"));
+const renderGuard=app.split('\n').find(line=>line.startsWith("renderers.deal=async payload=>"));
 const warm=between('function warmWorkspace(view){',"\ndocument.querySelectorAll('.nav-item').forEach(button=>{");
 const controls=between('function dealContactTypeControl(deal){','\nfunction bindDealClassificationControls(');
 const rows=between('function contactRows(items) {','\nfunction bindContactRows(');
@@ -29,6 +29,7 @@ function fixture(){
   renderers:Object.fromEntries(['inbox','pipeline','contacts','deal','administration'].map(view=>[view,async options=>renders.push({view,options,types:contactTypes.map(item=>[...item])})])),
   document:{hidden:false},navigator:{},workspaceWarmCount:0,workspaceWarmJobs:new Map(),workspaceWarmReads:{},padockWarmReads:{},workspaceWarmReadOptions:()=>({}),warmWorkspaceCode:()=>Promise.resolve(),
   contactReadQuery:()=>({initialQuery:'page=1',contactScope:'contacts',browserPrefs:{view:'people'},activeFilters:{}}),URLSearchParams};
+ runtime.renderDealPage=runtime.renderers.deal;
  const api=runInNewContext(helpers+'\n'+lazy+'\n'+renderGuard+'\n'+warm+'\n'+controls+'\n'+rows+'\n({ensureContactTypes,resetCompanyContactTypes,manageContactTypes,warmWorkspace,dealContactTypeControl,contactRows,cache:()=>companyContactTypes,expire:()=>{companyContactTypes.at=0;}})',runtime);
  return {runtime,state,reads,renders,editors,invalidations,...api,blockModule(){moduleRead=deferred();return moduleRead;}};
 }
@@ -36,6 +37,15 @@ function fixture(){
 test('warm reads and real guarded renderers share the catalog and render only after organization labels arrive',async()=>{
  const f=fixture(),warming=f.warmWorkspace('contacts');assert.equal(f.reads.length,1);f.state.view='deal';const render=f.runtime.renderers.deal({dealId:2});assert.equal(f.renders.length,0);assert.equal(f.reads.length,1);
  f.reads[0].pending.resolve(catalog('Oportunidade atual'));await Promise.all([warming,render]);assert.equal(f.renders.length,1);assert.equal(f.renders[0].types[0][1],'Oportunidade atual');assert.equal(f.reads[0].options.fresh,true);await f.ensureContactTypes();assert.equal(f.reads.length,1);
+});
+test('Administration can open while a contact type catalog requested by another menu is pending', async () => {
+ const f = fixture();
+ const pending = f.ensureContactTypes();
+ await f.runtime.renderers.administration();
+ assert.deepEqual(f.renders.map(item => item.view), ['administration']);
+ assert.equal(f.reads.length, 1);
+ f.reads[0].pending.resolve(catalog());
+ await pending;
 });
 test('an organization switch immediately restores defaults and ignores late catalog results from the prior organization',async()=>{
  const f=fixture(),first=f.ensureContactTypes();f.reads[0].pending.resolve(catalog('Empresa um','custom_company_one'));await first;

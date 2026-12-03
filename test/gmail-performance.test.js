@@ -10,4 +10,36 @@ test('refresh and read updates invalidate relevant caches while keeping other me
 test('cached mail never crosses tenant or revoked account boundaries',async()=>{const b=await gmailInbox(2);assert.equal(b.messages[0].from,'tenant-2@fixture.test');authorize(1,true);await assert.rejects(()=>gmailInbox(1),e=>e.statusCode===401);});
 test('integration summaries read only local tenant status with no provider calls or tokens',async()=>{const before=listCalls+metadataCalls;const result=await routeApi({method:'GET',headers:{host:'fixture.test'}},null,new URL('https://fixture.test/api/integrations/status'),{},{user:{id:20,companyId:2,isMaster:false}});assert.equal(result.google.email,'tenant-2@fixture.test');assert.equal(result.google.connected,true);assert.equal(before,listCalls+metadataCalls);assert.ok(!JSON.stringify(result).includes('refresh-2'));assert.ok(!JSON.stringify(result).includes('access-2'));assert.ok(result.meta);assert.ok(result.google_ads);});
 test('a Google 401 invalidates previously cached mail until reconnection',async()=>{unauthorized=true;await assert.rejects(()=>gmailInbox(2,{force:true}),e=>e.statusCode===401);unauthorized=false;await assert.rejects(()=>gmailInbox(2),e=>e.statusCode===401);});
+test('Gmail requests only list and preview fields and preserves the page when an ID has been removed', async () => {
+  authorize(2);
+  const fetch = globalThis.fetch;
+  const metadata = [];
+  globalThis.fetch = async (address, options) => {
+    const url = new URL(String(address));
+    assert.equal(url.searchParams.get('pageToken'), url.pathname.endsWith('/messages') ? 'page-in' : null);
+    if (url.pathname.endsWith('/messages')) {
+      assert.equal(url.searchParams.get('fields'), 'messages/id,nextPageToken,resultSizeEstimate');
+      return Response.json({ messages: [{ id: 'present-a' }, { id: 'removed' }, { id: 'present-b' }], nextPageToken: 'page-out', resultSizeEstimate: 5 });
+    }
+    const id = url.pathname.split('/').at(-1);
+    metadata.push(id);
+    assert.equal(url.searchParams.get('format'), 'metadata');
+    assert.equal(url.searchParams.get('fields'), 'id,threadId,labelIds,snippet,internalDate,payload(headers)');
+    assert.deepEqual(url.searchParams.getAll('metadataHeaders'), ['From', 'To', 'Subject', 'Date', 'Message-ID', 'Reply-To']);
+    if (id === 'removed') return Response.json({ error: { message: 'Not found' } }, { status: 404 });
+    return Response.json({ id, threadId: 'thread', snippet: 'Preview', labelIds: ['UNREAD'], payload: { headers: [{ name: 'Subject', value: id }] } });
+  };
+  try {
+    const page = await gmailInbox(2, { pageToken: 'page-in', force: true });
+    assert.deepEqual(metadata.sort(), ['present-a', 'present-b', 'removed']);
+    assert.deepEqual(page.messages.map(message => [message.id, message.snippet, message.thread_id, message.unread]), [
+      ['present-a', 'Preview', 'thread', true], ['present-b', 'Preview', 'thread', true]
+    ]);
+    assert.equal(page.next_page_token, 'page-out');
+    assert.equal(page.result_size, 5);
+  } finally {
+    globalThis.fetch = fetch;
+  }
+});
+
 after(()=>{globalThis.fetch=originalFetch;db.close();rmSync(dir,{recursive:true,force:true});});
