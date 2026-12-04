@@ -1926,3 +1926,17 @@ html[data-theme="dark"] .message-bubble a.message-link{color:#7dcfff}
 #knowledge-form .automation-toggle>span{display:contents}
 #knowledge-form .automation-toggle strong{grid-column:2;grid-row:1;line-height:1.4}
 #knowledge-form .automation-toggle small{grid-column:2;grid-row:2;margin:0}
+
+#edit-pipeline-form .pipeline-delete-section{min-width:0;margin-top:8px;padding:18px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+#edit-pipeline-form .pipeline-delete-summary{display:flex;align-items:center;justify-content:space-between;gap:18px}
+#edit-pipeline-form .pipeline-delete-summary>div{min-width:0;flex:1}
+#edit-pipeline-form .pipeline-delete-summary h3{margin:0 0 5px;font-size:1rem;line-height:1.4;color:var(--text)}
+#edit-pipeline-form .pipeline-delete-summary p{margin:0;max-width:380px;font-size:.875rem;line-height:1.5;color:var(--muted)}
+#edit-pipeline-form .pipeline-delete-button{display:inline-flex;align-items:center;justify-content:center;gap:8px;flex:0 0 auto;min-height:44px;padding:10px 14px;border:1px solid color-mix(in srgb,var(--danger) 65%,var(--line));background:transparent;color:var(--danger);font-size:.9375rem;font-weight:700}
+#edit-pipeline-form .pipeline-delete-button svg{width:18px;height:18px;flex-shrink:0}
+#edit-pipeline-form .pipeline-delete-button:hover{border-color:var(--danger);background:color-mix(in srgb,var(--danger) 8%,var(--surface))}
+#edit-pipeline-form .pipeline-delete-button:focus-visible{outline:3px solid color-mix(in srgb,var(--danger) 30%,transparent);outline-offset:3px}
+#edit-pipeline-form [data-pipeline-archive-confirm]{margin-top:16px}
+#edit-pipeline-form [data-pipeline-archive-confirm] .modal-actions{position:static;margin-top:14px;padding:0;background:transparent;box-shadow:none}
+#edit-pipeline-form #confirm-delete-pipeline{min-height:44px;padding:10px 14px;font-size:.9375rem;line-height:1.4}
+@media(max-width:520px){#edit-pipeline-form .pipeline-delete-summary{flex-direction:column;align-items:stretch;gap:14px}#edit-pipeline-form .pipeline-delete-button{width:100%}}
