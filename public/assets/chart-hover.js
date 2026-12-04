@@ -6,6 +6,37 @@ export function nearestLineIndex(points,clientX,rect,viewWidth){
 }
 
 let nextTooltip=0;
+const escape=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+// Keep exact formatted values alongside the mark, including zero and unavailable values.
+export function chartHoverAttributes(label,values){
+ const data={label:String(label??''),values:values.map(value=>({label:String(value.label??''),text:String(value.text??'—'),...(/^#[a-f\d]{6}$/i.test(value.color||'')?{color:value.color}:{})}))};
+ return `data-chart-hover="${escape(JSON.stringify(data))}" tabindex="0"`;
+}
+
+export function bindChartHover(root){
+ const lines=bindLineChartHover(root),events=new AbortController(),options={signal:events.signal},cache=new WeakMap();let active=null,tip=null,touch=null;
+ const hide=()=>{if(active){if(active.description===null)active.hit.removeAttribute('aria-describedby');else active.hit.setAttribute('aria-describedby',active.description);active=null;}if(tip)tip.hidden=true;};
+ const chart=target=>{const hit=target?.closest?.('[data-chart-hover]');if(!hit||!root.contains(hit)||root.isConnected===false||hit.closest('[hidden],[inert]'))return null;if(!cache.has(hit)){try{const data=JSON.parse(hit.getAttribute('data-chart-hover'));if(!Array.isArray(data.values))return null;cache.set(hit,{...data,hit});}catch{return null;}}return cache.get(hit);};
+ const place=(item,event)=>{const view=root.ownerDocument.defaultView,box=item.hit.getBoundingClientRect(),bounds=tip.getBoundingClientRect(),width=view.innerWidth,height=view.innerHeight,x=event?.clientX??box.left+box.width/2,y=event?.clientY??box.top;tip.style.left=`${Math.max(8,Math.min(x-bounds.width/2,width-bounds.width-8))}px`;tip.style.top=`${Math.max(8,Math.min(y-bounds.height-12<8?y+18:y-bounds.height-12,height-bounds.height-8))}px`;};
+ const show=(item,event)=>{
+  if(!item)return hide();if(active!==item){hide();lines.hide();active=item;item.description=item.hit.getAttribute('aria-describedby');
+   const doc=root.ownerDocument;if(!tip){tip=doc.createElement('div');tip.className='presentation-line-tooltip presentation-chart-tooltip';tip.id=`chart-tooltip-${++nextTooltip}`;tip.setAttribute('role','tooltip');doc.body.append(tip);}
+   tip.replaceChildren();const label=doc.createElement('strong');label.textContent=item.label;tip.append(label);
+   for(const value of item.values){const row=doc.createElement('span'),name=doc.createElement('span'),amount=doc.createElement('b');if(value.color){const dot=doc.createElement('i');dot.style.background=value.color;row.append(dot);}name.textContent=value.label;amount.textContent=value.text;row.append(name,amount);tip.append(row);}
+   item.hit.setAttribute('aria-describedby',tip.id);
+  }tip.hidden=false;place(item,event);
+ };
+ root.addEventListener('pointermove',event=>{if(event.pointerType!=='touch')show(chart(event.target),event);},options);
+ root.addEventListener('pointerleave',event=>{if(event.pointerType!=='touch'&&active&&(event.target===root||event.target===active.hit))hide();},{...options,capture:true});
+ root.addEventListener('focusin',event=>show(chart(event.target)),options);root.addEventListener('focusout',hide,options);
+ root.addEventListener('pointerdown',event=>{if(event.pointerType==='touch')touch={id:event.pointerId,x:event.clientX,y:event.clientY,item:chart(event.target)};},options);
+ root.addEventListener('pointerup',event=>{if(touch&&event.pointerId===touch.id&&touch.item===chart(event.target)&&Math.hypot(event.clientX-touch.x,event.clientY-touch.y)<10)show(touch.item,event);touch=null;},options);
+ root.addEventListener('pointercancel',()=>{touch=null;hide();},options);
+ root.ownerDocument.addEventListener('pointerdown',event=>{if(active&&!root.contains(event.target))hide();},options);root.ownerDocument.addEventListener('keydown',event=>{if(event.key==='Escape')hide();},options);
+ root.ownerDocument.defaultView.addEventListener('resize',hide,options);root.ownerDocument.defaultView.addEventListener('scroll',hide,{...options,capture:true,passive:true});
+ return {hide(){hide();lines.hide();},destroy(){hide();touch=null;events.abort();lines.destroy();tip?.remove();tip=null;}};
+}
+
 export function bindLineChartHover(root){
  const events=new AbortController(),options={signal:events.signal},cache=new WeakMap();let active=null,touch=null;
  const hide=()=>{if(!active)return;active.tip.hidden=true;active.guide.setAttribute('hidden','');active.hit.removeAttribute('aria-describedby');active=null;};

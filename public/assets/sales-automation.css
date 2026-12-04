@@ -45,7 +45,7 @@
 .lead-distribution-total{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin:12px 0 8px}
 .lead-distribution-total strong{font-size:1.875rem;line-height:1.15;letter-spacing:-.04em;color:var(--text)}
 .lead-distribution-total span{font-size:.875rem;line-height:1.5;color:var(--muted)}
-.lead-distribution-preview [data-distribution-summary],.lead-distribution-rule{font-size:.875rem;line-height:1.6;color:var(--muted);margin:12px 0 0;overflow-wrap:anywhere}
+.lead-distribution-preview [data-distribution-summary],.lead-distribution-example,.lead-distribution-rule{font-size:.875rem;line-height:1.6;color:var(--muted);margin:12px 0 0;overflow-wrap:anywhere}
 .lead-distribution-preview ol{counter-reset:distribution-order;list-style:none;display:grid;gap:10px;padding:0;margin:16px 0;max-height:300px;overflow:auto}
 .lead-distribution-preview li{counter-increment:distribution-order;display:grid;grid-template-columns:26px minmax(0,1fr);gap:9px;align-items:start;font-size:.9375rem;line-height:1.6;overflow-wrap:anywhere}
 .lead-distribution-preview li:before{content:counter(distribution-order);display:grid;place-items:center;width:26px;height:26px;border-radius:50%;background:var(--surface);color:var(--green-700);font-size:.875rem;font-weight:700}

@@ -56,3 +56,8 @@ html[data-theme="dark"] .presentation-line path,html[data-theme="dark"] .present
 #view-qualification .insights-chart-panel .report-funnel.vertical .report-funnel-heading,#view-qualification .insights-chart-panel .report-funnel.vertical .report-funnel-values{grid-area:auto;min-width:0}
 @container insights-funnel (max-width:480px){#view-qualification .insights-chart-panel .report-funnel.vertical article{grid-template-columns:minmax(0,1fr) 76px;grid-template-rows:auto minmax(40px,auto);gap:6px 12px;padding-block:5px}#view-qualification .insights-chart-panel .report-funnel.vertical .report-funnel-heading{grid-column:1/-1;grid-row:1}#view-qualification .insights-chart-panel .report-funnel.vertical .funnel-bar{grid-column:1;grid-row:2}#view-qualification .insights-chart-panel .report-funnel.vertical .report-funnel-values{grid-column:2;grid-row:2}#view-qualification .insights-chart-panel .report-funnel.vertical .funnel-share small{display:block;margin:0}}
 .block-presentation-host[hidden],[data-secondary-values][hidden]{display:none!important}
+
+/* Shared chart details float outside scrollable/resizable cards. */
+.presentation-chart-tooltip{position:fixed;z-index:10000;max-width:min(360px,calc(100vw - 16px));max-height:calc(100dvh - 16px);overflow:hidden}
+[data-chart-hover]{outline:none}
+[data-chart-hover]:focus-visible{outline:2px solid var(--green-600);outline-offset:3px;border-radius:4px}
