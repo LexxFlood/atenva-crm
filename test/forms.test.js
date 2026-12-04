@@ -63,5 +63,7 @@ test('response pages retain the date and id order across tied timestamps',()=>{
  assert.deepEqual([...first.items,...second.items].map(r=>r.id),['later',...Array.from({length:105},(_,n)=>'response-'+String(104-n).padStart(3,'0'))]);
  assert.equal(second.items[0].fields[0].label,'Nome salvo');
  assert.equal(second.items[0].answers.nome,second.items[0].id);
+ assert.equal(page(1).items[0].id,'response-104');
+ assert.deepEqual(page(106),{total:106,items:[]});
  assert.throws(()=>formsApi('GET',path,{},ctx(otherId)),{statusCode:404});
 });

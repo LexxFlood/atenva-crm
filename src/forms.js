@@ -74,10 +74,15 @@ export function formsApi(method,path,body,context,searchParams=new URLSearchPara
   if(action==='responses'&&method==='GET'){
     if(!get('SELECT 1 FROM crm_forms WHERE id=? AND company_id=?',[id,companyId]))fail('Formulário não encontrado.',404);
     const offset=Math.max(0,Math.min(1000000,Number(searchParams.get('offset'))||0));
-    // Sort and paginate the keys before reading the answer and field snapshots.
-    const rows=all(`WITH page AS MATERIALIZED (
-      SELECT id FROM crm_form_responses WHERE form_id=? ORDER BY created_at DESC,id DESC LIMIT 100 OFFSET ?
-    ) SELECT r.* FROM page JOIN crm_form_responses r ON r.id=page.id ORDER BY r.created_at DESC,r.id DESC`,[id,offset]);
+    // Locate the boundary with the date index, then skip only the ties inside that date.
+    const rows=all(`WITH boundary AS MATERIALIZED (
+      SELECT created_at FROM crm_form_responses WHERE form_id=:id ORDER BY created_at DESC LIMIT 1 OFFSET :offset
+    ), page AS MATERIALIZED (
+      SELECT id FROM crm_form_responses WHERE form_id=:id AND created_at<=(SELECT created_at FROM boundary)
+      ORDER BY created_at DESC,id DESC LIMIT 100 OFFSET :offset-(
+        SELECT COUNT(*) FROM crm_form_responses WHERE form_id=:id AND created_at>(SELECT created_at FROM boundary)
+      )
+    ) SELECT r.* FROM page JOIN crm_form_responses r ON r.id=page.id ORDER BY r.created_at DESC,r.id DESC`,{id,offset});
     return {total:get('SELECT COUNT(*) AS n FROM crm_form_responses WHERE form_id=?',[id]).n,
       items:rows.map(r=>({...r,answers:asJson(r.answers),fields:asJson(r.field_snapshot,[])}))};
   }
