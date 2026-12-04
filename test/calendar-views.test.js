@@ -37,3 +37,19 @@ test('indexed calendar preserves exclusive all-day ends, midnight spans and chro
  tasks[2].due_at='2026-11-08T09:00:00';tasks[2].end_at='2026-11-08T10:00:00';
  assert.deepEqual(indexCalendarDays(tasks,dates).get('2026-11-08').map(t=>t.id),[3],'Edits must not reuse stale bounds');
 });
+
+
+test('calendar indexing preserves stable event order for nonconsecutive visible days and midnight boundaries', () => {
+ const dates = ['2026-11-08', '2026-10-31', '2026-11-06', '2026-11-06'].map(date);
+ const tasks = [
+  { id: 'invalid', due_at: 'invalid' },
+  { id: 'same-time-a', due_at: '2026-11-06T08:00:00', end_at: '2026-11-06T09:00:00' },
+  { id: 'span', all_day: true, start_date: '2026-11-01', end_date: '2026-11-08' },
+  { id: 'same-time-b', due_at: '2026-11-06T08:00:00', end_at: '2026-11-06T09:00:00' },
+  { id: 'ends-at-midnight', due_at: '2026-11-05T23:00:00', end_at: '2026-11-06T00:00:00' },
+  { id: 'starts-at-midnight', due_at: '2026-11-08T00:00:00', end_at: '2026-11-08T01:00:00' }
+ ];
+ const indexed = indexCalendarDays(tasks, dates);
+ assert.deepEqual([...indexed.keys()], ['2026-11-08', '2026-10-31', '2026-11-06']);
+ for (const day of indexed.keys()) assert.deepEqual(indexed.get(day), eventsOnDay(tasks, date(day)));
+});

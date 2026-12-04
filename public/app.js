@@ -41,7 +41,6 @@ import {taskWorkspaceControls,taskOwnerControl} from './assets/task-filters.js';
 const loadTaskTypesEditor=()=>import('./assets/task-types-ui.js');
 import {contactTypes,contactType,contactTypeLabel,contactTypeOptions,setContactTypes,resetContactTypes} from './assets/contact-type-policy.js';
 import {applyCanonicalContactToState} from './assets/canonical-contact-sync.js';
-import {openConversationScheduleDialog} from './assets/conversation-scheduler.js';
 import {pipelinePeriod} from './assets/pipeline-tools.js';
 import {bindOverviewLayout,overviewOperationsMarkup,overviewChartMarkup} from './assets/overview-layout.js';
 import {overviewMetricSelection,overviewMetrics,overviewCatalogDetails} from './assets/overview-layout-model.js';
@@ -77,7 +76,7 @@ import { morphFunnel } from './assets/funnel-morph.js?v=20261109.14';
 import { readThemePreference, writeThemePreference, preferredTheme } from './assets/theme-preference.js?v=20261109.10';
 import { createPollingPolicy } from './polling-policy.js';
 import { singleFlight, recoverSession, transientSessionError } from './session-recovery.js?v=20261107.3';
-import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261110.3';
+import { calendarRange, moveCalendar, renderCalendar, eventStyle, eventBounds, dateKey } from './calendar.js?v=20261204.1';
 import { createRequestPool } from './request-pool.js?v=20261108.1';
 import {createWorkspaceIntentReads} from './assets/workspace-intent-reads.js';
 import {createChatImageCache} from './assets/chat-image-cache.js';
@@ -1930,9 +1929,24 @@ function bindInbox({bindList=true,bindChat=true}={}) {
   }));
 }
 
+const loadConversationScheduler = () => import('./assets/conversation-scheduler.js');
+let conversationSchedulerTicket = 0;
 async function openConversationScheduler({messageOnly=false}={}){
  const conversation=state.selectedConversation,scope=scopedPreference('contact-scheduler'),session=csrfToken,headers={...companyRequestHeaders(),'X-CSRF-Token':csrfToken};if(!conversation||!canUse(state.user,'conversations.edit'))return;
- const current=()=>scope===scopedPreference('contact-scheduler')&&session===csrfToken&&state.selectedConversation?.id===conversation.id&&canUse(state.user,'conversations.edit');
+ const navigation = navigationToken;
+ const ticket = ++conversationSchedulerTicket;
+ const modal = document.querySelector('#detail-modal');
+ const wasHidden = modal.hidden;
+ const current=()=>navigation===navigationToken&&scope===scopedPreference('contact-scheduler')&&session===csrfToken&&state.selectedConversation?.id===conversation.id&&canUse(state.user,'conversations.edit');
+ const canOpen = () => current() && ticket === conversationSchedulerTicket && modal.hidden === wasHidden;
+ let openConversationScheduleDialog;
+ try {
+  ({ openConversationScheduleDialog } = await loadConversationScheduler());
+ } catch (error) {
+  if (canOpen()) toast('Não foi possível abrir o agendamento', error.message, 'error');
+  return;
+ }
+ if (!canOpen()) return;
  return openConversationScheduleDialog({conversation,messageOnly,host:document.querySelector('#detail-modal-content'),api,headers,isCurrent:()=>current()&&!document.querySelector('#detail-modal').hidden,open:()=>openModal('detail-modal'),close:closeModals,toast,icon,onSaved:async()=>{if(!current())return;refreshNotifications(false);const profile=await api(`/api/conversations/${conversation.id}?message_limit=1`,{headers,fresh:true});if(!current())return;const selected=state.selectedConversation;selected.schedules=profile.schedules;selected.tasks=profile.tasks;const list=document.querySelector('#contact-activity-list');if(list){list.innerHTML=contactActivityList(selected);bindContactActivityActions();}}});
 }
 

@@ -54,15 +54,44 @@ function eventButton(task, className='month-event', position='') {
   const style=eventStyle(task);const label=`${kindLabel} · ${time} · ${task.title}${task.calendar_name?' · '+task.calendar_name:''}`;
   return `<button type="button" class="${className} calendar-entry-${kind} ${task.source==='google'?'google':''} ${style?'has-event-color':''}" style="${style}${position}" ${task.source==='google'?'':`draggable="true" data-task-drag="${escape(task.id)}"`} data-calendar-task="${escape(task.id)}" title="${escape(label)}" aria-label="${escape(label)}"><b>${escape(time)}</b><span><em class="calendar-event-kind" aria-hidden="true">${kind==='holiday'?'Feriado':task.task_type_definition?`${taskIcon(task.task_type_definition.icon,task.task_type_definition.color)} ${escape(task.task_type_definition.name)}`:kind==='task'?'✓ Tarefa':task.all_day?'Agenda':'Reunião'}</em> ${escape(task.title)}</span></button>`;
 }
-// Calculate event bounds once per render; never retain client data across renders.
+// Reuse event bounds and visit only the visible days an event can overlap.
 export function indexCalendarDays(tasks, dates) {
-  const records=tasks.map(task=>({task,...eventBounds(task)}));
-  return new Map(dates.map(date=>{
-    const start=dayDate(dateKey(date));const end=new Date(start);end.setDate(end.getDate()+1);
-    const items=records.filter(item=>item.start<end&&item.end>start)
-      .sort((a,b)=>Number(Boolean(b.task.all_day))-Number(Boolean(a.task.all_day))||a.start-b.start);
-    return [dateKey(date),items.map(item=>item.task)];
-  }));
+  const byDate = new Map();
+  for (const date of dates) {
+    const key = dateKey(date);
+    if (byDate.has(key)) continue;
+    const start = dayDate(key);
+    const end = new Date(start);
+    end.setDate(end.getDate() + 1);
+    byDate.set(key, { start: start.getTime(), end: end.getTime(), items: [] });
+  }
+  const days = [...byDate.values()].filter(day => Number.isFinite(day.start)).sort((a, b) => a.start - b.start);
+
+  const firstDayStart = days[0]?.start;
+  const lastDayEnd = days.at(-1)?.end;
+  for (const task of tasks) {
+    const bounds = eventBounds(task);
+    const start = bounds.start.getTime();
+    const end = bounds.end.getTime();
+    if (!(start < lastDayEnd && end > firstDayStart)) continue;
+
+    // Find the first visible day whose end is after the event starts.
+    let low = 0;
+    let high = days.length;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (days[middle].end <= start) low = middle + 1;
+      else high = middle;
+    }
+    const item = { task, start, allDay: Number(Boolean(task.all_day)) };
+    for (let index = low; index < days.length && days[index].start < end; index += 1) {
+      days[index].items.push(item);
+    }
+  }
+
+  return new Map([...byDate].map(([key, day]) => [key, day.items
+    .sort((a, b) => b.allDay - a.allDay || a.start - b.start)
+    .map(item => item.task)]));
 }
 // Cache only static slot labels, never appointments or other tenant data.
 const slotMarkup = new Map();
