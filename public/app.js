@@ -2276,7 +2276,7 @@ async function openPipelineEditor(){
  if(!canUse(state.user,'pipelines.edit'))return toast('Acesso restrito','Solicite ao administrador permissão para configurar os funis.','error');
  if(!state.pipeline?.pipeline||state.pipeline.pipeline.archived_at)return toast('Selecione um funil ativo','Crie ou abra um funil ativo para editar suas configurações.','error');
  const ticket=++pipelineEditorTicket,scope=scopedPreference('pipeline-editor'),pipelineId=state.selectedPipelineId,host=document.querySelector('#pipeline-stage-editor'),form=document.querySelector('#edit-pipeline-form'),context=workflowContext();
- form.__pipelineEditor=null;form.querySelector('[data-pipeline-archive]')?.remove();
+ form.__pipelineEditor=null;form.querySelector('[data-pipeline-archive]')?.remove();form.querySelector('#delete-pipeline')?.remove();
  document.querySelector('#edit-pipeline-name').value=state.pipeline.pipeline.name;host.innerHTML=state.pipeline.stages.map(stage=>pipelineStageRow(stage)).join('');bindPipelineEditorRows();
  form.querySelector('[type=submit]').disabled=true;form.querySelector('[type=submit]').textContent='Salvar funil';openModal('edit-pipeline-modal');
  try{const data=await context.api(`/api/pipelines/${pipelineId}/editor`,{fresh:true});if(ticket!==pipelineEditorTicket||scope!==scopedPreference('pipeline-editor')||document.querySelector('#edit-pipeline-modal').hidden)return;
@@ -2289,15 +2289,16 @@ async function openPipelineEditor(){
 
 function bindPipelineDeletion(form,editor){
  const current=()=>form.__pipelineEditor===editor&&editor.ticket===pipelineEditorTicket&&editor.scope===scopedPreference('pipeline-editor')&&editor.context.isCurrent()&&state.selectedPipelineId===editor.pipelineId&&!document.querySelector('#edit-pipeline-modal').hidden;
- form.querySelector(':scope > .modal-actions').insertAdjacentHTML('beforebegin',`<section class="pipeline-delete-section" data-pipeline-archive aria-label="Exclusão do funil"><div class="pipeline-delete-summary"><div><h3>Excluir este funil</h3><p>O funil sairá das listas ativas. Os negócios e o histórico serão preservados.</p></div><button type="button" class="ghost-button pipeline-delete-button" id="delete-pipeline">${icon('trash')} Excluir funil</button></div><div data-pipeline-archive-confirm hidden></div></section>`);
- const section=form.querySelector('[data-pipeline-archive]'),open=section.querySelector('#delete-pipeline'),host=section.querySelector('[data-pipeline-archive-confirm]');
+ const actions=form.querySelector('.pipeline-stage-actions');actions.insertAdjacentHTML('beforeend',`<button type="button" class="ghost-button pipeline-delete-button" id="delete-pipeline" aria-expanded="false" aria-controls="pipeline-delete-confirmation">${icon('trash')} Excluir funil</button>`);
+ actions.insertAdjacentHTML('afterend','<section class="pipeline-delete-section" data-pipeline-archive aria-label="Confirmar exclusão do funil" hidden><div id="pipeline-delete-confirmation" data-pipeline-archive-confirm hidden></div></section>');
+ const section=form.querySelector('[data-pipeline-archive]'),open=form.querySelector('#delete-pipeline'),host=section.querySelector('[data-pipeline-archive-confirm]');
  open.onclick=()=>{
-  if(!current())return;open.hidden=true;form.querySelector('[type=submit]').disabled=true;
-  host.hidden=false;host.innerHTML=`<p>O funil sairá das listas ativas. Os negócios, anotações e o histórico serão preservados.</p><label>Digite <strong>${escapeHtml(editor.deletion.name)}</strong> para confirmar<input id="delete-pipeline-confirmation" autocomplete="off" maxlength="80"></label><div class="modal-actions"><button type="button" class="ghost-button" data-cancel-pipeline-delete>Cancelar exclusão</button><button type="button" class="danger-button" id="confirm-delete-pipeline" disabled>Excluir funil</button></div>`;
+  if(!current()||!section.hidden)return;open.disabled=true;open.setAttribute('aria-expanded','true');section.hidden=false;form.querySelector('[type=submit]').disabled=true;
+  host.hidden=false;host.innerHTML=`<h3>Confirmar exclusão do funil</h3><p>O funil sairá das listas ativas. Os negócios, anotações e o histórico serão preservados.</p><label>Digite <strong>${escapeHtml(editor.deletion.name)}</strong> para confirmar<input id="delete-pipeline-confirmation" autocomplete="off" maxlength="80"></label><div class="modal-actions"><button type="button" class="ghost-button" data-cancel-pipeline-delete>Cancelar exclusão</button><button type="button" class="danger-button" id="confirm-delete-pipeline" disabled>Excluir funil</button></div>`;
   const input=host.querySelector('input'),confirm=host.querySelector('#confirm-delete-pipeline'),key=crypto.randomUUID();let saving=false;
   input.oninput=()=>{confirm.disabled=saving||input.value.trim()!==editor.deletion.name;};
   input.onkeydown=event=>{if(event.key==='Enter'){event.preventDefault();if(!confirm.disabled)confirm.click();}};
-  host.querySelector('[data-cancel-pipeline-delete]').onclick=()=>{if(saving||!current())return;host.hidden=true;host.innerHTML='';open.hidden=false;form.querySelector('[type=submit]').disabled=false;open.focus();};
+  host.querySelector('[data-cancel-pipeline-delete]').onclick=()=>{if(saving||!current())return;host.hidden=true;host.innerHTML='';section.hidden=true;open.disabled=false;open.setAttribute('aria-expanded','false');form.querySelector('[type=submit]').disabled=false;open.focus();};
   confirm.onclick=async()=>{
    if(saving||!current()||input.value.trim()!==editor.deletion.name)return;
    saving=true;const controls=[...form.querySelectorAll('button,input,select')].map(control=>[control,control.disabled]);controls.forEach(([control])=>control.disabled=true);confirm.textContent='Excluindo…';
