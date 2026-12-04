@@ -144,6 +144,7 @@ test('the imported worker, real SQLite graph and real provider preparers send a 
  let database;
  try{
   database=await import('../src/db.js');const {run,get,all,ensureCompanyPipelines}=database;
+  const {seed}=await import('../src/seed.js');seed();
   const company=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES('Worker fixture','chatbot-worker-fixture','active')").lastInsertRowid);ensureCompanyPipelines(company);
   const user=Number(run("INSERT INTO users(name,email,password_hash,role,is_active,active_company_id) VALUES('Fixture','worker-owner@fixture.test','synthetic-unused-hash','admin',1,?)",[company]).lastInsertRowid);
   run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES(?,?,'owner',1)",[company,user]);

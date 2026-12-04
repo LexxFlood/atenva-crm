@@ -7,11 +7,12 @@ import {createCipheriv,createHash,randomBytes} from 'node:crypto';
 
 const directory=mkdtempSync(join(tmpdir(),'atenva-chatbot-geometry-'));
 for(const key of Object.keys(process.env))if(/^(ORACLE_|SUPABASE_|META_|WHATSAPP_)/.test(key))delete process.env[key];
-Object.assign(process.env,{DATABASE_PATH:join(directory,'fixture.sqlite'),NODE_ENV:'test',ATENVA_SNAPSHOT_PROVIDER:'',SNAPSHOT_SYNC_KEY:'',WHATSAPP_SIMULATE:'false',INTEGRATION_ENCRYPTION_KEY:'synthetic-geometry-only-key',PLATFORM_PRIMARY_ADMIN_EMAIL:'primary@geometry.test',BOOTSTRAP_MASTER_EMAILS:''});
+Object.assign(process.env,{DATABASE_PATH:join(directory,'fixture.sqlite'),NODE_ENV:'test',ATENVA_SNAPSHOT_PROVIDER:'',SNAPSHOT_SYNC_KEY:'',WHATSAPP_SIMULATE:'false',INTEGRATION_ENCRYPTION_KEY:'synthetic-geometry-only-key',PLATFORM_PRIMARY_ADMIN_EMAIL:'primary@geometry.test',ADMIN_EMAIL:'primary@geometry.test',ADMIN_PASSWORD:'SyntheticGeometry!2026',BOOTSTRAP_MASTER_EMAILS:''});
 const originalFetch=globalThis.fetch;
 globalThis.fetch=async()=>assert.fail('geometry tests must not contact a provider');
 const database=await import('../src/db.js');
 const {run,get,all,ensureCompanyPipelines}=database;
+const {seed}=await import('../src/seed.js');seed();
 const {validateChatbotGraph,chatbotApi,claimChatbotJob}=await import('../src/chatbots.js');
 after(()=>{globalThis.fetch=originalFetch;database.closeDatabase();rmSync(directory,{recursive:true,force:true});});
 
@@ -24,7 +25,7 @@ function tenant(){
  run('INSERT INTO settings(key,value) VALUES(?,?)',[`integration:meta-whatsapp:${company}`,['v1',iv.toString('base64url'),cipher.getAuthTag().toString('base64url'),encrypted.toString('base64url')].join('.')]);
  return {company,user,pipeline:get("SELECT id FROM pipelines WHERE company_id=? AND kind='sales' ORDER BY id LIMIT 1",[company]).id,context:{user:{id:user,companyId:company,role:'admin',companyRole:'owner'}}};
 }
-const node=(id,type,data={},geometry={})=>({id,type,position:{x:20,y:30},data,...geometry});
+const node=(id,type,data={},geometry={})=>({id,type,position:{x:20,y:30},data:type==='start'?{phone_number_id:'111',...data}:data,...geometry});
 const graph=()=>({version:1,start_node_id:'s',nodes:[node('s','start'),node('t','text',{text:'Mensagem preservada'}),node('d','delay',{seconds:86400}),node('e','end')],edges:[{source:'s',target:'t'},{source:'t',target:'d'},{source:'d',target:'e'}]});
 const create=(fixture,flow=graph())=>chatbotApi('POST','/api/chatbots',{name:'Geometry fixture',phone_number_id:'111',pipeline_id:fixture.pipeline,graph:flow},fixture.context);
 const read=(fixture,id)=>chatbotApi('GET',`/api/chatbots/${id}`,null,fixture.context);
@@ -32,7 +33,7 @@ const patch=(fixture,bot,body)=>chatbotApi('PATCH',`/api/chatbots/${bot.id}`,{re
 function rejected(callback){assert.throws(callback,error=>error.statusCode===400);}
 
 test('legacy graphs keep implicit sizes while explicit finite dimensions and anchored positions normalize without mutating input',()=>{
- const legacy=graph(),normalized=validateChatbotGraph(legacy,{complete:true});
+ const legacy=graph();delete legacy.nodes[0].data.phone_number_id;const normalized=validateChatbotGraph(legacy,{complete:true});
  assert.deepEqual(normalized,legacy);assert.ok(normalized.nodes.every(item=>!Object.hasOwn(item,'size')));
  const sized=graph();sized.nodes[0].size={width:240,height:160};sized.nodes[1].size={width:1000,height:1600};sized.nodes[1].position={x:-73.25,y:-201.5};sized.nodes[2].size={width:312.75,height:429.5};
  const before=structuredClone(sized),result=validateChatbotGraph(sized,{complete:true});assert.deepEqual(result,before);assert.deepEqual(sized,before);

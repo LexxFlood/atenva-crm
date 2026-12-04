@@ -70,8 +70,8 @@ test('completed or human handoffs never reset a processing job for spontaneous r
   const result=await processPendingInboundMessagesWithDatabase(1,item.message,Date.now()+90000,async callback=>callback());assert.equal(result.results[0].status,'completed');assert.equal(calls,1);assert.equal(get('SELECT status FROM inbound_agent_jobs WHERE message_id=?',[item.message]).status,'completed');assert.equal(get("SELECT count(*) n FROM messages WHERE conversation_id=? AND sender_type='ai'",[item.id]).n,0);call('PATCH',`/api/chatbots/${selected.id}`,{revision:selected.revision,enabled:false});}
 });
 
-test('handing off to an unavailable agent changes neither global activation nor conversation mode',()=>{
- const selected=bot('agent'),item=thread();run('UPDATE company_agent_config SET enabled=0,autonomy_level=0 WHERE company_id=1');writeChannelAgentConfig(1,phones.get(1),{enabled:0,autonomy_level:0});start(item,selected);const state=claimChatbotJob({companyId:1,conversationId:item.id});assert.deepEqual(state.handoffs,[]);assert.deepEqual({...get('SELECT enabled,autonomy_level FROM company_agent_config WHERE company_id=1')},{enabled:0,autonomy_level:0});assert.equal(get('SELECT mode FROM conversations WHERE id=?',[item.id]).mode,'autopilot');assert.equal(queueInboundMessage(item.id,item.message),false);
+test('handing off to an unavailable number agent returns the conversation to human without changing global activation',()=>{
+ const selected=bot('agent'),item=thread();run('UPDATE company_agent_config SET enabled=0,autonomy_level=0 WHERE company_id=1');writeChannelAgentConfig(1,phones.get(1),{enabled:0,autonomy_level:0});start(item,selected);const state=claimChatbotJob({companyId:1,conversationId:item.id});assert.deepEqual(state.handoffs,[]);assert.deepEqual({...get('SELECT enabled,autonomy_level FROM company_agent_config WHERE company_id=1')},{enabled:0,autonomy_level:0});assert.equal(get('SELECT mode FROM conversations WHERE id=?',[item.id]).mode,'human');assert.equal(queueInboundMessage(item.id,item.message),false);
 });
 
 test('waiting option lists and delayed transitions retain exclusive ownership until the flow releases it',()=>{

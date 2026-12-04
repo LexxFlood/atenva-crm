@@ -5,10 +5,11 @@ import {newChatbotGraph,chatbotPorts,connectChatbotNodes,removeChatbotNode,chatb
 test('new chatbot is a graph with one start and explicit text/end edges, without activation or side effects',()=>{
  const graph=newChatbotGraph();assert.equal(graph.version,1);assert.equal(graph.nodes.length,3);assert.equal(graph.nodes.filter(node=>node.type==='start').length,1);assert.equal(graph.start_node_id,graph.nodes.find(node=>node.type==='start').id);
  assert.deepEqual(graph.edges,[{source:graph.nodes[0].id,target:graph.nodes[1].id},{source:graph.nodes[1].id,target:graph.nodes[2].id}]);assert.ok(graph.nodes.every(node=>Number.isFinite(node.position.x)&&Number.isFinite(node.position.y)));assert.ok(graph.nodes.every(node=>/^[a-zA-Z0-9_-]{1,40}$/.test(node.id)),'Client-created identifiers must satisfy the persisted graph contract');assert.notEqual(newChatbotGraph().start_node_id,graph.start_node_id);
+ const chosen=newChatbotGraph('101000102');assert.equal(chosen.nodes.find(node=>node.type==='start').data.phone_number_id,'101000102');assert.equal(Object.hasOwn(chosen,'pipeline_id'),false);
 });
 
 test('common output ports remain addressable without the old Continuar label while branching outputs retain their own labels',()=>{
- for(const type of ['start','text','delay'])assert.deepEqual(chatbotPorts({type,data:{}}),[{id:'',label:''}]);
+ for(const type of ['start','text','delay','owner'])assert.deepEqual(chatbotPorts({type,data:{}}),[{id:'',label:''}]);
  assert.deepEqual(chatbotPorts({type:'options',data:{options:[{id:'sales',label:'Comercial'},{id:'team',label:'Atendimento'}]}}),[{id:'sales',label:'Comercial'},{id:'team',label:'Atendimento'}]);
  assert.deepEqual(chatbotPorts({type:'hours'}),[{id:'open',label:'Aberto'},{id:'closed',label:'Fechado'}]);
 });

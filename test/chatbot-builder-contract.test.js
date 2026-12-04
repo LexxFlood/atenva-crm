@@ -10,5 +10,5 @@ const {validateChatbotGraph}=await import('../src/chatbots.js');
 const {closeDatabase}=await import('../src/db.js');
 after(()=>{closeDatabase();rmSync(directory,{recursive:true,force:true});});
 test('the actual initial builder graph passes server validation both as a draft and as a complete activated flow',()=>{
- const graph=newChatbotGraph();assert.deepEqual(validateChatbotGraph(graph),graph);assert.deepEqual(validateChatbotGraph(graph,{complete:true}),graph);
+ for(const phone of ['', '101000101','101000102']){const graph=newChatbotGraph(phone);assert.deepEqual(validateChatbotGraph(graph),graph);assert.deepEqual(validateChatbotGraph(graph,{complete:true}),graph);}
 });

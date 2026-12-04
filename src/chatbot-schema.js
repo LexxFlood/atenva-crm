@@ -15,7 +15,9 @@ export function applyChatbotSchema(db){
   conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,contact_id INTEGER NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
   phone_number_id TEXT NOT NULL,pipeline_id INTEGER NOT NULL,node_id TEXT NOT NULL,status TEXT NOT NULL,
   version INTEGER NOT NULL DEFAULT 1,start_message_id INTEGER NOT NULL DEFAULT 0,last_input_id INTEGER NOT NULL DEFAULT 0,
-  prompt_provider_id TEXT,reason TEXT,started_by INTEGER REFERENCES users(id) ON DELETE SET NULL,started_at TEXT NOT NULL,updated_at TEXT NOT NULL
+  prompt_provider_id TEXT,reason TEXT,started_by INTEGER REFERENCES users(id) ON DELETE SET NULL,started_at TEXT NOT NULL,updated_at TEXT NOT NULL,
+  owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,signature_enabled INTEGER NOT NULL DEFAULT 0 CHECK(signature_enabled IN(0,1)),
+  deal_id INTEGER REFERENCES deals(id) ON DELETE SET NULL,deal_uuid TEXT
  );
  CREATE UNIQUE INDEX IF NOT EXISTS chatbot_one_active_conversation ON chatbot_runs(company_id,conversation_id) WHERE status IN('running','sending','waiting','delayed','unknown','failed');
  CREATE INDEX IF NOT EXISTS chatbot_conversation ON chatbot_runs(company_id,conversation_id,id DESC);
@@ -28,4 +30,8 @@ export function applyChatbotSchema(db){
  );
  CREATE INDEX IF NOT EXISTS chatbot_jobs_due ON chatbot_jobs(status,available_at,company_id,id);
  `);
+ // Hydrated snapshots can predate these execution fields. Keep existing runs
+ // and delivery claims intact; a responsible block only affects later nodes.
+ const columns=new Set(db.prepare('PRAGMA table_info(chatbot_runs)').all().map(column=>column.name));
+ for(const [name,definition] of [['owner_id','INTEGER REFERENCES users(id) ON DELETE SET NULL'],['signature_enabled','INTEGER NOT NULL DEFAULT 0 CHECK(signature_enabled IN(0,1))'],['deal_id','INTEGER REFERENCES deals(id) ON DELETE SET NULL'],['deal_uuid','TEXT']])if(!columns.has(name))db.exec(`ALTER TABLE chatbot_runs ADD COLUMN ${name} ${definition}`);
 }

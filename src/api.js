@@ -11,7 +11,7 @@ import {registerQualificationAdvancementHandler,flushQualificationAdvancement} f
 import {dealPeopleFields,mutateDealPerson,mutateDealCompany,attachContactBusinessLinks} from './deal-people.js';
 import {organizationRecord,saveOrganizationRecord,contactCompanyRecord,attachContactCompanies} from './company-records.js';
 import {salesAutomationApi,processSalesAutomation,distributeInboundLead} from './sales-automation.js';
-import {chatbotApi,onChatbotInbound,conversationChatbotState,cancelConversationChatbot} from './chatbots.js';
+import {chatbotApi,onChatbotInbound,conversationChatbotState,cancelConversationChatbot,conversationHasChatbot} from './chatbots.js';
 import {listSupportTickets,createSupportTicket,getSupportTicket,getSupportAttachment,updateSupportTicket} from './support.js';
 import {conversationLearningStatus,startConversationLearning} from './conversation-learning.js';
 import {requireConversationLearningAccess} from './conversation-learning-worker.js';
@@ -196,13 +196,20 @@ function ensureCompanyCapacity(companyId, extraUsers = 1, replacementEmail = '')
   return company;
 }
 
+function queueReplayedInbound(companyId,conversationId,messageId,rawMetadata){
+  const metadata=asJson(rawMetadata,{});
+  // Provider retries do not transfer a chatbot-owned receipt to the Agent,
+  // even once its run has completed or handed control to a human.
+  const chatbotOwned=metadata?.chatbot_handled===true||Boolean(get('SELECT 1 FROM chatbot_runs WHERE company_id=? AND conversation_id=? AND(start_message_id=? OR last_input_id=?) LIMIT 1',[companyId,conversationId,messageId,messageId]));
+  if(!chatbotOwned&&!conversationHasChatbot(companyId,conversationId))queueInboundMessage(conversationId,messageId);
+}
 function previouslyReceived(event,companyId){
-  const previous=get(`SELECT m.id,m.conversation_id,ct.company_id,json_extract(m.metadata,'$.phone_number_id') AS phone_number_id FROM messages m JOIN conversations c ON c.id=m.conversation_id
+  const previous=get(`SELECT m.id,m.conversation_id,m.metadata,ct.company_id,json_extract(m.metadata,'$.phone_number_id') AS phone_number_id FROM messages m JOIN conversations c ON c.id=m.conversation_id
     JOIN contacts ct ON ct.id=c.contact_id WHERE m.whatsapp_message_id=?`,[event.externalId]);
   if(!previous)return false;
   if(previous.company_id!==companyId)throw Object.assign(new Error('Mensagem associada a outra empresa.'),{statusCode:409});
   if(previous.phone_number_id&&event.phoneNumberId&&String(previous.phone_number_id)!==String(event.phoneNumberId))throw Object.assign(new Error('Mensagem associada a outro número de WhatsApp.'),{statusCode:409});
-  queueInboundMessage(previous.conversation_id,previous.id);
+  queueReplayedInbound(companyId,previous.conversation_id,previous.id,previous.metadata);
   return true;
 }
 function syncPlaybook(content, companyId = 1) {
@@ -811,7 +818,9 @@ function persistInbound({ phone, name, content, whatsappId, externalId, timestam
     if(duplicate){
       const metadata=asJson(duplicate.metadata,{});
       if(duplicate.company_id!==companyId||duplicate.contact_id!==contact.id||metadata.phone_number_id&&incomingPhone&&String(metadata.phone_number_id)!==incomingPhone)throw Object.assign(new Error('Identificador de mensagem já associado a outra conversa ou número.'),{statusCode:409});
-      const conversation=get('SELECT * FROM conversations WHERE id=?',[duplicate.conversation_id]);revenueMetric(companyId,'duplicate_events');queueInboundMessage(conversation.id,duplicate.id);return {conversation,contact,messageId:duplicate.id,duplicate:true};
+      const conversation=get('SELECT * FROM conversations WHERE id=?',[duplicate.conversation_id]);revenueMetric(companyId,'duplicate_events');
+      queueReplayedInbound(companyId,conversation.id,duplicate.id,duplicate.metadata);
+      return {conversation,contact,messageId:duplicate.id,duplicate:true};
     }
   }
   const candidates=all("SELECT c.* FROM conversations c WHERE c.contact_id=? AND c.status!='closed' AND NOT EXISTS(SELECT 1 FROM instagram_bindings i WHERE i.conversation_id=c.id) ORDER BY c.id DESC",[contact.id]);
@@ -861,6 +870,10 @@ function persistInbound({ phone, name, content, whatsappId, externalId, timestam
   stopCadencesForContact(companyId,contact.id,'reply_received',true);
   run("UPDATE scheduled_messages SET status='cancelled' WHERE conversation_id=? AND status='scheduled' AND claimed_at IS NULL AND json_extract(payload,'$.automatic')=1",[conversation.id]);
   const chatbot=onChatbotInbound({companyId,conversationId:conversation.id,messageId:Number(result.lastInsertRowid),phoneNumberId,isNewConversation});
+  if(chatbot?.handled){
+    const incomingId=Number(result.lastInsertRowid),stored=asJson(get('SELECT metadata FROM messages WHERE id=? AND conversation_id=?',[incomingId,conversation.id])?.metadata,{}),metadata=stored&&typeof stored==='object'&&!Array.isArray(stored)?stored:{};
+    run('UPDATE messages SET metadata=? WHERE id=? AND conversation_id=?',[JSON.stringify({...metadata,chatbot_handled:true,...(chatbot.run?.id?{chatbot_run_id:chatbot.run.id}:{})}),incomingId,conversation.id]);
+  }
   queueChannelIntelligence(companyId,conversation.id);
   return { conversation, contact, messageId: Number(result.lastInsertRowid), duplicate: false,chatbot };
 }
