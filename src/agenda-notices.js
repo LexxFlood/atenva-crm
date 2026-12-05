@@ -1,4 +1,4 @@
-import {isInternalTask} from './task-origin.js';
+import {internalTaskSql,isInternalTask} from './task-origin.js';
 import {isHolidayEntry} from '../public/assets/calendar-kind-policy.js';
 import {all} from './db.js';
 import {googleStatus,googleCalendarView,googleConnectionVersion} from './google-calendar.js';
@@ -18,9 +18,15 @@ export function buildAgendaNotices(tasks,events=[],clock=Date.now()) {
  items.sort((a,b)=>Date.parse(a.due_at)-Date.parse(b.due_at));
  return {items:items.slice(0,50),total:items.length,pending_count:tasks.filter(t=>internal(t)&&t.status==='pending').length};
 }
-export function agendaTasks(companyId){return all("SELECT id,title,due_at,status,type,created_by,google_event_id,google_calendar_id,contact_id,deal_id,conversation_id FROM tasks WHERE company_id=? AND (status='pending' OR google_event_id IS NOT NULL)",[companyId]);}
-export async function agendaNotices(companyId,{tasks=agendaTasks(companyId)}={}) {
- let events=[],sync_error=false;const clock=Date.now();
- if(googleStatus(companyId).connected){const result=await upcomingEvents(companyId,clock);events=result.events;sync_error=result.sync_error;}
- return {...buildAgendaNotices(tasks,events,clock),sync_error};
+export function agendaTasks(companyId,{includeSyncedHistory=true}={}){
+ // Completed CRM tasks are only needed to suppress duplicate Google events.
+ const status=includeSyncedHistory?"(status='pending' OR google_event_id IS NOT NULL)":"status='pending'";
+ return all(`SELECT id,title,due_at,status,type,created_by,google_event_id,google_calendar_id,contact_id,deal_id,conversation_id
+   FROM tasks WHERE company_id=? AND ${status} AND (${internalTaskSql()} OR google_event_id='') ORDER BY id`,[companyId]);
+}
+export async function agendaNotices(companyId,{tasks}={}) {
+ let events=[],sync_error=false;const clock=Date.now(),connected=googleStatus(companyId).connected;
+ const localTasks=tasks??agendaTasks(companyId,{includeSyncedHistory:connected});
+ if(connected){const result=await upcomingEvents(companyId,clock);events=result.events;sync_error=result.sync_error;}
+ return {...buildAgendaNotices(localTasks,events,clock),sync_error};
 }
