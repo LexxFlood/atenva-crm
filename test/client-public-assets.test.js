@@ -11,7 +11,7 @@ test('public asset URLs follow their exact bytes and HTML/CSS share each version
  mkdirSync(join(folder,'assets/fonts'),{recursive:true});mkdirSync(output);
  for(const [index,source]of publicClientAssets.entries())writeFileSync(join(folder,source),Buffer.from([0,index,255,32]));
  try{
-  const before=await versionPublicClientAssets(folder,output),html=before.rewrite('<script src="/assets/bootstrap.js?v=old"></script><img src="/assets/atenva-mark-green.png"><img src="/assets/atenva-mark-green.webp"><link href="/assets/fonts/bricolage-grotesque.woff2">'),css=before.rewrite("src:url('/assets/fonts/bricolage-grotesque.woff2')");
+  const before=await versionPublicClientAssets(folder,output),html=before.rewrite('<script src="/assets/bootstrap.js?v=old"></script><img src="/assets/atenva-mark-green.png"><img src="/assets/atenva-mark-green-192.webp"><link href="/assets/fonts/bricolage-grotesque.woff2">'),css=before.rewrite("src:url('/assets/fonts/bricolage-grotesque.woff2')");
   for(const [name,{source,bytes}]of Object.entries(before.files)){
    assert.match(name,/^asset-[a-z0-9-]+-[a-f0-9]{12}\.(js|png|webp|woff2)$/);
    assert.equal(bytes,4);assert.deepEqual(readFileSync(join(output,name)),readFileSync(join(folder,source)));assert.ok(html.includes('/build/'+name));
@@ -43,5 +43,5 @@ test('Vercel immutable routes exclude shells, manifests, source assets, API data
  const config=JSON.parse(readFileSync(new URL('../vercel.json',import.meta.url),'utf8')),rules=config.routes.filter(rule=>rule.headers?.['Cache-Control']?.includes('immutable'));
  const immutable=path=>rules.some(rule=>new RegExp('^(?:'+rule.src+')$').test(path));
  for(const path of ['/build/asset-bootstrap-0123456789ab.js','/build/asset-atenva-mark-green-0123456789ab.png','/build/asset-atenva-mark-green-0123456789ab.webp','/build/asset-bricolage-grotesque-0123456789ab.woff2','/build/app-ABC12345.js'])assert.equal(immutable(path),true,path);
- for(const path of ['/','/build/index.html','/build/manifest.json','/build/asset-logo.png','/build/asset-logo.webp','/assets/bootstrap.js','/assets/fonts/bricolage-grotesque.woff2','/assets/atenva-mark-green.webp','/assets/uploads/company.png','/api/auth/me','/api/pipeline'])assert.equal(immutable(path),false,path);
+ for(const path of ['/','/build/index.html','/build/manifest.json','/build/asset-logo.png','/build/asset-logo.webp','/assets/bootstrap.js','/assets/fonts/bricolage-grotesque.woff2','/assets/atenva-mark-green-192.webp','/assets/uploads/company.png','/api/auth/me','/api/pipeline'])assert.equal(immutable(path),false,path);
 });

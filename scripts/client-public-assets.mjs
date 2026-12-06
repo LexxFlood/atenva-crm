@@ -7,7 +7,7 @@ import {basename,extname,resolve} from 'node:path';
 export const publicClientAssets=[
  '/assets/bootstrap.js',
  '/assets/atenva-mark-green.png',
- '/assets/atenva-mark-green.webp',
+ '/assets/atenva-mark-green-192.webp',
  '/assets/fonts/bricolage-grotesque.woff2'
 ];
 

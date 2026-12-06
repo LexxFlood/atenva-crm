@@ -17,10 +17,18 @@ test('the optimized brand PNG keeps every original RGBA pixel and full resolutio
  assert.equal(createHash('sha256').update(pixels).digest('hex'),'0514e9886ca405e7a6218bfc77ca27c616db8033e24b0cc73785c1ef923b3db0');
 });
 
-test('the browser tab and visible brand prefer lossless WebP, retaining the original PNG fallback and Apple icon',()=>{
+test('the browser tab and visible brand use the compact WebP, retaining the original PNG fallback and Apple icon',()=>{
  const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8'),icons=[...html.matchAll(/<link rel="icon"[^>]*>/g)].map(match=>match[0]),preferred=icons.find(link=>link.includes('data-default-brand')),apple=html.match(/<link rel="apple-touch-icon"[^>]*href="([^"]+)"/)[1];
- assert.match(preferred,/type="image\/webp"/);assert.match(preferred,/href="\/assets\/atenva-mark-green.webp"/);assert.match(preferred,/data-fallback-href="\/assets\/atenva-mark-green.png"/);assert.equal(apple,'/assets/atenva-mark-green.png');assert.equal(icons.length,1,'Concurrent favicon hrefs trigger an unnecessary PNG download');
- const images=[...html.matchAll(/class="brand-mark-image" src="([^"]+)"/g)];assert.equal(images.length,3);assert.ok(images.every(image=>image[1]==='/assets/atenva-mark-green.webp'));
+ assert.match(preferred,/type="image\/webp"/);assert.match(preferred,/href="\/assets\/atenva-mark-green-192.webp"/);assert.match(preferred,/data-fallback-href="\/assets\/atenva-mark-green.png"/);assert.equal(apple,'/assets/atenva-mark-green.png');assert.equal(icons.length,1,'Concurrent favicon hrefs trigger an unnecessary PNG download');
+ const images=[...html.matchAll(/class="brand-mark-image" src="([^"]+)"/g)];assert.equal(images.length,3);assert.ok(images.every(image=>image[1]==='/assets/atenva-mark-green-192.webp'));
+});
+
+test('the compact brand WebP fits the splash logo at 3x pixel density',()=>{
+ const webp=readFileSync(new URL('../public/assets/atenva-mark-green-192.webp',import.meta.url));
+ assert.ok(webp.length<20000);
+ assert.equal(webp.toString('ascii',8,16),'WEBPVP8L');
+ const bits=webp.readUInt32LE(21);
+ assert.deepEqual([(bits&0x3fff)+1,((bits>>>14)&0x3fff)+1,(bits>>>28)&1],[192,192,1]);
 });
 
 test('the preencoded WebP is lossless VP8L with the full original dimensions and alpha channel',()=>{
