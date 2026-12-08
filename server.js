@@ -340,8 +340,8 @@ function recordDatabaseTiming(response,name,duration){
  response.setHeader('Server-Timing',`${previous?previous+', ':''}${name};dur=${Math.max(0,duration).toFixed(1)}`);
 }
 
-function sendJson(response, status, payload, additionalHeaders = {}) {
-  const encoded=encodeJsonResponse(payload,response.req?.headers?.['accept-encoding']);
+function sendJson(response, status, payload, additionalHeaders = {}, compression) {
+  const encoded=encodeJsonResponse(payload,response.req?.headers?.['accept-encoding'],compression);
   response.writeHead(status, { ...securityHeaders('application/json; charset=utf-8'), 'Cache-Control': 'no-store',Vary:'Accept-Encoding',...(encoded.encoding?{'Content-Encoding':encoded.encoding}:{}), ...additionalHeaders });
   response.end(encoded.body);
 }
@@ -551,7 +551,7 @@ async function handleRequest(request, response, deferWebhookResponse) {
       const chatbotStart=request.method==='POST'&&url.pathname.match(/^\/api\/conversations\/(\d+)\/chatbot$/);
       if(chatbotStart&&payload?.run)scheduleChatbotConversation(auth.user.companyId,Number(chatbotStart[1]));
       if(request.method==='PUT'&&url.pathname==='/api/company/intelligence'){if(payload?.channel_attribution?.enabled)scheduleChannelIntelligence(auth.user.companyId);if(payload?.conversation_summary?.enabled)scheduleConversationSummaries(auth.user.companyId);}
-      return sendJson(response, 200, payload);
+      return sendJson(response, 200, payload, {}, {allowBrotli:url.pathname==='/api/inbox/bootstrap'});
     }
 
     if (request.method !== 'GET' && request.method !== 'HEAD') return sendJson(response, 405, { error: 'Método não permitido' });
@@ -1244,7 +1244,7 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
         if(!auth)throw Object.assign(new Error('Inicie sessão para continuar.'),{statusCode:401});
         return inboxWorkspace?readInboxWorkspace(url,auth):readConversationPage(url,auth);
       },(name,duration)=>recordDatabaseTiming(response,name,duration));
-      return sendJson(response,200,payload);
+      return sendJson(response,200,payload,{}, {allowBrotli:url.pathname==='/api/inbox/bootstrap'});
     } catch(error) {
       return sendJson(response,error.statusCode||503,{error:error.statusCode?error.message:'Não foi possível carregar a conversa.'});
     }
