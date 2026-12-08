@@ -1304,7 +1304,7 @@ async function routeApiHandler(request, response, url, body, context) {
     const promoteStaff=path.match(/^\/api\/platform\/staff\/(\d+)\/promote$/);
     if(promoteStaff&&method==='POST')return promotePlatformStaff(context,parseId(promoteStaff[1]),body||{});
     if(path==='/api/platform/workspace'&&method==='GET')return {...platformWorkspace(context,{accessUrl:company=>companyAccessUrl(request,company)}),email:invitationEmailStatus()};
-    if(path==='/api/platform/context'&&method==='POST')return platformActivationSession(context.user,context.csrfToken);
+    if(path==='/api/platform/context'&&(method==='GET'||method==='POST'))return platformActivationSession(context.user,context.csrfToken,{persist:method==='POST'});
     const support=path.match(/^\/api\/platform\/companies\/(\d+)\/activate$/);
     if(support&&method==='POST'){
       const companyId=parseId(support[1]);companyActivationUser(context.user,companyId);

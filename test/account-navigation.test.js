@@ -78,6 +78,42 @@ test('actual company-address restoration consumes the confirmed activation DTO d
  const foreign=entrySubject({user:{...staff},profile}),reply=Promise.withResolvers();foreign.setPending(reply);const wrong=foreign.apply();reply.resolve({user:{...foreign.target,companyId:999},csrfToken:'session-fixture'});await assert.rejects(wrong,/confirmar/);assert.deepEqual(foreign.resets,[]);
 });
 
+test('interactive platform switches verify the scope before painting and save the last selection in the background',async()=>{
+ const start=app.indexOf('let companySelectionWrite ='),end=app.indexOf('\nasync function loadCompanySwitcher(',start);
+ const firstRead=Promise.withResolvers(),firstWrite=Promise.withResolvers(),firstWriteStarted=Promise.withResolvers(),opening=Promise.withResolvers(),events=[],reads=[],writes=[];
+ const target={...staff,companyId:7,companySlug:'confirmed-client',companyName:'Confirmed Client'};
+ const context={
+  state:{user:staff,view:'platform-administration'},csrfToken:'same-session',setTimeout,isPlatformOperator,hasActiveCompany,dealWorkspaceController:null,
+  invalidateAgentChannelVisit(){},resetCompanyScopedState(){events.push('reset');},closeProfilePopover(){},
+  showApp(user){context.state.user=user;events.push(user.companyName??'platform');},
+  navigate(view){events.push(view);return opening.promise;},
+  companyRequestHeaders:()=>context.state.user.companySlug?{'X-Atenva-Company':context.state.user.companySlug}:{'X-Atenva-Context':'platform'},
+  api(path,options){reads.push({path,options});return path==='/api/platform/context'?Promise.resolve({user:staff,csrfToken:context.csrfToken}):firstRead.promise;},
+  apiRequest(path,options){writes.push({path,options});firstWriteStarted.resolve();return writes.length===1?firstWrite.promise:Promise.resolve();},
+  toast(){assert.fail('No persistence error expected');}
+ };
+ runInNewContext(app.slice(start,end)+'\nthis.openCompany=activatePlatformCompany;this.openPlatform=enterPlatformContext;this.saved=()=>companySelectionWrite;',context);
+ const pending=context.openCompany(target.companyId);
+ assert.equal(reads[0].options.method,undefined,'The foreground selection uses GET');
+ assert.deepEqual(events,[]);
+ firstRead.resolve({user:target,csrfToken:'same-session'});
+ await firstWriteStarted.promise;
+ assert.deepEqual(events,['reset','Confirmed Client','overview']);
+ assert.equal(writes[0].options.headers['X-Atenva-Company'],'confirmed-client');
+ assert.equal(writes[0].options.method,'POST');
+ await context.openPlatform();
+ assert.equal(context.state.user.companyId,null,'Pending persistence cannot delay the next profile');
+ assert.equal(reads[1].options.method,undefined);
+ assert.equal(writes.length,1,'Preferences are serialized even across different contexts');
+ firstWrite.resolve();
+ opening.resolve();
+ await pending;
+ await context.saved();
+ assert.deepEqual(writes.map(write=>write.path),['/api/companies/7/activate','/api/platform/context']);
+ assert.equal(writes[1].options.headers['X-Atenva-Context'],'platform');
+ assert.equal(writes[1].options.headers['X-Atenva-Company'],'');
+});
+
 function companySelector({user={...staff,permissions:{'account.view':true}},companies=[]}={}){
  const start=app.indexOf('async function loadCompanySwitcher('),end=app.indexOf('\nasync function applyEntryProfile(',start);assert.ok(start>=0&&end>start);
  const writes=[],requests=[],activations=[],existing=[{id:99,name:'Previously confirmed catalog'}],name={textContent:'Previously confirmed profile'},avatar={innerHTML:'previous-avatar'};let buttons=[],markup='Previously confirmed selector';

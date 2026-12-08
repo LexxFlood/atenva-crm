@@ -190,11 +190,13 @@ export function companyActivationSession(actor, companyId, csrfToken) {
   return { user: publicUser(companyActivationUser(actor, companyId)), csrfToken };
 }
 
-export function platformActivationSession(actor,csrfToken){
+export function platformActivationSession(actor,csrfToken,{persist=true}={}){
   const user=requirePlatformAdmin({user:actor});
+  const session=()=>({user:publicUser(userWithCompany(user.id,null)),csrfToken});
+  if(!persist)return session();
   return transaction(()=>{
-    run('UPDATE users SET active_company_id=NULL WHERE id=?',[user.id]);
-    return {user:publicUser(userWithCompany(user.id,null)),csrfToken};
+    run('UPDATE users SET active_company_id=NULL WHERE id=? AND active_company_id IS NOT NULL',[user.id]);
+    return session();
   });
 }
 
@@ -308,11 +310,12 @@ export function authenticate(request) {
     if(requestedContext!=='platform'||requestedSlug||!isPlatformAdminUser(user))throw Object.assign(new Error('Contexto da administração da plataforma inválido.'),{statusCode:403});
     user=userWithCompany(claims.u,null);
   }else if (requestedSlug) {
-    const company = /^[a-z0-9-]{1,120}$/.test(requestedSlug)
-      ? get('SELECT id FROM company_profiles WHERE slug=? AND deleted_at IS NULL', [requestedSlug])
-      : null;
-    if (!company) throw Object.assign(new Error('O endereço desta empresa não foi encontrado.'), { statusCode: 403 });
-    user = userWithCompany(claims.u, company.id);
+    const validSlug=/^[a-z0-9-]{1,120}$/.test(requestedSlug);
+    if(!validSlug||requestedSlug!==user.company_slug||user.company_deleted_at!==null){
+      const company=validSlug?get('SELECT id FROM company_profiles WHERE slug=? AND deleted_at IS NULL',[requestedSlug]):null;
+      if(!company)throw Object.assign(new Error('O endereço desta empresa não foi encontrado.'),{statusCode:403});
+      user=userWithCompany(claims.u,company.id);
+    }
     if (!user.is_master && (!user.company_role || !companyAccessIsActive(user))) {
       throw Object.assign(new Error('Você não possui acesso a esta empresa.'), { statusCode: 403 });
     }

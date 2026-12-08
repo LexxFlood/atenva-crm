@@ -17,7 +17,7 @@ export function workspaceReadKey(path,{headers={},scope='',timeouts=[],suppressS
 }
 export function mutationAffectedViews(path=''){
  if(/^\/api\/conversations\/\d+\/list-actions$/.test(path))return ['inbox','overview','qualification'];
- if(path==='/api/user/preferences/sidebar-order'||/^\/api\/companies\/\d+\/activate$/.test(path))return [];
+ if(path==='/api/user/preferences/sidebar-order'||path==='/api/platform/context'||/^\/api\/companies\/\d+\/activate$/.test(path))return [];
  return null; // Unknown writes invalidate everything; never guess dependencies.
 }
 export const workspaceWarmReads={'content-approval':[],'padock-orders':[],'padock-quotes':[],'padock-clients':[],'padock-finance':[],'padock-fiscal':[],'padock-print':[],overview:[],inbox:[],email:[],pipeline:['/api/loss-reasons'],qualification:[],contacts:[],forms:['/api/forms?summary=1'],automations:['/api/automations/overview?offset=0&segment=all'],tasks:['/api/task-types?include_inactive=1','/api/users?scope=team'],agent:[],knowledge:[], 'meta-ads':[],meta:['/api/integrations/status'],administration:['/api/administration/workspace'],'platform-administration':['/api/platform/workspace'],support:[]};

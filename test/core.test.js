@@ -1252,7 +1252,7 @@ test('troca de empresa limpa dados de funis e OAuth mantém sessão no retorno',
   assert.match(app,/function resetCompanyScopedState\(\)/);
   assert.match(app,/state\.pipelines = \[\]/);
   assert.match(app,/state\.selectedPipelineId = null/);
-  assert.match(app,/resetCompanyScopedState\(\);\s*showApp\(session\.user\)/);
+  assert.match(app,/resetCompanyScopedState\(\);\s*showApp\(session\.user,\{switchingCompany:true\}\)/);
   assert.match(auth,/SameSite=Lax/);
   assert.doesNotMatch(auth,/SameSite=Strict/);
   assert.match(auth,/export function refreshCookie/);

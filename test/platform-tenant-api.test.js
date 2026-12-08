@@ -61,6 +61,14 @@ test('platform portal has no implicit company, rejects forged authority, and sup
  const activated=await call('POST',`/api/platform/companies/${a}/activate`);assert.equal(get('SELECT active_company_id FROM users WHERE id=?',[principal]).active_company_id,a);
  assert.equal(activated.user.companyId,a);assert.equal(activated.csrfToken,'fixture');
  const legacyActivated=await call('POST',`/api/companies/${b}/activate`);assert.equal(legacyActivated.user.companyId,b);assert.equal(legacyActivated.csrfToken,'fixture');
+ const preview=await call('GET','/api/platform/context',{},context(principal,b));
+ assert.equal(preview.user.companyId,null);assert.equal(preview.csrfToken,'fixture');
+ assert.equal(get('SELECT active_company_id FROM users WHERE id=?',[principal]).active_company_id,b);
+ await reject(call('GET','/api/platform/context',{},context(adminA,a)),403);
+ const clientPreview=await call('GET',`/api/companies/${a}/activate`,{},context(principal,b));
+ assert.equal(clientPreview.user.companyId,a);
+ assert.equal(get('SELECT active_company_id FROM users WHERE id=?',[principal]).active_company_id,b);
+ await reject(call('GET',`/api/companies/${b}/activate`,{},context(adminA,a)),403);
  const neutral=await call('POST','/api/platform/context',{},context(principal,a));
  assert.equal(neutral.user.companyId,null);assert.equal(get('SELECT active_company_id FROM users WHERE id=?',[principal]).active_company_id,null);
  assert.equal(get('SELECT 1 FROM user_company_memberships WHERE user_id=?',[principal]),undefined);

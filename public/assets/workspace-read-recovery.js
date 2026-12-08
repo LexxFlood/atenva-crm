@@ -4,7 +4,7 @@
 const foregroundReads=new Set([
  '/api/workspace/bootstrap','/api/companies','/api/companies/deleted',
  '/api/administration/workspace','/api/administration/whatsapp',
- '/api/platform/workspace','/api/platform/users','/api/platform/invitations','/api/platform/support/tickets',
+ '/api/platform/context','/api/platform/workspace','/api/platform/users','/api/platform/invitations','/api/platform/support/tickets',
  '/api/company/profile','/api/company/intelligence','/api/company/role-permissions',
  '/api/users','/api/organizations','/api/contacts','/api/contacts/page','/api/contact-types','/api/search',
  '/api/pipelines','/api/pipeline','/api/pipeline-stages','/api/pipeline-automations',
@@ -22,6 +22,7 @@ const foregroundReads=new Set([
 function foregroundRead(path){
  const pathname=String(path).split(/[?#]/,1)[0];
  return foregroundReads.has(pathname)||
+  /^\/api\/companies\/\d+\/activate$/.test(pathname)||
   /^\/api\/(?:conversations|contacts|deals|organizations|tasks|forms|campaigns|chatbots)\/\d+$/.test(pathname)||
   /^\/api\/(?:platform\/)?support\/tickets\/\d+$/.test(pathname)||
   /^\/api\/agent\/command\/sessions\/\d+$/.test(pathname)||

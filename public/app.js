@@ -226,13 +226,24 @@ const reportsSync=createReportSync({isVisible:()=>Boolean(state.user)&&(state.vi
 const reportChanges=createReportChangeChannel({getCompanyId:()=>state.user?.companyId||state.user?.company_id,onChange:refreshOrganizationData});
 let refreshVisibleContactPage=null,organizationRefreshPending=false;
 function pipelineWriteScope(){return `${scopedPreference('pipeline-write')}:${pipelineSession}`;}
-function stopPipelineLive(){clearTimeout(pipelineLiveTimer);pipelineLiveTimer=null;}
-function schedulePipelineLive(delay=pipelinePolling.delay()){stopPipelineLive();if(state.user&&state.view==='pipeline'&&state.pipeline?.pipeline&&!state.pipeline.pipeline.archived_at&&!document.hidden&&navigator.onLine!==false)pipelineLiveTimer=setTimeout(refreshPipelineLive,delay);}
+function stopPipelineLive(){
+  clearTimeout(pipelineLiveTimer);pipelineLiveTimer=null;
+  pipelineLivePending?.controller?.abort();
+  pipelineLivePending=false;
+}
+function schedulePipelineLive(delay=pipelinePolling.delay()){
+  clearTimeout(pipelineLiveTimer);pipelineLiveTimer=null;
+  if(state.user&&state.view==='pipeline'&&state.pipeline?.pipeline&&!state.pipeline.pipeline.archived_at&&!document.hidden&&navigator.onLine!==false)pipelineLiveTimer=setTimeout(refreshPipelineLive,delay);
+}
 
-function stopInboxLive() { clearTimeout(inboxLiveTimer); inboxLiveTimer=null; }
+function stopInboxLive() {
+  clearTimeout(inboxLiveTimer);inboxLiveTimer=null;
+  if(inboxLivePending)inboxLivePending.abort();
+  inboxLivePending=null;
+}
 
 function scheduleInboxLive(delay=inboxPolling.delay()) {
-  stopInboxLive();
+  clearTimeout(inboxLiveTimer);inboxLiveTimer=null;
   if(state.user&&state.view==='inbox'&&!document.hidden&&navigator.onLine!==false)inboxLiveTimer=setTimeout(refreshInboxLive,delay);
 }
 
@@ -302,16 +313,17 @@ async function refreshInboxLive() {
   if(inboxLivePending||inboxDetailPending===state.inboxRequestId||!state.user||state.view!=='inbox'||document.hidden||navigator.onLine===false){scheduleInboxLive();return;}
   const companyId=state.user.companyId;const requestId=state.inboxRequestId;
   const permissionSignature=()=>JSON.stringify([state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),Boolean(state.user?.isPlatformAdmin),Boolean(state.user?.isPlatformOwner),state.user?.permissions]);
-  const scope=scopedPreference('inbox-live'),session=csrfToken,navigation=navigationToken,permissions=permissionSignature(),isCurrent=()=>state.view==='inbox'&&state.user?.companyId===companyId&&requestId===state.inboxRequestId&&scope===scopedPreference('inbox-live')&&session===csrfToken&&navigation===navigationToken&&permissions===permissionSignature()&&!document.hidden;
+  const controller=new AbortController();
+  const scope=scopedPreference('inbox-live'),session=csrfToken,navigation=navigationToken,permissions=permissionSignature(),isCurrent=()=>!controller.signal.aborted&&state.view==='inbox'&&state.user?.companyId===companyId&&requestId===state.inboxRequestId&&scope===scopedPreference('inbox-live')&&session===csrfToken&&navigation===navigationToken&&permissions===permissionSignature()&&!document.hidden;
   const selectedId=state.selectedConversation?.id;
   const afterId=Math.max(0,...(state.selectedConversation?.messages||[]).map(message=>Number(message.id)||0));
-  inboxLivePending=true;let retryDelay;
+  inboxLivePending=controller;let retryDelay;
   try{
     const query=new URLSearchParams(selectedId?{conversation_id:String(selectedId),after_id:String(afterId)}:{});
     if(selectedId&&contactDetailsAreOpen())query.set('contact_details','1');
     query.set('list_delta','1');
     const listBaseVersion=state.inboxListVersion||'';if(listBaseVersion)query.set('list_version',listBaseVersion);
-    const result=await api(`/api/inbox/updates?${query}`,{timeoutMs:12_000});
+    const result=await api(`/api/inbox/updates?${query}`,{timeoutMs:12_000,signal:controller.signal});
     if(!isCurrent())return;
     const listUpdate=mergeInboxListUpdate(state.conversations,state.inboxListVersion||'',result,listBaseVersion),listChanged=listUpdate.changed;
     if(listUpdate.valid)inboxPolling.success(listChanged||result.messages?.length>0);else if(listBaseVersion)retryDelay=1000;
@@ -346,7 +358,7 @@ async function refreshInboxLive() {
     if(!isCurrent())return;
     if(!error.staleRequest&&!error.sessionExpired)inboxPolling.failure(error.retryAfterMs);
     if(!error.staleRequest&&!error.sessionExpired&&state.view==='inbox'){const label=document.querySelector('[data-inbox-live]');if(label){label.textContent='Reconectando…';label.classList.add('is-offline');}}
-  }finally{inboxLivePending=false;scheduleInboxLive(retryDelay);}
+  }finally{if(inboxLivePending===controller){inboxLivePending=false;scheduleInboxLive(retryDelay);}}
 }
 
 document.addEventListener('visibilitychange',()=>{if(document.hidden){stopInboxLive();stopPipelineLive();reportsSync.stop();}else{scheduleInboxLive(0);schedulePipelineLive(0);reportsSync.schedule(0);if(organizationRefreshPending)refreshOrganizationData();}});
@@ -371,6 +383,17 @@ function resetCompanyScopedState() {
   dealWorkspaceController?.close();dealWorkspaceController=null;state.activeDealId=null;if(state.view==='deal')state.view='pipeline';
   conversationPreviewCleanup?.();conversationPreviewCleanup=null;
   closeInboxTagPopover();sidebarOrderController?.close();
+  closeNotifications();notificationVersion++;
+  document.querySelector('#notification-list').replaceChildren();
+  for(const id of ['notification-badge','nav-task-pending']){
+    const badge=document.getElementById(id);badge.hidden=true;badge.textContent='';
+    badge.classList.remove('has-count');
+  }
+  document.querySelector('#nav-unread').textContent='0';
+  document.querySelector('#agent-nav-name').textContent='Agente Atenva';
+  document.querySelector('[data-view="agent"] em').textContent='Verificando';
+  const connection=document.querySelector('#connection-label');
+  if(connection)connection.textContent='Verificando conexão…';
   const approvalPanel = document.querySelector('#view-content-approval');
   approvalPanel.querySelector('dialog')?.close();
   approvalPanel.replaceChildren();
@@ -718,6 +741,7 @@ async function apiRequest(path, options = {}) {
     headers: { 'Content-Type': 'application/json', ...companyRequestHeaders(), ...(csrfToken && !['GET', 'HEAD'].includes(method) ? { 'X-CSRF-Token': csrfToken } : {}), ...(options.headers || {}) },
     body: options.body && typeof options.body !== 'string' ? JSON.stringify(options.body) : options.body
   }));status=response.status;if(onProviderAccepted&&response.headers.get('content-type')?.startsWith('application/x-ndjson'))({payload,status}=await readMessageSendProgress(response.body,onProviderAccepted));else payload=await response.json().catch(()=>null);handoff?.assertCurrent();if(status>=200&&status<300&&!payload)throw Object.assign(new Error('O servidor retornou uma resposta incompleta.'),{status:502});}catch(error){if(error.name==='AbortError' && !options.signal?.aborted){const timeoutError=new Error('A conexão demorou demais. Tente novamente.');timeoutError.status=408;throw timeoutError;}throw error;}finally{clearTimeout(timeout);handoff?.release();}
+  options.signal?.throwIfAborted();
   if(isReadCurrent&&!isReadCurrent())throw Object.assign(new Error('O ambiente foi alterado.'),{staleRequest:true});
   if (response.status === 401 && !suppressSessionExpiry && path !== '/api/auth/login' && path !== '/api/auth/me') {
     if (!_authRetried) {
@@ -814,7 +838,7 @@ function syncCompanyAddress(user = state.user) {
   if (location.pathname !== path) history.replaceState({}, '', `${path}${location.search}${location.hash}`);
 }
 
-function showApp(user) {
+function showApp(user,{switchingCompany=false}={}) {
   clearPasswordRecovery();
   inboxPolling.activity();
   state.user = user;
@@ -822,7 +846,12 @@ function showApp(user) {
   const bootstrapIdentity=()=>JSON.stringify([scopedPreference('workspace-bootstrap'),csrfToken,state.user?.companySlug,state.user?.role,state.user?.companyRole,Boolean(state.user?.isMaster),Boolean(state.user?.isGeneralAdmin),Boolean(state.user?.isPlatformAdmin),Boolean(state.user?.isPlatformOwner),state.user?.permissions]);
   const bootstrapScope=bootstrapIdentity();
   const hasCompany=hasActiveCompany(user),platform=isPlatformOperator(user);
-  const startup=hasCompany&&!state.managementWorkspace?createWorkspaceBootstrapReads({load:()=>api('/api/workspace/bootstrap',{timeoutMs:20000}),userId:user.id,companyId:user.companyId,isCurrent:()=>state.user===user&&appScope===scopedPreference('app-session')&&bootstrapScope===bootstrapIdentity()}):null;
+  const isCurrent=()=>state.user===user&&appScope===scopedPreference('app-session')&&bootstrapScope===bootstrapIdentity();
+  const startup=hasCompany&&!state.managementWorkspace?createWorkspaceBootstrapReads({load:async()=>{
+    if(switchingCompany)await new Promise(resolve=>setTimeout(resolve,0));
+    if(!isCurrent())throw Object.assign(new Error('O ambiente foi alterado.'),{staleRequest:true});
+    return api('/api/workspace/bootstrap',{timeoutMs:20000});
+  },userId:user.id,companyId:user.companyId,isCurrent}):null;
   document.querySelectorAll('.nav-item').forEach(button=>{button.hidden=false;});
   configurePadockNavigation(user);
   document.querySelector('[data-view="content-approval"]').hidden = user.companySlug !== CONTENT_APPROVAL_COMPANY_SLUG;
@@ -963,39 +992,49 @@ async function enterPlatformContext({repaint=true}={}){
   const userId=state.user.id,sessionToken=csrfToken,companyId=state.user.companyId;
   companySwitchInProgress=true;invalidateAgentChannelVisit();
   try{
-    const session=await api('/api/platform/context',{method:'POST',body:{},suppressSessionExpiry:true});
+    const path='/api/platform/context';
+    const session=await api(path,repaint?{dedupe:false,suppressSessionExpiry:true}:{method:'POST',body:{},suppressSessionExpiry:true});
     if(state.user?.id!==userId||state.user?.companyId!==companyId||csrfToken!==sessionToken)throw Object.assign(new Error('A sessão mudou durante a troca.'),{staleRequest:true});
     if(!isPlatformOperator(session.user)||hasActiveCompany(session.user)||session.csrfToken!==sessionToken)throw new Error('Não foi possível confirmar o contexto da plataforma.');
     resetCompanyScopedState();
     state.view='platform-administration';
-    if(repaint)showApp(session.user);else state.user=session.user;
+    if(repaint){
+      showApp(session.user,{switchingCompany:true});
+      saveCompanySelection(path,companyRequestHeaders(),userId,sessionToken,null);
+    }else state.user=session.user;
     closeProfilePopover();
   }finally{companySwitchInProgress=false;}
 }
 
 async function activatePlatformCompany(companyId){
   if(!isPlatformOperator(state.user)||companySwitchInProgress)return;
+  if(state.view==='deal'&&dealWorkspaceController&&!dealWorkspaceController.canLeave())return;
   const userId=state.user.id,sessionToken=csrfToken,previousCompany=state.user.companyId;
   companySwitchInProgress=true;invalidateAgentChannelVisit();
+  const path=`/api/companies/${Number(companyId)}/activate`;
+  const view=state.managementWorkspace?'tasks':'overview';
   try{
-    const session=await api(`/api/companies/${Number(companyId)}/activate`,{method:'POST',body:{},suppressSessionExpiry:true});
+    const session=await api(path,{dedupe:false,suppressSessionExpiry:true});
     if(state.user?.id!==userId||state.user?.companyId!==previousCompany||csrfToken!==sessionToken)throw Object.assign(new Error('A sessão mudou durante a troca.'),{staleRequest:true});
     if(session.user?.id!==userId||Number(session.user?.companyId)!==Number(companyId)||session.csrfToken!==sessionToken)throw new Error('Não foi possível confirmar a organização selecionada.');
     resetCompanyScopedState();
-    state.view=state.managementWorkspace?'tasks':'overview';
-    showApp(session.user);
+    state.view=view;
+    showApp(session.user,{switchingCompany:true});
     closeProfilePopover();
-    companySwitchInProgress=false;
-    await navigate(state.managementWorkspace?'tasks':'overview');
   }finally{companySwitchInProgress=false;}
+  const opening=navigate(view);
+  saveCompanySelection(path,companyRequestHeaders(),userId,sessionToken,state.user.companyId);
+  await opening;
 }
 
-function saveCompanySelection(path, headers, userId, sessionToken) {
+function saveCompanySelection(path, headers, userId, sessionToken, companyId=state.user?.companyId) {
   companySelectionWrite = companySelectionWrite.catch(() => {}).then(async () => {
-    const isCurrent = () => state.user?.id === userId && csrfToken === sessionToken && path === `/api/companies/${state.user.companyId}/activate`;
+    // Give the confirmed workspace's first read priority over remembering it.
+    await new Promise(resolve=>setTimeout(resolve,0));
+    const isCurrent = () => state.user?.id === userId && csrfToken === sessionToken && (state.user.companyId??null) === companyId;
     if (!isCurrent()) return;
     try {
-      await apiRequest(path, { method: 'POST', headers, body: {}, keepalive: true, timeoutMs: 45000, suppressSessionExpiry: true });
+      await apiRequest(path, { method: 'POST', headers:{'X-Atenva-Company':'','X-Atenva-Context':'',...headers,'X-CSRF-Token':sessionToken}, body: {}, keepalive: true, timeoutMs: 45000, suppressSessionExpiry: true });
     } catch {
       if (isCurrent()) {
         toast('Perfil aberto', 'Não foi possível salvar este perfil como o último acessado.', 'error');
@@ -1062,11 +1101,11 @@ async function loadCompanySwitcher(read=()=>api('/api/companies')) {
         button.removeAttribute('aria-busy');
       }
       resetCompanyScopedState();
-      showApp(session.user);
+      showApp(session.user,{switchingCompany:true});
       closeProfilePopover();
       toast('Perfil trocado', `Você está no perfil ${session.user.companyName || 'selecionado'}.`);
       void navigate(state.view || 'overview');
-      saveCompanySelection(path, headers, userId, sessionToken);
+      saveCompanySelection(path, companyRequestHeaders(), userId, sessionToken, session.user.companyId);
     }));
   }
   catch {if(isCurrent())host.innerHTML='<p role="status">Não foi possível carregar as empresas.</p>';}
@@ -1170,7 +1209,7 @@ function toast(title, message, type = 'success') {
 
 function setLoading(id) {
   const host = document.querySelector(id);
-  if (!host.textContent.trim() && !host.querySelector('.skeleton')) host.innerHTML = '<div class="skeleton" style="height:120px"></div><div class="skeleton" style="height:280px;margin-top:14px"></div>';
+  if (!host.firstElementChild && !host.textContent.trim()) host.innerHTML = '<div class="skeleton" style="height:120px"></div><div class="skeleton" style="height:280px;margin-top:14px"></div>';
   host.classList.add('is-loading');
 }
 
@@ -2155,10 +2194,13 @@ async function refreshPipelineLive(){
  const key=pipelineLiveContext(),revision=pipelineLiveRevision,renderVersion=pipelineRenderVersion;
  if(pipelineLivePending?.key===key&&pipelineLivePending.revision===revision&&pipelineLivePending.renderVersion===renderVersion){schedulePipelineLive();return;}
  if(pipelineLiveKey!==key){pipelineLiveKey=key;pipelineOrderVersion='';}
- const current=()=>state.user&&state.view==='pipeline'&&!document.hidden&&navigator.onLine!==false&&key===pipelineLiveContext()&&revision===pipelineLiveRevision&&renderVersion===pipelineRenderVersion&&!pipelineWrites.pending(pipelineWriteScope())&&!document.body.classList.contains('pipeline-drag-active')&&!document.querySelector('#deal-bulk-toolbar')?.dataset.busy;
- const query=new URLSearchParams(pipelineReadPath().split('?')[1]||'');query.set('order_only','1');if(pipelineOrderVersion)query.set('order_version',pipelineOrderVersion);const ticket={key,revision,renderVersion};pipelineLivePending=ticket;
+ const controller=new AbortController(),options={fresh:true,timeoutMs:12000,signal:controller.signal};
+ const current=()=>!controller.signal.aborted&&state.user&&state.view==='pipeline'&&!document.hidden&&navigator.onLine!==false&&key===pipelineLiveContext()&&revision===pipelineLiveRevision&&renderVersion===pipelineRenderVersion&&!pipelineWrites.pending(pipelineWriteScope())&&!document.body.classList.contains('pipeline-drag-active')&&!document.querySelector('#deal-bulk-toolbar')?.dataset.busy;
+ const query=new URLSearchParams(pipelineReadPath().split('?')[1]||'');query.set('order_only','1');if(pipelineOrderVersion)query.set('order_version',pipelineOrderVersion);
+ pipelineLivePending?.controller?.abort();
+ const ticket={key,revision,renderVersion,controller};pipelineLivePending=ticket;
  try{
-  const result=await api('/api/pipeline?'+query,{fresh:true,timeoutMs:12000});if(!current())return;
+  const result=await api('/api/pipeline?'+query,options);if(!current())return;
   if(typeof result.order_version!=='string'||result.order!==null&&!Array.isArray(result.order))throw new Error('Ordenação indisponível.');
   if(result.order===null){pipelineOrderVersion=result.order_version;pipelinePolling.success(false);return;}
   const order=sortInboundActivity(result.order),known=new Map(state.pipeline.deals.map(deal=>[deal.id,deal])),changed=order.length!==state.pipeline.deals.length||order.some((row,index)=>{const old=state.pipeline.deals[index];return !old||['id','contact_id','workflow_uuid','record_version','deleted_archive_id','stage_id','status','last_inbound_at','last_inbound_id','inbound_sort_ms'].some(field=>old[field]!==row[field]);});
@@ -2166,7 +2208,7 @@ async function refreshPipelineLive(){
   for(const row of order){const old=known.get(row.id);if(old&&['contact_id','workflow_uuid'].some(field=>old[field]!==row[field]))pipelineSelected.delete(row.id);}
   const missing=order.filter(row=>!known.has(row.id)||['contact_id','workflow_uuid','record_version','status'].some(field=>known.get(row.id)[field]!==row[field])),stages=new Set(state.pipeline.stages.map(stage=>stage.id));
   if(pipelineFilter.status==='deleted'||missing.length>5||missing.some(row=>row.status==='deleted')||order.some(row=>!stages.has(row.stage_id))){pipelinePolling.success(true);await renderPipeline({preserve:true,fresh:true});if(key===pipelineLiveContext()&&state.view==='pipeline')pipelineOrderVersion=result.order_version;return;}
-  const hydrated=await Promise.all(missing.map(row=>api(`/api/deals/${row.id}`,{fresh:true,timeoutMs:12000})));if(!current())return;
+  const hydrated=await Promise.all(missing.map(row=>api(`/api/deals/${row.id}`,options)));if(!current())return;
   if(hydrated.some(deal=>{const row=order.find(row=>row.id===deal.id);return !row||['contact_id','workflow_uuid','record_version','stage_id','status'].some(field=>deal[field]!==row[field]);})){pipelineOrderVersion='';pipelinePolling.success(true);return;}
   state.pipeline.deals=mergeInboundOrder(state.pipeline.deals,order,hydrated);
   for(const row of missing){document.querySelector(`#view-pipeline [data-deal="${row.id}"]`)?.remove();document.querySelector(`#view-pipeline [data-deal-list-row="${row.id}"]`)?.remove();}
@@ -3497,7 +3539,10 @@ async function navigate(view, payload, {force=false,fromHistory=false}={}) {
 
 function bindViewLinks() { document.querySelectorAll('[data-view-link]').forEach(button => { button.onclick = () => navigate(button.dataset.viewLink); }); }
 window.addEventListener('popstate',()=>{if(!state.user)return;const id=dealIdFromHash(location.hash);if(id&&state.view==='deal'&&state.activeDealId===id)return;void navigate(id?'deal':rememberedWorkspaceView(),id?{dealId:id}:undefined,{force:true,fromHistory:true});});
-document.querySelectorAll('.nav-item').forEach(button => button.addEventListener('click', () => navigate(button.dataset.view)));
+document.querySelectorAll('.nav-item').forEach(button => button.addEventListener('click', () => {
+  if(button.dataset.view===state.view)closeMobileSidebar();
+  else void navigate(button.dataset.view);
+}));
 let workspaceWarmTimer=null,workspaceWarmCount=0,workspaceCodeWarmTimer=null;
 const workspaceCodeWarmup=createIdleCodeWarmup(),workspaceWarmJobs=new Map();
 function cancelWorkspaceCodeWarmup(){clearTimeout(workspaceCodeWarmTimer);workspaceCodeWarmTimer=null;workspaceCodeWarmup.cancel();}
