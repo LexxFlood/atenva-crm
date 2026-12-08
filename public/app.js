@@ -884,6 +884,7 @@ function showApp(user,{switchingCompany=false}={}) {
   });
   document.querySelector('.notification-wrap').hidden=!hasCompany;
   document.querySelector('#new-company-button').hidden = !platform;
+  document.querySelector('#add-organization-button').hidden = Boolean(state.managementWorkspace)||!hasCompany||!['owner','admin'].includes(user.companyRole);
   if(state.managementWorkspace)document.querySelector('.nav-item[data-view="tasks"]').hidden=false;
   else sidebarOrderController?.load(user,()=>startup?startup.read('/api/user/preferences/sidebar-order'):api('/api/user/preferences/sidebar-order'));
   applyPermissionControls(document,user);
@@ -1043,10 +1044,11 @@ function saveCompanySelection(path, headers, userId, sessionToken, companyId=sta
   });
 }
 
+let companySwitcherRead=0;
 async function loadCompanySwitcher(read=()=>api('/api/companies')) {
   const host=document.querySelector('#company-switcher');
   const authority=()=>JSON.stringify([state.user?.id,state.user?.companyId,csrfToken,state.user?.role,state.user?.companyRole,state.user?.isPlatformAdmin,state.user?.isPlatformOwner,state.user?.isMaster,state.user?.permissions]);
-  const identity=authority(),isCurrent=()=>Boolean(state.user)&&identity===authority();
+  const load=++companySwitcherRead,identity=authority(),isCurrent=()=>Boolean(state.user)&&load===companySwitcherRead&&identity===authority();
   if(!state.user){host.innerHTML='';return;}
   host.innerHTML='<small>Empresas ativas</small><p role="status">Carregando empresas…</p>';
   try {
@@ -1059,7 +1061,7 @@ async function loadCompanySwitcher(read=()=>api('/api/companies')) {
       document.querySelector('#profile-name').textContent = active.name;
       const avatar=document.querySelector('#profile-company-avatar');avatar.innerHTML=companyAvatar(active,escapeHtml);bindCompanyAvatarFallbacks(avatar);
     }
-    const activeCompanies=state.companies.filter(company=>company.status==='active');
+    const activeCompanies=state.companies.filter(company=>company.status==='active'||company.status==='trial'&&(!company.trial_ends_at||Date.parse(company.trial_ends_at)>Date.now()));
     host.innerHTML = `<small>Empresas ativas</small>${activeCompanies.map(company => `<button type="button" class="company-option ${Number(company.id) === Number(state.user?.companyId) ? 'active' : ''}" data-company-switch="${company.id}"><span class="company-switch-avatar">${companyAvatar(company,escapeHtml)}</span><strong>${escapeHtml(company.name)}</strong>${Number(company.id) === Number(state.user?.companyId) ? '<em>Atual</em>' : ''}</button>`).join('')||'<p>Nenhuma empresa ativa disponível.</p>'}`;
     bindCompanyAvatarFallbacks(host);
     host.querySelectorAll('[data-company-switch]').forEach(button => button.addEventListener('click', async event => {
@@ -1077,38 +1079,39 @@ async function loadCompanySwitcher(read=()=>api('/api/companies')) {
         finally{button.disabled=false;}
         return;
       }
-      if(state.view==='deal'&&dealWorkspaceController&&!dealWorkspaceController.canLeave())return;
-      const userId = state.user.id, previousCompanyId = state.user.companyId, sessionToken = csrfToken;
-      const headers = { ...companyRequestHeaders(), 'X-CSRF-Token': sessionToken };
-      const path = `/api/companies/${companyId}/activate`;
-      const isSourceCurrent = () => state.user?.id === userId && state.user?.companyId === previousCompanyId && csrfToken === sessionToken;
-      companySwitchInProgress = true;invalidateAgentChannelVisit();
-      button.disabled = true;
-      button.setAttribute('aria-busy', 'true');
-      let session;
-      try {
-        session = await api(path, { headers, dedupe: false, suppressSessionExpiry: true });
-        if (!isSourceCurrent()) return;
-        if (Number(session.user?.companyId) !== companyId || session.user?.id !== userId || session.csrfToken !== sessionToken) {
-          throw new Error('A sessão mudou durante a troca de perfil.');
-        }
-      } catch (error) {
-        if (isSourceCurrent()) toast('Não foi possível trocar o perfil', error.message, 'error');
-        return;
-      } finally {
-        companySwitchInProgress = false;
-        button.disabled = false;
-        button.removeAttribute('aria-busy');
-      }
-      resetCompanyScopedState();
-      showApp(session.user,{switchingCompany:true});
-      closeProfilePopover();
-      toast('Perfil trocado', `Você está no perfil ${session.user.companyName || 'selecionado'}.`);
-      void navigate(state.view || 'overview');
-      saveCompanySelection(path, companyRequestHeaders(), userId, sessionToken, session.user.companyId);
+      button.disabled=true;button.setAttribute('aria-busy','true');
+      try{await activateMemberCompany(companyId);}
+      finally{button.disabled=false;button.removeAttribute('aria-busy');}
     }));
   }
   catch {if(isCurrent())host.innerHTML='<p role="status">Não foi possível carregar as empresas.</p>';}
+}
+
+async function activateMemberCompany(companyId){
+ if(!state.user||companySwitchInProgress)return false;
+ if(isPlatformOperator(state.user)){await activatePlatformCompany(companyId);return true;}
+ if(state.view==='deal'&&dealWorkspaceController&&!dealWorkspaceController.canLeave())return false;
+ const userId=state.user.id,previousCompanyId=state.user.companyId,sessionToken=csrfToken;
+ const headers={...companyRequestHeaders(),'X-CSRF-Token':sessionToken};
+ const path=`/api/companies/${Number(companyId)}/activate`;
+ const isSourceCurrent=()=>state.user?.id===userId&&state.user?.companyId===previousCompanyId&&csrfToken===sessionToken;
+ companySwitchInProgress=true;invalidateAgentChannelVisit();
+ let session;
+ try{
+  session=await api(path,{headers,dedupe:false,suppressSessionExpiry:true});
+  if(!isSourceCurrent())return false;
+  if(Number(session.user?.companyId)!==Number(companyId)||session.user?.id!==userId||session.csrfToken!==sessionToken)throw new Error('A sessão mudou durante a troca de perfil.');
+ }catch(error){
+  if(isSourceCurrent())toast('Não foi possível trocar o perfil',error.message,'error');
+  return false;
+ }finally{companySwitchInProgress=false;}
+ resetCompanyScopedState();
+ showApp(session.user,{switchingCompany:true});
+ closeProfilePopover();
+ toast('Perfil trocado',`Você está no perfil ${session.user.companyName||'selecionado'}.`);
+ void navigate(state.view||'overview');
+ saveCompanySelection(path,companyRequestHeaders(),userId,sessionToken,session.user.companyId);
+ return true;
 }
 
 async function applyEntryProfile() {
@@ -3952,6 +3955,28 @@ document.querySelector('#dashboard-form').addEventListener('submit', async event
   event.preventDefault(); const cards = new FormData(event.currentTarget).getAll('cards');
   if (!cards.length) return toast('Escolha pelo menos um card', 'O dashboard precisa de um indicador.', 'error');
   state.dashboardPreferences = await api('/api/dashboard/preferences', { method: 'PUT', body: { cards } }); closeModals(); toast('Dashboard personalizado', 'Sua seleção foi salva.'); await renderOverview();
+});
+
+document.querySelector('#add-organization-button').addEventListener('click',async event=>{
+ event.stopPropagation();
+ if(state.managementWorkspace||!hasActiveCompany(state.user)||!['owner','admin'].includes(state.user.companyRole))return;
+ if(state.view==='deal'&&dealWorkspaceController&&!dealWorkspaceController.canLeave())return;
+ const source=state.user,session=csrfToken,headers={...companyRequestHeaders(),'X-CSRF-Token':session};
+ const identity=()=>JSON.stringify([state.user?.id,state.user?.companyId,state.user?.companyRole,Boolean(state.managementWorkspace),csrfToken]);
+ const initial=identity(),isCurrent=()=>initial===identity()&&state.user?.id===source.id;
+ closeProfilePopover();
+ try{
+  const {openOrganizationCreate}=await import('./assets/company-organization-create.js');
+  if(!isCurrent())return;
+  openOrganizationCreate({host:document.querySelector('#detail-modal-content'),overlay:document.querySelector('#detail-modal'),api:(path,options)=>{
+   if(!isCurrent())throw Object.assign(new Error('A organização foi alterada.'),{staleRequest:true});
+   return api(path,{...options,headers});
+  },isCurrent,open:()=>openModal('detail-modal'),close:closeModals,icon,toast,onCreated:async company=>{
+   if(!isCurrent())return;
+   toast('Organização criada',`${company.name} já está disponível no seu perfil.`);
+   await loadCompanySwitcher(()=>api('/api/companies',{headers,fresh:true,dedupe:false}));
+  },onOpen:activateMemberCompany});
+ }catch(error){if(isCurrent())toast('Não foi possível abrir o cadastro',error.message,'error');}
 });
 
 document.querySelector('#new-company-button').addEventListener('click',async event=>{event.stopPropagation();document.querySelector('#profile-popover').hidden=true;await openClientOnboarding();});

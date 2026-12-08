@@ -59,6 +59,7 @@ import {overviewLayout,saveOverviewLayout,responseTrend,reportDateSql,reportDate
 import {persistWhatsAppReaction} from './whatsapp-reactions.js';
 import {whatsappNumberRouting,saveWhatsAppNumberRoute,saveWhatsAppNumberName,inboundWhatsAppStage} from './whatsapp-number-routing.js';
 import {companyCreationAttempt} from './company-creation.js';
+import {createCompanyOrganization} from './company-organizations.js';
 import {formsApi} from './forms.js';
 import {inboxNotifications,notificationSummary} from './notification-summary.js';
 import {normalizeSidebarOrder} from '../public/assets/sidebar-order-policy.js';
@@ -2380,6 +2381,7 @@ async function routeApiHandler(request, response, url, body, context) {
     return companyWorkspace(context,{accessUrl:company=>companyAccessUrl(request,company),email:accountCapabilities(context).view_account_settings?invitationEmailStatus():undefined});
   }
   if(method==='GET'&&path==='/api/companies')return accessibleCompanyProfiles(request,context.user);
+  if(method==='POST'&&path==='/api/company/organizations')return createCompanyOrganization(context,body,{uniqueSlug:uniqueCompanySlug,accessUrl:company=>companyAccessUrl(request,company)});
   if(method==='GET'&&path==='/api/company/profile')return activeCompanyProfile(context.user.companyId);
   if(method==='PATCH'&&path==='/api/company/profile'){
     requireCompanyAdmin(context);
