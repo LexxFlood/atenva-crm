@@ -35,6 +35,7 @@ function dom(){
 
 function fixture({master=true,role='admin',allowView=role!=='agent',capabilities={}}={}){
  const view=dom(),reads=[],toasts=[],context={canAccessAgentKnowledge,isAgentKnowledgeView,administrationRenderVersion:0,navigationToken:1,csrfToken:'session-one',scope:'company1:user3',state:{view:'administration',user:{id:3,companyId:1,companyName:'Empresa atual',isMaster:master,isGeneralAdmin:master,role,companyRole:role},users:[{id:999,name:'Outro contexto',is_active:1}]},
+  loadCompanyMemberLink:async()=>({openCompanyMemberLink:options=>{context.memberLink=options;}}),
   scopedPreference:()=>context.scope,companyRequestHeaders:()=>({'X-Atenva-Company':'1'}),document:view.document,escapeHtml,icon:()=>'<svg></svg>',location:{origin:'http://local'},canUse:(_user,key)=>key==='account.view'&&allowView,manageContactTypes:options=>{context.catalog=options;},manageLeadSources:options=>{context.catalog=options;},manageLossReasons:options=>{context.catalog=options;},manageCompanyTaskTypes:options=>{context.catalog=options;},applyCompanyBrand(){},initials:name=>name.slice(0,2),openTextSizeSettings(){context.readingOpens=(context.readingOpens||0)+1;},relativeTime:String,toast:(...args)=>toasts.push(args),
   api:(path,options={})=>{reads.push({path,options});if(path==='/api/users?scope=team'){const pending=deferred();reads.at(-1).pending=pending;return pending.promise;}if(options.method)return Promise.resolve({});if(path==='/api/administration/workspace')return Promise.resolve({company_id:1,company:{id:1,name:'Empresa atual'},capabilities:{view_settings:true,edit_profile:role==='admin',view_team:true,manage_team:role!=='agent',invite:role!=='agent',view_history:true,manage_permissions:role==='admin',manage_whatsapp:role!=='agent',invite_roles:role==='admin'?['admin','manager','agent']:['manager','agent'],...capabilities},companies:[{id:1,name:'Empresa atual',status:'active'}],profile:{id:1,name:'Empresa atual',theme_mode:'light'},email:{configured:true}});throw Error(`Unexpected Administration read: ${path}`);}};
  context.FormData=class{constructor(form){this.values=Object.entries(form.data||{});}[Symbol.iterator](){return this.values[Symbol.iterator]();}};
@@ -127,4 +128,28 @@ test('read-only invite handlers, a forged platform role and stale sessions never
 
 test('a stale invitation acknowledgement cannot reset another account form or announce success',async()=>{
  const f=fixture();await f.render();const pending=deferred(),base=f.context.api;f.context.api=(path,options)=>options?.method==='POST'?(f.reads.push({path,options}),pending.promise):base(path,options);const form=f.view.document.getElementById('admin-invite-form');form.data={name:'Pessoa',email:'pessoa@example.test',role:'agent'};const submission=form.dispatch('submit');await tick();f.context.scope='company2:user3';pending.resolve({email_sent:true,invite_url:'https://local/convite'});await submission;assert.equal(form.resetCount,undefined);assert.equal(f.toasts.length,0);
+});
+
+
+test('adding an existing access is admin-only and does not fetch the team before opening the section',async()=>{
+ for(const role of ['manager','agent']){
+  const f=fixture({master:false,role,allowView:true,capabilities:{link_existing_access:true}});await f.render();
+  assert.doesNotMatch(f.view.host.innerHTML,/data-add-existing-member/);
+ }
+ const f=fixture({master:false,capabilities:{link_existing_access:true}});await f.render();
+ assert.match(f.view.host.innerHTML,/data-add-existing-member/);assert.equal(f.accesses().length,0);
+ const button=f.view.document.querySelector('[data-add-existing-member]');
+ await button.dispatch('click');assert.equal(f.context.memberLink.companyId,1);assert.equal(f.context.memberLink.companyName,'Empresa atual');
+ assert.equal(f.context.memberLink.isCurrent(),true);f.context.csrfToken='new-session';assert.equal(f.context.memberLink.isCurrent(),false);
+ assert.throws(()=>f.context.memberLink.api('/api/company/memberships',{method:'POST',body:{}}),/sessão mudou/);
+});
+
+test('a linked member forces a fresh undeduplicated team read and an older pending list cannot overwrite it',async()=>{
+ const f=fixture({master:false,capabilities:{link_existing_access:true}});await f.render();await f.open();
+ const old=f.accesses()[0];await f.view.document.querySelector('[data-add-existing-member]').dispatch('click');
+ const refresh=f.context.memberLink.onLinked();assert.equal(f.accesses().length,2);
+ const fresh=f.accesses()[1];assert.equal(fresh.options.fresh,true);assert.equal(fresh.options.dedupe,false);
+ const linked={...users()[1],id:19,name:'Acesso vinculado em outra organização'};
+ fresh.pending.resolve([...users(),linked]);await refresh;assert.equal(f.context.state.users.at(-1).id,19);
+ old.pending.resolve(users());await tick();assert.equal(f.context.state.users.at(-1).id,19);assert.match(f.view.usersBody.innerHTML,/Acesso vinculado em outra organização/);
 });

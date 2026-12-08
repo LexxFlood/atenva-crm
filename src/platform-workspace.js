@@ -3,6 +3,7 @@ import {effectivePermissions} from './role-permissions.js';
 import {isPlatformAdmin,isPlatformOwner} from './access-levels.js';
 import {isPrivateCompany,isPrivateOwner} from './private-company.js';
 import {platformUsers} from './platform-administration.js';
+import {canLinkExistingCompanyMember} from './company-membership-link.js';
 
 const fail=(message,statusCode=403)=>Object.assign(new Error(message),{statusCode});
 export function accountCapabilities(context){
@@ -13,7 +14,7 @@ export function accountCapabilities(context){
  const contactTypes=Object.fromEntries(['create','edit','delete','reorder'].map(action=>[action,Boolean(scoped&&permissions[`contact_types.${action}`])]));
  const accountView=admin||Boolean(scoped&&permissions['account.view']),view=accountView||Object.values(contactTypes).some(Boolean);
  return {view_settings:view,view_account_settings:accountView,edit_profile:admin,view_team:accountView,contact_types:contactTypes,
-  manage_team:admin||Boolean(manager&&permissions['account.users.manage']),
+  manage_team:admin||Boolean(manager&&permissions['account.users.manage']),link_existing_access:canLinkExistingCompanyMember(context),
   invite:admin||Boolean(manager&&permissions['account.invite']),
   view_permissions:accountView,manage_permissions:admin,manage_whatsapp:admin,
   manage_intelligence:admin||Boolean(manager&&permissions['account.intelligence.manage']),
@@ -41,7 +42,8 @@ export function platformWorkspace(context,{accessUrl}={}){
  if(!isPlatformAdmin(context))throw fail('Acesso exclusivo à administração da Atenva.');
  const companies=all(`SELECT ${companySummaryColumns} FROM company_profiles c WHERE c.deleted_at IS NULL ORDER BY c.name`,[now()])
   .filter(company=>visibleCompany(company,context.user))
-  .map(company=>({...company,access_url:accessUrl?.(company),can_support:true,can_edit:true,can_delete:Number(company.id)!==Number(context.user.companyId)}));
+  .map(company=>({...company,access_url:accessUrl?.(company),can_support:true,can_edit:true,can_delete:Number(company.id)!==Number(context.user.companyId),
+   can_link_existing:!isPrivateCompany(company.slug)&&(company.status==='active'||company.status==='trial'&&(!company.trial_ends_at||Date.parse(company.trial_ends_at)>Date.now()))}));
  const users=platformUsers(context),isStaff=user=>user.is_platform_staff===true||Number(user.is_master)===1,staffUsers=users.filter(isStaff),clientUsers=users.filter(user=>!isStaff(user));
  const deleted_companies=all('SELECT id,name,slug,deleted_at FROM company_profiles WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC').filter(company=>visibleCompany(company,context.user));
  const count=status=>companies.filter(company=>company.status===status).length;

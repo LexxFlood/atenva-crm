@@ -12,9 +12,10 @@ async function renderAdministration({initialRead,intelligence=null}={}) {
   if(initial.error)throw initial.error;
   whatsAppNumbersController?.destroy();whatsAppNumbersController=null;intelligenceSettingsController?.destroy();intelligenceSettingsController=null;
   const {profile,email:emailStatus={configured:false},capabilities:rawCapabilities={},company}=initial.value;
-  const cap={...rawCapabilities};for(const key of ['view_settings','edit_profile','view_team','manage_team','invite','view_history','view_permissions','manage_permissions','manage_whatsapp'])cap[key]=rawCapabilities[key]===true;
+  const cap={...rawCapabilities};for(const key of ['view_settings','edit_profile','view_team','manage_team','invite','view_history','view_permissions','manage_permissions','manage_whatsapp','link_existing_access'])cap[key]=rawCapabilities[key]===true;
   const readOnlyAccount=(state.user?.companyRole||state.user?.role)==='agent',catalogOnly=!canUse(state.user,'account.view');
-  if(readOnlyAccount)for(const key of ['edit_profile','manage_team','invite','manage_permissions','manage_whatsapp'])cap[key]=false;
+   cap.link_existing_access=cap.link_existing_access&&['owner','admin'].includes(state.user?.companyRole);
+  if(readOnlyAccount)for(const key of ['edit_profile','manage_team','invite','manage_permissions','manage_whatsapp','link_existing_access'])cap[key]=false;
   const companyId=Number(initial.value.company_id||company?.id||profile?.id);let companyName=String(company?.name||profile?.name||state.user?.companyName||'Sua empresa');
   if(!cap.view_settings||!Number.isSafeInteger(companyId)||companyId!==Number(state.user?.companyId)||!profile)throw new Error('Não foi possível confirmar as configurações da empresa ativa.');
   state.companyProfile=profile;state.invitations=[];
@@ -33,7 +34,7 @@ async function renderAdministration({initialRead,intelligence=null}={}) {
   document.querySelector('#view-administration').innerHTML = `<div class="admin-workspace account-settings"><div class="admin-menu-heading"><div><h2>Configurações da Conta</h2><p>Personalize a empresa e acompanhe os acessos desta organização.</p></div><div class="admin-access-context"><span>Seu nível de acesso</span><strong>${accessLevel}</strong><small data-account-organization>${escapeHtml(accessScope)}</small></div></div>
     <div class="admin-menu" aria-label="Configurações da Conta">
     ${customizationPanel}<details name="administration-section" class="admin-section" id="admin-company-preferences"><summary><span class="admin-section-icon">${icon('sliders')}</span><span><strong>Preferências da empresa</strong><small>Cadastros, ícones, cores e atribuições da equipe</small></span>${icon('chevron')}</summary><div class="admin-section-body"><div class="company-preferences-list" role="list"><div role="listitem"><button type="button" class="company-preference-row" id="admin-text-size"><span class="admin-section-icon">${icon('text')}</span><span><strong>Configurações de leitura</strong><small>Personalize sua leitura neste dispositivo.</small></span>${icon('chevron')}</button></div><div role="listitem"><button type="button" class="company-preference-row" id="company-loss-reasons"><span class="admin-section-icon">${icon('pipeline')}</span><span><strong>Motivos de perda</strong><small>Nomes e ordem dos motivos usados nos funis.</small></span>${icon('chevron')}</button></div><div role="listitem"><button type="button" class="company-preference-row" id="company-contact-types"><span class="admin-section-icon">${icon('users')}</span><span><strong>Tipos de contato</strong><small>Adicione e renomeie classificações. Lead e Cliente são protegidos.</small></span>${icon('chevron')}</button></div><div role="listitem"><button type="button" class="company-preference-row" id="company-task-types"><span class="admin-section-icon">${icon('calendar')}</span><span><strong>Tipos de tarefa</strong><small>Tipos, símbolos, cores e ordem de exibição.</small></span>${icon('chevron')}</button></div><div role="listitem"><button type="button" class="company-preference-row" id="company-lead-sources"><span class="admin-section-icon">${icon('flag')}</span><span><strong>Canais de Origem</strong><small>Configure nomes, cores, símbolos e ordem dos canais dos negócios.</small></span>${icon('chevron')}</button></div>${cap.manage_permissions?`<div role="listitem"><button type="button" class="company-preference-row" id="company-role-permissions"><span class="admin-section-icon">${icon('users')}</span><span><strong>Permissões por nível</strong><small>Defina o que gestores e atendentes podem fazer nesta empresa.</small></span><span class="stage-badge">Administrador</span>${icon('chevron')}</button></div>`:''}</div></div></details>
-      <details name="administration-section" class="admin-section" id="admin-users" ${cap.view_team?'':'hidden'}><summary><span class="admin-section-icon">${icon('users')}</span><span><strong>Acessos ativos</strong><small>Pessoas e permissões somente desta organização</small></span><span class="stage-badge"><span data-admin-users-count>Carregar ao abrir</span></span>${icon('chevron')}</summary><div class="admin-section-body" data-admin-users-body><p>Abra esta lista para carregar os acessos.</p></div></details>
+      <details name="administration-section" class="admin-section" id="admin-users" ${cap.view_team?'':'hidden'}><summary><span class="admin-section-icon">${icon('users')}</span><span><strong>Acessos ativos</strong><small>Pessoas e permissões somente desta organização</small></span><span class="stage-badge"><span data-admin-users-count>Carregar ao abrir</span></span>${icon('chevron')}</summary><div class="admin-section-body">${cap.link_existing_access?`<div class="admin-form-actions"><button type="button" class="ghost-button" data-add-existing-member>${icon('users')} Adicionar acesso existente</button></div><p>Adicione uma pessoa já cadastrada pelo e-mail, mantendo o login e os acessos nas outras organizações.</p>`:''}<div data-admin-users-body><p>Abra esta lista para carregar os acessos.</p></div></div></details>
       <details name="administration-section" class="admin-section" id="admin-invites" ${cap.invite?'':'hidden'}><summary><span class="admin-section-icon">${icon('send')}</span><span><strong>Convidar novo usuário</strong><small>Envie o convite por e-mail; a pessoa cria a própria senha</small></span>${icon('chevron')}</summary><div class="admin-section-body">
         <p class="integration-notice" role="status">${emailStatus.configured?'O Atenva enviará o convite por e-mail. A pessoa define a senha ao aceitar.':'O envio de e-mail aguarda ativação pela administração do Atenva. Nenhum convite será indicado como enviado enquanto o serviço não confirmar.'}</p><form class="config-form" id="admin-invite-form">
           <label>Nome<input name="name" required minlength="2" maxlength="120" autocomplete="name" /></label><label>E-mail de acesso<input name="email" type="email" autocomplete="off" placeholder="nome@empresa.com" required /></label>
@@ -139,20 +140,31 @@ async function renderAdministration({initialRead,intelligence=null}={}) {
    }));
   }
   const usersSection=document.querySelector('#admin-users'),usersBody=usersSection.querySelector('[data-admin-users-body]'),usersCount=usersSection.querySelector('[data-admin-users-count]');
-  let accessUsers=null,accessLoading=false;
+  let accessUsers=null,accessLoading=false,accessRead=0;
   const accessApi=(path,options={})=>{if(!current())throw Error('A empresa ou sessão mudou. Reabra as Configurações da Conta.');return api(path,{...options,headers:{...options.headers,...headers}});};
-  async function loadAccessUsers(){
-    if(!current()||!cap.view_team||accessLoading||accessUsers!==null)return;
+  async function loadAccessUsers({force=false}={}){
+    if(!current()||!cap.view_team||!force&&(accessLoading||accessUsers!==null))return;
+    const read=++accessRead;
     accessLoading=true;usersCount.textContent='Carregando…';usersBody.setAttribute('aria-busy','true');usersBody.innerHTML='<p role="status">Carregando acessos…</p>';
     try{
-      const users=await accessApi('/api/users?scope=team',{fresh:true});
-      if(!current()||!usersBody.isConnected)return;
+      const users=await accessApi('/api/users?scope=team',{fresh:true,dedupe:!force});
+      if(!current()||read!==accessRead||!usersBody.isConnected)return;
       if(!Array.isArray(users)||users.some(user=>user.company_id!=null&&Number(user.company_id)!==companyId))throw Error('Não foi possível confirmar a lista de acessos desta organização.');
       accessUsers=users;state.users=users;usersCount.textContent=`${users.filter(user=>user.is_active).length} ativos`;
       usersBody.innerHTML=users.length?accessTable(users):'<p class="empty-inline">Nenhum acesso encontrado.</p>';bindAccessUsers();
-    }catch(error){if(current()&&usersBody.isConnected){usersCount.textContent='Não carregado';usersBody.innerHTML=`<p role="alert">${escapeHtml(error.message)}</p><button type="button" class="ghost-button" data-retry-admin-users>Tentar novamente</button>`;usersBody.querySelector('[data-retry-admin-users]').onclick=()=>void loadAccessUsers();}}
-    finally{accessLoading=false;if(current()&&usersBody.isConnected)usersBody.setAttribute('aria-busy','false');}
+    }catch(error){if(current()&&read===accessRead&&usersBody.isConnected){usersCount.textContent='Não carregado';usersBody.innerHTML=`<p role="alert">${escapeHtml(error.message)}</p><button type="button" class="ghost-button" data-retry-admin-users>Tentar novamente</button>`;usersBody.querySelector('[data-retry-admin-users]').onclick=()=>void loadAccessUsers();}}
+    finally{if(read===accessRead){accessLoading=false;if(current()&&usersBody.isConnected)usersBody.setAttribute('aria-busy','false');}}
   }
+  usersSection.querySelector('[data-add-existing-member]')?.addEventListener('click',async()=>{
+    if(!current()||!cap.link_existing_access||readOnlyAccount)return;
+    try{
+      const {openCompanyMemberLink}=await(runtime.loadCompanyMemberLink?.()||import('./company-member-link.js'));
+      if(!current())return;
+      openCompanyMemberLink({host:document.querySelector('#detail-modal-content'),overlay:document.querySelector('#detail-modal'),api:accessApi,isCurrent:current,open:()=>openModal('detail-modal'),close:closeModals,icon,toast,companyId,companyName,onLinked:async()=>{
+        if(!current())return;accessUsers=null;await loadAccessUsers({force:true});
+      }});
+    }catch(error){if(current())toast('Não foi possível abrir o formulário',error.message,'error');}
+  });
   usersSection.addEventListener('toggle',()=>{if(usersSection.open)void loadAccessUsers();});
   if(expandedSection){const section=document.getElementById(expandedSection);if(section)section.open=true;}
   if(usersSection.open)void loadAccessUsers();

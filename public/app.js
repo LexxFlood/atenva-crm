@@ -1045,12 +1045,14 @@ function saveCompanySelection(path, headers, userId, sessionToken, companyId=sta
 }
 
 let companySwitcherRead=0;
-async function loadCompanySwitcher(read=()=>api('/api/companies')) {
+async function loadCompanySwitcher(read=()=>api('/api/companies'),{background=false}={}) {
   const host=document.querySelector('#company-switcher');
   const authority=()=>JSON.stringify([state.user?.id,state.user?.companyId,csrfToken,state.user?.role,state.user?.companyRole,state.user?.isPlatformAdmin,state.user?.isPlatformOwner,state.user?.isMaster,state.user?.permissions]);
   const load=++companySwitcherRead,identity=authority(),isCurrent=()=>Boolean(state.user)&&load===companySwitcherRead&&identity===authority();
   if(!state.user){host.innerHTML='';return;}
-  host.innerHTML='<small>Empresas ativas</small><p role="status">Carregando empresas…</p>';
+  const keepVisible=background&&Boolean(host.querySelector?.('[data-company-switch]'));
+  if(!keepVisible)host.innerHTML='<small>Empresas ativas</small><p role="status">Carregando empresas…</p>';
+  host.setAttribute?.('aria-busy','true');
   try {
     const companies=await read();
     if(!isCurrent())return;
@@ -1084,7 +1086,8 @@ async function loadCompanySwitcher(read=()=>api('/api/companies')) {
       finally{button.disabled=false;button.removeAttribute('aria-busy');}
     }));
   }
-  catch {if(isCurrent())host.innerHTML='<p role="status">Não foi possível carregar as empresas.</p>';}
+  catch {if(isCurrent()&&!keepVisible)host.innerHTML='<p role="status">Não foi possível carregar as empresas.</p>';}
+  finally{if(isCurrent())host.removeAttribute?.('aria-busy');}
 }
 
 async function activateMemberCompany(companyId){
@@ -4155,6 +4158,7 @@ document.querySelector('#profile-menu-button').addEventListener('click', event =
   const popover = document.querySelector('#profile-popover');
   popover.hidden = !popover.hidden;
   event.currentTarget.setAttribute('aria-expanded', String(!popover.hidden));
+  if(!popover.hidden)void loadCompanySwitcher(()=>api('/api/companies',{fresh:true,dedupe:false}),{background:true});
 });
 document.addEventListener('click', () => { document.querySelector('#profile-popover').hidden = true; document.querySelector('#profile-menu-button').setAttribute('aria-expanded','false'); });
 async function endSession(event){

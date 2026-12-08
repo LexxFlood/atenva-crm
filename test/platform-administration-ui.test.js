@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createPlatformAdministrationWorkspace,platformAdministrationMarkup} from '../public/assets/platform-administration-workspace.js';
+import {createPlatformAdministrationWorkspace,platformAdministrationMarkup,platformMetricDetails,platformMetricDetailMarkup} from '../public/assets/platform-administration-workspace.js';
 import {creationPayload,submitCompanyOnce} from '../public/assets/company-creation.js';
 import {createPlatformSupportWorkspace} from '../public/assets/platform-support.js';
 
@@ -292,4 +292,71 @@ test('cancel and destroy clear revealed password drafts while preserving a repla
 test('own email change detection stops modal replay and post-save reads even before the runtime invalidates its session',async()=>{
  const f=fixture({workspace:editableOwnerWorkspace()}),changes=[];f.runtime.onOwnAccessChanged=async value=>changes.push(value);f.mutation(()=>({id:9}));await f.controller.render();await f.click('#platform-tab-staff');await f.click('[data-platform-edit-user="9"]');f.fill('email','without-refresh-flag@fixture.test');const form=f.form();await form.dispatch('submit');await form.dispatch('submit');
  assert.deepEqual(changes,[{email:'without-refresh-flag@fixture.test',emailChanged:true,passwordChanged:false}]);assert.equal(f.requests.filter(request=>request.options.method==='PATCH').length,1);assert.equal(f.requests.filter(request=>request.path==='/api/platform/workspace').length,1);assert.equal(form.querySelector('[data-platform-form-error]').hidden,true);assert.equal(f.toasts.length,0);
+});
+
+function metricWorkspace(owner=true){
+ const workspace=data(owner);
+ workspace.companies.push({id:7,name:'Avaliação <Empresa>',slug:'avaliacao',status:'trial',plan:'business',member_count:2,max_users:10,pending_invite_count:1,trial_ends_at:'2099-01-15T00:00:00.000Z'});
+ workspace.users.find(user=>user.id===4).memberships.push({id:2,name:'Empresa <Beta>',role:'manager',is_active:1,status:'suspended'});
+ workspace.users.push({id:5,name:'Cliente inativo',email:'inactive@fixture.test',is_active:0,memberships:[{id:1,name:'Organização Alpha',role:'agent',is_active:1}]});
+ workspace.users.push({id:6,name:'Equipe desativada',email:'disabled-staff@fixture.test',is_active:1,is_master:0,is_platform_staff:true,platform_access_disabled:true,memberships:[{id:1,name:'Organização Alpha',role:'owner',is_active:1}]});
+ workspace.metrics={...workspace.metrics,companies:3,active_companies:1,trial_companies:1,users:2,active_users:1,staff:3};
+ return workspace;
+}
+
+test('all five platform metric buttons open exact read-only detail lists without requests or changing the current list',async()=>{
+ const workspace=metricWorkspace(),f=fixture({workspace});await f.controller.render();const before=f.view.root.innerHTML;
+ for(const [key,ids]of [['companies',[1,2,7]],['active_companies',[1]],['trial_companies',[7]],['active_users',[4]],['staff',[1,3,6]]]){
+  const button=f.view.root.querySelector(`[data-platform-metric="${key}"]`);assert.equal(button.tag,'button');assert.equal(button.attributes.type,'button');assert.equal(button.attributes['aria-haspopup'],'dialog');assert.match(button.attributes['aria-label'],/Ver detalhes/);
+  await button.dispatch('click');const detail=f.view.modal.querySelector('[data-platform-metric-detail]');assert.equal(detail.dataset.platformMetricDetail,key);
+  assert.equal(Number(detail.querySelector('[data-platform-metric-total]').dataset.platformMetricTotal),workspace.metrics[key]);
+  assert.deepEqual(detail.querySelectorAll('[data-platform-metric-row]').map(row=>Number(row.dataset.platformMetricRow)),ids);
+  assert.equal(detail.querySelector('form'),null);assert.equal(detail.querySelectorAll('button').length,1);assert.equal(f.view.root.innerHTML,before);
+  await detail.querySelector('[data-close-platform-metric]').dispatch('click');assert.equal(detail.isConnected,false);
+ }
+ assert.equal(f.requests.length,1);assert.deepEqual(f.activations,[]);
+});
+
+test('metric details retain independent organization roles, exclude staff from customers and escape supplied text',()=>{
+ const workspace=metricWorkspace(),client=platformMetricDetails(workspace,'active_users'),team=platformMetricDetails(workspace,'staff');
+ assert.deepEqual(client.entries.map(entry=>entry.id),[4]);assert.equal(client.count,1);assert.deepEqual(team.entries.map(entry=>entry.id),[1,3,6]);assert.equal(team.count,3);
+ const markup=platformMetricDetailMarkup(workspace,'active_users',{escapeHtml});assert.match(markup,/Cliente &lt;Pessoa&gt;/);assert.match(markup,/Empresa &lt;Beta&gt;/);assert.match(markup,/Atendente/);assert.match(markup,/Gestor/);assert.match(markup,/Suspensa/);assert.doesNotMatch(markup,/Equipe Atenva|disabled-staff|Cliente inativo|<Pessoa>|<Beta>/);
+ const companies=platformMetricDetailMarkup(workspace,'trial_companies',{escapeHtml});assert.match(companies,/Avaliação &lt;Empresa&gt;/);assert.match(companies,/Fim da avaliação/);assert.match(companies,/Convites pendentes/);assert.match(companies,/Profissional/);
+ assert.equal(platformMetricDetails(workspace,'__proto__'),null);assert.equal(platformMetricDetailMarkup(workspace,'unknown',{escapeHtml}),'');
+});
+
+test('empty metric details and non-owner staff details remain informative and read-only',async()=>{
+ const workspace=metricWorkspace(false),f=fixture({owner:false,workspace});await f.controller.render();await f.click('[data-platform-metric="staff"]');assert.match(f.view.modal.innerHTML,/Equipe desativada/);assert.match(f.view.modal.innerHTML,/Acesso inativo/);assert.equal(f.view.modal.querySelector('[data-platform-edit-user]'),null);assert.equal(f.requests.length,1);
+ const empty=fixture({workspace:{...data(),companies:[],users:[],metrics:{companies:0,active_companies:0,trial_companies:0,users:0,active_users:0,staff:0}}});await empty.controller.render();
+ for(const key of ['companies','active_companies','trial_companies','active_users','staff']){await empty.click(`[data-platform-metric="${key}"]`);assert.match(empty.view.modal.innerHTML,/Nenhum registro neste indicador/);assert.equal(empty.view.modal.querySelectorAll('[data-platform-metric-row]').length,0);assert.equal(empty.view.modal.querySelector('[data-platform-metric-total]').dataset.platformMetricTotal,'0');}
+ assert.equal(empty.requests.length,1);
+});
+
+test('stale platform cards cannot open details after context or platform access changes',async()=>{
+ for(const invalidate of [f=>f.state.user.isPlatformAdmin=false,f=>f.scope.navigation++,f=>f.scope.csrf='another-session',f=>f.state.view='overview']){
+  const f=fixture({workspace:metricWorkspace()});await f.controller.render();const button=f.view.root.querySelector('[data-platform-metric="companies"]');invalidate(f);await button.dispatch('click');assert.equal(f.view.modal.innerHTML,'');assert.equal(f.requests.length,1);
+ }
+});
+
+
+test('platform existing-access actions use the shared lazy organization selector and preserve direct creation',async()=>{
+ const f=fixture({workspace:metricWorkspace()}),opens=[];
+ f.runtime.loadCompanyMemberLink=async()=>({openCompanyMemberLink:options=>opens.push(options)});
+ await f.controller.render();await f.click('[data-platform-link-company="1"]');
+ assert.equal(opens.length,1);assert.equal(opens[0].platform,true);assert.equal(opens[0].companyId,1);assert.equal(opens[0].companyName,'Organização Alpha');assert.equal(opens[0].isCurrent(),true);assert.equal(opens[0].companies.length,3);
+ assert.equal(f.view.root.querySelector('[data-platform-link-company="2"]'),null,'suspended organizations do not offer linking');
+ await f.click('#platform-tab-access');assert.ok(f.view.root.querySelector('[data-platform-direct]'));assert.ok(f.view.root.querySelector('[data-platform-invite]'));await f.click('[data-platform-link-existing]');
+ assert.equal(opens.length,2);assert.equal(opens[1].companyId,undefined);assert.equal(opens[0].isCurrent(),false,'reopening invalidates the earlier association dialog');
+ await opens[1].onLinked();assert.equal(f.requests.filter(request=>request.path==='/api/platform/workspace').length,2);assert.equal(opens[1].isCurrent(),false);
+});
+
+test('late existing-access code imports and revoked capabilities cannot open a platform link dialog',async()=>{
+ const pending=Promise.withResolvers(),f=fixture(),opens=[];
+ f.runtime.loadCompanyMemberLink=()=>pending.promise;await f.controller.render();await f.click('#platform-tab-access');const opening=f.click('[data-platform-link-existing]');f.scope.csrf='other-session';pending.resolve({openCompanyMemberLink:options=>opens.push(options)});await opening;assert.equal(opens.length,0);assert.equal(f.requests.length,1);
+ const denied=fixture({workspace:{...data(),capabilities:{...data().capabilities,direct_access:false}}});await denied.controller.render();assert.equal(denied.view.root.querySelector('[data-platform-link-company]'),null);await denied.click('#platform-tab-access');assert.equal(denied.view.root.querySelector('[data-platform-link-existing]'),null);
+});
+
+test('a protected organization may stay visible without offering the existing-access action',async()=>{
+ const workspace=metricWorkspace();workspace.companies.find(company=>company.id===1).can_link_existing=false;
+ const f=fixture({workspace});await f.controller.render();assert.equal(f.view.root.querySelector('[data-platform-link-company="1"]'),null);assert.ok(f.view.root.querySelector('[data-platform-open-company="1"]'));assert.ok(f.view.root.querySelector('[data-platform-link-company="7"]'));
 });

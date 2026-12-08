@@ -60,6 +60,7 @@ import {persistWhatsAppReaction} from './whatsapp-reactions.js';
 import {whatsappNumberRouting,saveWhatsAppNumberRoute,saveWhatsAppNumberName,inboundWhatsAppStage} from './whatsapp-number-routing.js';
 import {companyCreationAttempt} from './company-creation.js';
 import {createCompanyOrganization} from './company-organizations.js';
+import {linkExistingCompanyMember} from './company-membership-link.js';
 import {formsApi} from './forms.js';
 import {inboxNotifications,notificationSummary} from './notification-summary.js';
 import {normalizeSidebarOrder} from '../public/assets/sidebar-order-policy.js';
@@ -1305,6 +1306,8 @@ async function routeApiHandler(request, response, url, body, context) {
     const promoteStaff=path.match(/^\/api\/platform\/staff\/(\d+)\/promote$/);
     if(promoteStaff&&method==='POST')return promotePlatformStaff(context,parseId(promoteStaff[1]),body||{});
     if(path==='/api/platform/workspace'&&method==='GET')return {...platformWorkspace(context,{accessUrl:company=>companyAccessUrl(request,company)}),email:invitationEmailStatus()};
+    const platformMembership=path.match(/^\/api\/platform\/companies\/(\d+)\/memberships$/);
+    if(platformMembership&&method==='POST')return linkExistingCompanyMember(context,body,{companyId:parseId(platformMembership[1]),platform:true});
     if(path==='/api/platform/context'&&(method==='GET'||method==='POST'))return platformActivationSession(context.user,context.csrfToken,{persist:method==='POST'});
     const support=path.match(/^\/api\/platform\/companies\/(\d+)\/activate$/);
     if(support&&method==='POST'){
@@ -2382,6 +2385,7 @@ async function routeApiHandler(request, response, url, body, context) {
   }
   if(method==='GET'&&path==='/api/companies')return accessibleCompanyProfiles(request,context.user);
   if(method==='POST'&&path==='/api/company/organizations')return createCompanyOrganization(context,body,{uniqueSlug:uniqueCompanySlug,accessUrl:company=>companyAccessUrl(request,company)});
+  if(method==='POST'&&path==='/api/company/memberships')return linkExistingCompanyMember(context,body);
   if(method==='GET'&&path==='/api/company/profile')return activeCompanyProfile(context.user.companyId);
   if(method==='PATCH'&&path==='/api/company/profile'){
     requireCompanyAdmin(context);

@@ -117,7 +117,7 @@ test('interactive platform switches verify the scope before painting and save th
 function companySelector({user={...staff,permissions:{'account.view':true}},companies=[]}={}){
  const start=app.indexOf('async function loadCompanySwitcher('),end=app.indexOf('\nasync function applyEntryProfile(',start);assert.ok(start>=0&&end>start);
  const writes=[],requests=[],activations=[],existing=[{id:99,name:'Previously confirmed catalog'}],name={textContent:'Previously confirmed profile'},avatar={innerHTML:'previous-avatar'};let buttons=[],markup='Previously confirmed selector';
- const host={get innerHTML(){return markup;},set innerHTML(value){markup=value;writes.push(value);buttons=[...value.matchAll(/data-company-switch="(\d+)"/g)].map(match=>({dataset:{companySwitch:match[1]},setAttribute(){},removeAttribute(){},addEventListener(_event,callback){this.click=callback;}}));},querySelectorAll:()=>buttons};
+ const host={get innerHTML(){return markup;},set innerHTML(value){markup=value;writes.push(value);buttons=[...value.matchAll(/data-company-switch="(\d+)"/g)].map(match=>({dataset:{companySwitch:match[1]},setAttribute(){},removeAttribute(){},addEventListener(_event,callback){this.click=callback;}}));},querySelector:selector=>selector==='[data-company-switch]'?buttons[0]||null:null,querySelectorAll:()=>buttons};
  const context={canAccessAgentKnowledge,isAgentKnowledgeView,state:{user,companies:existing,view:'overview'},csrfToken:'selector-session',isPlatformOperator,companySwitchInProgress:false,companySwitcherRead:0,invalidateAgentChannelVisit(){},document:{querySelector:selector=>selector==='#company-switcher'?host:selector==='#profile-name'?name:avatar},companyAvatar:()=>'',escapeHtml:String,bindCompanyAvatarFallbacks(){},syncCompanyAddress(){},closeProfilePopover(){},dealWorkspaceController:null,resetCompanyScopedState(){},showApp(){},navigate(){},saveCompanySelection(){},toast(){},companyRequestHeaders:()=>({}),activatePlatformCompany:async id=>activations.push(id),api:async path=>{requests.push(path);return companies;}};
  runInNewContext(app.slice(start,end)+'\nthis.load=loadCompanySwitcher;',context);
  return {context,existing,writes,requests,activations,host,name,avatar,load:context.load,get ids(){return buttons.map(button=>Number(button.dataset.companySwitch));},get buttons(){return buttons;}};
@@ -145,4 +145,15 @@ test('the latest company selector refresh wins over an older bootstrap catalog',
  await f.load(async()=>[{id:11,name:'Newly created organization',status:'trial',trial_ends_at:'2099-01-01T00:00:00.000Z'}]);
  old.resolve([{id:1,name:'Stale original catalog',status:'active'}]);await loading;
  assert.deepEqual(f.ids,[11]);assert.equal(f.context.state.companies[0].id,11);assert.ok(!f.host.innerHTML.includes('Stale original catalog'));
+});
+
+
+test('background company refresh keeps current choices visible and discovers a new membership without a session reload',async()=>{
+ const f=companySelector({user:{...actor('agent'),companyId:7},companies:[{id:7,name:'Current organization',status:'active'}]});
+ await f.load();const previous=f.host.innerHTML,pending=Promise.withResolvers(),refresh=f.load(()=>pending.promise,{background:true});
+ assert.equal(f.host.innerHTML,previous);assert.deepEqual(f.ids,[7]);
+ pending.resolve([{id:7,name:'Current organization',status:'active'},{id:8,name:'New manager organization',status:'active',membership_role:'manager'}]);await refresh;
+ assert.deepEqual(f.ids,[7,8]);assert.equal(f.context.state.user.companyId,7);
+ const failed=f.load(async()=>{throw Error('temporary connection issue');},{background:true});await failed;
+ assert.deepEqual(f.ids,[7,8]);assert.match(f.host.innerHTML,/New manager organization/);
 });
