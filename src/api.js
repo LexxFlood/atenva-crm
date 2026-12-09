@@ -53,7 +53,7 @@ import {updateContactDetails,contactNameSql,dealRecordVersionSql,withDealRecordV
 import {intelligenceSettings,saveIntelligenceSettings} from './platform-intelligence.js';
 import {queueChannelIntelligence,seedCompanyChannelIntelligence} from './channel-intelligence.js';
 import {handleDealNotes} from './deal-notes.js';
-import {contactTypeSql,commercialContactSql,inboundLeadSql} from './contact-lifecycle-policy.js';
+import {commercialContactSql,inboundLeadSql} from './contact-lifecycle-policy.js';
 import {commercialDealSql,historicalSalesSql} from './contact-reporting-policy.js';
 import {overviewLayout,saveOverviewLayout,responseTrend,reportDateSql,reportDateRange} from './dashboard-customization.js';
 import {persistWhatsAppReaction} from './whatsapp-reactions.js';
@@ -421,16 +421,12 @@ function dashboard(url, companyId) {
   // Materialize the period check once per conversation for all conversation counts.
   const metrics = get(`WITH contact_metrics AS (
     SELECT
-      COUNT(*) FILTER (WHERE commercial_class='lead' AND ${reportDateSql('created_at')} BETWEEN :start AND :end) AS new_contacts,
-      COUNT(*) FILTER (WHERE commercial_class='lead' AND lifecycle='lead') AS active_leads,
-      COUNT(*) FILTER (WHERE commercial_class='lead' AND qualification='lead') AS leads,
-      COUNT(*) FILTER (WHERE commercial_class='lead' AND qualification='mql') AS mqls,
-      COUNT(*) FILTER (WHERE commercial_class='lead' AND qualification='sql') AS sqls
-    FROM (
-      SELECT created_at,lifecycle,qualification,
-        ${contactTypeSql('ct')} AS commercial_class
-      FROM contacts ct WHERE company_id=:companyId
-    )
+      COUNT(*) FILTER (WHERE ${reportDateSql('ct.created_at')} BETWEEN :start AND :end) AS new_contacts,
+      COUNT(*) FILTER (WHERE ct.lifecycle='lead') AS active_leads,
+      COUNT(*) FILTER (WHERE ct.qualification='lead') AS leads,
+      COUNT(*) FILTER (WHERE ct.qualification='mql') AS mqls,
+      COUNT(*) FILTER (WHERE ct.qualification='sql') AS sqls
+    FROM contacts ct WHERE ct.company_id=:companyId AND ${commercialContactSql('ct')}
   ), conversation_scope AS MATERIALIZED (
     SELECT c.id,c.status,c.mode,c.unread_count,${conversationPeriod} AS in_period
     FROM conversations c JOIN contacts ct ON ct.id=c.contact_id
@@ -484,6 +480,8 @@ function dashboard(url, companyId) {
   const tasks = all(`SELECT t.*, ct.name AS contact_name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS contact_display_name, ct.company, u.name AS assigned_name
     FROM tasks t LEFT JOIN contacts ct ON ct.id=t.contact_id AND ct.company_id=t.company_id LEFT JOIN users u ON u.id=t.assigned_to
     WHERE t.company_id=? AND t.status='pending' AND ${internalTaskSql('t')} AND (t.contact_id IS NULL OR (ct.id IS NOT NULL AND ${commercialContactSql('ct')})) AND ${reportDateSql('COALESCE(t.due_at,t.created_at)')} BETWEEN ? AND ? ORDER BY t.due_at IS NULL,t.due_at,t.id LIMIT 8`, [companyId,range.start,range.end]);
+  // Narrow message reads with the chronological index and keep the civil-day
+  // filter for exact boundaries. Date-only values at midnight also fit this range.
   const trend = all(`WITH RECURSIVE dates(day) AS (
       SELECT date(:start) UNION ALL SELECT date(day,'+1 day') FROM dates WHERE day < date(:end)
     ), contact_totals AS (
@@ -495,7 +493,9 @@ function dashboard(url, companyId) {
         SUM(CASE WHEN m.direction='inbound' THEN 1 ELSE 0 END) AS inbound,
         SUM(CASE WHEN m.direction='outbound' THEN 1 ELSE 0 END) AS outbound
       FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id
-      WHERE ct.company_id=:companyId AND ${commercialContactSql('ct')} AND ${reportDateSql('m.created_at')} BETWEEN :start AND :end AND ${reportMessageSql()}
+      WHERE ct.company_id=:companyId AND ${commercialContactSql('ct')}
+        AND julianday(m.created_at) BETWEEN julianday(:start) AND (julianday(:end)+1+3.0/24)
+        AND ${reportDateSql('m.created_at')} BETWEEN :start AND :end AND ${reportMessageSql()}
       GROUP BY day
     ) SELECT dates.day, COALESCE(contact_totals.total,0) AS contacts,
       COALESCE(message_totals.inbound,0) AS inbound, COALESCE(message_totals.outbound,0) AS outbound

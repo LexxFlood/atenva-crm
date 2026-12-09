@@ -46,6 +46,15 @@ test('Overview counts, details and daily messages use the same São Paulo day at
  const november=await company.read('dashboard','start=2026-11-02&end=2026-11-02');assert.equal(november.metrics.new_contacts,1);assert.equal(november.trend[0].outbound,1);
 });
 
+test('Overview counts daily messages at the end of the supported calendar',async()=>{
+ const company=tenant(),day='9999-12-31',id=contact(company.id,day);
+ const conversation=Number(run('INSERT INTO conversations(contact_id,created_at) VALUES (?,?)',[id,day]).lastInsertRowid);
+ message(conversation,'inbound',day);
+ message(conversation,'outbound','9999-12-31T20:00:00Z');
+ const report=await company.read('dashboard',`start=${day}&end=${day}`);
+ assert.deepEqual(report.trend.map(row=>({...row})),[{day,contacts:1,inbound:1,outbound:1}]);
+});
+
 test('Insights close, loss, monthly and task facts preserve all-day values and filter by local timestamp, owner and tenant',async()=>{
  const company=tenant(),foreign=tenant();
  const addDeal=(scope,closed,{status='won',value=10000,owner=scope.owner}={})=>{
