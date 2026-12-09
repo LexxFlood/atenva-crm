@@ -351,7 +351,7 @@ function embeddedSignupResult(FB, configId, onboardingType='cloud_api') {
       authorizationCode=String(response?.authResponse?.code||'');
       if(!authorizationCode&&!settled){settled=true;cleanup();reject(new Error('O login foi fechado ou não autorizou o WhatsApp.'));return;}
       finish();
-    },{config_id:configId,response_type:'code',override_default_response_type:true,extras:{setup:{},...(onboardingType==='coexistence'?{featureType:'whatsapp_business_app_onboarding'}:{}),sessionInfoVersion:'3'}});}catch(error){settled=true;cleanup();reject(error);}
+    },{config_id:configId,response_type:'code',override_default_response_type:true,extras:{setup:{},version:'v4',sessionInfoVersion:'3',...(onboardingType==='coexistence'?{featureType:'whatsapp_business_app_onboarding'}:{})}});}catch(error){settled=true;cleanup();reject(error);}
   });
 }
 
