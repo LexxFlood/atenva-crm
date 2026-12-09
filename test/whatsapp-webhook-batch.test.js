@@ -177,12 +177,14 @@ test('the actual server savepoint staging isolates invalid webhooks while valid 
 test('snapshot contention retries admission once and only acknowledges after saving', async () => {
   const clock = fakeClock();
   const saved = Promise.withResolvers(), startedSaving = Promise.withResolvers();
-  const staged = [], confirmed = [];
+  const staged = [], confirmed = [], budgets = [];
   let attempts = 0;
   const receive = createWhatsAppWebhookBatch({
     ...clock, maxWaitMs: 45_000,
-    withWrite: async callback => {
+    withWrite: async (callback, options) => {
+      budgets.push(options?.leaseWaitMs);
       if (++attempts === 1) {
+        await Promise.resolve();
         clock.advance(20_000);
         throw Object.assign(new Error('writer busy'), {code: 'SNAPSHOT_BUSY'});
       }
@@ -195,11 +197,86 @@ test('snapshot contention retries admission once and only acknowledges after sav
   const accepted = [notification(1), notification(2)];
   await startedSaving.promise;
   assert.equal(attempts, 2);
+  assert.deepEqual(budgets, [45_000, 25_000], 're-admission spends the remaining original deadline');
   assert.deepEqual(staged, [1, 2]);
   assert.deepEqual(confirmed, []);
   saved.resolve();
   await Promise.all(accepted);
   assert.deepEqual(confirmed, [1, 2]);
+});
+
+test('a queued batch passes only its remaining admission budget after the prior durable write', async () => {
+  const clock = fakeClock(), upload = Promise.withResolvers(), uploading = Promise.withResolvers();
+  const budgets = [], staged = [], confirmed = [];
+  let saves = 0;
+  const receive = createWhatsAppWebhookBatch({
+    ...clock, maxBatch: 1, maxWaitMs: 45_000,
+    withWrite: async (callback, options) => { budgets.push(options?.leaseWaitMs); await callback(); },
+    stage: process => process(),
+    persist: async () => { if (++saves === 1) { uploading.resolve(); await upload.promise; } }
+  });
+  const notification = id => receive(() => { staged.push(id); return id; }, id => confirmed.push(id));
+  const first = notification(1); await uploading.promise;
+  clock.advance(7_000); const second = notification(2);
+  clock.advance(13_000); upload.resolve();
+  await Promise.all([first, second]);
+  assert.deepEqual(budgets, [45_000, 32_000]);
+  assert.deepEqual(staged, [1, 2]); assert.deepEqual(confirmed, staged); assert.equal(clock.timers, 0);
+});
+
+test('an expired earlier arrival cannot shorten a later joined webhook admission or reset its deadline', async () => {
+  const clock = fakeClock(), admission = Promise.withResolvers(), upload = Promise.withResolvers(), uploading = Promise.withResolvers();
+  const budgets = [], staged = [], confirmed = [];
+  let attempts = 0, saves = 0, laterSettled = false;
+  const receive = createWhatsAppWebhookBatch({
+    ...clock, maxWaitMs: 45_000,
+    withWrite: async (callback, options) => {
+      budgets.push(options?.leaseWaitMs);
+      if (++attempts === 1) { await admission.promise; throw Object.assign(Error('writer busy'), {code: 'SNAPSHOT_BUSY'}); }
+      await callback();
+    },
+    stage: process => process(), persist: async () => { saves++; uploading.resolve(); await upload.promise; }
+  });
+  const notification = id => receive(() => { staged.push(id); return id; }, id => confirmed.push(id));
+  const first = Promise.allSettled([notification(1)]);
+  clock.advance(10_000);
+  const later = notification(2); later.then(() => { laterSettled = true; }, () => { laterSettled = true; });
+  clock.advance(35_000);
+  assert.equal((await first)[0].reason.code, 'WEBHOOK_QUEUE_TIMEOUT');
+  assert.equal(laterSettled, false);
+  admission.resolve(); await uploading.promise;
+  assert.deepEqual(budgets, [45_000, 10_000]);
+  assert.deepEqual(staged, [2]); assert.deepEqual(confirmed, []); assert.equal(saves, 1);
+  // After admission only durable persistence may settle the remaining request.
+  clock.advance(20_000); await flush(); assert.equal(laterSettled, false);
+  upload.resolve(); await later;
+  assert.deepEqual(confirmed, [2]); assert.equal(clock.timers, 0);
+});
+
+test('re-admission keeps the later arrival original timeout and never processes it after expiry', async () => {
+  const clock = fakeClock(), firstAdmission = Promise.withResolvers(), secondAdmission = Promise.withResolvers();
+  const retrying = Promise.withResolvers(), budgets = [], staged = [], confirmed = [];
+  let attempts = 0, saves = 0;
+  const receive = createWhatsAppWebhookBatch({
+    ...clock, maxWaitMs: 45_000,
+    withWrite: async (callback, options) => {
+      budgets.push(options?.leaseWaitMs);
+      if (++attempts === 1) { await firstAdmission.promise; throw Object.assign(Error('writer busy'), {code: 'SNAPSHOT_BUSY'}); }
+      retrying.resolve(); await secondAdmission.promise; await callback();
+    },
+    stage: process => process(), persist: async () => { saves++; }
+  });
+  const notification = id => receive(() => { staged.push(id); return id; }, id => confirmed.push(id));
+  const first = Promise.allSettled([notification(1)]);
+  clock.advance(10_000); const later = Promise.allSettled([notification(2)]);
+  clock.advance(35_000); await first;
+  firstAdmission.resolve(); await retrying.promise;
+  assert.deepEqual(budgets, [45_000, 10_000]);
+  clock.advance(10_000);
+  assert.equal((await later)[0].reason.code, 'WEBHOOK_QUEUE_TIMEOUT');
+  secondAdmission.resolve(); await flush();
+  assert.deepEqual(staged, []); assert.deepEqual(confirmed, []); assert.equal(saves, 0);
+  assert.equal(attempts, 2); assert.equal(clock.timers, 0);
 });
 
 test('snapshot-busy after admission cannot restart a mutation', async () => {

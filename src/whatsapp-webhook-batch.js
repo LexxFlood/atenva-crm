@@ -13,8 +13,8 @@ export function createWhatsAppWebhookBatch({ withWrite, stage, persist, maxBatch
     pending--;
     if (error) job.reject(error); else job.resolve();
   }
-  function expired(job) {
-    if (!job.settled && job.deadline <= now()) settle(job, unavailable('WEBHOOK_QUEUE_TIMEOUT'));
+  function expired(job, at = now()) {
+    if (!job.settled && job.deadline <= at) settle(job, unavailable('WEBHOOK_QUEUE_TIMEOUT'));
     return job.settled;
   }
   function startNext() {
@@ -31,6 +31,17 @@ export function createWhatsAppWebhookBatch({ withWrite, stage, persist, maxBatch
   }
 
   async function writeBatch(batch, markAdmitted) {
+    const admissionAt = now();
+    for (let index = batch.length - 1; index >= 0; index--) {
+      if (expired(batch[index], admissionAt)) batch.splice(index, 1);
+    }
+    if (!batch.length) {
+      if (collecting === batch) collecting = null;
+      return;
+    }
+    // Each arrival retains its own deadline. An older expired notification
+    // must not consume the remaining admission budget of a later peer.
+    const leaseWaitMs = Math.max(...batch.map(job => job.deadline)) - admissionAt;
     await withWrite(async () => {
       markAdmitted();
       if (collecting === batch) collecting = null;
@@ -52,7 +63,7 @@ export function createWhatsAppWebhookBatch({ withWrite, stage, persist, maxBatch
         try { job.confirm(result); }
         catch (error) { settle(job, error); }
       }
-    });
+    }, {leaseWaitMs});
   }
 
   async function commit(batch) {

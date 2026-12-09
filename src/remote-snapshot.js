@@ -403,20 +403,24 @@ export async function persistDatabaseSnapshot(databasePath, database) {
   return pendingPersistence;
 }
 
-const leaseWaitBudget=value=>Math.min(45_000,Math.max(20_000,Number(value)||20_000));
+const leaseWaitBudget=value=>Math.min(45_000,Math.max(1,Math.ceil(Number(value)||20_000)));
 
-async function acquireDatabaseLease(leaseWaitMs=20_000, refreshWhileBusy) {
+async function acquireDatabaseLease(leaseWaitMs=20_000, refreshWhileBusy, retryMaxMs=6_000) {
   const config = configuration();
   if (!config) return null;
   const owner = randomUUID();
-  const delays = [0, 100, 250, 500, 1_000, 2_000, 4_000, 6_000];
   const budget=leaseWaitBudget(leaseWaitMs);
-  if(budget>20_000)for(let planned=delays.reduce((total,value)=>total+value,0);planned+6_000<budget;planned+=6_000)delays.push(6_000);
+  const retryCap=Math.min(6_000,Math.max(500,Number(retryMaxMs)||6_000));
+  const delays = [0, 100, 250, 500, 1_000, 2_000, 4_000, 6_000].map(delay=>Math.min(delay,retryCap));
+  if(budget>20_000||retryCap<6_000)for(let planned=delays.reduce((total,value)=>total+value,0);planned+retryCap<budget;planned+=retryCap)delays.push(retryCap);
+  const deadline=performance.now()+budget;
   const signal = AbortSignal.timeout(budget);
   let lastError, busyResponses=0;
   try{
   for (const delay of delays) {
-    if (delay) await wait(delay,signal);
+    if(performance.now()>=deadline)break;
+    if (delay) await wait(Math.min(delay,Math.max(1,deadline-performance.now())),signal);
+    if(performance.now()>=deadline)break;
     signal.throwIfAborted();
     const bodyAbort=new AbortController();
     const requestStarted=performance.now();
@@ -470,7 +474,7 @@ async function acquireDatabaseLease(leaseWaitMs=20_000, refreshWhileBusy) {
   }catch(error){
     if(!signal.aborted)throw error;
   }
-  throw Object.assign(lastError || new Error('Banco persistente ocupado. Tente novamente em instantes.'),{statusCode:503});
+  throw Object.assign(lastError || new Error('Banco persistente ocupado. Tente novamente em instantes.'),{code:'SNAPSHOT_BUSY',statusCode:503});
 }
 
 async function releaseDatabaseLease(lease) {
@@ -488,9 +492,12 @@ async function releaseDatabaseLease(lease) {
 
 // Serializa o acesso SQLite dentro da instância e usa uma reserva distribuída
 // para mutações. Assim, duas Functions nunca sobrescrevem snapshots uma da outra.
-export function withSynchronizedDatabase({ write = false, reload, onTiming=()=>{},leaseWaitMs=20_000 }, callback) {
+export function withSynchronizedDatabase({ write = false, reload, onTiming=()=>{},leaseWaitMs=20_000,leaseRetryMaxMs=6_000 }, callback) {
   const queuedAt=performance.now();
   const reportTiming=(name,duration)=>{try{onTiming(name,duration);}catch{}};
+  const admissionDeadline=queuedAt+leaseWaitBudget(leaseWaitMs);
+  const admissionError=()=>Object.assign(new Error('Banco persistente ocupado. Tente novamente em instantes.'),{code:'SNAPSHOT_BUSY',statusCode:503,phase:'write_queue'});
+  const checkAdmission=()=>{if(write&&performance.now()>=admissionDeadline)throw admissionError();};
   const batch=write?null:(readBatch||={loadedEpoch:-1,pending:0});
   if(batch)batch.pending+=1;else readBatch=null;
   function enqueueLocal(lease=null,watchdog=null){
@@ -503,9 +510,13 @@ export function withSynchronizedDatabase({ write = false, reload, onTiming=()=>{
       watchdog?.setPhase('reload');
       activeLocalOperation={kind:write?'write':'read',route:localRoute};
       try{
+        checkAdmission();
         activeLeaseToken=lease?.token||'';
         activeLeaseProof=lease?.proof||null;
         if(!batch||batch.loadedEpoch!==databaseEpoch){const loading=performance.now();await reload(activeLeaseToken);reportTiming('db_reload',performance.now()-loading);if(batch)batch.loadedEpoch=databaseEpoch;}
+        // Admission covers the local queue, remote reservation and hydration.
+        // Once the callback starts, persistence must finish without this timer.
+        checkAdmission();
         // Only verified persistence can restore a conditional version.
         if(write){downloadedVersions.clear();databaseEpoch++;}
         watchdog?.setPhase('callback');const result=await callback();completed=true;return result;
@@ -527,8 +538,6 @@ export function withSynchronizedDatabase({ write = false, reload, onTiming=()=>{
   // Waiting for a distributed write reservation must not occupy SQLite's
   // local queue: reads can still revalidate and serve committed data.
   let admitted=false,expired=false,admissionTimer;
-  const admissionDeadline=queuedAt+leaseWaitBudget(leaseWaitMs);
-  const admissionError=()=>Object.assign(new Error('Banco persistente ocupado. Tente novamente em instantes.'),{code:'SNAPSHOT_BUSY',statusCode:503,phase:'write_queue'});
   const admission=new Promise((_,reject)=>{
     admissionTimer=setTimeout(()=>{
       if(admitted)return;
@@ -549,7 +558,7 @@ export function withSynchronizedDatabase({ write = false, reload, onTiming=()=>{
     admitted=true;clearTimeout(admissionTimer);
     const start=performance.now();reportTiming('db_write_queue',start-queuedAt);
     const refreshWhileBusy=()=>withSynchronizedDatabase({reload},()=>{});
-    const lease=await acquireDatabaseLease(leaseWaitMs,refreshWhileBusy);reportTiming('db_lease',performance.now()-start);
+    const lease=await acquireDatabaseLease(admissionDeadline-start,refreshWhileBusy,leaseRetryMaxMs);reportTiming('db_lease',performance.now()-start);
     let lastBlockingLocal=activeLocalOperation;
     const blockingLocal=()=>activeLocalOperation||(lastBlockingLocal||null);
     const watchdog=lease?watchSnapshotLease({activeLocalType:()=>{lastBlockingLocal=blockingLocal();return lastBlockingLocal?.kind;},activeLocalRoute:()=>blockingLocal()?.route}):null;
