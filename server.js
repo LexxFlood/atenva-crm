@@ -45,8 +45,9 @@ import {agendaNotices,agendaTasks} from './src/agenda-notices.js';
 import {authorizeAutomationRequest} from './src/cron-auth.js';
 import {prepareConversationAudioInput,deliverConversationAudio} from './src/outbound-audio.js';
 import {logRecentAudioDeliveryFailures} from './src/audio-delivery-diagnostics.js';
+import {prepareWhatsAppReceivingDiagnostics} from './src/whatsapp-receiving-diagnostics.js';
 import {voiceAudioReady} from './src/voice-audio.js';
-import {clientMetaWebhook,clientMetaChallenge,verifyClientMetaSignature,statelessClientMetaChallenge} from './src/meta-client-app.js';
+import {clientMetaApp,clientMetaWebhook,clientMetaChallenge,verifyClientMetaSignature,statelessClientMetaChallenge} from './src/meta-client-app.js';
 import './src/env.js';
 import {instagramChallenge,verifyInstagramSignature} from './src/instagram.js';
 import { createServer } from 'node:http';
@@ -57,9 +58,9 @@ import { seed } from './src/seed.js';
 import { verifyChallenge, verifySignature, whatsappDeliveryStatus } from './src/whatsapp.js';
 import { authenticate, clearCookie, ensureAdminCredentials, prepareLogin, finishLogin, logout, managementAccessError, promoteConfiguredMasters, refreshCookie, requireRole } from './src/auth.js';
 import { isManagementApi, managementWorkspaceApi } from './src/management-workspace.js';
-import { completeMetaAuthorization, metaIsConfigured, metaOauthStatus, verifyMetaLeadChallenge, verifyMetaLeadSignature } from './src/integrations.js';
+import { completeMetaAuthorization, metaConfig, companyForMetaIdentifiers, metaIsConfigured, metaOauthStatus, verifyMetaLeadChallenge, verifyMetaLeadSignature } from './src/integrations.js';
 import { recalculateQualifications } from './src/qualification.js';
-import { db, databasePath, get, run, now, reloadDatabaseFromSnapshot, withChatDatabaseRead } from './src/db.js';
+import { db, databasePath, all, get, run, now, reloadDatabaseFromSnapshot, withChatDatabaseRead } from './src/db.js';
 import { canReadSnapshotDuringUpload, persistDatabaseSnapshot, withSynchronizedDatabase } from './src/remote-snapshot.js';
 import { completeGoogleAuthorization, prepareGoogleRead, executeGoogleRead, finishGoogleRead } from './src/google-calendar.js';
 import { agentModelStatus, completeAgentCommand, completeAgentPreview, prepareAgentPreview, processPendingInboundMessagesWithDatabase, queueInboundMessage } from './src/agent.js';
@@ -94,6 +95,29 @@ let nextRateBucketCleanup = 0;
 
 const intelligenceRead=callback=>withSynchronizedDatabase({reload:reloadDatabaseFromSnapshot},callback);
 const intelligenceWrite=callback=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{const result=await callback();await persistDatabaseSnapshot(databasePath,db);return result;});
+let receivingDiagnosticsAt=0,receivingDiagnosticsRunning=false;
+function scheduleReceivingDiagnostics(){
+ const until=Date.parse(process.env.ATENVA_WHATSAPP_RECEIVING_DIAGNOSTICS_UNTIL||'');
+ if(process.env.NODE_ENV!=='production'||!Number.isFinite(until)||Date.now()>=until||receivingDiagnosticsRunning||Date.now()-receivingDiagnosticsAt<300_000)return;
+ const execute=async()=>{
+  try{
+   const prepared=await intelligenceRead(()=>prepareWhatsAppReceivingDiagnostics({
+    companies:all('SELECT id,name,status,trial_ends_at FROM company_profiles WHERE deleted_at IS NULL'),
+    configFor:metaConfig,ownAppFor:clientMetaApp,ownerFor:companyForMetaIdentifiers,
+    configPresentFor:companyId=>Boolean(get('SELECT 1 AS present FROM settings WHERE key=? OR (?=1 AND key=?) LIMIT 1',[`integration:meta-whatsapp:${companyId}`,companyId,'integration:meta-whatsapp'])),
+    latestReceiptFor:(companyId,phoneNumberId)=>get('SELECT MAX(received_at) AS last_received_at FROM revenue_webhook_receipts WHERE company_id=? AND phone_number_id=?',[companyId,phoneNumberId]),
+    publicUrl:process.env.PUBLIC_URL,allowedOrigins:['https://atenva.com.br','https://mais-tracao-atenva.vercel.app']
+   }));
+   const rows=await prepared.execute();
+   await intelligenceRead(()=>prepared.validate());
+   for(const row of rows)console.info('[whatsapp-receiving-diagnostics]',JSON.stringify(row));
+  }catch(error){console.warn('[whatsapp-receiving-diagnostics]',JSON.stringify({code:/^WHATSAPP_DIAGNOSTIC_[A-Z_]+$/.test(String(error?.code||''))?error.code:'WHATSAPP_DIAGNOSTIC_UNAVAILABLE'}));}
+  finally{receivingDiagnosticsRunning=false;}
+ };
+ // Internal support window only; no new route or public diagnostic response.
+ // Provider requests run outside the SQLite read and never occupy its writer.
+ try{if(registerBackgroundTask(execute)){receivingDiagnosticsAt=Date.now();receivingDiagnosticsRunning=true;}}catch{/* Diagnostics cannot interrupt the scheduled executor. */}
+}
 const backgroundRegistrar=task=>registerBackgroundTask(task);
 const channelDispatcher=createIntelligenceDispatcher({
  process:({companyId,deadline,limit})=>processChannelIntelligence({read:intelligenceRead,write:intelligenceWrite,companyId,deadline,maxBatches:1,limit:Math.min(1,limit)}),
@@ -1176,6 +1200,7 @@ const requestHandler = (request, response) => runWithRequestContext(request, asy
   if(request.method==='GET'&&url.pathname==='/api/cron/scheduled-messages'){
     if(!await authorizeAutomationRequest(request))return sendJson(response,401,{error:'Executor não autorizado.'});
     if(url.searchParams.get('check')==='1')return sendJson(response,200,{authenticated:true});
+    scheduleReceivingDiagnostics();
     const withDatabase=callback=>withSynchronizedDatabase({write:true,reload:reloadDatabaseFromSnapshot},async()=>{
       const result=await callback();
       await persistDatabaseSnapshot(databasePath,db);
