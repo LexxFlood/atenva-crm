@@ -5,6 +5,21 @@ const company=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES 
 function create(company,phone){const contact=Number(run('INSERT INTO contacts(company_id,name,phone,whatsapp_id) VALUES (?,?,?,?)',[company,'Cliente',`+${phone}`,phone]).lastInsertRowid);return Number(run("INSERT INTO conversations(contact_id,mode,customer_window_until) VALUES (?,'human',?)",[contact,new Date(Date.now()+86400000).toISOString()]).lastInsertRowid);}
 const id=create(company,'5511999900331'),other=create(foreign,'5511999900332'),context={user:{id:1,companyId:company,role:'admin'}},api=(method,path,body={})=>routeApi({method},null,new URL('http://local'+path),body,context),save=body=>api('POST',`/api/conversations/${id}/schedules`,body),future=()=>new Date(Date.now()+3600000).toISOString(),counts=()=>({messages:get('SELECT COUNT(*) AS n FROM scheduled_messages').n,tasks:get('SELECT COUNT(*) AS n FROM tasks').n});
 after(()=>{db.close();rmSync(dir,{recursive:true,force:true});});
+test('leitura de agendamentos preserva ordem, payload e isolamento por empresa',async()=>{
+ const conversation=create(company,'5511999900333');
+ const insert=(conversationId,time,payload)=>Number(run(
+  "INSERT INTO scheduled_messages(conversation_id,send_at,payload,status) VALUES (?,?,?,'cancelled')",
+  [conversationId,time,payload]).lastInsertRowid);
+ const later='2026-12-31T20:00:00Z',earlier='2026-12-30T20:00:00Z';
+ const last=insert(conversation,later,'{"content":"Depois"}');
+ const first=insert(conversation,earlier,'{"content":"Primeiro"}');
+ const second=insert(conversation,earlier,'{');
+ insert(other,earlier,'{"content":"Outra empresa"}');
+ const result=await api('GET',`/api/conversations/${conversation}/schedules`);
+ assert.deepEqual(result.map(row=>[row.id,row.payload]),[[first,{content:'Primeiro'}],[second,{}],[last,{content:'Depois'}]]);
+ assert.deepEqual(result,(await api('GET',`/api/conversations/${conversation}`)).schedules);
+ await assert.rejects(()=>api('GET',`/api/conversations/${other}/schedules`),error=>error.statusCode===404);
+});
 test('valida a sequência inteira antes de salvar qualquer item',async()=>{const before=counts();await assert.rejects(()=>save({items:[{kind:'reminder',send_at:future(),content:'Válido'},{kind:'followup',send_at:future(),content:''}]}),e=>e.statusCode===400);assert.deepEqual(counts(),before);await assert.rejects(()=>save({items:[{kind:'other',send_at:future(),content:'Inválido'}]}),e=>e.statusCode===400);await assert.rejects(()=>api('POST',`/api/conversations/${other}/schedules`,{items:[{kind:'reminder',send_at:future(),content:'Teste'}]}),e=>e.statusCode===404);});
 test('follow-up, lembrete e calendário persistem sem duplicar tentativas e calendário desconectado avisa',async()=>{const body={client_request_id:'schedule-retry-123456',items:[{kind:'followup',send_at:future(),content:'Follow-up'},{kind:'reminder',send_at:future(),content:'Lembrete'},{kind:'calendar',send_at:future(),content:'Reunião'}]},before=counts(),result=await save(body);assert.equal(result.created.length,3);assert.ok(result.created[2].calendar_sync_warning);assert.deepEqual(await save(body),result);assert.equal(counts().messages,before.messages+1);assert.equal(counts().tasks,before.tasks+2);await assert.rejects(()=>save({...body,items:[{...body.items[0],content:'Outro'}]}),e=>e.statusCode===409);const detail=await api('GET',`/api/conversations/${id}`);assert.ok(detail.tasks.some(t=>t.description==='Lembrete'));assert.ok(detail.tasks.some(t=>t.type==='meeting'&&t.description==='Reunião'));});
 test('executor processa follow-up vencido uma vez mantendo o atendimento humano',async()=>{const row=Number(run("INSERT INTO scheduled_messages(conversation_id,send_at,payload) VALUES (?,?,?)",[id,new Date(Date.now()-60000).toISOString(),JSON.stringify({kind:'followup',content:'Teste do executor',created_by:1})]).lastInsertRowid);await processScheduledMessages(company);assert.equal(get('SELECT status FROM scheduled_messages WHERE id=?',[row]).status,'sent');await processScheduledMessages(company);assert.equal(get("SELECT COUNT(*) AS n FROM messages WHERE json_extract(metadata,'$.scheduled_message_id')=?",[row]).n,1);assert.equal(get('SELECT mode FROM conversations WHERE id=?',[id]).mode,'human');});

@@ -539,6 +539,15 @@ function conversationAgentFields(companyId,conversation){
 function withConversationAgentFields(companyId,rows){const fields=conversationAgentFieldMap(companyId,rows.map(row=>row.id));return rows.map(row=>({...row,...fields.get(Number(row.id))}));}
 function conversationAgentAvailable(companyId,conversationId){return conversationAgentFields(companyId,conversationId).agent_available;}
 
+function conversationBelongsToCompany(companyId,id) {
+  return Boolean(get('SELECT 1 FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.company_id=?',[id,companyId]));
+}
+
+function listConversationSchedules(companyId,id) {
+  return all(`SELECT sm.* FROM scheduled_messages sm JOIN conversations c ON c.id=sm.conversation_id
+    JOIN contacts ct ON ct.id=c.contact_id WHERE sm.conversation_id=? AND ct.company_id=? ORDER BY sm.send_at,sm.id`, [id,companyId])
+    .map(item=>({...item,payload:asJson(item.payload,{})}));
+}
 
 function getConversation(id, companyId, window = null, { includeSummary = true } = {}) {
   const conversation = conversationList(companyId, { id, limit: 1 })[0];
@@ -553,9 +562,7 @@ function getConversation(id, companyId, window = null, { includeSummary = true }
   const messagePage=window?{oldest_id:oldest,has_older:Boolean(oldest&&get("SELECT 1 FROM messages WHERE conversation_id=? AND id<? AND COALESCE(type,'text')<>'reaction' LIMIT 1",[id,oldest]))}:null;
   const tags = all('SELECT tag FROM contact_tags WHERE contact_id=? ORDER BY tag', [conversation.contact_id]).map(row => row.tag);
   const activities = all('SELECT * FROM activities WHERE conversation_id=? ORDER BY created_at DESC LIMIT 20', [id]);
-  const schedules = all(`SELECT sm.* FROM scheduled_messages sm JOIN conversations c ON c.id=sm.conversation_id
-    JOIN contacts ct ON ct.id=c.contact_id WHERE sm.conversation_id=? AND ct.company_id=? ORDER BY sm.send_at,sm.id`, [id,companyId])
-    .map(item=>({...item,payload:asJson(item.payload,{})}));
+  const schedules = listConversationSchedules(companyId,id);
   // The grounded summary already loads the same complete contact task list.
   // Reuse it instead of executing the relationship union a second time.
   return { ...conversation,...(includeSummary?contactSummaryFields(companyId,id):{}), chatbot_run:conversationChatbotState(companyId,id),rich_media_enabled:true, messages, tags, activities, schedules, ...(messagePage?{message_page:messagePage}:{}) };
@@ -605,7 +612,7 @@ export function readConversationPage(url, context) {
   }
   if(url.searchParams.get('contact_summary')==='1'){
     const companyId=context.user.companyId;
-    if(!get('SELECT 1 FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.company_id=?',[conversationId,companyId])){
+    if(!conversationBelongsToCompany(companyId,conversationId)){
       throw Object.assign(new Error('Conversa não encontrada.'),{statusCode:404});
     }
     return contactSummaryFields(companyId,conversationId);
@@ -1501,7 +1508,7 @@ async function routeApiHandler(request, response, url, body, context) {
   }
   const toolsMatch=path.match(/^\/api\/conversations\/(\d+)\/message-tools$/);
   if(toolsMatch&&method==='GET'){
-    const id=parseId(toolsMatch[1]);if(!conversationList(context.user.companyId,{id,limit:1})[0])throw Object.assign(new Error('Conversa não encontrada.'),{statusCode:404});
+    const id=parseId(toolsMatch[1]);if(!conversationBelongsToCompany(context.user.companyId,id))throw Object.assign(new Error('Conversa não encontrada.'),{statusCode:404});
     const preferences=messagePreferences(context.user.companyId,context.user.id,id),filter=url.searchParams.get('filter'),query=String(url.searchParams.get('q')||'').slice(0,200);
     if(!['favorites','pinned','hidden','search'].includes(filter))throw Object.assign(new Error('Filtro inválido.'),{statusCode:400});
     const ids=filter==='search'?null:preferences[filter]||[];
@@ -1583,7 +1590,11 @@ async function routeApiHandler(request, response, url, body, context) {
   });}
 
   match = path.match(/^\/api\/conversations\/(\d+)\/schedules$/);
-  if (method === 'GET' && match) return getConversation(parseId(match[1]),context.user.companyId).schedules;
+  if (method === 'GET' && match) {
+    const id=parseId(match[1]),companyId=context.user.companyId;
+    if(!conversationBelongsToCompany(companyId,id))throw Object.assign(new Error('Conversa não encontrada'),{statusCode:404});
+    return listConversationSchedules(companyId,id);
+  }
   if(method==='POST'&&match){requirePermission(context,'conversations.edit');if(body?.items?.some(item=>['reminder','calendar'].includes(item.kind)))requirePermission(context,'tasks.create');return saveConversationSchedules(context.user.companyId,context.user.id,parseId(match[1]),body);}
 
   match = path.match(/^\/api\/scheduled-messages\/(\d+)$/);
