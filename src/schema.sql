@@ -27,6 +27,10 @@ CREATE TABLE IF NOT EXISTS company_profiles (
   max_users INTEGER NOT NULL DEFAULT 10,
   trial_ends_at TEXT,
   created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  logo_url TEXT,
+  primary_color TEXT NOT NULL DEFAULT '#103923',
+  accent_color TEXT NOT NULL DEFAULT '#a8ee32',
+  theme_mode TEXT NOT NULL DEFAULT 'light' CHECK (theme_mode IN ('light', 'dark', 'system')),
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -84,8 +88,8 @@ CREATE TABLE IF NOT EXISTS security_events (
 CREATE TABLE IF NOT EXISTS contacts (
   id INTEGER PRIMARY KEY,
   company_id INTEGER NOT NULL DEFAULT 1 REFERENCES company_profiles(id) ON DELETE CASCADE,
-  whatsapp_id TEXT UNIQUE,
-  phone TEXT UNIQUE NOT NULL,
+  whatsapp_id TEXT,
+  phone TEXT NOT NULL,
   name TEXT NOT NULL DEFAULT 'Novo contato',
   email TEXT,
   company TEXT,
@@ -93,6 +97,7 @@ CREATE TABLE IF NOT EXISTS contacts (
   segment TEXT,
   location TEXT,
   profile_picture_url TEXT,
+  whatsapp_profile_name TEXT,
   source TEXT NOT NULL DEFAULT 'whatsapp',
   lifecycle TEXT NOT NULL DEFAULT 'lead' CHECK (lifecycle IN ('lead', 'customer', 'inactive')),
   qualification TEXT NOT NULL DEFAULT 'lead' CHECK (qualification IN ('lead', 'mql', 'sql', 'customer')),
@@ -101,7 +106,9 @@ CREATE TABLE IF NOT EXISTS contacts (
   custom_fields TEXT NOT NULL DEFAULT '{}',
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  last_seen_at TEXT
+  last_seen_at TEXT,
+  UNIQUE(company_id, phone),
+  UNIQUE(company_id, whatsapp_id)
 );
 
 CREATE TABLE IF NOT EXISTS contact_tags (
@@ -190,16 +197,6 @@ CREATE TABLE IF NOT EXISTS tag_definitions (
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE IF NOT EXISTS conversation_memory (
-  conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
-  company_id INTEGER NOT NULL REFERENCES company_profiles(id) ON DELETE CASCADE,
-  last_message_id INTEGER,
-  customer_statements TEXT NOT NULL DEFAULT '[]',
-  last_question TEXT NOT NULL DEFAULT '',
-  last_response TEXT NOT NULL DEFAULT '',
-  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
 CREATE TABLE IF NOT EXISTS conversations (
   id INTEGER PRIMARY KEY,
   contact_id INTEGER NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
@@ -212,7 +209,6 @@ CREATE TABLE IF NOT EXISTS conversations (
   summary TEXT,
   next_action TEXT,
   customer_window_until TEXT,
-  human_pause_until TEXT,
   unread_count INTEGER NOT NULL DEFAULT 0,
   last_message_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -662,6 +658,7 @@ CREATE TABLE IF NOT EXISTS company_agent_config (
   company_name TEXT NOT NULL DEFAULT 'Atenva',
   tone TEXT NOT NULL DEFAULT 'claro, acolhedor e objetivo',
   objective TEXT NOT NULL DEFAULT 'qualificar leads e agendar demonstrações',
+  enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0,1)),
   autonomy_level INTEGER NOT NULL DEFAULT 2 CHECK (autonomy_level BETWEEN 0 AND 3),
   confidence_threshold REAL NOT NULL DEFAULT 0.72,
   max_tool_steps INTEGER NOT NULL DEFAULT 5,
@@ -682,3 +679,162 @@ CREATE TABLE IF NOT EXISTS company_qualification_config (
   auto_move INTEGER NOT NULL DEFAULT 1,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+
+-- Instagram routing is separate from WhatsApp identities and tokens.
+CREATE TABLE IF NOT EXISTS instagram_connections (
+ company_id INTEGER PRIMARY KEY REFERENCES company_profiles(id) ON DELETE CASCADE,
+ instagram_id TEXT NOT NULL UNIQUE,
+ page_id TEXT NOT NULL,
+ login_mode TEXT NOT NULL DEFAULT 'facebook',
+ username TEXT NOT NULL,
+ token_cipher TEXT NOT NULL,
+ connected_at TEXT NOT NULL,
+ last_webhook_at TEXT,
+ last_webhook_received_at TEXT
+);
+CREATE TABLE IF NOT EXISTS instagram_bindings (
+ conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+ company_id INTEGER NOT NULL REFERENCES company_profiles(id) ON DELETE CASCADE,
+ instagram_id TEXT NOT NULL,
+ sender_id TEXT NOT NULL,
+ last_inbound_at TEXT NOT NULL,
+ UNIQUE(company_id,instagram_id,sender_id)
+);
+
+CREATE TABLE IF NOT EXISTS instagram_oauth_states (
+ nonce_hash TEXT PRIMARY KEY,
+ company_id INTEGER NOT NULL REFERENCES company_profiles(id) ON DELETE CASCADE,
+ user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ expires_at INTEGER NOT NULL
+);
+
+-- Formulários compartilham o snapshot transacional e o isolamento do CRM.
+CREATE TABLE IF NOT EXISTS crm_forms (
+  id TEXT PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES company_profiles(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  config TEXT NOT NULL,
+  published_config TEXT,
+  status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','published','paused')),
+  is_template INTEGER NOT NULL DEFAULT 0 CHECK(is_template IN (0,1)),
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_crm_forms_company ON crm_forms(company_id,is_template,updated_at);
+CREATE TABLE IF NOT EXISTS crm_form_responses (
+  id TEXT PRIMARY KEY,
+  form_id TEXT NOT NULL REFERENCES crm_forms(id) ON DELETE CASCADE,
+  answers TEXT NOT NULL,
+  field_snapshot TEXT NOT NULL,
+  contact_id INTEGER REFERENCES contacts(id) ON DELETE SET NULL,
+  submission_key TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(form_id,submission_key)
+);
+CREATE INDEX IF NOT EXISTS idx_crm_form_responses ON crm_form_responses(form_id,created_at);
+
+CREATE TABLE IF NOT EXISTS company_creation_receipts (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  route TEXT NOT NULL,
+  request_key TEXT NOT NULL,
+  payload_hash TEXT NOT NULL,
+  response TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY(user_id,route,request_key)
+);
+
+CREATE TABLE IF NOT EXISTS crm_form_links (
+  host TEXT NOT NULL,
+  path TEXT NOT NULL,
+  form_id TEXT NOT NULL REFERENCES crm_forms(id) ON DELETE CASCADE,
+  PRIMARY KEY(host,path)
+);
+CREATE INDEX IF NOT EXISTS idx_crm_form_links_form ON crm_form_links(form_id);
+
+CREATE INDEX IF NOT EXISTS idx_cadence_company_status_contact ON relationship_cadence_enrollments(company_id,status,contact_id);
+
+
+-- Padock operations: isolated company records, monetary amounts in cents.
+CREATE TABLE IF NOT EXISTS padock_catalog (
+ id INTEGER PRIMARY KEY,company_id INTEGER NOT NULL REFERENCES company_profiles(id),name TEXT NOT NULL,
+ category TEXT NOT NULL DEFAULT '',material_cents INTEGER NOT NULL DEFAULT 0,customization_cents INTEGER NOT NULL DEFAULT 0,labor_cents INTEGER NOT NULL DEFAULT 0,
+ active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_padock_catalog_company ON padock_catalog(company_id,active);
+CREATE TABLE IF NOT EXISTS padock_quotes (
+ id INTEGER PRIMARY KEY,company_id INTEGER NOT NULL REFERENCES company_profiles(id),client_id INTEGER NOT NULL REFERENCES contacts(id),
+ title TEXT NOT NULL,items TEXT NOT NULL,total_cents INTEGER NOT NULL,cost_cents INTEGER NOT NULL,discount_cents INTEGER NOT NULL DEFAULT 0,
+ margin_percent REAL NOT NULL,overhead_cents INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'draft',notes TEXT NOT NULL DEFAULT '',
+ valid_until TEXT,created_by INTEGER REFERENCES users(id),created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_padock_quotes_company ON padock_quotes(company_id,id DESC);
+CREATE TABLE IF NOT EXISTS padock_orders (
+ id INTEGER PRIMARY KEY,company_id INTEGER NOT NULL REFERENCES company_profiles(id),client_id INTEGER NOT NULL REFERENCES contacts(id),
+ quote_id INTEGER UNIQUE REFERENCES padock_quotes(id),title TEXT NOT NULL,items TEXT NOT NULL,total_cents INTEGER NOT NULL,
+ stage TEXT NOT NULL DEFAULT 'received',due_date TEXT,priority TEXT NOT NULL DEFAULT 'normal',notes TEXT NOT NULL DEFAULT '',
+ created_by INTEGER REFERENCES users(id),created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_padock_orders_company ON padock_orders(company_id,stage,due_date);
+CREATE TABLE IF NOT EXISTS padock_order_events (
+ id INTEGER PRIMARY KEY,company_id INTEGER NOT NULL REFERENCES company_profiles(id),order_id INTEGER NOT NULL REFERENCES padock_orders(id),
+ stage TEXT NOT NULL,actor_id INTEGER REFERENCES users(id),created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS padock_ledger (
+ id INTEGER PRIMARY KEY,company_id INTEGER NOT NULL REFERENCES company_profiles(id),order_id INTEGER REFERENCES padock_orders(id),
+ description TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('income','expense')),category TEXT NOT NULL DEFAULT '',amount_cents INTEGER NOT NULL CHECK(amount_cents>0),
+ due_date TEXT NOT NULL,paid_date TEXT,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','paid','cancelled')),
+ reference TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(company_id,reference)
+);
+CREATE INDEX IF NOT EXISTS idx_padock_ledger_company ON padock_ledger(company_id,status,due_date);
+CREATE TABLE IF NOT EXISTS padock_invoices (
+ id INTEGER PRIMARY KEY,company_id INTEGER NOT NULL REFERENCES company_profiles(id),order_id INTEGER NOT NULL REFERENCES padock_orders(id),
+ environment TEXT NOT NULL,reference TEXT NOT NULL UNIQUE,status TEXT NOT NULL DEFAULT 'draft',payload TEXT NOT NULL,
+ response TEXT NOT NULL DEFAULT '{}',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE(company_id,order_id,environment)
+);
+
+CREATE TABLE IF NOT EXISTS invitation_email_delivery (
+ invitation_id INTEGER PRIMARY KEY REFERENCES user_invitations(id) ON DELETE CASCADE,
+ invite_url_encrypted TEXT,
+ status TEXT NOT NULL DEFAULT 'pending',
+ attempts INTEGER NOT NULL DEFAULT 0,
+ provider_message_id TEXT,
+ last_error TEXT,
+ attempted_at TEXT,
+ sent_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS content_campaigns (
+  id TEXT PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES company_profiles(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  profile TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  whatsapp TEXT NOT NULL DEFAULT '',
+  share_token TEXT UNIQUE,
+  publish_account TEXT,
+  revision INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_content_campaigns_company ON content_campaigns(company_id, updated_at DESC);
+CREATE TABLE IF NOT EXISTS content_pieces (
+  id TEXT PRIMARY KEY,
+  campaign_id TEXT NOT NULL REFERENCES content_campaigns(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  scheduled_at TEXT NOT NULL DEFAULT '',
+  caption TEXT NOT NULL DEFAULT '',
+  media TEXT NOT NULL DEFAULT '[]',
+  position INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  feedback TEXT NOT NULL DEFAULT '',
+  reviewer TEXT NOT NULL DEFAULT '',
+  reviewed_at TEXT,
+  publish_at TEXT NOT NULL DEFAULT '',
+  publish_state TEXT NOT NULL DEFAULT 'waiting',
+  publish_error TEXT,
+  published_id TEXT,
+  claimed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_content_pieces_campaign ON content_pieces(campaign_id, position);

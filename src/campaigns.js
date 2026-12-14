@@ -1,7 +1,6 @@
-import readXlsxFile from 'read-excel-file/node';
 import { all, get, now, run, transaction } from './db.js';
-import { sendWhatsAppTemplate } from './whatsapp.js';
-import { existingLeadOwner, nextLeadOwner } from './team-routing.js';
+import { sendWhatsAppTemplate, whatsappDeliveryStatus } from './whatsapp.js';
+import { existingLeadOwner } from './team-routing.js';
 import { metaConfig, metaIsConfigured } from './integrations.js';
 
 const MAX_FILE_BYTES = 1_200_000;
@@ -39,6 +38,7 @@ function parseCsv(text, delimiter) {
 }
 
 function canonicalPhone(value) {
+  if(/^(instagram|manual):/.test(String(value||'')))return null;
   let digits = String(value ?? '').replace(/\.0$/, '').replace(/\D/g, '');
   if (digits.length === 10 || digits.length === 11) digits = `55${digits}`;
   if (digits.length < 12 || digits.length > 15) return null;
@@ -67,7 +67,7 @@ export async function parseCampaignFile({ fileName, dataBase64 }) {
   if (!buffer.length || buffer.length > MAX_FILE_BYTES) throw appError('A planilha deve ter no máximo 1,2 MB.', 413);
   const extension = safeName.toLowerCase().split('.').pop();
   let matrix;
-  if (extension === 'xlsx') matrix = await readXlsxFile(buffer);
+  if (extension === 'xlsx') {const {default:readXlsxFile}=await import('read-excel-file/node');matrix = await readXlsxFile(buffer);}
   else if (extension === 'csv' || extension === 'tsv') {
     const text = buffer.toString('utf8').replace(/^\uFEFF/, '');
     const firstLine = text.split(/\r?\n/, 1)[0] || '';
@@ -170,7 +170,7 @@ function ensureContactAndConversation(recipient, companyId) {
   if (get('SELECT consent_status FROM contacts WHERE id=?', [contact.id])?.consent_status !== 'granted') throw new Error('Contato sem consentimento ativo');
   let conversation = get("SELECT * FROM conversations WHERE contact_id=? AND status!='closed' ORDER BY id DESC LIMIT 1", [contact.id]);
   if (!conversation) {
-    const owner = existingLeadOwner(contact.id,companyId) || nextLeadOwner(companyId);
+    const owner = existingLeadOwner(contact.id,companyId);
     const result = run("INSERT INTO conversations (contact_id,assigned_to,status,mode,unread_count,last_message_at) VALUES (?,?,'open','human',0,?)", [contact.id, owner?.id || null, now()]);
     conversation = get('SELECT * FROM conversations WHERE id=?', [Number(result.lastInsertRowid)]);
   }
@@ -221,7 +221,7 @@ export function startCampaign(id, { simulate = false, companyId = null } = {}) {
   const campaign = campaignDetail(id, companyId).campaign;
   if (campaign.status !== 'draft' && campaign.status !== 'paused') throw appError('Esta campanha não pode ser iniciada nesse estado.');
   if (!campaign.ready_count) throw appError('A campanha não tem destinatários válidos.');
-  if (!metaIsConfigured(campaign.company_id) && !simulate) throw appError('Conecte a conta oficial do WhatsApp desta empresa antes de iniciar o disparo.');
+  if (!whatsappDeliveryStatus(campaign.company_id).configured && !simulate) throw appError('Conecte a conta oficial do WhatsApp desta empresa antes de iniciar o disparo.');
   if (!simulate && campaign.template_source !== 'meta') throw appError('Sincronize e selecione um modelo aprovado da sua conta Meta antes de enviar.');
   if (simulate && process.env.NODE_ENV === 'production') throw appError('Simulação indisponível em produção.', 403);
   run("UPDATE campaigns SET status='running',started_at=COALESCE(started_at,?) WHERE id=?", [now(), id]);
@@ -239,15 +239,21 @@ export function cancelCampaign(id, companyId = null) {
   return campaignDetail(id, companyId);
 }
 
-export function updateCampaignDelivery(externalId, status) {
+export function updateCampaignDelivery(externalId, status, companyId = null) {
   const mapped = ['sent', 'delivered', 'read', 'failed'].includes(status) ? status : 'sent';
-  const recipient = get('SELECT campaign_id FROM campaign_recipients WHERE whatsapp_message_id=?', [externalId]);
+  const recipient = get(`SELECT r.campaign_id FROM campaign_recipients r JOIN campaigns c ON c.id=r.campaign_id WHERE r.whatsapp_message_id=? ${companyId===null?'':'AND c.company_id=?'}`, companyId===null?[externalId]:[externalId,companyId]);
   if (!recipient) return;
-  run('UPDATE campaign_recipients SET status=? WHERE whatsapp_message_id=?', [mapped, externalId]);
-  run(`UPDATE campaigns SET sent_count=(SELECT COUNT(*) FROM campaign_recipients WHERE campaign_id=? AND status IN ('sent','delivered','read')),
-    delivered_count=(SELECT COUNT(*) FROM campaign_recipients WHERE campaign_id=? AND status IN ('delivered','read')),
-    read_count=(SELECT COUNT(*) FROM campaign_recipients WHERE campaign_id=? AND status='read'),
-    failed_count=(SELECT COUNT(*) FROM campaign_recipients WHERE campaign_id=? AND status='failed') WHERE id=?`, [recipient.campaign_id, recipient.campaign_id, recipient.campaign_id, recipient.campaign_id, recipient.campaign_id]);
+  run('UPDATE campaign_recipients SET status=? WHERE whatsapp_message_id=? AND campaign_id=? AND status IS NOT ?', [mapped, externalId, recipient.campaign_id,mapped]);
+  run(`WITH counts AS (
+    SELECT COUNT(*) FILTER (WHERE status IN ('sent','delivered','read')) AS sent,
+      COUNT(*) FILTER (WHERE status IN ('delivered','read')) AS delivered,
+      COUNT(*) FILTER (WHERE status='read') AS read,
+      COUNT(*) FILTER (WHERE status='failed') AS failed
+    FROM campaign_recipients WHERE campaign_id=?
+  )
+  UPDATE campaigns SET sent_count=counts.sent,delivered_count=counts.delivered,read_count=counts.read,failed_count=counts.failed
+  FROM counts WHERE id=? AND (sent_count IS NOT counts.sent OR delivered_count IS NOT counts.delivered
+    OR read_count IS NOT counts.read OR failed_count IS NOT counts.failed)`,[recipient.campaign_id,recipient.campaign_id]);
 }
 
 export function approvedTemplates(companyId = 1) {

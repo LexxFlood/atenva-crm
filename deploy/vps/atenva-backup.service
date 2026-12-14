@@ -1,0 +1,20 @@
+[Unit]
+Description=Consistent Atenva SQLite backup
+After=atenva.service
+Requires=atenva.service
+
+[Service]
+Type=oneshot
+User=atenva
+Group=atenva
+WorkingDirectory=/opt/atenva/current
+Environment=DATABASE_PATH=/var/lib/atenva/production.sqlite
+Environment=BACKUP_DIRECTORY=/var/lib/atenva/backups
+ExecStart=/usr/bin/node /opt/atenva/current/deploy/vps/backup.mjs
+StateDirectory=atenva
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/atenva

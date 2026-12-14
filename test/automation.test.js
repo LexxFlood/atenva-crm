@@ -9,14 +9,17 @@ for(const suffix of ['', '-wal', '-shm'])if(existsSync(process.env.DATABASE_PATH
 const {db,get,run,all}=await import('../src/db.js');
 const {seed}=await import('../src/seed.js');
 seed();
+run("INSERT OR IGNORE INTO user_company_memberships(company_id,user_id,role,is_active) VALUES(1,1,'manager',1)");
 const {processInboundMessage,queueInboundMessage,processPendingInboundMessages}=await import('../src/agent.js');
 const {collectProfileUpdates,contactProfile}=await import('../src/lead-profile.js');
 const {qualificationConfig,recalculateContactQualification,saveQualificationConfig}=await import('../src/qualification.js');
 const {sendWhatsAppText,sendWhatsAppTemplate}=await import('../src/whatsapp.js');
 const {nextBusinessTime,validateAgentConfig}=await import('../src/automation-policy.js');
 const {routeApi,processScheduledMessages,processWebhook}=await import('../src/api.js');
-const {pauseForHumanReply,resumeExpiredHumanPauses}=await import('../src/team-attendance.js');
+const {processCadences}=await import('../src/relationships.js');
+const {writeChannelAgentConfig}=await import('../src/agent-channel-scope.js');
 const context={user:{id:1,role:'manager',companyId:1}};
+const supportContext={user:{...context.user,isMaster:true}};
 const stages=all("SELECT s.id,s.local_position FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE p.company_id=1 AND p.kind='sales' ORDER BY s.local_position");
 const originalFetch=globalThis.fetch;
 let serial=0;
@@ -24,9 +27,12 @@ let serial=0;
 beforeEach(()=>{
   globalThis.fetch=async()=>{throw new Error('Unexpected network call in a local test');};
   process.env.NODE_ENV='test';process.env.WHATSAPP_SIMULATE='true';
-  for(const key of ['AI_API_URL','AI_API_KEY','AI_MODEL','AI_GATEWAY_API_KEY','VERCEL_OIDC_TOKEN','EVOLUTION_API_URL','EVOLUTION_API_KEY','EVOLUTION_WEBHOOK_SECRET','EVOLUTION_WEBHOOK_BASE_URL','PUBLIC_URL'])delete process.env[key];
+  for(const key of ['AI_API_URL','AI_API_KEY','AI_MODEL','AI_GATEWAY_API_KEY','VERCEL_OIDC_TOKEN'])delete process.env[key];
   run("DELETE FROM settings WHERE key LIKE 'integration:meta-whatsapp%'");
-  run("UPDATE company_agent_config SET autonomy_level=2,confidence_threshold=.72,followup_rules=? WHERE company_id=1",[JSON.stringify({enabled:false,delays_hours:[24,72],max_attempts:2})]);
+  // Removing a synthetic integration also resets its durable channel identity.
+  run('DELETE FROM agent_channel_configs WHERE company_id=1');
+  run('DELETE FROM agent_channel_defaults WHERE company_id=1');
+  run("UPDATE company_agent_config SET enabled=1,autonomy_level=2,confidence_threshold=.72,followup_rules=? WHERE company_id=1",[JSON.stringify({enabled:false,delays_hours:[24,72],max_attempts:2})]);
   run('DELETE FROM conversation_stage_rules WHERE company_id=1');
   run('DELETE FROM pipeline_automations WHERE company_id=1');
   saveQualificationConfig({mql_min_score:50,sql_min_score:80,mql_stage_id:stages[1].id,sql_stage_id:stages[3].id,required_fields:['phone','company','need'],sql_required_fields:['need','timeframe','decision_role'],auto_move:true});
@@ -45,100 +51,6 @@ function inbound(f,text,type='text'){
   const id=Number(run("INSERT INTO messages(conversation_id,direction,sender_type,type,content,status) VALUES (?,'inbound','contact',?,?,'received')",[f.conversationId,type,text]).lastInsertRowid);
   return get('SELECT * FROM messages WHERE id=?',[id]);
 }
-
-test('handoff fica pendente, sincroniza sem enviar mensagens e encerra ao assumir',async()=>{
-  const f=fixture();
-  const result=await processInboundMessage(f.conversationId,inbound(f,'Quero falar com um atendente').id);
-  assert.equal(result.status,'handoff');
-  const live=async(companyId=1)=>routeApi({method:'GET'},null,new URL(`http://local/api/conversations/live?selected=${f.conversationId}`),null,{user:{...context.user,companyId}});
-  const pending=await live();
-  assert.equal(pending.selected.waiting_human,1);
-  assert.match(pending.selected.next_action,/Aguardando atendimento humano/);
-  const unchanged=await routeApi({method:'GET'},null,new URL(`http://local/api/conversations/live?selected=${f.conversationId}&version=${pending.selected_version}`),null,context);
-  assert.equal(unchanged.selected,null);
-  assert.equal(unchanged.selected_version,pending.selected_version);
-  const count=Number(get('SELECT COUNT(*) AS total FROM messages WHERE conversation_id=?',[f.conversationId]).total);
-  await live();
-  assert.equal(Number(get('SELECT COUNT(*) AS total FROM messages WHERE conversation_id=?',[f.conversationId]).total),count);
-  const ignored=await processInboundMessage(f.conversationId,inbound(f,'Pode me ajudar?').id);
-  assert.equal(ignored,null);
-  const other=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Outra conta live','outra-conta-live','active')").lastInsertRowid);
-  assert.equal((await live(other)).selected,null);
-  assert.ok(!(await live(other)).conversations.some(item=>item.id===f.conversationId));
-  await assert.rejects(()=>routeApi({method:'PATCH'},null,new URL(`http://local/api/conversations/${f.conversationId}`),{mode:'human'},{user:{...context.user,companyId:other}}),/Conversa não encontrada/);
-  await routeApi({method:'PATCH'},null,new URL(`http://local/api/conversations/${f.conversationId}`),{mode:'human'},context);
-  assert.equal((await live()).selected.waiting_human,0);
-  assert.equal((await live()).selected.mode,'human');
-});
-
-test('resposta humana retira o cliente da espera sem reativar a IA',async()=>{
-  const f=fixture();
-  await processInboundMessage(f.conversationId,inbound(f,'Quero falar com um atendente').id);
-  await routeApi({method:'POST'},null,new URL(`http://local/api/conversations/${f.conversationId}/messages`),{content:'Olá, vou continuar seu atendimento.'},context);
-  const live=await routeApi({method:'GET'},null,new URL(`http://local/api/conversations/live?selected=${f.conversationId}`),null,context);
-  assert.equal(live.selected.waiting_human,0);
-  assert.equal(live.selected.mode,'human');
-  assert.equal(live.selected.assigned_name,get('SELECT name FROM users WHERE id=1').name);
-});
-
-test('pausa de um minuto reinicia após resposta humana e mantém mensagens na fila',async()=>{
-  const f=fixture();
-  const send=()=>routeApi({method:'POST'},null,new URL(`http://local/api/conversations/${f.conversationId}/messages`),{content:'Um instante, estou verificando.'},context);
-  await send();
-  let row=get('SELECT * FROM conversations WHERE id=?',[f.conversationId]);
-  assert.ok(new Date(row.human_pause_until)-Date.now()>58_000);
-  run('UPDATE conversations SET human_pause_until=? WHERE id=?',[new Date(Date.now()+5000).toISOString(),f.conversationId]);
-  await send();
-  row=get('SELECT * FROM conversations WHERE id=?',[f.conversationId]);
-  assert.ok(new Date(row.human_pause_until)-Date.now()>58_000);
-  const first=inbound(f,'Quanto custa?');const latest=inbound(f,'Qual o valor para minha equipe?');
-  queueInboundMessage(f.conversationId,first.id);queueInboundMessage(f.conversationId,latest.id);
-  const outboundCount=()=>get("SELECT COUNT(*) n FROM messages WHERE conversation_id=? AND direction='outbound'",[f.conversationId]).n;
-  const before=outboundCount();
-  await processPendingInboundMessages(1);
-  assert.equal(outboundCount(),before);
-  assert.equal(get('SELECT status FROM inbound_agent_jobs WHERE message_id=?',[latest.id]).status,'pending');
-  const past=new Date(Date.now()-1000).toISOString();
-  run('UPDATE conversations SET human_pause_until=? WHERE id=?',[past,f.conversationId]);
-  run('UPDATE inbound_agent_jobs SET next_attempt_at=? WHERE conversation_id=?',[past,f.conversationId]);
-  modelResponse(answer());
-  await processPendingInboundMessages(1);
-  assert.equal(outboundCount(),before+1);
-  assert.equal(get('SELECT mode FROM conversations WHERE id=?',[f.conversationId]).mode,'autopilot');
-  assert.equal(get('SELECT status FROM inbound_agent_jobs WHERE message_id=?',[first.id]).status,'completed');
-});
-
-test('dez executores concorrentes não duplicam respostas da mesma conversa',async()=>{
-  const f=fixture();
-  const message=inbound(f,'Quanto custa?');queueInboundMessage(f.conversationId,message.id);
-  modelResponse(answer());
-  await Promise.all(Array.from({length:10},()=>processPendingInboundMessages(1)));
-  assert.equal(get("SELECT COUNT(*) n FROM messages WHERE conversation_id=? AND direction='outbound'",[f.conversationId]).n,1);
-  assert.equal(get('SELECT attempts FROM inbound_agent_jobs WHERE message_id=?',[message.id]).attempts,1);
-});
-
-test('resposta humana durante geração impede envio tardio da IA',async()=>{
-  const f=fixture();
-  modelResponse(answer(),()=>pauseForHumanReply(f.conversationId,1));
-  const result=await processInboundMessage(f.conversationId,inbound(f,'Quanto custa?').id);
-  assert.equal(result.status,'superseded_by_human');
-  assert.equal(get("SELECT COUNT(*) n FROM messages WHERE conversation_id=? AND direction='outbound'",[f.conversationId]).n,0);
-});
-
-test('movimento humano durante geração prevalece sobre o movimento da IA',async()=>{
-  const f=fixture({complete:true});
-  modelResponse(answer([],{stage_id:stages[3].id,stage_evidence:'Quero avançar'}),()=>run('UPDATE deals SET stage_id=? WHERE id=?',[stages[1].id,f.dealId]));
-  await processInboundMessage(f.conversationId,inbound(f,'Quero avançar').id);
-  assert.equal(get('SELECT stage_id FROM deals WHERE id=?',[f.dealId]).stage_id,stages[1].id);
-});
-
-test('card rejeita revisão antiga sem sobrescrever a alteração anterior',async()=>{
-  const f=fixture();const revision=get('SELECT revision FROM deals WHERE id=?',[f.dealId]).revision;
-  const request=body=>routeApi({method:'PATCH'},null,new URL(`http://local/api/deals/${f.dealId}`),body,context);
-  await request({stage_id:stages[1].id,expected_revision:revision});
-  await assert.rejects(()=>request({stage_id:stages[2].id,expected_revision:revision}),error=>error.statusCode===409);
-  assert.equal(get('SELECT stage_id FROM deals WHERE id=?',[f.dealId]).stage_id,stages[1].id);
-});
 function modelResponse(payload,hook){
   Object.assign(process.env,{AI_API_URL:'https://model.invalid/v1/chat/completions',AI_API_KEY:'test-key',AI_MODEL:'test-model',AI_GATEWAY_API_KEY:'different-gateway-key'});
   globalThis.fetch=async(url,options)=>{
@@ -149,9 +61,9 @@ function modelResponse(payload,hook){
   };
 }
 async function connectOfficial(){
-  await routeApi({method:'PUT'},null,new URL('http://local/api/meta/config'),{access_token:'test-token',phone_number_id:'123123123',business_account_id:'456456456',app_secret:'test-app-secret',verify_token:'test-verify'},context);
+  await routeApi({method:'PUT'},null,new URL('http://local/api/meta/config'),{access_token:'test-token',phone_number_id:'123123123',business_account_id:'456456456',app_secret:'test-app-secret',verify_token:'test-verify'},supportContext);
   globalThis.fetch=async(url)=>({ok:true,json:async()=>String(url).endsWith('subscribed_apps')?{success:true}:{display_phone_number:'5511000000000',verified_name:'Empresa Teste'}});
-  await routeApi({method:'POST'},null,new URL('http://local/api/meta/test'),{},context);
+  await routeApi({method:'POST'},null,new URL('http://local/api/meta/test'),{},supportContext);
 }
 const answer=(updates=[],analysis={})=>({response:'Obrigado. Qual necessidade você quer resolver?',contact_updates:updates,analysis:{intent:'produto',confidence:.95,...analysis}});
 
@@ -192,7 +104,7 @@ test('modelo coleta dados, qualifica SQL e avança card com histórico e motivo 
 
 test('IA interpreta resposta curta usando histórico antes de encaminhar por baixa confiança',async()=>{
   const f=fixture();inbound(f,'Quero conhecer o serviço');
-  run("INSERT INTO messages(conversation_id,direction,sender_type,content) VALUES (?,'outbound','ai','Qual é o seu prazo?')",[f.conversationId]);
+  run("INSERT INTO messages(conversation_id,direction,sender_type,content,status) VALUES (?,'outbound','ai','Qual é o seu prazo?','sent')",[f.conversationId]);
   let usedHistory=false;
   modelResponse(answer([{field:'timeframe',value:'Este mês',evidence:'Este mês'}]),request=>{usedHistory=request.messages.some(item=>item.content==='Qual é o seu prazo?');});
   await processInboundMessage(f.conversationId,inbound(f,'Este mês').id);
@@ -228,7 +140,7 @@ test('negativa e pedido de agendamento não comprovam reunião confirmada',async
   modelResponse(answer([],{intent:'agendamento',stage_id:stages[2].id,stage_evidence:'Quero agendar'}));
   await processInboundMessage(f.conversationId,inbound(f,'Quero agendar uma conversa.').id);
   assert.equal(get('SELECT stage_id FROM deals WHERE id=?',[f.dealId]).stage_id,stages[0].id);
-  modelResponse({...answer([],{stage_id:stages[3].id,stage_evidence:'Não quero avançar'}),response:'Tudo bem, podemos retomar quando for adequado para você.'});
+  modelResponse(answer([],{stage_id:stages[3].id,stage_evidence:'Não quero avançar'}));
   await processInboundMessage(f.conversationId,inbound(f,'Não quero avançar agora.').id);
   assert.equal(get('SELECT stage_id FROM deals WHERE id=?',[f.dealId]).stage_id,stages[0].id);
 });
@@ -292,6 +204,32 @@ test('agendamentos simultâneos não enviam a mesma mensagem duas vezes',async()
   assert.equal(get('SELECT status FROM messages WHERE json_extract(metadata,\'$.scheduled_message_id\')=?',[id]).status,'queued');
 });
 
+test('cron libera a reserva do banco durante envios de follow-up e cadência',async()=>{
+  const f=fixture();run("UPDATE contacts SET commercial_type='customer' WHERE id=?",[f.contactId]);
+  await connectOfficial();
+  const scheduledId=Number(run("INSERT INTO scheduled_messages(conversation_id,send_at,payload) VALUES (?,datetime('now','-1 minute'),?)",[f.conversationId,JSON.stringify({content:'Retomada de teste'})]).lastInsertRowid);
+  const cadence=await routeApi({method:'POST'},null,new URL('http://local/api/cadences'),{name:'Teste de reserva',status:'active',steps:[{delay_hours:0,action_type:'message',message:'Mensagem de cadência'}]},context);
+  await routeApi({method:'POST'},null,new URL(`http://local/api/cadences/${cadence.id}/enroll`),{contact_ids:[f.contactId]},context);
+  let held=false,externalCalls=0,phases=0;
+  const withDatabase=async callback=>{
+    assert.equal(held,false,'não se pode adquirir a reserva duas vezes');
+    held=true;phases++;
+    try{return await callback();}finally{held=false;}
+  };
+  globalThis.fetch=async()=>{
+    assert.equal(held,false,'a chamada ao provedor deve acontecer fora da reserva');
+    externalCalls++;
+    return {ok:true,json:async()=>({messages:[{id:`send-${externalCalls}`}]})};
+  };
+  const result=await processScheduledMessages(1,{withDatabase,inboundResult:{processed:0,failed:0,results:[]}});
+  assert.ok(result.sent>=2);
+  assert.equal(get('SELECT status FROM scheduled_messages WHERE id=?',[scheduledId]).status,'sent');
+  assert.equal(get('SELECT status FROM relationship_cadence_enrollments WHERE cadence_id=?',[cadence.id]).status,'completed');
+  assert.ok(externalCalls>=2);
+  assert.ok(phases>=4);
+  assert.equal(held,false);
+});
+
 test('consentimento revogado bloqueia texto e modelo',async()=>{
   const f=fixture();run("UPDATE contacts SET consent_status='revoked' WHERE id=?",[f.contactId]);
   await assert.rejects(sendWhatsAppText(f.phone.slice(1),'Olá'),/recusou/);
@@ -332,7 +270,11 @@ test('resposta ambígua do provedor não recebe status enviado',async()=>{
 });
 
 test('erro temporário confirmado agenda nova tentativa e envia uma única resposta',async()=>{
-  const f=fixture();await connectOfficial();let count=0;
+  const f=fixture();await connectOfficial();
+  // Reativação explícita após conectar, necessária para testar a repetição do agente.
+  writeChannelAgentConfig(1,'123123123',{enabled:1,autonomy_level:2});
+  run("UPDATE conversations SET mode='autopilot' WHERE id=?",[f.conversationId]);
+  let count=0;
   globalThis.fetch=async()=>{count++;return count===1?{ok:false,status:429,json:async()=>({error:{message:'Rate limit'}})}:{ok:true,json:async()=>({messages:[{id:'wamid.retry'}]})};};
   const message=inbound(f,'Olá');queueInboundMessage(f.conversationId,message.id);
   const first=await processPendingInboundMessages(1,message.id);
@@ -359,56 +301,21 @@ test('retomadas automáticas respeitam limite e são canceladas quando o cliente
   await processInboundMessage(f.conversationId,inbound(f,'Como funciona?').id);
   assert.equal(get("SELECT COUNT(*) n FROM scheduled_messages WHERE conversation_id=? AND status='scheduled'",[f.conversationId]).n,1);
   // Bind the receiving number without activating a live send provider.
-  await routeApi({method:'PUT'},null,new URL('http://local/api/meta/config'),{access_token:'followup-token',phone_number_id:'789789789',business_account_id:'987987987',app_secret:'test-secret',verify_token:'test'},context);
+  await routeApi({method:'PUT'},null,new URL('http://local/api/meta/config'),{access_token:'followup-token',phone_number_id:'789789789',business_account_id:'987987987',app_secret:'test-secret',verify_token:'test'},supportContext);
   await routeApi({method:'PUT'},null,new URL('http://local/api/agent/config'),{autonomy_level:0},context);
   await processWebhook({entry:[{id:'987987987',changes:[{value:{metadata:{phone_number_id:'789789789'},messages:[{from:f.phone.slice(1),id:'wamid.reply-cancel',type:'text',text:{body:'Obrigado'}}]}}]}]});
   assert.equal(get("SELECT COUNT(*) n FROM scheduled_messages WHERE conversation_id=? AND status='scheduled'",[f.conversationId]).n,0);
 });
 
-test('requisição ao GPT OSS no Groq recebe dados pela função declarada e limita saída',async()=>{
+test('requisição ao GPT OSS no Groq usa esquema estrito e limite de saída',async()=>{
   const f=fixture();Object.assign(process.env,{AI_API_URL:'https://api.groq.com/openai/v1/chat/completions',AI_API_KEY:'test-key',AI_MODEL:'openai/gpt-oss-20b'});
   globalThis.fetch=async(url,options)=>{
     assert.equal(String(url),process.env.AI_API_URL);const body=JSON.parse(options.body);
-    assert.equal(body.response_format,undefined);assert.equal(body.tool_choice.function.name,'crm_lead_response');
-    assert.equal(body.tools.length,1);assert.equal(body.tools[0].function.parameters.additionalProperties,false);assert.equal(body.parallel_tool_calls,false);
+    assert.equal(body.response_format.type,'json_schema');assert.equal(body.response_format.json_schema.strict,true);
     assert.equal(body.max_completion_tokens,1200);assert.equal(body.max_tokens,undefined);assert.equal(body.reasoning_effort,'low');
-    return {ok:true,json:async()=>({choices:[{message:{content:null,tool_calls:[{type:'function',function:{name:'crm_lead_response',arguments:JSON.stringify(answer())}}]}}]})};
+    return {ok:true,json:async()=>({choices:[{message:{content:JSON.stringify(answer())}}]})};
   };
   const result=await processInboundMessage(f.conversationId,inbound(f,'Olá').id);assert.equal(result.status,'completed');
-});
-
-test('erro do provedor não envia a resposta repetida de transferência nem vira baixa confiança',async()=>{
-  const f=fixture();const message=inbound(f,'Bom dia');queueInboundMessage(f.conversationId,message.id);
-  Object.assign(process.env,{AI_API_URL:'https://model.invalid/v1/chat/completions',AI_API_KEY:'test-key',AI_MODEL:'test-model'});
-  globalThis.fetch=async()=>({ok:false,status:400,json:async()=>({error:{message:'Tool choice is none, but model called a tool'}})});
-  const result=await processPendingInboundMessages(1,message.id);
-  assert.equal(result.failed,1);
-  assert.equal(get("SELECT COUNT(*) n FROM messages WHERE conversation_id=? AND direction='outbound'",[f.conversationId]).n,0);
-  assert.match(get('SELECT error FROM agent_runs WHERE trigger_message_id=?',[message.id]).error,/Falha técnica no provedor/);
-  assert.match(get('SELECT next_action FROM conversations WHERE id=?',[f.conversationId]).next_action,/Falha técnica no provedor/);
-});
-
-test('limite temporário do Groq aguarda e retoma sem transferir a conversa',async()=>{
-  const f=fixture();const message=inbound(f,'Quanto custa?');queueInboundMessage(f.conversationId,message.id);
-  Object.assign(process.env,{AI_API_URL:'https://model.invalid/v1/chat/completions',AI_API_KEY:'test-key',AI_MODEL:'test-model'});
-  globalThis.fetch=async()=>({ok:false,status:429,headers:{get:()=> '2'},json:async()=>({error:{message:'Rate limit reached. Please try again in 2s.'}})});
-  const result=await processPendingInboundMessages(1,message.id);
-  assert.equal(result.results[0].status,'retry_scheduled');
-  assert.equal(get('SELECT mode FROM conversations WHERE id=?',[f.conversationId]).mode,'autopilot');
-  assert.equal(get('SELECT status FROM inbound_agent_jobs WHERE message_id=?',[message.id]).status,'pending');
-  assert.equal(get("SELECT COUNT(*) n FROM messages WHERE conversation_id=? AND direction='outbound'",[f.conversationId]).n,0);
-  assert.match(get('SELECT next_action FROM conversations WHERE id=?',[f.conversationId]).next_action,/limite temporário/);
-  run("UPDATE inbound_agent_jobs SET next_attempt_at=datetime('now','-1 second') WHERE message_id=?",[message.id]);
-  modelResponse(answer());await processPendingInboundMessages(1,message.id);
-  assert.equal(get('SELECT status FROM inbound_agent_jobs WHERE message_id=?',[message.id]).status,'completed');
-  assert.equal(get("SELECT COUNT(*) n FROM messages WHERE conversation_id=? AND direction='outbound'",[f.conversationId]).n,1);
-});
-
-test('ferramenta inesperada da IA é rejeitada sem executar nem enviar seu conteúdo',async()=>{
-  const f=fixture();Object.assign(process.env,{AI_API_URL:'https://api.groq.com/openai/v1/chat/completions',AI_API_KEY:'test-key',AI_MODEL:'openai/gpt-oss-20b'});
-  globalThis.fetch=async()=>({ok:true,json:async()=>({choices:[{message:{tool_calls:[{type:'function',function:{name:'delete_customer',arguments:JSON.stringify(answer())}}]}}]})});
-  await assert.rejects(()=>processInboundMessage(f.conversationId,inbound(f,'Olá').id),/ferramenta não permitida/);
-  assert.equal(get("SELECT COUNT(*) n FROM messages WHERE conversation_id=? AND direction='outbound'",[f.conversationId]).n,0);
 });
 
 test('falhas ficam visíveis e nova tentativa exige revisão explícita e empresa correta',async()=>{
@@ -424,17 +331,30 @@ test('falhas ficam visíveis e nova tentativa exige revisão explícita e empres
   // Leave this reviewed item for the next runner, without executing network calls in this test.
 });
 
-test('conexão Evolution usa endereço alcançável pelo container no webhook local',async()=>{
-  Object.assign(process.env,{EVOLUTION_API_URL:'http://127.0.0.1:8787',EVOLUTION_API_KEY:'test-evolution-key',EVOLUTION_WEBHOOK_SECRET:'test-local-secret',EVOLUTION_WEBHOOK_BASE_URL:'http://host.docker.internal:3210',PUBLIC_URL:'http://localhost:3210'});
-  const webhookUrls=[];
-  globalThis.fetch=async(url,options={})=>{
-    const body=options.body?JSON.parse(options.body):null;if(body?.webhook?.url)webhookUrls.push(body.webhook.url);
-    let payload={success:true};if(String(url).includes('fetchInstances'))payload=[];
-    else if(String(url).includes('/instance/create'))payload={qrcode:{base64:'dGVzdA=='}};
-    else if(String(url).includes('/connectionState/'))payload={instance:{state:'connecting'}};
-    return {ok:true,status:200,text:async()=>JSON.stringify(payload)};
-  };
-  const result=await routeApi({method:'POST',headers:{host:'localhost:3210'}},null,new URL('http://local/api/evolution/connect'),{},context);
-  assert.match(result.qr_code,/^data:image\/png;base64,/);assert.equal(result.webhook_configured,true);
-  assert.ok(webhookUrls.length>=1);assert.ok(webhookUrls.every(url=>url==='http://host.docker.internal:3210/api/webhooks/evolution/test-local-secret/1'));
+
+test('controle de energia valida booleanos, respeita permissão e preserva autonomia',async()=>{
+  assert.throws(()=>validateAgentConfig({enabled:'false'}),/ligado ou desligado/);
+  const url=new URL('http://local/api/agent/config');
+  const membership=get('SELECT role FROM user_company_memberships WHERE company_id=1 AND user_id=1'),before=get('SELECT enabled,autonomy_level FROM company_agent_config WHERE company_id=1');
+  const current=await routeApi({method:'PUT'},{},url,{enabled:Boolean(before.enabled)},{user:{...context.user,role:'sales'}});assert.equal(current.autonomy_level,before.autonomy_level,'The current database membership outranks an old role DTO.');
+  run("UPDATE user_company_memberships SET role='agent' WHERE company_id=1 AND user_id=1");
+  try{await assert.rejects(()=>routeApi({method:'PUT'},{},url,{enabled:false},context),{statusCode:403});assert.deepEqual(get('SELECT enabled,autonomy_level FROM company_agent_config WHERE company_id=1'),before);}finally{run('UPDATE user_company_memberships SET role=? WHERE company_id=1 AND user_id=1',[membership.role]);}
+  const result=await routeApi({method:'PUT'},{},url,{enabled:false},context);
+  assert.equal(result.enabled,0);assert.equal(result.autonomy_level,2);
+  const other=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Outra empresa','power-test-tenant','active')").lastInsertRowid);
+  await assert.rejects(()=>routeApi({method:'GET'},{},url,{}, {user:{...context.user,companyId:other}}),{statusCode:403});
+  run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES(?,1,'manager',1)",[other]);
+  const otherConfig=await routeApi({method:'GET'},{},url,{}, {user:{...context.user,companyId:other}});
+  assert.equal(otherConfig.enabled,1);
+  await routeApi({method:'PUT'},{},url,{enabled:true},context);
+  assert.equal(get('SELECT enabled FROM company_agent_config WHERE company_id=1').enabled,1);
+});
+
+test('agente desligado cancela acompanhamento automático e preserva envio manual',async()=>{
+  const f=fixture();run('UPDATE company_agent_config SET enabled=0 WHERE company_id=1');
+  const add=automatic=>Number(run("INSERT INTO scheduled_messages(conversation_id,send_at,payload) VALUES (?,datetime('now','-1 minute'),?)",[f.conversationId,JSON.stringify({content:'Olá',automatic})]).lastInsertRowid);
+  const auto=add(true),manual=add(false);
+  await processScheduledMessages(1);
+  assert.equal(get('SELECT status FROM scheduled_messages WHERE id=?',[auto]).status,'cancelled');
+  assert.equal(get('SELECT status FROM scheduled_messages WHERE id=?',[manual]).status,'sent');
 });

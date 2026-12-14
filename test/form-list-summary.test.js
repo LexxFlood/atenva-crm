@@ -1,0 +1,15 @@
+import test,{after} from 'node:test';import assert from 'node:assert/strict';import {mkdtempSync,rmSync} from 'node:fs';import {join} from 'node:path';import {tmpdir} from 'node:os';
+const folder=mkdtempSync(join(tmpdir(),'form-summary-'));process.env.DATABASE_PATH=join(folder,'db');for(const key of ['ORACLE_SNAPSHOT_URL','ORACLE_SNAPSHOT_KEY','SUPABASE_SNAPSHOT_URL'])delete process.env[key];
+const {db,run,get}=await import('../src/db.js');const {formsApi}=await import('../src/forms.js');after(()=>{db.close();rmSync(folder,{recursive:true,force:true});});
+const ctx={user:{id:1,companyId:1}},other=Number(run("INSERT INTO company_profiles(name,slug) VALUES('Other','form-summary-other')").lastInsertRowid),foreign={user:{id:1,companyId:other}};
+const image='data:image/png;base64,'+'A'.repeat(300000),config={title:'Form fixture',backgroundType:'image',backgroundImage:image,layout:'steps',fields:[{id:'name',label:'Your name',type:'text',required:true}]};
+const form=formsApi('POST','/api/forms',{name:'Summary fixture',config},ctx);formsApi('POST',`/api/forms/${form.id}/publish`,{},ctx);formsApi('PATCH',`/api/forms/${form.id}`,{config:{...config,publicOrigin:'https://forms.example.com/new',title:'Draft title'}},ctx);
+formsApi('POST','/api/forms',{name:'Template',is_template:true,config},ctx);formsApi('POST','/api/forms',{name:'Foreign',config},foreign);
+test('compact form lists preserve card counts, states, templates and the published link without images or fields',()=>{
+ const full=formsApi('GET','/api/forms',{},ctx),summary=formsApi('GET','/api/forms',{},ctx,new URLSearchParams({summary:'1'}));assert.equal(summary.length,2);
+ for(const item of summary){const original=full.find(row=>row.id===item.id);for(const key of ['id','company_id','name','status','is_template','created_at','updated_at','response_count'])assert.equal(item[key],original[key]);assert.equal(item.question_count,original.config.fields.length);assert.equal(item.layout,original.config.layout);assert.deepEqual(item.config,{publicOrigin:original.config.publicOrigin,publicPath:original.config.publicPath});assert.deepEqual(item.published_config,original.published_config?{publicOrigin:original.published_config.publicOrigin,publicPath:original.published_config.publicPath}:null);assert.equal('backgroundImage' in item.config,false);assert.equal('fields' in item.config,false);}
+ assert.ok(Buffer.byteLength(JSON.stringify(summary))<Buffer.byteLength(JSON.stringify(full))/100);
+ const before=get('SELECT config,published_config FROM crm_forms WHERE id=?',[form.id]),detail=formsApi('GET',`/api/forms/${form.id}`,{},ctx);assert.equal(detail.config.backgroundImage,image);assert.equal(detail.published_config.backgroundImage,image);
+ formsApi('PATCH',`/api/forms/${form.id}`,{name:'Rename',config:detail.config},ctx);assert.deepEqual(get('SELECT config,published_config FROM crm_forms WHERE id=?',[form.id]),before);
+ assert.equal(formsApi('GET','/api/forms',{},foreign,new URLSearchParams({summary:'1'})).length,1);assert.throws(()=>formsApi('GET',`/api/forms/${form.id}`,{},foreign),e=>e.statusCode===404);
+});

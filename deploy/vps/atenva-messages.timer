@@ -1,0 +1,10 @@
+[Unit]
+Description=Atenva scheduled messages every five minutes
+
+[Timer]
+OnCalendar=*-*-* *:00/5:00 UTC
+Persistent=true
+Unit=atenva-job@scheduled-messages.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,24 @@
+import {taskDefinition,taskIcon} from './task-policy.js';
+const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const dates=new Intl.DateTimeFormat('pt-BR',{timeZone:'America/Sao_Paulo',dateStyle:'short',timeStyle:'short'});
+export async function openRelatedTaskPanel({host,title,query,api,types,loadTypes,isCurrent,onNew,onEdit,onMutation}){
+ if(!host.isConnected||!isCurrent())return;
+ let filter='pending',tasks=[],busy=false;const token=crypto.randomUUID();
+ const valid=()=>host.isConnected&&isCurrent()&&host.querySelector('[data-related-owner]')?.dataset.relatedOwner===token;
+ const render=()=>{if(!valid())return;const items=tasks.filter(task=>task.status===filter);host.innerHTML=`<div class="related-tasks-heading"><div><p class="overline">Atividades integradas</p><h2 data-related-owner="${token}">Tarefas</h2><p>${esc(title)}</p></div><button type="button" class="primary-button" data-related-new><span aria-hidden="true">+</span> Nova tarefa</button></div><div class="related-tasks-tabs" role="group" aria-label="Status das tarefas">${[['pending','Para fazer'],['completed','Concluído']].map(([key,label])=>`<button type="button" data-related-filter="${key}" aria-pressed="${key===filter}">${label} <b>${tasks.filter(task=>task.status===key).length}</b></button>`).join('')}</div><p class="related-task-note">As alterações também aparecem em Conversas, Funis e Tarefas.</p><div class="related-task-list">${items.map(task=>{const type=taskDefinition(task,types),late=task.status==='pending'&&task.due_at&&Date.parse(task.due_at)<Date.now();return `<article class="related-task-item ${late?'overdue':''}"><button type="button" class="related-task-title" data-related-edit="${task.id}">${taskIcon(type.icon,type.color)}<strong>${esc(task.title)}</strong></button><p>${esc(task.assigned_name||'Sem responsável')} · ${task.due_at&&Number.isFinite(Date.parse(task.due_at))?dates.format(new Date(task.due_at)):'Sem prazo'}${late?' · Atrasada':''}</p><small>${esc(task.deal_title||'Atividade do contato')}</small><div class="related-task-actions"><button type="button" data-related-edit="${task.id}">Editar</button><button type="button" data-related-complete="${task.id}">${task.status==='completed'?'Reabrir':'Concluir'}</button><button type="button" class="danger" data-related-delete="${task.id}" aria-label="Excluir ${esc(task.title)}">Excluir</button></div></article>`;}).join('')||'<p class="empty-inline">Nenhuma tarefa neste status.</p>'}</div><p data-related-error role="status"></p>`;
+ host.querySelector('[data-related-new]').onclick=onNew;host.querySelectorAll('[data-related-filter]').forEach(button=>button.onclick=()=>{filter=button.dataset.relatedFilter;render();});host.querySelectorAll('[data-related-edit]').forEach(button=>button.onclick=()=>onEdit(tasks.find(task=>String(task.id)===button.dataset.relatedEdit)));
+ for(const button of host.querySelectorAll('[data-related-complete],[data-related-delete]'))button.onclick=async()=>{if(busy||!valid())return;const task=tasks.find(item=>String(item.id)===(button.dataset.relatedComplete||button.dataset.relatedDelete));if(!task)return;const remove=button.hasAttribute('data-related-delete');if(remove&&!confirm(`Excluir a tarefa “${task.title}”?`))return;busy=true;host.querySelectorAll('button').forEach(el=>el.disabled=true);try{await api(`/api/tasks/${task.id}`,{method:remove?'DELETE':'PATCH',...(remove?{}:{body:{status:task.status==='pending'?'completed':'pending'}})});if(!valid())return;await onMutation();if(valid())await load();}catch(error){if(valid()){host.querySelector('[data-related-error]').textContent=error.message;host.querySelectorAll('button').forEach(el=>el.disabled=false);}}finally{busy=false;}};
+ };
+ const load=async()=>{
+  if(!valid())return;
+  const [nextTasks,nextTypes]=await Promise.all([
+   Promise.resolve().then(()=>api('/api/tasks?'+new URLSearchParams({...query,all_dates:'1',include_undated:'1',internal_only:'1'}))),
+   Promise.resolve().then(()=>loadTypes?loadTypes():types)
+  ]);
+  if(!valid())return;
+  if(!Array.isArray(nextTasks)||query.deal_id&&nextTasks.some(task=>Number(task.deal_id)!==Number(query.deal_id)))throw new Error('Não foi possível confirmar as tarefas deste negócio.');
+  tasks=[...new Map(nextTasks.map(task=>[task.id,task])).values()];types=nextTypes;render();
+ };
+ host.innerHTML=`<h2 data-related-owner="${token}">Tarefas</h2><p role="status">Carregando atividades…</p>`;
+ try{await load();}catch(error){if(valid()){host.innerHTML=`<h2 data-related-owner="${token}">Tarefas</h2><p role="alert">${esc(error.message)}</p><button type="button" data-related-retry>Tentar novamente</button>`;host.querySelector('[data-related-retry]')?.addEventListener('click',()=>void openRelatedTaskPanel({host,title,query,api,types,loadTypes,isCurrent,onNew,onEdit,onMutation}));}}
+}

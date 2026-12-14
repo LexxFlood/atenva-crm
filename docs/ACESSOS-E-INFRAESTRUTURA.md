@@ -35,7 +35,7 @@ O plano Hobby não permite convidar membros comuns do time. Para cada administra
 - **Settings → Git:** ligação com `atenvacrm/atenva-crm`, branch `main`.
 - **Settings → Domains:** domínio próprio quando for adquirido.
 
-Variáveis já cadastradas incluem administração, sessão, Supabase, Google, Meta, WhatsApp, IA e integração legada Evolution. Os valores classificados como `Secret` não podem ser recuperados em texto aberto; somente substituídos.
+Variáveis já cadastradas incluem administração, sessão, Supabase, Google, Meta, WhatsApp e IA. Os valores classificados como `Secret` não podem ser recuperados em texto aberto; somente substituídos.
 
 ## 2. Código e GitHub
 
@@ -106,10 +106,6 @@ Credenciais específicas de cada cliente/WABA são salvas cifradas pela aplicaç
 - Endpoint: `https://mais-tracao-atenva.vercel.app/api/webhooks/whatsapp`
 - Token de verificação: armazenado como `WHATSAPP_VERIFY_TOKEN` na Vercel.
 - O valor do token não deve aparecer neste documento.
-
-### Evolution API
-
-A Evolution é integração legada e não é o canal principal. O produto deve utilizar a WhatsApp Cloud API oficial. As variáveis `EVOLUTION_*` ainda existem na Vercel apenas por compatibilidade e devem ser removidas depois de confirmar que nenhum cliente depende delas.
 
 ## 5. Supabase e persistência
 
@@ -201,4 +197,3 @@ Conceda acesso nominal aos administradores. Ative 2FA para todos e remova imedia
 - [Checklist de entrega ao cliente](CLIENT-HANDOFF.md)
 - [Segurança](SECURITY.md)
 - [Tutorial de produção em PDF](../entregas/Tutorial_Atenva_Producao_Dominio_Integracoes.pdf)
-

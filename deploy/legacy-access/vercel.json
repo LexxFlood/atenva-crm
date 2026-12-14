@@ -1,0 +1,43 @@
+{
+  "version": 2,
+  "builds": [
+    {
+      "src": "index.html",
+      "use": "@vercel/static"
+    }
+  ],
+  "redirects": [
+    {
+      "source": "/",
+      "has": [
+        {
+          "type": "host",
+          "value": "mais-tracao-atenva-atenva1.vercel.app"
+        }
+      ],
+      "destination": "https://atenva.com.br/mais-tracao",
+      "permanent": false
+    },
+    {
+      "source": "/",
+      "has": [
+        {
+          "type": "host",
+          "value": "mais-tracao-atenva-git-main-atenva1.vercel.app"
+        }
+      ],
+      "destination": "https://atenva.com.br/mais-tracao",
+      "permanent": false
+    },
+    {
+      "source": "/",
+      "destination": "https://atenva.com.br",
+      "permanent": false
+    },
+    {
+      "source": "/:path*",
+      "destination": "https://atenva.com.br/:path*",
+      "permanent": false
+    }
+  ]
+}

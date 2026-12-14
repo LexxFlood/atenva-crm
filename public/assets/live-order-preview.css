@@ -1,0 +1,3 @@
+.live-order-preview{position:relative}.live-order-preview .live-order-moving{pointer-events:none;opacity:.9!important;outline:2px solid var(--green-600,#286848);outline-offset:2px;box-shadow:0 3px 12px #163a2520}.live-order-preview [draggable=true]{cursor:grabbing}.sidebar-order-grip,.catalog-drag,[data-metric-drag],[data-drag]{touch-action:none}
+.live-order-preview input,.live-order-preview textarea,.live-order-preview select{pointer-events:none}
+.live-order-preview>*{transform:none!important;transition:none!important}

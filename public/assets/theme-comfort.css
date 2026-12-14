@@ -1,0 +1,10 @@
+/* Warm neutral surfaces use the existing green and lime palette. */
+html:not([data-theme="dark"]) { color-scheme:light; }
+html:not([data-theme="dark"]) :is(.sidebar,.panel,.table-panel,.modal,.connection-card,.login-screen,.inbox-layout,.conversation-column,.conversation-tools,.conversation-row,.detail-column,.task-check,.back-to-list,.date-divider) { background-color:var(--surface); }
+html:not([data-theme="dark"]) :is(.ghost-button,.icon-button,.search-button,.soft-button,.login-card input:focus) { background-color:var(--surface); }
+html:not([data-theme="dark"]) :is(.conversation-row:hover,.conversation-row.active,.chat-header,.assumed-notice,.inbox-search input,.inbox-search input:focus) { background-color:var(--surface-soft); }
+html:not([data-theme="dark"]) .topbar { background:rgba(239,239,231,.94); }
+html:not([data-theme="dark"]) :is(.modal,.config-form,.contact-side-form) :is(input,textarea,select) { background-color:var(--surface-soft); }
+html:not([data-theme="dark"]) :is(.profile-popover,.deal-item,.knowledge-card,.emoji-picker,.detail-close,.message-bubble,.qualification-summary article,.pipeline-stats>span,.task-summary>span,.campaign-list button,.campaign-totals>span,.connection-guide-options button) { background-color:var(--surface); }
+html:not([data-theme="dark"]) .calendar-day:not(.today):not(.outside) { background-color:var(--surface); }
+html:not([data-theme="dark"]) :is(.dashboard-actions input,.pipeline-actions select,.task-summary select,.qualification-form input[type=number],.qualification-form select,.campaign-import input,.campaign-import select,.composer-box textarea) { background-color:var(--surface-soft); }

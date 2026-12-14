@@ -1,0 +1,7 @@
+.deleted-profiles { margin-top:20px; padding:16px; border:1px solid var(--line); border-radius:12px; }
+.deleted-profiles>summary { cursor:pointer; font-size:.875rem; font-weight:650; }
+.deleted-profiles p { color:var(--muted); font-size:.8125rem; line-height:1.6; }
+.deleted-profile-row { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 0; border-top:1px solid var(--line); }
+.deleted-profile-row span { min-width:0; }.deleted-profile-row strong,.deleted-profile-row small { display:block; overflow-wrap:anywhere; }.deleted-profile-row small { color:var(--muted); margin-top:4px; }
+[data-delete-profile]:disabled { opacity:.5; cursor:not-allowed; }
+@media(max-width:560px) { .deleted-profile-row { flex-wrap:wrap; }.deleted-profile-row button { min-height:44px; } }

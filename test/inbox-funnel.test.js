@@ -1,0 +1,25 @@
+import test,{after} from 'node:test';import assert from 'node:assert/strict';import {mkdtempSync,rmSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';
+const directory=mkdtempSync(join(tmpdir(),'inbox-funnel-'));process.env.DATABASE_PATH=join(directory,'test.db');process.env.WHATSAPP_SIMULATE='true';const {db,run,get}=await import('../src/db.js');const {seed}=await import('../src/seed.js');seed();const {routeApi}=await import('../src/api.js');
+const company=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Funil A','funil-a','active')").lastInsertRowid),foreign=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Funil B','funil-b','active')").lastInsertRowid),empty=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES ('Funil Vazio','funil-vazio','active')").lastInsertRowid);
+const context=companyId=>({user:{id:1,companyId,role:'admin'}}),api=(method,path,body={},companyId=company)=>routeApi({method},null,new URL('http://local'+path),body,context(companyId));
+const pipeline=await api('POST','/api/pipelines',{name:'Comercial A',stages:['Entrada A','Proposta A']}),another=await api('POST','/api/pipelines',{name:'Projeto A',stages:['Projeto aberto','Projeto entregue']}),b=await api('POST','/api/pipelines',{name:'Segredo B',stages:['Etapa B']},foreign);
+const stages=await api('GET','/api/pipeline-stages'),first=stages.find(s=>s.pipeline_id===pipeline.id),next=stages.filter(s=>s.pipeline_id===pipeline.id)[1],project=stages.find(s=>s.pipeline_id===another.id),foreignStage=(await api('GET','/api/pipeline-stages',{},foreign))[0];
+const contact=Number(run("INSERT INTO contacts(company_id,name,phone) VALUES (?,'Cliente do funil','+5511999922444')",[company]).lastInsertRowid),conversation=Number(run("INSERT INTO conversations(contact_id,mode) VALUES (?,'human')",[contact]).lastInsertRowid);
+const deal=await api('POST','/api/deals',{contact_id:contact,stage_id:first.id,title:'Negócio atual'});
+const detail=()=>api('GET',`/api/conversations/${conversation}`),list=()=>api('GET','/api/conversations');
+after(()=>{db.close();rmSync(directory,{recursive:true,force:true});});
+test('catálogo só inclui os funis da conta ativa e respeita nomes e visibilidade do quadro',async()=>{
+ const owned=await api('GET','/api/pipeline-stages');assert.ok(owned.every(s=>s.pipeline_id===pipeline.id||s.pipeline_id===another.id));assert.equal(owned.some(s=>s.name==='Etapa B'),false);assert.deepEqual(await api('GET','/api/pipeline-stages',{},empty),[]);assert.equal((await api('GET','/api/pipeline-stages',{},foreign)).length,1);
+ run('INSERT INTO pipeline_stage_settings(company_id,stage_id,display_name,local_position,is_visible) VALUES (?,?,?,?,1)',[company,first.id,'Diagnóstico A',1]);
+ const board=await api('GET',`/api/pipeline?pipeline_id=${pipeline.id}`);assert.equal(board.stages[0].name,'Diagnóstico A');assert.equal((await detail()).stage_name,'Diagnóstico A');assert.equal((await api('GET','/api/pipeline-stages'))[0].name,'Diagnóstico A');
+});
+test('movimento no Funil atualiza a conversa e as atualizações automáticas sem atribuição manual de tags',async()=>{
+ await api('PATCH',`/api/deals/${deal.id}`,{stage_id:next.id});assert.equal((await detail()).stage_id,next.id);const update=await api('GET',`/api/inbox/updates?conversation_id=${conversation}`);assert.equal(update.conversation.stage_id,next.id);assert.equal(update.conversations.find(c=>c.id===conversation).funnel_positions[0].stage_name,'Proposta A');assert.ok(update.funnel_stages.some(s=>s.id===next.id));assert.deepEqual((await detail()).tags,[]);
+});
+test('negócio fechado mais novo preserva a posição atual e referência a etapa de outra empresa é rejeitada',async()=>{
+ run("INSERT INTO deals(contact_id,stage_id,title,status) VALUES (?,?,?,'lost')",[contact,first.id,'Negócio perdido depois']);assert.throws(()=>run("INSERT INTO deals(contact_id,stage_id,title,status) VALUES (?,?,?,'open')",[contact,foreignStage.id,'Referência inválida']),/CONTACT_PIPELINE_CLASSIFICATION/);const conversationData=await detail();assert.equal(conversationData.deal_id,deal.id);assert.equal(conversationData.stage_id,next.id);assert.equal(conversationData.funnel_positions.some(p=>p.pipeline_id===b.id),false);
+});
+test('mais de um negócio visível mantém todas as posições e privilegia a última atualização, não a criação',async()=>{
+ const second=await api('POST','/api/deals',{contact_id:contact,stage_id:project.id,title:'Projeto paralelo'});run("UPDATE deals SET updated_at='2030-01-01T12:00:00Z' WHERE id=?",[deal.id]);const data=await detail();assert.equal(data.deal_id,deal.id);assert.equal(data.funnel_positions.length,2);assert.ok(data.funnel_positions.some(p=>p.deal_id===second.id));
+ run('INSERT INTO pipeline_stage_settings(company_id,stage_id,display_name,local_position,is_visible) VALUES (?,?,?,?,0)',[company,next.id,'Oculta A',2]);assert.equal((await api('GET','/api/pipeline-stages')).some(s=>s.id===next.id),false);assert.equal((await list()).find(c=>c.id===conversation).funnel_positions.some(p=>p.stage_id===next.id),false);assert.equal((await detail()).stage_id,project.id);
+});

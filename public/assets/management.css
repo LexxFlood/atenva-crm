@@ -1,0 +1,28 @@
+.management-brand-label,
+.login-copy.management-copy {
+  display: none;
+}
+
+[data-atenva-management] .management-brand-label {
+  display: revert;
+}
+
+[data-atenva-management] .login-copy.management-copy {
+  display: block;
+}
+
+[data-atenva-management] .crm-brand-label,
+[data-atenva-management] .login-copy:not(.management-copy),
+[data-atenva-management] .login-proof,
+[data-atenva-management] .main-nav .nav-item:not([data-view="platform-administration"], [data-view="tasks"]),
+[data-atenva-management] .main-nav .nav-label,
+[data-atenva-management] .main-nav [data-nav-group="intelligence"],
+[data-atenva-management] #open-register,
+[data-atenva-management] #organize-sidebar,
+[data-atenva-management] #system-tour-button,
+[data-atenva-management] #global-search,
+[data-atenva-management] .notification-wrap,
+[data-atenva-management] .profile-admin-gear,
+[data-atenva-management] #contact-support-button {
+  display: none !important;
+}

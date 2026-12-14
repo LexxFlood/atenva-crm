@@ -1,0 +1,37 @@
+[Unit]
+Description=Atenva CRM with persistent local SQLite
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=atenva
+Group=atenva
+WorkingDirectory=/opt/atenva/current
+EnvironmentFile=/etc/atenva/atenva.env
+Environment=NODE_ENV=production
+Environment=APP_STORAGE_MODE=local
+Environment=HOST=127.0.0.1
+Environment=PORT=3210
+Environment=TRUST_PROXY=true
+Environment=DATABASE_PATH=/var/lib/atenva/production.sqlite
+Environment=NODE_OPTIONS=--max-old-space-size=1024
+ExecStart=/usr/bin/node /opt/atenva/current/deploy/vps/start.mjs
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=45
+StateDirectory=atenva
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/atenva
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

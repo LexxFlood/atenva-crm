@@ -1,0 +1,36 @@
+import test,{after} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {join} from 'node:path';import {tmpdir} from 'node:os';
+const dir=mkdtempSync(join(tmpdir(),'sales-auto-'));process.env.DATABASE_PATH=join(dir,'db');
+const {db,get,all,run,ensureCompanyPipelines}=await import('../src/db.js');const {seed}=await import('../src/seed.js');seed();
+const {routeApi}=await import('../src/api.js');const {processSalesAutomation}=await import('../src/sales-automation.js');
+const context={user:{id:1,companyId:1,role:'admin',companyRole:'owner'}};
+run("INSERT INTO user_company_memberships(company_id,user_id,role,is_active) VALUES(1,1,'owner',1) ON CONFLICT(company_id,user_id) DO UPDATE SET role='owner',is_active=1");
+const api=(method,path,body={},ctx=context)=>routeApi({method},null,new URL('http://local'+path),body,ctx);
+const seller=name=>Number(run("INSERT INTO users(name,email,role) VALUES(?,?,'agent')",[name,name+'@test.local']).lastInsertRowid);
+const sellers=[seller('Seller A'),seller('Seller B')];for(const id of sellers)run("INSERT INTO user_company_memberships(company_id,user_id,role) VALUES(1,?,'agent')",[id]);
+const pipeline=await api('POST','/api/pipelines',{name:'Sales automation',stages:['Entrada','Proposta']});
+const stages=all('SELECT id FROM pipeline_stages WHERE pipeline_id=? ORDER BY position,id',[pipeline.id]);
+const create=async(extra={})=>{const id=Number(run("INSERT INTO contacts(company_id,name,phone) VALUES(1,'Novo lead',?)",['manual:'+Math.random()]).lastInsertRowid);run('INSERT INTO conversations(contact_id) VALUES(?)',[id]);return api('POST','/api/deals',{contact_id:id,title:'Novo lead',stage_id:stages[0].id,...extra});};
+const config={distribution_enabled:true,seller_ids:sellers,followup_enabled:true,delays_hours:[24,72]};
+after(()=>{db.close();rmSync(dir,{recursive:true,force:true});});
+test('legacy follow-up tasks remain idempotent while manual deals do not enter inbound distribution',async()=>{
+ const old=await create();await api('PUT','/api/sales-automation',config);assert.equal(get('SELECT owner_id FROM deals WHERE id=?',[old.id]).owner_id,null);
+ const unassigned=await create();assert.equal(get('SELECT owner_id FROM deals WHERE id=?',[unassigned.id]).owner_id,null);
+ const a=await create();await api('PATCH',`/api/deals/${a.id}`,{owner_id:sellers[0]});
+ const tasks=all('SELECT * FROM tasks WHERE deal_id=?',[a.id]);assert.equal(tasks.length,2);assert.ok(tasks.every(t=>t.assigned_to===sellers[0]));
+ processSalesAutomation({companyId:1});assert.equal(get('SELECT COUNT(*) AS n FROM tasks WHERE deal_id=?',[a.id]).n,2);
+ await api('PATCH',`/api/deals/${a.id}`,{owner_id:sellers[1]});assert.ok(all('SELECT assigned_to FROM tasks WHERE deal_id=?',[a.id]).every(t=>t.assigned_to===sellers[1]));
+ await api('PATCH',`/api/deals/${a.id}`,{stage_id:stages[1].id});assert.equal(get("SELECT COUNT(*) AS n FROM tasks WHERE deal_id=? AND status='cancelled'",[a.id]).n,2);assert.equal(get("SELECT COUNT(*) AS n FROM tasks WHERE deal_id=? AND status='pending'",[a.id]).n,2);
+ await api('PATCH',`/api/deals/${a.id}`,{status:'won'});assert.equal(get("SELECT COUNT(*) AS n FROM tasks WHERE deal_id=? AND status='pending'",[a.id]).n,0);
+});
+test('manual owners survive, disabled sellers are skipped and tenants and permissions stay isolated',async()=>{
+ const manual=await create();await api('PATCH',`/api/deals/${manual.id}`,{owner_id:sellers[1],stage_id:stages[1].id});assert.equal(get('SELECT owner_id FROM deals WHERE id=?',[manual.id]).owner_id,sellers[1]);
+ run('UPDATE users SET is_active=0 WHERE id=?',[sellers[0]]);const next=await create();assert.equal(get('SELECT owner_id FROM deals WHERE id=?',[next.id]).owner_id,null);
+ await assert.rejects(()=>api('PUT','/api/sales-automation',{...config,seller_ids:[999999]}),e=>e.statusCode===400);
+ await assert.rejects(()=>api('PUT','/api/sales-automation',config,{user:{id:sellers[1],companyId:1,role:'agent',companyRole:'agent'}}),e=>e.statusCode===403);
+ const other=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES('Other','sales-other','active')").lastInsertRowid);ensureCompanyPipelines(other);
+ await assert.rejects(()=>api('PUT','/api/sales-automation',config,{user:{...context.user,companyId:other}}),e=>e.statusCode===403);
+ await api('PUT','/api/sales-automation',{distribution_enabled:false,seller_ids:[],followup_enabled:false,delays_hours:[24]});assert.equal(get("SELECT COUNT(*) AS n FROM tasks WHERE deal_id=? AND status='pending'",[next.id]).n,0);
+});

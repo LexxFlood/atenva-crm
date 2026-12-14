@@ -1,0 +1,22 @@
+.agent-settings-dialog{width:min(760px,calc(100vw - 32px));max-height:calc(100dvh - 32px);overflow:auto}
+.agent-settings-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.agent-settings-fields label{display:flex;flex-direction:column;gap:6px;min-width:0;color:var(--muted)}
+.agent-settings-fields input,.agent-settings-fields textarea,.agent-settings-fields select{width:100%;min-width:0}
+.agent-settings-fields .agent-settings-wide{grid-column:1/-1}
+.agent-settings-fields .agent-settings-check{flex-direction:row;align-items:center}
+.agent-settings-fields .agent-settings-check input{width:auto}
+.agent-settings-dialog [role=alert]{color:var(--danger,#b53c45)}
+.agent-command-context #open-agent-settings{margin-top:10px}
+@media(max-width:1180px){.agent-command-shell{grid-template-rows:minmax(0,1fr) auto}.agent-command-context{display:flex;grid-column:1/-1;flex-direction:column;padding:12px 16px;border-left:0;border-top:1px solid var(--line)}.agent-command-context>div,.agent-command-context>dl,.agent-command-context>.agent-command-note{display:none}}
+@media(max-width:560px){.agent-settings-fields{grid-template-columns:minmax(0,1fr)}.agent-settings-dialog footer{flex-wrap:wrap}.agent-settings-dialog footer button{flex:1}}
+
+.agent-settings-dialog .agent-behavior-section{min-width:0;margin:22px 0 0;padding:20px 0 0;border:0;border-top:1px solid var(--line)}
+.agent-settings-dialog .agent-behavior-section legend{padding:0 8px 0 0;color:var(--text);font-size:.85rem;font-weight:750}
+.agent-settings-dialog .agent-behavior-section>p{margin:10px 0 0;color:var(--muted);font-size:.75rem;line-height:1.5}
+.agent-settings-dialog .agent-settings-check{display:flex;flex-direction:row;align-items:center;gap:8px;line-height:1.4;font-size:.8rem;color:var(--text)}
+.agent-settings-dialog .agent-settings-check input{width:17px;height:17px;min-height:0;flex:0 0 auto;accent-color:var(--green-700)}
+.agent-settings-dialog .agent-formatting{display:grid;gap:12px;margin-top:18px}.agent-formatting>strong{font-size:.8rem}.agent-formatting>div,.agent-weekdays{display:flex;flex-wrap:wrap;gap:14px 20px}
+.agent-settings-dialog .agent-weekdays{margin:14px 0 18px}.agent-weekdays .agent-settings-check{padding:7px 9px;border:1px solid var(--line);border-radius:8px}
+.agent-settings-dialog .agent-hour-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 40px;align-items:end;gap:12px;margin:12px 0}.agent-hour-row>label{display:grid;gap:6px;min-width:0;color:var(--muted)}.agent-hour-row input{width:100%;min-width:0}.agent-hour-row>button{min-width:0;min-height:40px;padding:6px;font-size:1.25rem}
+.agent-settings-dialog [hidden]{display:none!important}.agent-settings-dialog footer{position:sticky;bottom:0;z-index:2;display:flex;justify-content:flex-end;gap:10px;padding:16px 0 4px;margin-top:22px;border-top:1px solid var(--line);background:var(--surface)}
+@media(max-width:560px){.agent-settings-dialog .agent-behavior-section{padding-top:16px;margin-top:18px}.agent-settings-dialog .agent-hour-row{gap:8px}.agent-settings-dialog .agent-weekdays{gap:8px}.agent-settings-dialog .agent-weekdays .agent-settings-check{flex:0 1 auto}.agent-settings-dialog .agent-formatting>div{gap:12px}}

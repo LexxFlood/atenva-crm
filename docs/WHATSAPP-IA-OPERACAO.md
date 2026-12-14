@@ -23,9 +23,7 @@ Ausência de conexão produz erro, nunca sucesso simulado silencioso. Simulaçã
 
 Texto livre respeita a janela registrada a partir da mensagem recebida. Fora dela, selecione um modelo aprovado. O agendador permite preencher variáveis de corpo, uma por linha, na ordem do modelo. Mídias/cabeçalhos interativos de modelos não são preenchidos por esse formulário. Novos contatos entram com consentimento desconhecido; não se presume autorização de marketing só porque enviaram uma mensagem. Recusas explícitas bloqueiam novos envios.
 
-Áudio usa transcrição opcional, configurada por `TRANSCRIPTION_API_URL`, `TRANSCRIPTION_API_KEY` e `TRANSCRIPTION_MODEL`. Sem configuração ou em caso de falha, a conversa vai para humano sem inventar o conteúdo. Gravação pelo navegador utiliza MP4 ou OGG quando suportado. Evolution continua disponível como integração legada, com confirmação do ID retornado pelo provedor.
-
-Para teste por QR Code, configure `EVOLUTION_API_URL`, `EVOLUTION_API_KEY`, `EVOLUTION_WEBHOOK_SECRET` e um nome de instância próprio. A tela Integrações exibe o cartão de QR somente quando essa infraestrutura está configurada. Se o CRM estiver no Windows e o Evolution no Docker Desktop, use `EVOLUTION_WEBHOOK_BASE_URL=http://host.docker.internal:3210` e permita que o serviço local seja alcançado pelo container. Esse endereço é usado apenas para o callback; `PUBLIC_URL` pode continuar como `http://localhost:3210`. O status da aplicação também acompanha a conexão Evolution, sem exigir credenciais Meta.
+Áudio usa transcrição opcional, configurada por `TRANSCRIPTION_API_URL`, `TRANSCRIPTION_API_KEY` e `TRANSCRIPTION_MODEL`. Sem configuração ou em caso de falha, a conversa vai para humano sem inventar o conteúdo. Gravação pelo navegador utiliza MP4 ou OGG quando suportado, e a entrega ocorre exclusivamente pela WhatsApp Cloud API oficial da Meta.
 
 ## Acompanhamentos com a tela fechada
 
@@ -68,9 +66,3 @@ Os testes automáticos locais usam respostas controladas e não consomem APIs. P
 9. Simular erro temporário e execução interrompida; verificar que a interface orienta a revisão.
 
 Conexão da Meta, disponibilidade do número, configuração dos segredos, ativação do executor e entrega real permanecem dependentes do ambiente. Testes locais não atestam esses serviços em produção.
-
-## Pareamento local
-
-O compose local usa cache em memória e desativa a importação pesada de chats, contatos, etiquetas e histórico no Evolution para reduzir o trabalho durante o vínculo inicial. Novas mensagens continuam sendo salvas, e o histórico já registrado no CRM é mantido. A instância anterior pode ser preservada quando for necessário testar um pareamento limpo.
-
-O QR tem cor escura para leitura. Se o celular reconhecer o código e recusar o vínculo, gerar a imagem não comprova que o aparelho foi autenticado: confirme o estado `connected` e valide a troca real de mensagens. Os relatos e alternativas de configuração estão no [acompanhamento de pareamento do Evolution](https://github.com/evolution-foundation/evolution-api/issues/2437).

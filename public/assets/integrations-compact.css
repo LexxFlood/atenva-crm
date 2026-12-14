@@ -1,0 +1,41 @@
+#view-meta .integration-provider-disclosure { padding:0; overflow:hidden; }
+.integration-collapsed-heading { display:flex; align-items:center; gap:16px; padding:24px; cursor:pointer; list-style:none; }
+.integration-collapsed-heading::-webkit-details-marker { display:none; }
+.integration-collapsed-heading>span:nth-child(2) { flex:1; min-width:0; }
+.integration-collapsed-heading strong,.integration-collapsed-heading small { display:block; }
+.integration-collapsed-heading strong { font-size:1rem; font-weight:650; color:var(--text); }
+.integration-collapsed-heading small { margin-top:5px; color:var(--muted); font-size:.75rem; line-height:1.5; }
+.integration-collapsed-heading>svg { width:18px; height:18px; flex-shrink:0; transition:transform .25s ease; }
+.integration-provider-disclosure[open]>.integration-collapsed-heading>svg { transform:rotate(90deg); }
+.integration-collapsed-heading:focus-visible { outline:2px solid var(--green-600); outline-offset:-4px; border-radius:16px; }
+.integration-disclosure-body { border-top:1px solid var(--line); }
+#view-meta .integration-disclosure-body>.panel { margin:0; border:0; border-radius:0; box-shadow:none; }
+#view-meta .integration-provider-list .integration-disclosure-body>.google-integration-card { display:grid; }
+#view-meta .instagram-logo { display:grid; place-items:center; overflow:hidden; background:transparent; }
+#view-meta .instagram-logo img { display:block; width:38px; height:38px; object-fit:contain; }
+#view-meta .official-meta-details>.meta-layout { display:block; }
+#view-meta .official-meta-details>.meta-layout>section+section { margin-top:16px; }
+@media(max-width:560px) { .integration-collapsed-heading { padding:18px; gap:12px; } .integration-collapsed-heading strong { font-size:.9375rem; } }
+@media(prefers-reduced-motion:reduce) { .integration-collapsed-heading>svg { transition:none; } }
+.integration-status-badge { display:inline-flex; align-items:center; gap:6px; flex:0 0 auto; padding:6px 10px; border-radius:99px; font-size:.6875rem; line-height:1.4; font-weight:600; white-space:nowrap; }
+.integration-status-badge::before { content:''; width:6px; height:6px; flex-shrink:0; border-radius:50%; background:currentColor; }
+.integration-status-badge.is-connected { color:var(--green-700); background:var(--lime-soft); }
+.integration-status-badge.is-disconnected { color:var(--muted); background:var(--surface-soft); border:1px solid var(--line); }
+#view-meta .integration-brand-logo img[src$="meta.svg"],#view-meta .meta-login-icon img[src$="meta.svg"] { width:36px; height:36px; object-fit:contain; }
+@media(max-width:560px) {
+ #view-meta .integration-collapsed-heading { flex-wrap:wrap; }
+ #view-meta .integration-collapsed-heading .integration-status-badge { margin-left:60px; }
+ #view-meta :is(.google-ads-card>.panel-header,.whatsapp-provider-heading)>.integration-status-badge { margin-left:60px; }
+ #view-meta .integration-collapsed-heading>svg { margin-left:auto; }
+}
+@media(max-width:560px) { #view-meta .whatsapp-provider-heading>.integration-status-badge { grid-column:2; margin-left:0; justify-self:start; } }
+/* Reserve separate rows for provider name and status on a narrow card. */
+@media(max-width:560px) {
+ #view-meta :is(.integration-collapsed-heading,.google-ads-card>summary.panel-header,.official-meta-details>.whatsapp-provider-heading) { display:grid; grid-template-columns:48px minmax(0,1fr) 18px; align-items:center; gap:8px 12px; }
+ #view-meta .google-ads-card>summary>.integration-brand-heading { display:contents; }
+ #view-meta :is(.integration-collapsed-heading,.google-ads-card>summary,.whatsapp-provider-heading) .integration-brand-logo { grid-column:1; grid-row:1/3; }
+ #view-meta .integration-collapsed-heading>span:nth-child(2),#view-meta .whatsapp-provider-heading>span:nth-child(2),#view-meta .google-ads-card>summary .integration-brand-heading>div { grid-column:2; grid-row:1; min-width:0; }
+ #view-meta :is(.integration-collapsed-heading,.google-ads-card>summary,.whatsapp-provider-heading)>.integration-status-badge { grid-column:2; grid-row:2; margin:0; justify-self:start; }
+ #view-meta :is(.integration-collapsed-heading,.google-ads-card>summary,.whatsapp-provider-heading)>svg { grid-column:3; grid-row:1/3; margin:0; }
+ #view-meta .integration-collapsed-heading :is(strong,small),#view-meta .google-ads-card>summary :is(h3,span),#view-meta .whatsapp-provider-heading :is(strong,small) { overflow-wrap:normal; word-break:normal; }
+}

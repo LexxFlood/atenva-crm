@@ -2,22 +2,76 @@
 <html lang="pt-BR">
   <head>
     <meta charset="UTF-8" />
-    <script>
-      if (window.location.protocol === 'file:') window.location.replace('http://localhost:3210/');
-    </script>
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#f6f8f3" />
+    <script src="/assets/bootstrap.js?v=20261202.1"></script>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
+    <meta name="google-site-verification" content="qnO6cg3HPcOG_l4KjpQBwVDtAYaktX5JUiWLuWKXNvI" />
+    <meta name="theme-color" content="#efefe7" />
+    <meta name="facebook-domain-verification" content="5fbmnrhi6nqb91deg9dn7oag7d8i5t" />
     <meta name="description" content="Atenva · Plataforma de conversão relacional com CRM, WhatsApp e inteligência artificial." />
-    <script>
-      document.documentElement.dataset.theme = localStorage.getItem('atenva-theme') || 'light';
-    </script>
     <title>Atenva · Plataforma de conversão relacional</title>
-    <link rel="stylesheet" href="/styles.css?v=20261030.4" />
-    <link rel="stylesheet" href="/refinements.css?v=20261030.1" />
+    <link rel="icon" type="image/webp" href="/assets/atenva-mark-green-192.webp" data-default-brand="/assets/atenva-mark-green-192.webp" data-fallback-href="/assets/atenva-mark-green.png" />
+    <link rel="apple-touch-icon" href="/assets/atenva-mark-green.png" />
+    <link rel="stylesheet" href="/styles.css?v=20261113.1" />
+    <link rel="stylesheet" href="/assets/message-actions.css?v=20261112.1" />
+    <link rel="stylesheet" href="/assets/crm-visual-review.css?v=20261109.9" />
+    <link rel="stylesheet" href="/assets/theme-comfort.css?v=20261109.11" />
+    <link rel="modulepreload" href="/calendar.js?v=20261204.1" />
+    <link rel="modulepreload" href="/request-pool.js?v=20261108.1" />
+    <link rel="modulepreload" href="/assets/sidebar.js?v=20261109.3" />
+    <link rel="modulepreload" href="/session-recovery.js?v=20261107.3" />
+    <link rel="modulepreload" href="/polling-policy.js" />
+    <link rel="modulepreload" href="/date-utils.js" />
+    <link rel="modulepreload" href="/whatsapp-onboarding.js?v=20261107.2" />
+      <link rel="stylesheet" href="/assets/email-workspace.css?v=20261109.7" />
+      <link rel="stylesheet" href="/assets/record-search.css?v=20261109.5" />
+    <link rel="stylesheet" href="/assets/page-layout.css?v=20261109.12" />
+    <link rel="stylesheet" href="/assets/funnel-tasks-notices.css?v=20261109.13" />
+    <link rel="preload" href="/assets/fonts/bricolage-grotesque.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/assets/soft-ui.css?v=20261109.15" />
+  <link rel="stylesheet" href="/assets/responsive-review.css?v=20261109.16" />
+  <link rel="stylesheet" href="/assets/integrations-compact.css?v=20261109.21" />
+  <link rel="stylesheet" href="/assets/channels.css?v=20261109.18" />
+  <link rel="stylesheet" href="/assets/inbox-filters.css?v=20261109.22" />
+  <link rel="stylesheet" href="/assets/funnel-shape.css?v=20261111.3" />
+<link rel="stylesheet" href="/assets/profile-lifecycle.css?v=20261110.1" />
+  <link rel="stylesheet" href="/assets/loading-workspaces.css?v=20261110.2" />
+  <link rel="stylesheet" href="/assets/chat-media.css?v=20261112.3" />
+    <link rel="stylesheet" href="/assets/meta-own-app.css?v=20261111.1" />
+  <link rel="stylesheet" href="/assets/insights-layout.css?v=20261111.3" />
+  <link rel="stylesheet" href="/assets/insights-dashboard.css?v=20261111.2" />
+  <link rel="stylesheet" href="/assets/voice-recorder.css?v=20261112.3" />
+<link rel="stylesheet" href="/assets/inbox-actions.css?v=20261113.2" />
+<link rel="stylesheet" href="/assets/sidebar-order.css?v=20261113.1" />
+<link rel="stylesheet" href="/assets/forms.css" />
+<link rel="stylesheet" href="/assets/form-fonts.css" />
+<link rel="stylesheet" href="/assets/workspace-visuals.css" />
+<link rel="stylesheet" href="/assets/form-color.css" />
+<link rel="stylesheet" href="/assets/mobile-workspaces.css" />
+<link rel="stylesheet" href="/assets/conversation-preview.css" />
+<link rel="stylesheet" href="/assets/padock.css" />
+<link rel="stylesheet" href="/assets/content-approval.css" />
+<link rel="stylesheet" href="/assets/pipeline-workflow.css" />
+<link rel="stylesheet" href="/assets/inbox-business.css" />
+<link rel="stylesheet" href="/assets/contacts-workspace.css" />
+<link rel="stylesheet" href="/assets/contact-record-fields.css" />
+<link rel="stylesheet" href="/assets/base-activations.css" />
+<link rel="stylesheet" href="/assets/loss-reason-input.css" />
+<link rel="stylesheet" href="/assets/overview-layout.css" />
+<link rel="stylesheet" href="/assets/block-canvas.css" />
+<link rel="stylesheet" href="/assets/account-settings.css?v=20261128.1" />
+<link rel="stylesheet" href="/assets/platform-administration-workspace.css?v=20261128.1" />
+<link rel="stylesheet" href="/assets/account-navigation.css?v=20261128.1" />
+<link rel="stylesheet" href="/assets/support-workspace.css?v=20261129.1" />
+<link rel="stylesheet" href="/assets/agent-settings.css?v=20261129.1" />
+<link rel="stylesheet" href="/assets/chatbots-workspace.css?v=20261129.1" />
+<link rel="stylesheet" href="/assets/conversation-chatbot.css?v=20261129.1" />
+<link rel="stylesheet" href="/assets/contact-owner-transfer.css?v=20261129.1" />
+    <link rel="stylesheet" href="/assets/password-visibility.css" />
+    <link rel="stylesheet" href="/assets/management.css" />
   </head>
   <body>
     <section class="app-boot" id="app-boot" aria-live="polite">
-      <img class="brand-mark-image" src="/assets/atenva-mark-green.png" alt="" />
+      <img class="brand-mark-image" src="/assets/atenva-mark-green-192.webp" alt="" />
       <strong>Atenva</strong>
       <p id="app-boot-message">Abrindo seu ambiente…</p>
       <span class="app-boot-loader" aria-hidden="true"></span>
@@ -25,8 +79,9 @@
     </section>
     <section class="login-screen" id="login-screen" hidden>
       <div class="login-visual">
-        <div class="login-brand"><img class="brand-mark-image" src="/assets/atenva-mark-green.png" alt="" /><strong>Atenva <small>CRM IA</small></strong></div>
+        <div class="login-brand"><img class="brand-mark-image" src="/assets/atenva-mark-green-192.webp" alt="" /><strong>Atenva <small class="crm-brand-label">CRM IA</small><small class="management-brand-label">Gestão</small></strong></div>
         <div class="login-copy"><span class="login-pill"><i></i> IA trabalhando agora</span><h1>Conversas que<br />viram negócios.</h1><p>WhatsApp, CRM e inteligência artificial no mesmo fluxo, com sua equipe sempre no controle.</p></div>
+        <div class="login-copy management-copy"><h1>Administração e tarefas</h1><p>Área de trabalho dos Onboarding Managers do Atenva.</p></div>
         <div class="login-proof"><div class="proof-avatars"><span>AM</span><span>LR</span><span>IA</span></div><p><strong>Atendimento contínuo</strong><small>A Atenva qualifica enquanto sua equipe vende.</small></p></div>
       </div>
       <div class="login-panel">
@@ -36,10 +91,43 @@
           <h2 id="login-title">Bem-vindo de volta</h2>
           <p id="login-description">Entre para acompanhar suas conversas e oportunidades.</p>
           <div class="login-error" id="login-error" hidden></div>
-          <label>E-mail<input type="email" name="email" autocomplete="username" required /></label>
+          <div class="login-success" id="login-success" role="status" hidden></div>
+          <label>E-mail ou usuário<input type="text" name="email" autocomplete="username" required /></label>
           <label>Senha<span class="password-field"><input type="password" name="password" autocomplete="current-password" required /><button type="button" id="toggle-password" aria-label="Mostrar senha">Mostrar</button></span></label>
           <button type="submit" class="login-button">Entrar com segurança <i data-icon="arrow"></i></button>
+          <button type="button" class="link-button login-recovery-link" id="open-password-recovery">Esqueci minha senha</button>
           <small class="demo-hint" id="demo-hint" hidden>Credenciais de demonstração preenchidas automaticamente.</small>
+        </form>
+        <form class="login-card login-recovery-card" id="forgot-password-form" hidden>
+          <p class="overline">Recuperar acesso</p><h2>Esqueceu sua senha?</h2>
+          <p>Informe seu e-mail de acesso. Se houver um acesso ativo, enviaremos uma senha temporária para você entrar e definir uma nova senha.</p>
+          <div class="login-error" id="forgot-password-error" role="alert" hidden></div>
+          <div class="login-success" id="forgot-password-success" role="status" hidden></div>
+          <label>E-mail de acesso<input name="email" type="email" maxlength="254" autocomplete="username" required /></label>
+          <button type="submit" class="login-button">Enviar senha temporária <i data-icon="arrow"></i></button>
+          <button type="button" class="link-button login-recovery-link" id="forgot-password-back">Voltar para o login</button>
+        </form>
+        <form class="login-card login-recovery-card" id="reset-password-form" hidden>
+          <p class="overline">Nova senha</p><h2>Defina sua nova senha</h2>
+          <p>Sua senha temporária foi validada. Crie uma senha pessoal para concluir o acesso.</p>
+          <div class="login-error" id="reset-password-error" role="alert" hidden></div>
+          <label>E-mail de acesso<input name="email" type="email" autocomplete="username" readonly /></label>
+          <label>Nova senha<input name="password" type="password" minlength="10" maxlength="256" autocomplete="new-password" required /></label>
+          <small class="login-password-help">Use de 10 a 256 caracteres, com letra maiúscula, minúscula e número.</small>
+          <label>Confirmar nova senha<input name="password_confirmation" type="password" minlength="10" maxlength="256" autocomplete="new-password" required /></label>
+          <button type="submit" class="login-button">Salvar nova senha <i data-icon="arrow"></i></button>
+          <button type="button" class="link-button login-recovery-link" id="reset-password-back">Voltar para o login</button>
+        </form>
+        <form class="login-card" id="register-form" hidden>
+          <p class="overline">Comece agora</p><h2>Crie sua conta</h2><p>Abra seu ambiente Atenva com 14 dias para testar.</p>
+          <div class="login-error" id="register-error" hidden></div>
+          <label>Empresa<input name="company_name" maxlength="120" required /></label>
+          <label>Seu nome<input name="name" autocomplete="name" maxlength="120" required /></label>
+          <label>E-mail<input name="email" type="email" autocomplete="username" required /></label>
+          <label>Senha<input name="password" type="password" minlength="10" autocomplete="new-password" required /></label>
+          <label>Confirmar senha<input name="password_confirmation" type="password" minlength="10" autocomplete="new-password" required /></label>
+          <button type="submit" class="login-button">Criar conta <i data-icon="arrow"></i></button>
+          <button type="button" class="link-button" id="register-back">Voltar para o login</button>
         </form>
         <form class="login-card" id="invite-accept-form" hidden>
           <p class="overline">Convite para a Atenva</p>
@@ -48,20 +136,25 @@
           <div class="login-error" id="invite-error" hidden></div>
           <label>Nome completo<input name="name" autocomplete="name" required /></label>
           <label>E-mail<input name="email" type="email" readonly /></label>
-          <label>Crie uma senha<input name="password" type="password" minlength="10" autocomplete="new-password" required /></label>
+          <label><span id="invite-password-label">Crie uma senha</span><input name="password" type="password" minlength="10" autocomplete="new-password" required /></label><p id="invite-password-help" class="forms-setting-hint">Você define sua senha ao aceitar. O administrador não tem acesso a ela.</p>
           <button type="submit" class="login-button">Aceitar convite <i data-icon="arrow"></i></button>
           <button type="button" class="link-button" id="back-to-login">Voltar para o login</button>
         </form>
+        <footer class="login-legal">
+          <strong>Atenva CRM</strong>
+          <span><a href="/privacidade.html">Política de Privacidade</a> · <a href="/termos.html">Termos de Serviço</a></span>
+          <small>Responsável: 58.623.990 DANIEL HENRIQUE FERNANDES · CNPJ 58.623.990/0001-02</small>
+        </footer>
       </div>
     </section>
 
-    <div class="app-shell" id="app-shell" hidden>
+    <div class="app-shell sidebar-collapsed" id="app-shell" hidden>
       <button class="sidebar-scrim" id="sidebar-scrim" type="button" aria-label="Fechar menu" hidden></button>
       <aside class="sidebar" id="sidebar">
         <div class="brand">
-          <img class="brand-mark-image" src="/assets/atenva-mark-green.png" alt="" />
-          <div><strong>Atenva</strong><small>CRM IA</small></div>
-          <button class="sidebar-collapse" id="sidebar-collapse" type="button" aria-label="Recolher menu lateral" title="Recolher menu lateral"><i data-icon="chevron"></i></button>
+          <img class="brand-mark-image" src="/assets/atenva-mark-green-192.webp" alt="" />
+          <div><strong>Atenva</strong><small class="crm-brand-label">CRM IA</small><small class="management-brand-label">Gestão</small></div>
+          <button class="sidebar-collapse" id="sidebar-collapse" type="button" aria-label="Expandir menu lateral" title="Expandir menu lateral" aria-expanded="false" aria-controls="sidebar"><i data-icon="chevron"></i></button>
         </div>
 
         <div class="company-profile-area">
@@ -70,28 +163,32 @@
             <span><small id="profile-context-label">Perfil da empresa</small><strong id="profile-name">Atenva</strong><small id="profile-role">Perfil atual</small></span>
             <i data-icon="chevron"></i>
           </button>
-          <div class="profile-popover" id="profile-popover" hidden><div id="company-switcher" class="company-switcher"></div><button id="new-company-button" class="profile-neutral"><i data-icon="plus"></i>Cadastrar novo cliente</button><button id="text-size-button" class="profile-neutral"><i data-icon="settings"></i>Configurações de leitura</button><button id="logout-button"><i data-icon="arrow"></i>Terminar sessão</button></div>
+          <div class="profile-popover" id="profile-popover" hidden><div id="company-switcher" class="company-switcher"></div><button id="new-company-button" class="profile-neutral platform-only" hidden><i data-icon="plus"></i>Cadastrar nova organização</button><button type="button" id="contact-support-button" class="profile-neutral company-support-only" hidden><i data-icon="info"></i>Contato com suporte</button><button type="button" id="add-organization-button" class="profile-neutral" hidden><i data-icon="plus"></i>Adicionar nova organização</button><button id="logout-button"><i data-icon="arrow"></i>Terminar sessão</button></div>
         </div>
 
         <nav class="main-nav" aria-label="Navegação principal">
-          <button class="nav-item active" data-view="overview"><i data-icon="home"></i><span>Visão geral</span></button>
-          <button class="nav-item" data-view="inbox"><i data-icon="message"></i><span>Conversas</span><b id="nav-unread">0</b></button>
+          <div data-nav-group="main">
+          <button class="nav-item padock-nav" hidden data-view="padock-orders"><i data-icon="padock-orders"></i><span>Pedidos</span></button><button class="nav-item padock-nav" hidden data-view="padock-quotes"><i data-icon="padock-quotes"></i><span>Orçamentos</span></button><button class="nav-item padock-nav" hidden data-view="padock-clients"><i data-icon="padock-clients"></i><span>Clientes</span></button><button class="nav-item padock-nav" hidden data-view="padock-fiscal"><i data-icon="padock-fiscal"></i><span>Notas fiscais</span></button><button class="nav-item padock-nav" hidden data-view="padock-finance"><i data-icon="padock-finance"></i><span>Financeiro</span></button><button class="nav-item padock-nav" hidden data-view="padock-print"><i data-icon="padock-print"></i><span>Ordens de produção</span></button><button class="nav-item active" data-view="overview"><i data-icon="home"></i><span>Visão geral</span></button>
+          <button class="nav-item" data-view="inbox"><i data-icon="whatsapp"></i><span>Conversas</span><b id="nav-unread">0</b></button>
+          <button class="nav-item" data-view="meta-ads"><i data-icon="chart"></i><span>Canais</span></button>
+          <button class="nav-item" data-view="email"><i data-icon="send"></i><span>E-mail</span></button>
           <button class="nav-item" data-view="pipeline"><i data-icon="pipeline"></i><span>Funis</span></button>
-          <button class="nav-item" data-view="qualification"><i data-icon="trend"></i><span>Insights</span></button>
+          <button class="nav-item" data-view="qualification"><i data-icon="trend"></i><span>Relatórios</span></button>
           <button class="nav-item" data-view="contacts"><i data-icon="users"></i><span>Contatos</span></button>
-          <button class="nav-item" data-view="relationships"><i data-icon="link"></i><span>Relacionamento</span></button>
-          <button class="nav-item" data-view="tasks"><i data-icon="calendar"></i><span>Tarefas</span></button>
-          <button class="nav-item" data-view="campaigns"><i data-icon="send"></i><span>Disparos</span></button>
-          <div class="nav-label">Inteligência</div>
-          <button class="nav-item" data-view="agent"><i data-icon="spark"></i><span id="agent-nav-name">Agente Atenva</span><em>Ativo</em></button>
+          <button class="nav-item" data-view="content-approval" hidden><i data-icon="file"></i><span>Aprovação de conteúdo</span></button>
+          <button class="nav-item" data-view="forms"><i data-icon="file"></i><span>Formulários</span></button>
+          <button class="nav-item" data-view="automations"><i data-icon="spark"></i><span>Automações</span></button>
+          <button class="nav-item" data-view="tasks"><i data-icon="calendar"></i><span>Tarefas</span><b id="nav-task-pending" hidden>0</b></button>
+          <button class="nav-item" data-view="meta"><i data-icon="meta"></i><span>Integrações</span></button><button class="nav-item account-settings-only" data-view="administration" hidden><i data-icon="settings"></i><span>Configurações da Conta</span></button></div><div class="nav-label">Inteligência</div><div data-nav-group="intelligence">
+          <button class="nav-item" data-view="agent"><i data-icon="spark"></i><span id="agent-nav-name">Agente Atenva</span><em>Verificando</em></button>
           <button class="nav-item" data-view="knowledge"><i data-icon="book"></i><span>Conhecimento</span></button>
-          <button class="nav-item" data-view="meta-ads"><i data-icon="chart"></i><span>Meta Ads</span></button>
-          <button class="nav-item" data-view="meta"><i data-icon="meta"></i><span>Integrações</span></button>
-          <button class="nav-item admin-only" data-view="administration"><i data-icon="settings"></i><span>Administração</span></button>
+</div>
+          <div class="sidebar-platform platform-only" role="group" aria-labelledby="platform-nav-label" hidden><div class="nav-label" id="platform-nav-label">Plataforma</div><button class="nav-item platform-only" data-view="platform-administration" hidden><i data-icon="settings"></i><span>Administração Atenva</span></button></div>
         </nav>
 
         <div class="sidebar-bottom">
-          <div class="sidebar-user"><span class="avatar avatar-dark" id="sidebar-user-avatar">AM</span><span><strong id="sidebar-user-name">Ana Martins</strong><small id="sidebar-user-role">Administradora</small></span></div>
+          <button type="button" class="sidebar-order-button" id="organize-sidebar" title="Organizar menu lateral"><i data-icon="sliders"></i><span>Organizar menu</span></button>
+          <div class="sidebar-user"><span class="avatar avatar-dark" id="sidebar-user-avatar">AM</span><span><strong id="sidebar-user-name">Ana Martins</strong><small id="sidebar-user-role">Administradora</small></span><button type="button" class="profile-admin-gear account-settings-only" data-profile-admin aria-label="Abrir Configurações da Conta" title="Configurações da Conta" hidden><i data-icon="settings"></i></button></div>
           <button class="sidebar-logout-button" id="sidebar-logout-button" type="button" title="Sair da Atenva"><i data-icon="arrow"></i><span>Sair da conta</span></button>
         </div>
       </aside>
@@ -116,17 +213,28 @@
 
         <section class="view active" id="view-overview"></section>
         <section class="view inbox-view" id="view-inbox"></section>
+        <section class="view" id="view-email"></section>
         <section class="view" id="view-pipeline"></section>
+        <section class="view" id="view-deal"></section>
         <section class="view" id="view-qualification"></section>
         <section class="view" id="view-contacts"></section>
-        <section class="view" id="view-relationships"></section>
+        <section class="view" id="view-forms"></section>
+        <section class="view" id="view-content-approval"></section>
+        <section class="view" id="view-automations"></section>
         <section class="view" id="view-tasks"></section>
-        <section class="view" id="view-campaigns"></section>
         <section class="view" id="view-agent"></section>
         <section class="view" id="view-knowledge"></section>
         <section class="view" id="view-meta-ads"></section>
         <section class="view" id="view-meta"></section>
         <section class="view" id="view-administration"></section>
+        <section class="view" id="view-platform-administration"></section>
+        <section class="view" id="view-support"></section>
+<section class="view" id="view-padock-orders"></section>
+<section class="view" id="view-padock-quotes"></section>
+<section class="view" id="view-padock-clients"></section>
+<section class="view" id="view-padock-finance"></section>
+<section class="view" id="view-padock-fiscal"></section>
+<section class="view" id="view-padock-print"></section>
       </main>
     </div>
 
@@ -139,13 +247,16 @@
         <p>O agente usará este conteúdo para responder clientes. Escreva informações claras e verificadas.</p>
         <form id="knowledge-form">
           <input type="hidden" name="id" />
-          <label>Título<input name="title" placeholder="Ex.: Política de cancelamento" required /></label>
-          <label>Contexto livre<input name="category" list="knowledge-context-options" placeholder="Ex.: Negociação, Onboarding ou Objeção de preço" required /><small>Use qualquer contexto que faça sentido para o seu processo; não há categorias obrigatórias.</small></label>
+          <label>Título<input name="title" maxlength="160" placeholder="Ex.: Política de cancelamento ou nome do arquivo" /><small>Ao anexar um arquivo, usamos o nome dele se o título estiver vazio.</small></label>
+          <label>Contexto livre<input name="category" maxlength="60" list="knowledge-context-options" placeholder="Ex.: Negociação, Onboarding ou Objeção de preço" /><small>Opcional. Use o contexto que fizer sentido para o seu processo.</small></label>
           <datalist id="knowledge-context-options"><option value="Toda a jornada comercial"><option value="Entrada e abordagem"><option value="Qualificação"><option value="Negociação"><option value="Fechamento"><option value="Follow-up"><option value="Objeções"><option value="Oferta e serviços"></datalist>
-          <label>Conteúdo<textarea name="content" rows="6" required></textarea></label>
+          <label>Conteúdo<textarea name="content" rows="6" maxlength="100000" placeholder="Escreva as orientações ou escolha um arquivo abaixo."></textarea><small>Opcional ao anexar um arquivo. Se preencher os dois, os textos serão salvos juntos. Até 100.000 caracteres por fonte.</small></label>
           <label>Prioridade da fonte<input name="priority" type="number" min="0" max="100" value="50" /><small>Fontes com maior prioridade prevalecem quando houver conflito.</small></label>
           <label class="automation-toggle"><input name="is_authoritative" type="checkbox" /><span><strong>Fonte oficial</strong><small>Use para políticas, preços e regras que devem prevalecer.</small></span></label>
-          <label>Ou anexar playbook (.txt, .md ou .csv)<input type="file" name="playbook" accept=".txt,.md,.csv,text/plain,text/markdown,text/csv" /></label>
+          <label>Anexar playbook ou documento<input type="file" name="playbook" accept=".txt,.md,.csv,.pdf,.docx,text/plain,text/markdown,text/csv,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" /><small>TXT, MD, CSV, PDF com texto selecionável ou DOCX. Até 2 MB. Confira a prévia antes de salvar.</small></label>
+          <p data-knowledge-file-status role="status" aria-live="polite" hidden></p>
+          <p data-knowledge-file-error role="alert" hidden></p>
+          <details data-knowledge-file-preview hidden><summary>Prévia do texto importado</summary><pre data-knowledge-file-text style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;font:inherit"></pre></details>
           <div class="modal-actions"><button type="button" class="ghost-button" data-close-modal>Cancelar</button><button type="submit" class="primary-button" id="knowledge-submit">Salvar fonte</button></div>
         </form>
       </div>
@@ -160,11 +271,12 @@
         <form id="task-form">
           <input type="hidden" name="task_id" /><input type="hidden" name="contact_id" /><input type="hidden" name="conversation_id" /><input type="hidden" name="deal_id" />
           <label>Título<input name="title" placeholder="Ex.: Retornar proposta" required /></label>
+          <label>Descrição<textarea name="description" rows="3"></textarea></label>
+          <div id="task-link-fields" class="task-link-fields"></div>
           <div class="form-grid-two task-schedule-fields"><label>Data<input name="due_date" type="date" required /></label><label>Horário<input name="due_time" type="time" required /></label></div>
           <label>Responsável<select name="assigned_to" id="task-assignee" required></select></label>
           <label>Prioridade<select name="priority"><option value="urgent">Urgente</option><option value="high">Alta</option><option value="normal" selected>Média</option><option value="low">Baixa</option></select></label>
-          <label>Tipo<select name="type"><option value="followup">Follow-up</option><option value="meeting">Reunião</option><option value="call">Ligação</option><option value="other">Outro</option></select></label>
-          <label>Descrição<textarea name="description" rows="3"></textarea></label>
+          <label>Tipo de tarefa<span class="task-type-field"><select name="type"><option value="followup">Follow-up</option><option value="meeting">Reunião</option><option value="call">Ligação</option><option value="other">Outro</option></select><span id="task-type-preview" aria-hidden="true"></span></span></label>
           <div class="modal-actions"><button type="button" class="danger-outline" id="delete-task" hidden>Excluir</button><button type="button" class="ghost-button" data-close-modal>Cancelar</button><button type="submit" class="primary-button" id="task-submit">Criar tarefa</button></div>
         </form>
       </div>
@@ -173,7 +285,7 @@
     <div class="modal-backdrop" id="pipeline-modal" hidden>
       <div class="modal" role="dialog" aria-modal="true"><button class="modal-close" data-close-modal aria-label="Fechar"><i data-icon="x"></i></button>
         <div class="modal-icon"><i data-icon="pipeline"></i></div><p class="overline">Novo fluxo</p><h2>Criar funil</h2><p>Separe processos comerciais, onboarding ou qualquer outro fluxo.</p>
-        <form id="pipeline-form"><label>Nome<input name="name" placeholder="Ex.: Parcerias" required /></label><label>Etapas<textarea name="stages" rows="3" placeholder="Entrada, Negociação, Concluído"></textarea></label><div class="modal-actions"><button type="button" class="ghost-button" data-close-modal>Cancelar</button><button type="submit" class="primary-button">Criar funil</button></div></form>
+        <form id="pipeline-form"><label>Nome<input name="name" placeholder="Ex.: Parcerias" required /></label><label>Etapas</label><p class="new-pipeline-stage-help">Adicione as etapas e use as setas para definir a ordem.</p><div class="pipeline-stage-editor" id="new-pipeline-stage-editor" aria-label="Etapas do novo funil"></div><button class="ghost-button add-stage-button" type="button" id="add-new-pipeline-stage"><i data-icon="plus"></i> Adicionar etapa</button><div class="modal-actions"><button type="button" class="ghost-button" data-close-modal>Cancelar</button><button type="submit" class="primary-button">Criar funil</button></div></form>
       </div>
     </div>
 
@@ -191,8 +303,7 @@
             <div class="form-grid-two"><label>Nome<input name="contact_first_name" maxlength="70" placeholder="Nome" /></label><label>Sobrenome<input name="contact_last_name" maxlength="70" placeholder="Sobrenome" /></label></div>
             <div class="form-grid-two"><label>WhatsApp ou telefone<input name="contact_phone" maxlength="30" placeholder="(11) 99999-9999" /></label><label>E-mail<input name="contact_email" type="email" maxlength="160" placeholder="nome@empresa.com" /></label></div>
             <label>Rede social do contato<input name="contact_social" maxlength="240" placeholder="@usuario ou link do perfil" /></label>
-            <div class="form-grid-two"><label>Canal de origem<select name="contact_source"><option value="manual">Cadastro manual</option><option value="whatsapp">WhatsApp</option><option value="instagram">Instagram</option><option value="facebook">Facebook</option><option value="meta_ads">Meta Ads</option><option value="google_ads">Google Ads</option><option value="indicacao">Indicação</option><option value="organico">Orgânico</option><option value="outro">Outro</option></select></label><label>Temperatura do lead<select name="lead_temperature"><option value="cold">Frio</option><option value="warm" selected>Morno</option><option value="hot">Quente</option></select></label></div>
-            <label>Tags<input name="contact_tags" maxlength="240" placeholder="Ex.: Inbound, Produtora" /><small>O canal de origem e a temperatura também viram tags automáticas.</small></label>
+            <label>Tags<input name="contact_tags" maxlength="240" placeholder="Ex.: Inbound, Produtora" /><small>Adicione classificações úteis para a equipe.</small></label>
             <details class="lead-extra-fields" open><summary>Dados da empresa</summary><label>Nome da empresa<input name="contact_company" maxlength="120" placeholder="Razão social ou nome fantasia" /></label><div class="form-grid-two"><label>Telefone da empresa<input name="company_phone" maxlength="30" placeholder="(11) 3333-4444" /></label><label>E-mail da empresa<input name="company_email" type="email" maxlength="160" placeholder="contato@empresa.com" /></label></div><label>Redes sociais da empresa<input name="company_socials" maxlength="300" placeholder="Instagram, Facebook, LinkedIn…" /></label><div class="form-grid-two"><label>Segmento<select name="contact_segment"><option value="">Selecione…</option><option>Marketing e publicidade</option><option>Produção audiovisual</option><option>Eventos</option><option>Saúde</option><option>Educação</option><option>Varejo e e-commerce</option><option>Serviços</option><option>Tecnologia</option><option>Imobiliário</option><option>Alimentação</option><option>Indústria</option><option>Outro</option></select></label><label>Site<input name="company_website" type="url" maxlength="240" placeholder="https://empresa.com.br" /></label></div></details>
             <details class="lead-extra-fields"><summary>Mais informações comerciais</summary><div class="form-grid-two"><label>Tipo de cliente<select name="client_type"><option value="">Selecione…</option><option>Pessoa física</option><option>Empresa</option><option>Agência</option><option>Parceiro</option></select></label><label>Orçamento estimado<input name="budget" maxlength="80" placeholder="Ex.: R$ 5.000/mês" /></label></div><label>Método de pagamento<select name="payment_method"><option value="">Selecione…</option><option>Pix</option><option>Cartão</option><option>Boleto</option><option>Transferência</option><option>A definir</option></select></label><label>Objetivo do cliente<textarea name="client_objective" rows="2" maxlength="500" placeholder="O que esse lead deseja alcançar?"></textarea></label><label>Observações<textarea name="contact_notes" rows="3" maxlength="1000" placeholder="Contexto, preferências e informações importantes"></textarea></label></details>
           </div>
@@ -202,7 +313,7 @@
           </div>
           <div class="form-grid-two">
             <label>Previsão de fechamento<input name="expected_close_at" type="date" /></label>
-            <label>Fit comercial (%)<input name="score" type="number" min="0" max="100" value="0" /></label>
+            <p class="muted">O fit comercial é calculado automaticamente pelos Critérios de Qualificação.</p>
           </div>
           <div class="modal-actions"><button type="button" class="ghost-button" data-close-modal>Cancelar</button><button type="submit" class="primary-button">Criar negócio</button></div>
         </form>
@@ -213,22 +324,22 @@
       <div class="modal pipeline-editor-modal" role="dialog" aria-modal="true" aria-labelledby="edit-pipeline-title">
         <button class="modal-close" data-close-modal aria-label="Fechar"><i data-icon="x"></i></button>
         <div class="modal-icon"><i data-icon="sliders"></i></div>
-        <p class="overline">Personalização e automação</p><h2 id="edit-pipeline-title">Editar etapas do funil</h2>
-        <p>Personalize as colunas e informe os sinais da conversa que devem avançar cada card automaticamente.</p>
-        <form id="edit-pipeline-form"><div class="pipeline-stage-editor" id="pipeline-stage-editor"></div><button class="ghost-button add-stage-button" type="button" id="add-pipeline-stage"><i data-icon="plus"></i> Adicionar etapa</button><section class="outcome-automation-editor"><div><strong>Automação entre funis</strong><small>Escolha para onde o sistema envia o lead após o resultado.</small></div><label>Ao marcar como ganho<select name="won_stage_id" id="won-outcome-stage"><option value="">Padrão: funil de clientes</option></select></label><label>Ao marcar como perda<select name="lost_stage_id" id="lost-outcome-stage"><option value="">Padrão: tratamento escolhido na perda</option></select></label></section><div class="modal-actions"><button type="button" class="ghost-button" data-close-modal>Cancelar</button><button type="submit" class="primary-button">Salvar funil</button></div></form>
+        <p class="overline">Personalização e automação</p><h2 id="edit-pipeline-title">Editar funil</h2>
+        <p>Altere o nome e personalize as colunas. As regras e sinais da conversa ficam em Automações → Avanço Automático.</p>
+        <form id="edit-pipeline-form"><label>Nome do funil<input id="edit-pipeline-name" name="pipeline_name" maxlength="80" required placeholder="Ex.: Vendas"></label><div class="pipeline-stage-editor" id="pipeline-stage-editor"></div><div class="pipeline-stage-actions"><button class="ghost-button add-stage-button" type="button" id="add-pipeline-stage"><i data-icon="plus"></i> Adicionar etapa</button></div><div class="modal-actions"><button type="button" class="ghost-button" data-close-modal>Cancelar</button><button type="submit" class="primary-button">Salvar funil</button></div></form>
       </div>
     </div>
 
     <div class="modal-backdrop" id="loss-modal" hidden>
       <div class="modal" role="dialog" aria-modal="true"><button class="modal-close" data-close-modal aria-label="Fechar"><i data-icon="x"></i></button>
         <div class="modal-icon loss-icon"><i data-icon="x"></i></div><p class="overline">Encerrar oportunidade</p><h2>Qual foi o motivo da perda?</h2><p>Esse dado alimenta os relatórios e ajuda a melhorar o processo comercial.</p>
-        <form id="loss-form"><input type="hidden" name="deal_id" /><label>Motivo<select name="lost_reason" id="loss-reason-select" required></select></label><label>Próximo tratamento<select name="recovery_strategy" required><option value="">Selecione…</option><option value="retomada">Retomada comercial — criar nova oportunidade</option><option value="remarketing">Remarketing — manter em audiência</option><option value="arquivar">Não cliente — arquivar</option></select></label><div class="modal-actions"><button type="button" class="ghost-button" data-close-modal>Cancelar</button><button type="submit" class="danger-button">Marcar como perdida</button></div></form>
+        <form id="loss-form"><input type="hidden" name="deal_id" /><label>Motivo<select name="lost_reason_id" id="loss-reason-select" required></select></label><label id="legacy-loss-details" hidden>Descreva o motivo<textarea name="lost_reason_details" maxlength="4000" rows="3" disabled></textarea></label><small class="loss-reason-empty-message" id="loss-reason-empty" hidden>Nenhum motivo disponível. A administração da conta precisa cadastrar um motivo para continuar.</small><button type="button" class="link-button loss-reason-manage-link" data-manage-loss-reasons hidden>Gerenciar motivos de perda</button><label>Próximo tratamento<select name="recovery_strategy" required><option value="">Selecione…</option><option value="retomada">Retomada comercial — criar nova oportunidade</option><option value="remarketing">Remarketing — manter em audiência</option><option value="arquivar">Não cliente — arquivar</option></select></label><div class="modal-actions"><button type="button" class="ghost-button" data-close-modal>Cancelar</button><button type="submit" class="danger-button">Marcar como perdida</button></div></form>
       </div>
     </div>
 
     <div class="modal-backdrop" id="dashboard-modal" hidden>
       <div class="modal" role="dialog" aria-modal="true"><button class="modal-close" data-close-modal aria-label="Fechar"><i data-icon="x"></i></button>
-        <div class="modal-icon"><i data-icon="sliders"></i></div><p class="overline">Personalização</p><h2>Cards do dashboard</h2><p>Ative os indicadores e arraste-os para definir a ordem. As setas continuam disponíveis para ajustes finos.</p><form id="dashboard-form"><div id="dashboard-card-options" class="dashboard-order-list" aria-label="Ordem dos cards do dashboard"></div><div class="modal-actions"><button type="button" class="ghost-button" data-close-modal>Cancelar</button><button type="submit" class="primary-button">Salvar visualização</button></div></form>
+        <div class="modal-icon"><i data-icon="sliders"></i></div><p class="overline">Personalização</p><h2>Personalizar visão geral</h2><p>Ative os indicadores e arraste-os para definir a ordem. As setas continuam disponíveis para ajustes finos.</p><button type="button" class="ghost-button overview-resize-entry" id="resize-overview-blocks">Redimensionar blocos ↔</button><form id="dashboard-form"><div id="dashboard-card-options" class="dashboard-order-list" aria-label="Ordem dos cards do dashboard"></div><div class="modal-actions"><button type="button" class="ghost-button" data-close-modal>Cancelar</button><button type="submit" class="primary-button">Salvar visualização</button></div></form>
       </div>
     </div>
 
@@ -283,6 +394,14 @@
     </div>
 
     <div class="toast-region" id="toasts" aria-live="polite"></div>
-    <script type="module" src="/app.js?v=20261030.5"></script>
+    <script type="module" src="/app.js?v=20261204.1"></script>
   </body>
 </html>
+
+
+
+
+
+
+
+

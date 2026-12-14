@@ -1,0 +1,20 @@
+[Unit]
+Description=Consistent backup of Atenva snapshot storage
+After=atenva-snapshots.service
+Requires=atenva-snapshots.service
+
+[Service]
+Type=oneshot
+User=atenva
+Group=atenva
+WorkingDirectory=/opt/atenva/current
+EnvironmentFile=/etc/atenva/snapshots.env
+EnvironmentFile=/etc/atenva/backup.env
+ExecStart=/usr/bin/node /opt/atenva/current/deploy/oracle-snapshots/backup-to-object-storage.mjs
+TimeoutStartSec=240
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/atenva
