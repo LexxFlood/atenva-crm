@@ -49,6 +49,22 @@ test('conversation transfer atomically synchronizes all conversations, open busi
  const after=capture(f);assert.deepEqual(after.messages,before.messages);assert.deepEqual(after.conversations.map(({assigned_to,updated_at,...row})=>row),before.conversations.map(({assigned_to,updated_at,...row})=>row));assert.equal(after.contact.name,before.contact.name);assert.equal(after.contact.custom_fields,before.contact.custom_fields);assert.deepEqual(after.deals.slice(2),before.deals.slice(2));assert.deepEqual(after.tasks.slice(3),before.tasks.slice(3));assert.equal(after.activities.filter(item=>item.action==='contact_transferred').length,1);
  const replay=await api(f,'POST',`/api/conversations/${f.conversations[0]}/transfer`,{owner_id:f.admin});assert.equal(replay.transfer.changed,false);assert.deepEqual(capture(f),after);
 });
+test('compact conversation transfer leaves history in place and preserves the complete legacy response',async()=>{
+ const f=fixture(),path=`/api/conversations/${f.conversations[0]}/transfer`,body={owner_id:f.admin};
+ const messagesBefore=capture(f).messages;
+ const compact=await api(f,'POST',path+'?compact=1',body);
+ assert.equal(compact.transfer.changed,true);
+ assert.equal(compact.conversation.assigned_to,f.admin);
+ assert.equal(Object.hasOwn(compact.conversation,'messages'),false);
+ assert.equal(Object.hasOwn(compact.conversation,'message_page'),false);
+ assert.deepEqual(capture(f).messages,messagesBefore);
+ const legacy=await api(f,'POST',path,body);
+ assert.equal(legacy.transfer.changed,false);
+ const {messages,...profile}=legacy.conversation;
+ assert.deepEqual(messages.map(message=>message.id),[f.message]);
+ assert.deepEqual(compact.conversation,profile);
+});
+
 test('changing a business owner uses the same transfer with only its entry permission and includes an explicitly edited closed business',async()=>{
  const f=fixture();run('INSERT INTO settings(key,value) VALUES(?,?)',[`company-role-permissions:${f.company}`,JSON.stringify({roles:{agent:{'conversations.edit':false}}})]);
  const selected=get('SELECT * FROM deals WHERE id=?',[f.deals[2]]),body={owner_id:f.manager,expected_deal_uuid:selected.workflow_uuid,expected_version:`${selected.workflow_uuid}:${selected.workflow_version}`,expected_updated_at:selected.updated_at};

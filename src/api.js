@@ -549,7 +549,7 @@ function listConversationSchedules(companyId,id) {
     .map(item=>({...item,payload:asJson(item.payload,{})}));
 }
 
-function getConversation(id, companyId, window = null, { includeSummary = true } = {}) {
+function getConversation(id, companyId, window = null, { includeSummary = true, includeMessages = true } = {}) {
   const conversation = conversationList(companyId, { id, limit: 1 })[0];
   if (!conversation) throw Object.assign(new Error('Conversa não encontrada'), { statusCode: 404 });
   const business=resolveWorkflowDeal(companyId,conversation.contact_id,id);conversation.workflow_deal_id=business?.id||null;if(business){const position=get('SELECT p.name AS pipeline_name,COALESCE(ps.display_name,s.display_name,s.name) AS stage_name FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id LEFT JOIN pipeline_stage_settings ps ON ps.stage_id=s.id AND ps.company_id=? WHERE s.id=?',[companyId,business.stage_id]);Object.assign(conversation,position,{deal_id:business.id,value_cents:business.value_cents,score:decorateDealScores(companyId,[business])[0].score});}
@@ -557,15 +557,15 @@ function getConversation(id, companyId, window = null, { includeSummary = true }
   const params=[id];if(window?.before){params.push(window.before);}
   const query=window?`SELECT * FROM (${select}${window.before?' AND m.id<?':''} ORDER BY m.id DESC LIMIT ?) ORDER BY datetime(created_at),id`:`${select} ORDER BY datetime(m.created_at),m.id`;
   if(window)params.push(window.limit);
-  const messages=all(query,params).map(messageForClient);
+  const messages=includeMessages?all(query,params).map(messageForClient):[];
   const oldest=messages.length?Math.min(...messages.map(m=>m.id)):null;
-  const messagePage=window?{oldest_id:oldest,has_older:Boolean(oldest&&get("SELECT 1 FROM messages WHERE conversation_id=? AND id<? AND COALESCE(type,'text')<>'reaction' LIMIT 1",[id,oldest]))}:null;
+  const messagePage=includeMessages&&window?{oldest_id:oldest,has_older:Boolean(oldest&&get("SELECT 1 FROM messages WHERE conversation_id=? AND id<? AND COALESCE(type,'text')<>'reaction' LIMIT 1",[id,oldest]))}:null;
   const tags = all('SELECT tag FROM contact_tags WHERE contact_id=? ORDER BY tag', [conversation.contact_id]).map(row => row.tag);
   const activities = all('SELECT * FROM activities WHERE conversation_id=? ORDER BY created_at DESC LIMIT 20', [id]);
   const schedules = listConversationSchedules(companyId,id);
   // The grounded summary already loads the same complete contact task list.
   // Reuse it instead of executing the relationship union a second time.
-  return { ...conversation,...(includeSummary?contactSummaryFields(companyId,id):{}), chatbot_run:conversationChatbotState(companyId,id),rich_media_enabled:true, messages, tags, activities, schedules, ...(messagePage?{message_page:messagePage}:{}) };
+  return { ...conversation,...(includeSummary?contactSummaryFields(companyId,id):{}), chatbot_run:conversationChatbotState(companyId,id),rich_media_enabled:true, ...(includeMessages?{messages}:{}), tags, activities, schedules, ...(messagePage?{message_page:messagePage}:{}) };
 }
 
 export function readInboxWorkspace(url,context){
@@ -1529,7 +1529,10 @@ async function routeApiHandler(request, response, url, body, context) {
   if(conversationTransfer&&method==='GET')return conversationTransferOptions(context,parseId(conversationTransfer[1]));
   if(conversationTransfer&&method==='POST')return transaction(()=>{
     if(!body||typeof body!=='object'||Array.isArray(body)||!Object.hasOwn(body,'owner_id')||Object.keys(body).some(key=>key!=='owner_id'))throw Object.assign(new Error('Informe somente o responsável para a transferência.'),{statusCode:400});
-    const id=parseId(conversationTransfer[1]),options=conversationTransferOptions(context,id),transfer=transferContactOwner(context,{contactId:options.contact_id,ownerId:body.owner_id,conversationId:id});return {conversation:getConversation(id,context.user.companyId),transfer,...transfer};
+    const id=parseId(conversationTransfer[1]),companyId=context.user.companyId,options=conversationTransferOptions(context,id);
+    const transfer=transferContactOwner(context,{contactId:options.contact_id,ownerId:body.owner_id,conversationId:id});
+    const conversation=getConversation(id,companyId,null,{includeMessages:url.searchParams.get('compact')!=='1'});
+    return {conversation,transfer,...transfer};
   });
   const businessFields=path.match(/^\/api\/conversations\/(\d+)\/business-fields$/);if(businessFields&&method==='PATCH')return updateConversationBusiness({...context,workflowIdempotencyKey:request.headers?.['idempotency-key'],workflowExpectedVersion:request.headers?.['if-match']},parseId(businessFields[1]),body);
   if (method === 'GET' && path === '/api/conversations') return decorateInbox(context.user.companyId,context.user.id,conversationList(context.user.companyId));

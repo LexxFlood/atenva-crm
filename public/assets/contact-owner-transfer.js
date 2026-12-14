@@ -30,7 +30,7 @@ export function createContactOwnerTransfer({root,conversationId,api,isCurrent,ca
  async function transfer(target){
   if(!permitted()||!loaded||reading||saving||uncertain||target===owner||target!==null&&!owners.some(item=>item.id===target))return;
   const ticket=++generation;saving=true;savingTarget=target;error='';paint();
-  try{const result=await api(`/api/conversations/${conversationId}/transfer`,{method:'POST',body:{owner_id:target},timeoutMs:35000});if(!current()||ticket!==generation)return;
+  try{const result=await api(`/api/conversations/${conversationId}/transfer?compact=1`,{method:'POST',body:{owner_id:target},timeoutMs:35000});if(!current()||ticket!==generation)return;
    const acknowledgedOwner=Object.hasOwn(result||{},'owner_id')?ownerValue(result.owner_id):Object.hasOwn(result?.transfer||{},'owner_id')?ownerValue(result.transfer.owner_id):undefined;
    if(acknowledgedOwner!==target||Number(result?.contact_id??result?.transfer?.contact_id??result?.conversation?.contact_id)!==contactId||result.conversation&&Number(result.conversation.id)!==Number(conversationId))throw Error('Não foi possível confirmar a transferência deste contato.');
    owner=target;liveRevision++;uncertain=false;try{await onChange(result);}catch{if(current())error='Contato transferido. Atualize a conversa para conferir os dados mais recentes.';}
