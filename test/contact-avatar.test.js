@@ -58,3 +58,11 @@ test('nome do perfil do WhatsApp aparece na foto sem substituir o nome do Instag
  assert.match(contactAvatar({name:'Cadastro antigo',whatsapp_profile_name:'Nome do WhatsApp',phone:'+5561999999999'}),/aria-label="Nome do WhatsApp"/);
  assert.match(contactAvatar({name:'Nome Instagram',whatsapp_profile_name:'WhatsApp',channel:'instagram'}),/aria-label="Nome Instagram"/);
 });
+
+test('retratos fictícios são exclusivos dos registros da demo e cedem à foto cadastrada', () => {
+  const { contactAvatar } = runtime();
+  const demo = { name: 'Marina Costa', phone: '+5511998124401', whatsapp_id: 'demo-1' };
+  assert.match(contactAvatar(demo), /src="\/assets\/demo-portraits\/1\.jpg"/);
+  assert.doesNotMatch(contactAvatar({ ...demo, whatsapp_id: '5511998124401' }), /<img/);
+  assert.doesNotMatch(contactAvatar({ ...demo, profile_picture_url: 'https://images.example.test/marina.jpg' }), /demo-portraits/);
+});

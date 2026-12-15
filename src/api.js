@@ -474,7 +474,7 @@ function dashboard(url, companyId) {
     FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id AND p.company_id=? AND p.kind='sales'
     LEFT JOIN approved_deals d ON d.stage_id=s.id AND d.status='open' AND d.contact_id IN (SELECT ct.id FROM contacts ct WHERE company_id=? AND ${commercialContactSql('ct')})
     GROUP BY s.id ORDER BY s.local_position`, [companyId,companyId]);
-  const recentActivities = all(`SELECT a.*, ct.name AS contact_name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS contact_display_name, ct.company, ct.phone, ct.profile_picture_url
+  const recentActivities = all(`SELECT a.*, ct.name AS contact_name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS contact_display_name, ct.company, ct.phone, ct.whatsapp_id, ct.profile_picture_url
     FROM activities a LEFT JOIN contacts ct ON ct.id=a.contact_id
     WHERE ct.company_id=? AND ${commercialContactSql('ct')} AND ${reportDateSql('a.created_at')} BETWEEN ? AND ? ORDER BY a.created_at DESC LIMIT 8`, [companyId,range.start,range.end]);
   const tasks = all(`SELECT t.*, ct.name AS contact_name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS contact_display_name, ct.company, u.name AS assigned_name
@@ -1683,7 +1683,7 @@ async function routeApiHandler(request, response, url, body, context) {
     if (requestedStatus === 'deleted') {
       deals = readDeleted();
     } else {
-      deals = all(`SELECT d.*,${dealRecordVersionSql()} AS record_version, ct.name AS contact_name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS contact_display_name, COALESCE(o.name,ct.company) AS company, ct.phone,ct.email,ct.commercial_type,ct.lifecycle,ct.source,ct.segment,ct.notes AS sdr_notes,ct.organization_id, u.name AS owner_name, u.avatar AS owner_avatar,
+      deals = all(`SELECT d.*,${dealRecordVersionSql()} AS record_version, ct.name AS contact_name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS contact_display_name, COALESCE(o.name,ct.company) AS company, ct.phone,ct.whatsapp_id,ct.profile_picture_url,ct.email,ct.commercial_type,ct.lifecycle,ct.source,ct.segment,ct.notes AS sdr_notes,ct.organization_id, u.name AS owner_name, u.avatar AS owner_avatar,
         cv.id AS conversation_id, cv.summary AS ai_summary, cv.next_action
         FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id LEFT JOIN organizations o ON o.id=COALESCE(d.organization_id,ct.organization_id) AND o.company_id=ct.company_id LEFT JOIN users u ON u.id=d.owner_id
         LEFT JOIN conversations cv ON cv.id=(SELECT id FROM conversations WHERE contact_id=d.contact_id ORDER BY id DESC LIMIT 1)
