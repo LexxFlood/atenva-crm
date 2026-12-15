@@ -10,3 +10,73 @@ html[data-theme=dark] .message-menu-trigger{background:#202c33}html[data-theme=d
 @media(prefers-reduced-motion:reduce){.ai-switch-track:after{transition:none}}
 .contact-notes-text{white-space:pre-wrap;line-height:1.6}
 .message-menu-items>button>span>svg{width:21px;height:21px;display:block}
+
+/* Message spacing and layout in the shared conversation history. */
+.messages {
+  padding: 16px clamp(14px, 2.2vw, 28px) 20px;
+}
+.messages .date-divider {
+  margin-bottom: 12px;
+}
+.messages .message {
+  width: fit-content;
+  max-width: min(82%, 760px);
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.messages .message:not(.outbound) + .message:not(.outbound),
+.messages .message.outbound + .message.outbound {
+  margin-top: -4px;
+}
+.messages .message > .avatar.contact-avatar {
+  width: 30px;
+  height: 30px;
+}
+.messages .message-bubble {
+  min-width: 0;
+  padding: 6px 9px;
+  border-radius: 10px;
+}
+.messages .message:not(.outbound) .message-bubble {
+  border-top-left-radius: 4px;
+}
+.messages .message.outbound .message-bubble {
+  border-top-right-radius: 4px;
+}
+.messages .message:not(.outbound) .message-bubble::before {
+  left: -5px;
+  border-top-width: 6px;
+  border-left-width: 5px;
+}
+.messages .message.outbound .message-bubble::after {
+  right: -5px;
+  border-top-width: 6px;
+  border-right-width: 5px;
+}
+.messages .message-bubble > p {
+  padding: 0;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+.messages .message-info {
+  margin-top: 3px;
+  font-size: 0.625rem;
+  white-space: nowrap;
+}
+.messages .message-bubble:has(> p):not(:has(> :is(.ai-label, .audio-message, .voice-player, .message-reactions:not(:empty)))) {
+  line-height: 1.2;
+}
+.messages .message-bubble:has(> p):not(:has(> :is(.ai-label, .audio-message, .voice-player, .message-reactions:not(:empty)))) > p {
+  display: inline;
+}
+.messages .message-bubble:has(> p):not(:has(> :is(.ai-label, .audio-message, .voice-player, .message-reactions:not(:empty)))) > .message-info {
+  display: inline-flex;
+  margin: 0 0 0 8px;
+  vertical-align: baseline;
+}
+@media (max-width: 720px) {
+  .messages .message { max-width: 94%; }
+}
+@media (hover: none) {
+  .messages .message-bubble:has(> .message-menu-trigger) { padding-right: 29px; }
+}
