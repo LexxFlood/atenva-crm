@@ -122,7 +122,7 @@ export function bindInsightsLayout({root,key,models={},funnelOrientation='horizo
   menu.querySelector('[aria-checked="true"]').focus({preventScroll:true});
  }
  for(const [index,definition] of definitions.entries()){blocks[index].dataset.insightsBlock=definition.id;blocks[index].dataset.presentationKind=definition.kind;}
- canvas=bindBlockCanvas({grid:layout,deferInitialRefresh:true,entries:definitions.map((definition,index)=>({id:definition.id,node:blocks[index],label:definition.name,span:definition.span,minWidth:definition.kind==='metric'?160:260,minHeight:definition.kind==='metric'?128:220})),getConfig:id=>saved.blocks[id],onChange:(id,patch)=>Object.assign(saved.blocks[id],patch),onReorder:ids=>{saved.order=[...ids,...saved.order.filter(id=>!ids.includes(id))];},onCommit:persist,isEditing:()=>editing,isCurrent});
+ canvas=bindBlockCanvas({grid:layout,usesFlowLayout:()=>layout.classList.contains('insights-reading-grid'),deferInitialRefresh:true,entries:definitions.map((definition,index)=>({id:definition.id,node:blocks[index],label:definition.name,span:definition.span,minWidth:definition.kind==='metric'?160:260,minHeight:definition.kind==='metric'?128:220})),getConfig:id=>saved.blocks[id],onChange:(id,patch)=>Object.assign(saved.blocks[id],patch),onReorder:ids=>{saved.order=[...ids,...saved.order.filter(id=>!ids.includes(id))];},onCommit:persist,isEditing:()=>editing,isCurrent});
  updates.signal.addEventListener('abort',()=>canvas.destroy(),{once:true});
  updates.signal.addEventListener('abort',()=>blocks.forEach(block=>block.presentationController?.destroy?.()),{once:true});
  blocks.forEach((block,index)=>{

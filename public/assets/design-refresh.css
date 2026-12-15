@@ -1,0 +1,157 @@
+/* Visual review: shared type, translucent surfaces, and responsive reading grids. */
+#app-shell {
+  --workspace-display: var(--workspace-type);
+  --review-surface: color-mix(in srgb, var(--surface) 78%, transparent);
+  --review-edge: color-mix(in srgb, var(--text) 13%, transparent);
+  --review-shadow: inset 0 1px rgb(255 255 255 / 8%), 0 8px 24px rgb(0 0 0 / 14%);
+  --review-accent: #b8f24a;
+  --review-accent-ink: #10240f;
+  --review-glow: rgb(82 150 106 / 12%);
+  background: radial-gradient(ellipse at 28% 18%, var(--review-glow), transparent 44%),
+    radial-gradient(ellipse at 85% 75%, var(--review-glow), transparent 39%), var(--workspace-canvas);
+}
+html[data-theme="dark"] #app-shell {
+  --review-surface: color-mix(in srgb, var(--surface) 62%, transparent);
+  --review-glow: rgb(93 177 122 / 20%);
+}
+#app-shell > .main-content, #app-shell .view { background: transparent; }
+#app-shell > .sidebar, #app-shell > .main-content > .topbar {
+  background: var(--review-surface);
+  border-color: var(--review-edge);
+}
+#app-shell .view :is(.panel, .table-panel, .metric-card, .forms-hero, .stage-column, .deal-item,
+    .email-shell, .admin-section, .admin-invitations-panel, .automation-panel, .integration-provider-disclosure,
+    .deal-activity-panel, .deal-data-panel, .deal-stage-panel, .deal-company-panel, .deal-person-panel,
+    .deal-origin-panel, .deal-notes-panel, .support-form-panel, .support-history-panel, .organization-card) {
+  background: var(--review-surface);
+  border: 1px solid var(--review-edge);
+  border-radius: 16px;
+  box-shadow: var(--review-shadow);
+}
+#app-shell .view .forms-hero, #app-shell .view .forms-hero h2 { color: var(--text); }
+#app-shell .view .forms-hero-art { display: none; }
+#app-shell .view .forms-hero { grid-template-columns: minmax(0,1fr); }
+#app-shell .view .primary-button:not(.danger, .danger-outline) {
+  background: var(--review-accent);
+  border-color: var(--review-accent);
+  color: var(--review-accent-ink);
+}
+#app-shell .view .primary-button:not(.danger, .danger-outline) svg { color: inherit; }
+#app-shell .view :is(.primary-button, .ghost-button, .soft-button) { border-radius: 12px; }
+#app-shell .view :is(h2,h3) { line-height: 1.3; }
+#app-shell .view:not(.inbox-view) :is(input:not([type="checkbox"],[type="radio"],[type="file"]), select) { font-size: .8125rem; }
+#app-shell #view-contacts .contact-table :is(td,th) { white-space: nowrap; }
+#app-shell #view-contacts .contact-table td { font-size: .8125rem; }
+
+#app-shell #view-overview .overview-reading-grid,
+#app-shell #view-qualification .insights-reading-grid {
+  display: grid !important;
+  grid-template-columns: repeat(12,minmax(0,1fr));
+  grid-auto-flow: row;
+  gap: 16px !important;
+  height: auto !important;
+  align-items: stretch;
+}
+#app-shell :is(#view-overview .overview-reading-grid, #view-qualification .insights-reading-grid) > [data-dashboard-tile] {
+  position: static !important;
+  inset: auto;
+  width: auto !important;
+  height: auto !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  grid-area: auto / span 6 !important;
+}
+#app-shell #view-overview .overview-reading-grid > .metric-card { grid-column: span 4 !important; }
+#app-shell #view-overview [data-overview-block="sales_value_cents"] {
+  background: var(--review-surface);
+  border-color: #8fd14f;
+  color: var(--text);
+}
+#app-shell #view-overview .metric-card[data-overview-block="sales_value_cents"] :is(.metric-label,.metric-change,.metric-icon,.overview-block-format) {
+  color: var(--text);
+}
+#app-shell #view-overview [data-overview-block="sales_value_cents"] :is(.metric-icon,.metric-change,.overview-block-format) {
+  background: var(--lime-soft);
+}
+#app-shell #view-overview [data-overview-block="sales_value_cents"] .block-presentation-host {
+  --text: inherit;
+  --muted: inherit;
+  --line: inherit;
+  --surface: inherit;
+  --surface-soft: inherit;
+}
+#app-shell #view-overview .overview-reading-grid > :is([data-dashboard-tile="traffic"], [data-dashboard-tile="conversations"]) { grid-column: span 8 !important; }
+#app-shell #view-overview .overview-reading-grid > :is([data-dashboard-tile="operations"], [data-dashboard-tile="activity"]) { grid-column: span 4 !important; }
+#app-shell #view-qualification .insights-reading-grid > [data-presentation-kind="metric"] { grid-column: span 3 !important; }
+#app-shell #view-qualification .insights-reading-grid > :is(
+  [data-dashboard-tile="funnel-chart"], [data-dashboard-tile="report-negocios-iniciados"],
+  [data-dashboard-tile="report-resultados-por-funil"], [data-dashboard-tile="report-rastreamento-de-origem"],
+  [data-dashboard-tile="report-evolucao-automatica-do-funil"], [data-dashboard-tile="report-gargalos-por-etapa"]
+) { grid-column: 1 / -1 !important; }
+
+#app-shell #view-inbox .composer-box { align-items: center; gap: 8px; }
+#app-shell #view-inbox .composer-box :is(.composer-leading,.composer-actions) > button:not([hidden]) {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 12px;
+}
+#app-shell #view-inbox .composer-box textarea { min-height: 44px; font-size: .875rem; }
+#app-shell #view-inbox .composer-toolbar .mode-banner { font-size: .76rem; }
+#app-shell #view-inbox :is(.composer-box,.chat-header-actions) button:not([type="submit"]):not(.send-button) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+#app-shell #view-inbox :is(.composer-leading,.composer-actions) > button svg { width: 21px; height: 21px; }
+#app-shell :is(#view-inbox .composer-box, #view-inbox .chat-header-actions, #view-email) button svg {
+  background: transparent;
+  box-shadow: none;
+  filter: none;
+}
+#app-shell #view-inbox .conversation-open { grid-template-columns: 36px minmax(0,1fr) 56px; }
+#app-shell #view-inbox .conversation-meta { display: grid; justify-items: center; gap: 2px; }
+#app-shell #view-inbox .conversation-meta .unread { width: 18px; height: 18px; min-width: 18px; margin: 0; }
+#app-shell #view-inbox .inbox-row-classification { padding-right: 68px; }
+#app-shell #view-inbox .inbox-row-menu { right: 21px; }
+#app-shell #view-inbox .inbox-contact-type { font-size: .75rem; }
+
+@supports (backdrop-filter: blur(1px)) {
+  #app-shell > .sidebar, #app-shell > .main-content > .topbar,
+  #app-shell .view :is(.panel, .table-panel, .metric-card, .email-shell, .forms-hero, .support-form-panel, .support-history-panel) {
+    backdrop-filter: blur(18px) saturate(140%);
+  }
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  #app-shell, html[data-theme="dark"] #app-shell { --review-glow: transparent; --review-surface: var(--surface); }
+  #app-shell > .sidebar, #app-shell > .main-content > .topbar,
+  #app-shell .view :is(.panel, .table-panel, .metric-card, .email-shell, .forms-hero, .support-form-panel, .support-history-panel) {
+    backdrop-filter: none;
+  }
+}
+@media (min-width: 1500px) {
+  #app-shell #view-overview .overview-reading-grid > .metric-card { grid-column: span 2 !important; }
+}
+@media (max-width: 1000px) {
+  #app-shell #view-overview .overview-reading-grid > .metric-card,
+  #app-shell #view-qualification .insights-reading-grid > [data-presentation-kind="metric"] { grid-column: span 6 !important; }
+  #app-shell :is(#view-overview .overview-reading-grid, #view-qualification .insights-reading-grid) > [data-dashboard-tile]:not(.metric-card):not([data-presentation-kind="metric"]) {
+    grid-column: 1 / -1 !important;
+  }
+}
+@media (max-width: 540px) {
+  #app-shell #view-inbox .composer-box :is(.composer-leading,.composer-actions) > button:not([hidden]) {
+    width: 36px;
+    min-width: 36px;
+  }
+  #app-shell #view-inbox .composer-box { gap: 4px; }
+  #app-shell #view-inbox .composer-box textarea { min-width: 0; }
+}
+@media (max-width: 360px) {
+  #app-shell #view-overview .overview-reading-grid > .metric-card,
+  #app-shell #view-qualification .insights-reading-grid > [data-presentation-kind="metric"] { grid-column: 1 / -1 !important; }
+}
