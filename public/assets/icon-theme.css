@@ -2,26 +2,26 @@
 :root {
   --icon-lime: #477222;
   --icon-mint: #176946;
-  --icon-teal: #07666a;
-  --icon-sky: #1d6091;
-  --icon-violet: #6346a5;
-  --icon-amber: #85530d;
-  --icon-rose: #a43a58;
-  --icon-peach: #9c4823;
-  --icon-neutral: #435a4d;
+  --icon-teal: #226a4a;
+  --icon-sky: #246747;
+  --icon-violet: #356c32;
+  --icon-amber: #527326;
+  --icon-rose: #236548;
+  --icon-peach: #4d722b;
+  --icon-neutral: #346247;
   --icon-reflection: rgb(255 255 255 / 78%);
   --icon-surface: rgb(255 255 255 / 42%);
 }
 :root[data-theme="dark"], #workspace > .sidebar {
   --icon-lime: #c9ee82;
   --icon-mint: #69e4a6;
-  --icon-teal: #58ddd0;
-  --icon-sky: #71c9ff;
-  --icon-violet: #c6a7ff;
-  --icon-amber: #ffd070;
-  --icon-rose: #ff96ac;
-  --icon-peach: #ffa578;
-  --icon-neutral: #c2d3c9;
+  --icon-teal: #70ce9a;
+  --icon-sky: #81d8a4;
+  --icon-violet: #9fd986;
+  --icon-amber: #b7dc8f;
+  --icon-rose: #85d6a0;
+  --icon-peach: #a4d486;
+  --icon-neutral: #a2c9af;
   --icon-reflection: rgb(255 255 255 / 14%);
   --icon-surface: rgb(255 255 255 / 4%);
 }
@@ -66,8 +66,8 @@ body :is(svg[data-ui-icon], svg[aria-hidden="true"][viewBox="0 0 24 24"], :is(bu
   box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 12%, transparent);
   vertical-align: middle;
 }
-body :is(.primary-button, .login-button, .danger, .danger-outline, .task-check, .voice-player-button) :is(svg[data-ui-icon], svg[aria-hidden="true"][viewBox="0 0 24 24"], :is(button, summary) > svg[viewBox]:not([role="img"])) {
-  color: inherit;
+body :is(.primary-button, .login-button, .task-check, .voice-player-button) :is(svg[data-ui-icon], svg[aria-hidden="true"][viewBox="0 0 24 24"], :is(button, summary) > svg[viewBox]:not([role="img"])) {
+  color: #d9f9d5;
 }
 
 /* Larger icon tiles carry the edge reflection and the glow below the glyph. */

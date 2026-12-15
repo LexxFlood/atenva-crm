@@ -254,24 +254,10 @@ html[data-theme=dark] #view-qualification .insights-format-trigger:not([data-sel
   padding-top: 14px;
 }
 
-/* Stronger reflections and calmer accents for the overview. */
+/* Use the same series colors in the bars, legend and pie. */
 #app-shell #view-overview {
-  --overview-glass-glint: rgb(255 255 255 / 62%);
-  --overview-glass-tint: rgb(108 169 137 / 20%);
   --traffic-incoming: #a7d963;
-  --traffic-outgoing: #aa94ef;
-}
-html[data-theme="dark"] #app-shell #view-overview {
-  --overview-glass-glint: rgb(213 248 226 / 19%);
-  --overview-glass-tint: rgb(89 164 125 / 27%);
-}
-#app-shell #view-overview :is(.panel, .metric-card):not([data-overview-block="sales_value_cents"]) {
-  background:
-    radial-gradient(ellipse at 6% 0%, var(--overview-glass-tint), transparent 66%),
-    linear-gradient(136deg, var(--overview-glass-glint), transparent 52%),
-    var(--glass-card);
-  border-color: color-mix(in srgb, var(--glass-edge), var(--overview-glass-glint) 40%);
-  box-shadow: inset 0 1px var(--overview-glass-glint), var(--glass-shadow);
+  --traffic-outgoing: #56a58a;
 }
 #app-shell #view-overview .metric-icon {
   border-radius: 50%;
@@ -327,10 +313,4 @@ html[data-theme="dark"] #app-shell #view-overview {
 }
 #view-qualification .insights-reading-grid[data-report-view="details"] > [data-presentation-kind="records"] {
   grid-column: 1 / -1 !important;
-}
-@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
-  #app-shell #view-overview {
-    --overview-glass-glint: transparent;
-    --overview-glass-tint: transparent;
-  }
 }

@@ -4,7 +4,7 @@
   --workspace-display: 'Bricolage Grotesque', var(--workspace-type);
   --workspace-gutter: clamp(16px, 2.2vw, 36px);
   --workspace-canvas: #f2f6f1;
-  --workspace-halo: rgb(81 162 116 / 17%);
+  --workspace-halo: rgb(81 162 116 / 9%);
   --workspace-grid: rgb(38 89 62 / 4%);
   --workspace-toolbar: rgb(245 250 246 / 83%);
   --workspace-control: rgb(255 255 255 / 55%);
@@ -12,10 +12,14 @@
   font-family: var(--workspace-type);
 }
 html[data-theme="dark"] #app-shell {
-  --workspace-canvas: #0d1512;
-  --workspace-halo: rgb(65 138 101 / 24%);
-  --workspace-grid: rgb(163 214 174 / 4%);
-  --workspace-toolbar: rgb(16 29 23 / 87%);
+  --workspace-canvas: #0c100e;
+  --workspace-halo: rgb(67 121 83 / 13%);
+  --workspace-grid: rgb(191 219 199 / 3%);
+  --workspace-toolbar: rgb(20 28 23 / 69%);
+  --surface: #1a211d;
+  --surface-soft: #222b25;
+  --line: #303c33;
+  --line-strong: #405247;
   --workspace-control: rgb(255 255 255 / 4%);
   --workspace-accent: #b6e47f;
 }
@@ -88,7 +92,6 @@ html[data-theme="dark"] #app-shell {
   border-radius: 12px;
 }
 #app-shell .view .primary-button:not(.danger):not(.danger-outline) {
-  background-image: linear-gradient(155deg, rgb(255 255 255 / 14%), transparent 75%);
   box-shadow: inset 0 1px rgb(255 255 255 / 15%);
 }
 #app-shell :is(#global-search, .topbar-actions button, .dashboard-actions :is(button, input, select)):focus-visible {
@@ -291,4 +294,101 @@ html[data-theme="dark"] #app-shell {
     --workspace-toolbar: var(--surface);
     --workspace-control: var(--surface);
   }
+}
+
+/* Structural surfaces stay opaque for long sessions and dense data. */
+#app-shell :is(.forms-card, .pdk-panel, .pdk-order-card, .organization-card, .channel-card, .chatbot-node-panel) {
+  background-color: var(--glass-card);
+  border-color: var(--glass-edge);
+}
+#app-shell :is(.agent-workspace-shell, .agent-command-shell, .email-shell, .inbox-layout, .chatbot-canvas-toolbar, .calendar-toolbar) {
+  background-color: var(--glass-subtle);
+  border-color: var(--glass-edge);
+}
+#app-shell :is(.chat-header, .chat-composer, .conversation-tools, .message-tools-bar) {
+  border-color: var(--glass-edge);
+}
+#app-shell .conversation-row:not(.conversation-preview).active {
+  background-color: color-mix(in srgb, var(--workspace-accent) 11%, var(--glass-subtle));
+  box-shadow: inset 2px 0 var(--workspace-accent);
+}
+#app-shell .nav-item.active { border-inline-start: 2px solid var(--workspace-accent); }
+
+/* Glass is reserved for controls that actually overlap the workspace. */
+:root {
+  --overlay-glass: rgb(247 251 248 / 84%);
+  --overlay-edge: rgb(38 89 62 / 22%);
+}
+html[data-theme="dark"] {
+  --overlay-glass: rgb(25 35 28 / 79%);
+  --overlay-edge: rgb(192 230 203 / 23%);
+}
+@supports (backdrop-filter: blur(1px)) {
+  #app-shell > .sidebar, #app-shell > .main-content > .topbar,
+  #app-shell :is(.notification-panel, .profile-popover, .chat-popover),
+  #detail-modal .modal:has(#record-search-input) {
+    backdrop-filter: blur(18px) saturate(118%);
+  }
+  #app-shell :is(.notification-panel, .profile-popover, .chat-popover),
+  #detail-modal .modal:has(#record-search-input) {
+    background: var(--overlay-glass);
+    border: 1px solid var(--overlay-edge);
+    box-shadow: inset 0 1px rgb(255 255 255 / 9%), var(--shadow-lg);
+  }
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  #app-shell > .sidebar, #app-shell > .main-content > .topbar,
+  #app-shell :is(.notification-panel, .profile-popover, .chat-popover),
+  #detail-modal .modal:has(#record-search-input) {
+    background: var(--surface);
+    backdrop-filter: none;
+  }
+}
+
+/* Brief feedback on navigation, opening controls and pressing actions. */
+@media (prefers-reduced-motion: no-preference) {
+  #app-shell .view.active {
+    animation: atenva-workspace-enter 170ms ease-out both;
+  }
+  #app-shell :is(.notification-panel, .profile-popover, .chat-popover):not([hidden]),
+  #detail-modal:not([hidden]) .modal:has(#record-search-input) {
+    animation: atenva-panel-enter 190ms cubic-bezier(.2,.75,.3,1) both;
+  }
+  #app-shell :is(.nav-item, .primary-button, .ghost-button, .soft-button, .icon-button, .search-button) {
+    transition-property: background-color, border-color, color, box-shadow, scale;
+    transition-duration: 150ms;
+    transition-timing-function: ease-out;
+  }
+  #app-shell :is(.primary-button, .ghost-button, .icon-button, .search-button):not(:disabled):active {
+    scale: .98;
+  }
+  #app-shell :is(.overview-block-grid:not(.is-resizing) > .metric-card, .insights-reading-grid > .insights-size-block) {
+    transition: border-color 170ms ease, box-shadow 170ms ease, translate 170ms ease;
+  }
+  @media (hover: hover) {
+    #app-shell :is(.overview-block-grid:not(.is-resizing) > .metric-card, .insights-reading-grid > .insights-size-block):hover {
+      translate: 0 -2px;
+      border-color: color-mix(in srgb, var(--workspace-accent) 42%, var(--glass-edge));
+      box-shadow: var(--glass-shadow);
+    }
+  }
+}
+@keyframes atenva-workspace-enter {
+  from { opacity: .78; }
+  to { opacity: 1; }
+}
+@keyframes atenva-panel-enter {
+  from { opacity: 0; translate: 0 -5px; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+#app-shell #view-overview .bar-group .bars i.sent {
+  background-image: repeating-linear-gradient(135deg, rgb(255 255 255 / 24%) 0 1px, transparent 1px 4px);
+}
+#app-shell #view-overview .chart-legend i.sent {
+  background-image: repeating-linear-gradient(135deg, rgb(255 255 255 / 28%) 0 1px, transparent 1px 3px);
+}
+
+#app-shell .overview-traffic-plot .bar-group:is(:nth-last-child(2), :nth-last-child(3)):not(:first-child) > span {
+  opacity: 0;
 }
