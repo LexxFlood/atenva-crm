@@ -69,3 +69,15 @@ test('stage choices keep pipeline grouping, actual labels and current placement 
  const markup=inboxBusinessStageOptions(stages,deal);assert.equal((markup.match(/<optgroup/g)||[]).length,1);assert.equal((markup.match(/<option /g)||[]).length,2);assert.match(markup,/<option value="3" selected>Comercial — Entrada/);assert.doesNotMatch(markup,/Renovação|value="5"/);assert.match(markup,/Proposta &lt;nova&gt;/);assert.doesNotMatch(markup,/value="99"/);
  assert.match(inboxBusinessStageOptions(stages.slice(2),deal),/<option value="3" selected>Comercial — Entrada/);assert.equal(inboxBusinessStageOptions([],null),'');assert.equal(stages.length,3);
 });
+
+test('compact inbox cards keep the contact type action and group the business details',()=>{
+ const item={id:7,name:'Marina',commercial_type:'lead',business_deal_id:3,business:{title:'Projeto & empresa',pipeline_name:'Vendas',stage_name:'Proposta'}};
+ const row=inboxBusinessPill(item,{compact:true});
+ assert.equal((row.match(/data-edit-business="7"/g)||[]).length,1);
+ assert.match(row,/inbox-contact-type/);
+ assert.doesNotMatch(row,/inbox-origin-pill|inbox-intent-button/);
+ const details=contactBusinessFields(item,{compact:true});
+ assert.match(details,/Projeto &amp; empresa/);
+ assert.match(details,/Vendas · Proposta/);
+ assert.match(details,/<summary>Dados do negócio<\/summary>/);
+});

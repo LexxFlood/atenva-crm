@@ -1,0 +1,319 @@
+/* Conversations workspace: list, message history, and contact information. */
+#view-inbox {
+  --inbox-composition-edge: var(--glass-edge, var(--line));
+  --inbox-composition-panel: var(--surface);
+  --inbox-composition-history: #f1f5f2;
+  --inbox-composition-action: #216745;
+  --inbox-composition-action-text: #fff;
+}
+html[data-theme="dark"] #view-inbox {
+  --inbox-composition-panel: #151d18;
+  --inbox-composition-history: #101713;
+  --inbox-composition-action: #a6e37e;
+  --inbox-composition-action-text: #142717;
+}
+#app-shell #view-inbox :is(.conversation-column, .detail-column, .conversation-tools, .chat-header, .chat-composer, .contact-detail-heading) {
+  background: var(--inbox-composition-panel);
+  border-color: var(--inbox-composition-edge);
+}
+#view-inbox .conversation-column { container-type: inline-size; min-width: 0; }
+#view-inbox .conversation-tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 12px;
+}
+#view-inbox .conversation-tools-heading {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 0;
+  margin: 0 0 3px;
+}
+#view-inbox .conversation-tools-heading > div { min-width: 0; }
+#view-inbox .conversation-tools-heading > div > strong {
+  font: 730 1rem / 1.15 var(--workspace-display);
+}
+#view-inbox .conversation-tools-heading > div > :is(span, .inbox-live-state) {
+  display: inline-block;
+  font-size: .66rem;
+  margin: 4px 4px 0 0;
+}
+#view-inbox .new-manual-conversation {
+  flex: 0 0 auto;
+  margin: 0;
+  min-height: 34px;
+  padding: 0 8px;
+  white-space: nowrap;
+  border-radius: 8px;
+}
+#app-shell #view-inbox :is(.new-manual-conversation, .composer-actions .send-button) {
+  background: var(--inbox-composition-action);
+  border-color: transparent;
+  color: var(--inbox-composition-action-text);
+}
+#app-shell #view-inbox :is(.new-manual-conversation, .composer-actions .send-button) svg {
+  color: inherit;
+  background: none;
+  box-shadow: none;
+}
+#view-inbox .inbox-search { margin: 0; }
+#view-inbox .inbox-search input { min-height: 36px; }
+#view-inbox .inbox-filters { gap: 4px; }
+#view-inbox .inbox-filters .filter-chip {
+  min-height: 32px;
+  padding-inline: 6px;
+  border: 1px solid var(--inbox-composition-edge);
+  border-radius: 7px;
+  font-size: .66rem;
+}
+#view-inbox .inbox-filters .filter-chip.active {
+  background: var(--lime-soft);
+  color: var(--text);
+}
+#view-inbox .inbox-origin-filter {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+#view-inbox .inbox-origin-filter select {
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px 6px;
+  border-radius: 7px;
+  font-size: .65rem;
+  text-overflow: ellipsis;
+}
+#view-inbox .inbox-folder-control {
+  position: relative;
+  flex: 0 0 auto;
+}
+#view-inbox .inbox-folder-control > summary {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 32px;
+  border: 1px solid var(--inbox-composition-edge);
+  border-radius: 7px;
+  cursor: pointer;
+  list-style: none;
+}
+#view-inbox .inbox-folder-control > summary::-webkit-details-marker { display: none; }
+#view-inbox .inbox-folder-control > summary svg { width: 14px; height: 14px; }
+#view-inbox .inbox-folder-control[open] > summary { background: var(--lime-soft); }
+#view-inbox .inbox-folder-control .inbox-folder-label {
+  position: absolute;
+  z-index: 7;
+  right: 0;
+  top: calc(100% + 6px);
+  display: grid;
+  width: min(180px, 68vw);
+  padding: 8px;
+  margin: 0;
+  gap: 4px;
+  border: 1px solid var(--inbox-composition-edge);
+  border-radius: 9px;
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+}
+#view-inbox .inbox-folder-control select { min-width: 0; margin: 0; }
+
+/* The row shows the message and classification. Editing actions live in its menu. */
+#view-inbox #conversation-list > .conversation-row {
+  min-height: 0;
+  border-color: var(--inbox-composition-edge);
+}
+#view-inbox .conversation-open {
+  grid-template-columns: 36px minmax(0,1fr) auto;
+  gap: 4px 8px;
+  padding: 9px 11px 3px;
+}
+#view-inbox .conversation-open > .contact-avatar { width: 34px; height: 34px; }
+#view-inbox .inbox-row-heading { grid-area: 1 / 2; }
+#view-inbox .inbox-row-heading strong { min-width: 0; font-size: .77rem; }
+#view-inbox .inbox-row-preview p { margin: 0; max-width: 100%; font-size: .69rem; }
+#view-inbox .conversation-open > .conversation-meta { grid-area: 1 / 3 / span 2; }
+#view-inbox .conversation-open > .conversation-meta time { font-size: .6rem; }
+#view-inbox .conversation-open .unread { margin-top: 3px; }
+#view-inbox .inbox-row-classification {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 24px;
+  padding: 0 36px 5px 55px;
+  min-width: 0;
+}
+#view-inbox .inbox-row-classification .inbox-funnel-positions {
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+#view-inbox .inbox-row-classification .inbox-funnel-positions small,
+#view-inbox .inbox-row-classification .inbox-funnel-missing {
+  font-size: .61rem;
+  margin-top: 0;
+}
+#view-inbox .inbox-row-classification .inbox-funnel-missing {
+  background: var(--surface-soft);
+  border-radius: 4px;
+  padding: 2px 5px;
+}
+#view-inbox .inbox-row-classification .inbox-business-summary {
+  display: inline-flex;
+  padding: 0;
+}
+#view-inbox .inbox-row-classification .inbox-contact-type {
+  font-size: .61rem;
+  padding: 2px 5px;
+  min-height: 20px;
+}
+#view-inbox .inbox-row-menu {
+  bottom: 5px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  min-width: 26px;
+  min-height: 24px;
+  padding: 0;
+}
+#view-inbox .inbox-row-menu svg { width: 14px; height: 14px; }
+#view-inbox .inbox-load-more:has([data-load-inbox][hidden]) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+@media (hover: hover) {
+  #view-inbox .conversation-row:not(:hover, :focus-within, .active) .inbox-row-menu {
+    opacity: .42;
+  }
+}
+
+/* A quiet history area and a single clear send action. */
+#app-shell #view-inbox :is(.chat-column, .messages) {
+  background: var(--inbox-composition-history);
+}
+#view-inbox .chat-header { min-height: 57px; padding: 8px 12px; gap: 8px; }
+#view-inbox .chat-header > .contact-avatar { width: 35px; height: 35px; }
+#view-inbox .chat-header-actions { gap: 4px; }
+#view-inbox .chat-header-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 32px;
+  padding-inline: 6px;
+  border: 1px solid var(--inbox-composition-edge);
+  border-radius: 8px;
+}
+#view-inbox :is(.chat-header-actions, .composer-actions, .composer-leading) button svg {
+  width: 15px;
+  height: 15px;
+}
+#view-inbox .message-tools-bar { padding-block: 4px; }
+#view-inbox .messages { padding: 15px clamp(12px, 2vw, 27px); }
+#view-inbox .messages .message { max-width: min(78%, 660px); margin-bottom: 9px; }
+#view-inbox .messages .message > .avatar { display: none; }
+#view-inbox .messages .message .message-bubble { border-radius: 11px; padding: 7px 10px; }
+#view-inbox .messages .message-bubble::before,
+#view-inbox .messages .message-bubble::after { content: none; }
+#view-inbox .messages .date-divider { background: transparent; box-shadow: none; }
+#view-inbox #message-form { padding: 8px 10px; }
+#view-inbox .composer-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+#view-inbox .composer-toolbar .mode-banner {
+  order: -1;
+  flex: 1 1 110px;
+  justify-content: flex-start;
+  justify-self: start;
+  max-width: 100%;
+  padding: 3px 0;
+  margin: 0;
+  background: transparent;
+}
+#view-inbox .composer-toolbar .composer-settings {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+#view-inbox .composer-toolbar .message-signature-button { margin: 0; }
+#view-inbox .composer-box { gap: 5px; }
+#view-inbox .composer-box textarea {
+  background: var(--inbox-composition-history);
+  border: 1px solid var(--inbox-composition-edge);
+}
+#view-inbox .composer-actions .send-button {
+  min-width: 37px;
+  width: 37px;
+  height: 37px;
+  padding: 0;
+  border-radius: 9px;
+}
+#view-inbox .composer-actions .send-button > span { display: none; }
+
+/* Contact basics first. Secondary controls are grouped beneath them. */
+#view-inbox .contact-detail-heading { gap: 6px; padding: 8px 10px; min-height: 49px; }
+#view-inbox .contact-detail-heading > strong {
+  flex: 1;
+  font: 720 .9rem / 1.2 var(--workspace-display);
+}
+#view-inbox .contact-detail-heading .detail-edit-button { white-space: nowrap; min-height: 28px; }
+#view-inbox .contact-detail-heading .detail-close { width: 28px; height: 28px; flex-basis: 28px; }
+#view-inbox .detail-profile {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: start;
+  padding: 10px;
+}
+#view-inbox .detail-profile > div { min-width: 0; }
+#view-inbox .detail-profile > .contact-avatar { width: 37px; height: 37px; margin: 0; }
+#view-inbox .detail-profile p { margin: 3px 0 0; }
+#view-inbox .detail-section { padding: 10px; }
+#view-inbox .detail-section h4 {
+  margin-block: 0 6px;
+  font-size: .74rem;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--text);
+}
+#view-inbox .detail-field {
+  gap: 8px;
+  align-items: start;
+  padding-block: 4px;
+}
+#view-inbox .detail-field :is(span,strong) { font-size: .69rem; }
+#view-inbox .detail-field strong { min-width: 0; text-align: end; overflow-wrap: anywhere; }
+#view-inbox .inbox-contact-business-name { display: block; font-size: .78rem; overflow-wrap: anywhere; }
+#view-inbox .inbox-contact-business-tags { display: flex; justify-content: space-between; gap: 4px; flex-wrap: wrap; margin-block: 5px; }
+#view-inbox :is(.contact-extra-details, .contact-detail-options) > summary {
+  padding-block: 5px;
+  font-size: .68rem;
+  color: var(--muted);
+  cursor: pointer;
+}
+#view-inbox .contact-extra-details > summary { padding: 10px; }
+#view-inbox .contact-detail-section .contact-detail-options { margin-bottom: 4px; }
+
+@media (min-width: 1121px) {
+  #view-inbox .inbox-layout:not(.details-hidden):has(.detail-column) { --contact-panel-size: clamp(242px, 21vw, 308px); }
+  #view-inbox .detail-column { width: 100%; }
+}
+@media (max-width: 560px) {
+  #view-inbox .conversation-tools { padding: 10px; }
+  #view-inbox .messages .message { max-width: 88%; }
+  #view-inbox .composer-toolbar .composer-settings { width: auto; }
+  #view-inbox .chat-header-actions button { min-width: 32px; }
+  #view-inbox .chat-header-actions #schedule-conversation > span { display: none; }
+  #view-inbox :is(.chat-header-actions button, .conversation-tools button, .inbox-folder-control > summary) { min-height: 38px; }
+}

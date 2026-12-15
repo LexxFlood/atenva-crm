@@ -84,8 +84,8 @@ test('the actual lazy binding rejects late company, user, session, navigation, c
  for(const invalidate of [f=>f.state.user.companyId++,f=>f.state.user.id++,f=>f.context.csrfToken='session-b',f=>f.context.navigationToken++,f=>f.state.selectedConversation={id:15},f=>f.state.user.permissions['conversations.edit']=false]){const pending=Promise.withResolvers(),f=appFixture(()=>pending.promise),mounting=f.actions.mount();await tick();invalidate(f);const before=f.root.innerHTML;pending.resolve(choices());await mounting;assert.equal(f.root.innerHTML,before);assert.equal(f.scheduled.length,0);assert.equal(f.toasts.length,0);}
 });
 
-test('the transfer field remains immediately below the deal section in every conversation channel',()=>{
- const markup=source.slice(source.indexOf('function renderContactDetail('),source.indexOf('\nconst contactOwnerTransferBindings='));assert.ok(markup.indexOf('data-contact-business-section')<markup.indexOf('id="contact-owner-transfer"'));assert.ok(markup.indexOf('id="contact-owner-transfer"')<markup.indexOf('data-contact-summary'));assert.doesNotMatch(markup.slice(markup.indexOf('data-contact-business-section'),markup.indexOf('id="contact-owner-transfer"')),/channel==='instagram'/);
+test('the transfer field stays available in contact options on every conversation channel',()=>{
+ const markup=source.slice(source.indexOf('function renderContactDetail('),source.indexOf('\nconst contactOwnerTransferBindings='));assert.ok(markup.indexOf('data-contact-business-section')<markup.indexOf('id="contact-owner-transfer"'));assert.ok(markup.indexOf('id="contact-owner-transfer"')<markup.indexOf('data-contact-summary'));assert.match(markup,/<details class="contact-extra-details">[\s\S]*?<div class="detail-section contact-owner-transfer" id="contact-owner-transfer">/);
 });
 
 

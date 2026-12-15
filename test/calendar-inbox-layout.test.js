@@ -9,5 +9,5 @@ test('calendar distinguishes meetings from internal tasks, including mirrored ta
  const items=[meeting,manual,task];assert.deepEqual(filterCalendarEntries(items,'meeting'),[meeting,manual]);assert.deepEqual(filterCalendarEntries(items,'task'),[task]);assert.equal(filterCalendarEntries(items),items);
 });
 test('inbox divider preserves readable chat and contact panel widths',()=>{
- assert.equal(inboxWidth(100,1200,300),240);assert.equal(inboxWidth(1000,1200,300),572);assert.equal(inboxWidth(1000,1200),672);assert.equal(inboxWidth('420',1200,300),420);assert.equal(inboxWidth(null,1200),320);assert.equal(inboxWidth('bad',1200),320);assert.equal(inboxWidth(420,900,300),272);
+ assert.equal(inboxWidth(100,1200,300),240);assert.equal(inboxWidth(1000,1200,300),572);assert.equal(inboxWidth(1000,1200),672);assert.equal(inboxWidth('420',1200,300),420);assert.equal(inboxWidth(null,1200),292);assert.equal(inboxWidth('bad',1200),292);assert.equal(inboxWidth(420,900,300),272);
 });
