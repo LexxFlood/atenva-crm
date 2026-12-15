@@ -1269,6 +1269,8 @@ async function renderOverview({background=false,reuseRead=false}={}) {
   const host=document.querySelector('#view-overview'),snapshot=JSON.stringify([scope,query.toString(),dashboard]);
   if(background&&overviewLayoutController&&snapshot===overviewSnapshot&&overviewSnapshotContext?.isCurrent()){reportsSync.commit(dataRevision);host.classList.remove('is-loading');return;}
   const scrollTop=host.scrollTop,scrollLeft=host.scrollLeft,paintVersion=++overviewPaintVersion;
+  const scrollableLists=['.conversation-preview-list','.activity-list'];
+  const listOffsets=background?scrollableLists.map(selector=>host.querySelector(selector)?.scrollTop||0):[];
   previous?.dispose();if(overviewLayoutController===previous)overviewLayoutController=null;
   state.dashboard=dashboard;state.dashboardPreferences=dashboard.preferences;
   const { metrics, recentActivities, tasks, conversations } = state.dashboard;
@@ -1307,7 +1309,7 @@ async function renderOverview({background=false,reuseRead=false}={}) {
       <div>
         <div class="panel" data-overview-section="conversations" style="margin-bottom:17px">
           <div class="panel-header"><div><h3>Conversas para acompanhar</h3><span>Atendimentos abertos com atividade no período</span></div><button class="link-button" data-view-link="inbox">Abrir caixa de entrada</button></div>
-          <div class="conversation-preview-list">
+          <div class="conversation-preview-list" tabindex="0" role="region" aria-label="Conversas para acompanhar">
             ${conversations.map(c => `<button class="conversation-preview conversation-row" data-open-conversation="${c.id}">
               ${contactAvatar(c)}
               <span><strong>${escapeHtml(contactDisplayName(c))} <small style="color:var(--muted);font-weight:500">· ${escapeHtml(c.company || '')}</small></strong><p>${escapeHtml(c.last_message)}</p></span>
@@ -1324,7 +1326,7 @@ async function renderOverview({background=false,reuseRead=false}={}) {
         </div>
         <div class="panel" data-overview-section="activity">
           <div class="panel-header"><div><h3>Atividade recente</h3><span>Decisões e alterações registradas no período</span></div></div>
-          <div class="activity-list">${recentActivities.slice(0, 6).map(item => `<div class="activity-item">${item.contact_id ? contactAvatar({name:item.contact_name,phone:item.phone,whatsapp_id:item.whatsapp_id,profile_picture_url:item.profile_picture_url},'conversation-avatar activity-contact-avatar') : `<span class="activity-icon">${icon(item.actor_type === 'ai' ? 'spark' : 'check')}</span>`}<div><strong>${escapeHtml(item.contact_name ? contactDisplayName({name:item.contact_name,phone:item.phone}) : 'Sistema')}</strong><span>${escapeHtml(item.description)}</span></div><time>${relativeTime(item.created_at)}</time></div>`).join('')}</div>
+          <div class="activity-list" tabindex="0" role="region" aria-label="Atividade recente">${recentActivities.map(item => `<div class="activity-item">${item.contact_id ? contactAvatar({name:item.contact_name,phone:item.phone,whatsapp_id:item.whatsapp_id,profile_picture_url:item.profile_picture_url},'conversation-avatar activity-contact-avatar') : `<span class="activity-icon">${icon(item.actor_type === 'ai' ? 'spark' : 'check')}</span>`}<div><strong>${escapeHtml(item.contact_name ? contactDisplayName({name:item.contact_name,phone:item.phone}) : 'Sistema')}</strong><span>${escapeHtml(item.description)}</span></div><time>${relativeTime(item.created_at)}</time></div>`).join('')}</div>
         </div>
       </div>
     </div>
@@ -1341,7 +1343,7 @@ async function renderOverview({background=false,reuseRead=false}={}) {
   document.querySelectorAll('[data-overview-task]').forEach(button=>button.onclick=async()=>{try{const task=await api('/api/tasks/'+button.dataset.overviewTask);await openTaskModal(null,task);}catch(error){toast('Não foi possível abrir a tarefa',error.message,'error');}});
   document.querySelectorAll('[data-complete-task]').forEach(button => button.addEventListener('click', () => completeTask(button.dataset.completeTask)));
   document.querySelectorAll('[data-open-conversation]').forEach(button => button.addEventListener('click', () => navigate('inbox', Number(button.dataset.openConversation))));
-  reportsSync.commit(dataRevision);overviewSnapshot=snapshot;overviewSnapshotContext=context;host.classList.remove('is-loading');if(background){host.scrollTop=scrollTop;host.scrollLeft=scrollLeft;}
+  reportsSync.commit(dataRevision);overviewSnapshot=snapshot;overviewSnapshotContext=context;host.classList.remove('is-loading');if(background){host.scrollTop=scrollTop;host.scrollLeft=scrollLeft;for(const [index,offset] of listOffsets.entries()){const list=host.querySelector(scrollableLists[index]);if(list)list.scrollTop=offset;}}
 }
 
 function updateDashboardRange() {

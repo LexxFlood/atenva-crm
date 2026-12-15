@@ -1,7 +1,7 @@
 import {blockColumns,blockGap,maxBlockY,resolveBlockLayout,reflowBlockLayout,resizeBlockRect} from './block-layout-geometry.js';
 function styles(){if(document.querySelector('#block-canvas-style')||getComputedStyle(document.documentElement).getPropertyValue('--block-canvas-ready').trim()==='1')return;const link=document.createElement('link');link.id='block-canvas-style';link.rel='stylesheet';link.href='/assets/block-canvas.css?v=20261202';document.head.append(link);}
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
-export function bindBlockCanvas({grid,entries,getConfig,onChange,onCommit,onReorder,equalHeightPair=[],deferInitialRefresh=false,isEditing=()=>false,isCurrent=()=>grid.isConnected}){
+export function bindBlockCanvas({grid,entries,getConfig,onChange,onCommit,onReorder,equalHeightPairs=[],deferInitialRefresh=false,isEditing=()=>false,isCurrent=()=>grid.isConnected}){
  styles();const abort=new AbortController(),byId=new Map(entries.map(entry=>[entry.id,entry])),byNode=new Map(entries.map(entry=>[entry.node,entry])),originalHeight=new Map();
  let destroyed=false,active=null,frame=null,refreshFrame=null,scrollFrame=null,rects=[],compact=false,lastWidth=-1,layoutUnit=1;
  const setStyle=(node,name,value)=>{if(node.style.getPropertyValue(name)!==value)node.style.setProperty(name,value);};
@@ -44,8 +44,9 @@ export function bindBlockCanvas({grid,entries,getConfig,onChange,onCommit,onReor
   try{
    const measured=measure();
    let next=resolveBlockLayout(measured);
-   const [first,second]=equalHeightPair.map(id=>next.find(rect=>rect.id===id));
-   if(!compact&&first?.autoHeight&&second?.autoHeight&&first.y===second.y){
+   for(const pair of compact?[]:equalHeightPairs){
+    const [first,second]=pair.map(id=>next.find(rect=>rect.id===id));
+    if(!first?.autoHeight||!second?.autoHeight||first.y!==second.y||first.height===second.height)continue;
     const height=Math.max(first.height,second.height);
     for(const rect of measured){
      if(rect.id!==first.id&&rect.id!==second.id)continue;

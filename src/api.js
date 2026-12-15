@@ -476,7 +476,7 @@ function dashboard(url, companyId) {
     GROUP BY s.id ORDER BY s.local_position`, [companyId,companyId]);
   const recentActivities = all(`SELECT a.*, ct.name AS contact_name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS contact_display_name, ct.company, ct.phone, ct.whatsapp_id, ct.profile_picture_url
     FROM activities a LEFT JOIN contacts ct ON ct.id=a.contact_id
-    WHERE ct.company_id=? AND ${commercialContactSql('ct')} AND ${reportDateSql('a.created_at')} BETWEEN ? AND ? ORDER BY a.created_at DESC LIMIT 8`, [companyId,range.start,range.end]);
+    WHERE ct.company_id=? AND ${commercialContactSql('ct')} AND ${reportDateSql('a.created_at')} BETWEEN ? AND ? ORDER BY a.created_at DESC,a.id DESC`, [companyId,range.start,range.end]);
   const tasks = all(`SELECT t.*, ct.name AS contact_name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS contact_display_name, ct.company, u.name AS assigned_name
     FROM tasks t LEFT JOIN contacts ct ON ct.id=t.contact_id AND ct.company_id=t.company_id LEFT JOIN users u ON u.id=t.assigned_to
     WHERE t.company_id=? AND t.status='pending' AND ${internalTaskSql('t')} AND (t.contact_id IS NULL OR (ct.id IS NOT NULL AND ${commercialContactSql('ct')})) AND ${reportDateSql('COALESCE(t.due_at,t.created_at)')} BETWEEN ? AND ? ORDER BY t.due_at IS NULL,t.due_at,t.id LIMIT 8`, [companyId,range.start,range.end]);
@@ -528,7 +528,7 @@ function dashboard(url, companyId) {
       FROM approved_deals d JOIN contacts ct ON ct.id=d.contact_id JOIN pipeline_stages s ON s.id=d.stage_id
       WHERE ct.company_id=? AND ${commercialDealSql('d','ct')} AND d.status='open' ORDER BY d.created_at DESC LIMIT 6`, [companyId])
   };
-  return { metrics, stages, recentActivities, tasks, conversations: conversationList(companyId, { limit: 5, report:true,range }), trend, range, metricDetails,lead_channels,loss_reasons:lossReasonMetrics(companyId,range) };
+  return { metrics, stages, recentActivities, tasks, conversations: conversationList(companyId, { report:true,range }), trend, range, metricDetails,lead_channels,loss_reasons:lossReasonMetrics(companyId,range) };
 }
 
 function conversationAgentFields(companyId,conversation){
