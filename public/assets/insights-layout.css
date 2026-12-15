@@ -253,3 +253,84 @@ html[data-theme=dark] #view-qualification .insights-format-trigger:not([data-sel
 #view-qualification .insights-report-heading[data-filters-expanded="true"] .insights-filter-content {
   padding-top: 14px;
 }
+
+/* Stronger reflections and calmer accents for the overview. */
+#app-shell #view-overview {
+  --overview-glass-glint: rgb(255 255 255 / 62%);
+  --overview-glass-tint: rgb(108 169 137 / 20%);
+  --traffic-incoming: #a7d963;
+  --traffic-outgoing: #aa94ef;
+}
+html[data-theme="dark"] #app-shell #view-overview {
+  --overview-glass-glint: rgb(213 248 226 / 19%);
+  --overview-glass-tint: rgb(89 164 125 / 27%);
+}
+#app-shell #view-overview :is(.panel, .metric-card):not([data-overview-block="sales_value_cents"]) {
+  background:
+    radial-gradient(ellipse at 6% 0%, var(--overview-glass-tint), transparent 66%),
+    linear-gradient(136deg, var(--overview-glass-glint), transparent 52%),
+    var(--glass-card);
+  border-color: color-mix(in srgb, var(--glass-edge), var(--overview-glass-glint) 40%);
+  box-shadow: inset 0 1px var(--overview-glass-glint), var(--glass-shadow);
+}
+#app-shell #view-overview .metric-icon {
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--glass-edge);
+}
+#app-shell #view-overview :is(.bar-group .bars, .chart-legend, .pie-legend-list) .received {
+  background-color: var(--traffic-incoming);
+}
+#app-shell #view-overview :is(.bar-group .bars, .chart-legend, .pie-legend-list) .sent {
+  background-color: var(--traffic-outgoing);
+}
+#app-shell #view-overview .pie-sector.received { stroke: var(--traffic-incoming); }
+#app-shell #view-overview .pie-sector.sent { stroke: var(--traffic-outgoing); }
+
+#view-qualification .report-view-selector {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 0 14px;
+  padding: 4px;
+  border: 1px solid var(--glass-edge, var(--line));
+  border-radius: 12px;
+  background: var(--glass-card, var(--surface));
+}
+#view-qualification .report-view-selector[hidden],
+#view-qualification .report-view-selector button[hidden] { display: none; }
+#view-qualification .report-view-selector button {
+  min-height: 34px;
+  padding: 6px 12px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: .75rem;
+  cursor: pointer;
+}
+#view-qualification .report-view-selector button[aria-pressed="true"] {
+  background: var(--lime-soft);
+  border-color: var(--glass-edge, var(--line));
+  color: var(--text);
+}
+#view-qualification .report-view-selector button:focus-visible {
+  outline: 2px solid var(--green-600);
+  outline-offset: -2px;
+}
+#view-qualification .insights-reading-grid[data-report-view="summary"] .insights-funnel-explanation,
+#view-qualification .insights-reading-grid[data-report-view="summary"] + .insights-report-footnote { display: none; }
+#view-qualification .insights-reading-grid[data-report-view="summary"] > [data-presentation-kind="metric"] .insights-report-value {
+  font-size: clamp(1.15rem, 2.4vw, 1.85rem);
+}
+#view-qualification .insights-reading-grid[data-report-view="details"] > [data-presentation-kind="records"] {
+  grid-column: 1 / -1 !important;
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  #app-shell #view-overview {
+    --overview-glass-glint: transparent;
+    --overview-glass-tint: transparent;
+  }
+}

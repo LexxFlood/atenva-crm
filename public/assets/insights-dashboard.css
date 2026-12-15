@@ -23,10 +23,10 @@
 .insights-month>span{font-size:.6875rem;color:var(--muted)}
 .insights-month-track{height:140px;display:flex;flex-direction:column;justify-content:end;margin:0 auto;width:70%;max-width:52px;border-bottom:1px solid var(--line)}
 .insights-month-track i{display:block;flex-shrink:0}
-.insights-month-track .open{background:#7ac978}.insights-month-track .won{background:#205e45}.insights-month-track .lost{background:#c88c65}
+.insights-month-track .open{background:#a391e8}.insights-month-track .won{background:#84c987}.insights-month-track .lost{background:#e5a277}
 .insights-chart-legend{display:flex;flex-wrap:wrap;gap:14px;font-size:.6875rem;color:var(--muted)}
-.insights-chart-legend span:before{content:'';display:inline-block;width:8px;height:8px;margin-right:5px;border-radius:2px;background:#7ac978}
-.insights-chart-legend .won:before{background:#205e45}.insights-chart-legend .lost:before{background:#c88c65}
+.insights-chart-legend span:before{content:'';display:inline-block;width:8px;height:8px;margin-right:5px;border-radius:2px;background:#a391e8}
+.insights-chart-legend .won:before{background:#84c987}.insights-chart-legend .lost:before{background:#e5a277}
 .insights-report details{margin-top:12px;font-size:.75rem}.insights-report summary{cursor:pointer;color:var(--green-700)}
 .insights-rank{display:grid;gap:14px;margin-bottom:18px}
 .insights-rank>div{display:grid;grid-template-columns:minmax(80px,1fr) minmax(40px,1fr) auto;align-items:center;gap:10px;font-size:.75rem}
