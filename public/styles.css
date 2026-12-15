@@ -102,7 +102,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .brand strong { display: block; font-size: 1.125rem; letter-spacing: -.5px; }
 .brand small { display: block; margin-top: 1px; color: var(--muted); font-size: 0.5625rem; letter-spacing: 1.5px; text-transform: uppercase; font-weight: 750; }
 .main-nav { display: flex; flex:1 1 auto; min-height:0; flex-direction: column; gap: 4px; overflow-y:auto; overscroll-behavior:contain; scrollbar-gutter:stable; padding-right:3px; }
-.main-nav::-webkit-scrollbar{width:5px}.main-nav::-webkit-scrollbar-thumb{border-radius:99px;background:var(--line-strong)}
 .nav-label { padding: 23px 12px 8px; color: var(--muted-2); font-size: 0.625rem; font-weight: 750; letter-spacing: 1.1px; text-transform: uppercase; }
 .nav-item { width: 100%; border: 0; background: transparent; display: flex; align-items: center; gap: 12px; padding: 11px 12px; border-radius: 11px; cursor: pointer; color: #59625b; font-size: 0.8125rem; font-weight: 600; text-align: left; transition: .18s ease; }
 .nav-item:hover { background: #f1f5ee; color: var(--text); }
@@ -1941,3 +1940,34 @@ html[data-theme="dark"] .message-bubble a.message-link{color:#7dcfff}
 #edit-pipeline-form [data-pipeline-archive-confirm] .modal-actions{position:static;margin-top:14px;padding:0;background:transparent;box-shadow:none}
 #edit-pipeline-form #confirm-delete-pipeline{min-height:44px;padding:10px 14px;font-size:.9375rem;line-height:1.4}
 @media(max-width:520px){#edit-pipeline-form .pipeline-stage-actions{gap:8px}}
+
+/* Shared scrollbars for both page and panel scrolling. */
+:root {
+  --scroll-thumb: #00000042;
+  --scroll-thumb-hover: #00000070;
+}
+html[data-theme="dark"] {
+  --scroll-thumb: #ffffff42;
+  --scroll-thumb-hover: #ffffff70;
+}
+@media (forced-colors: none) {
+  * { scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent; }
+  *:is(:hover, :focus-within) { scrollbar-color: var(--scroll-thumb-hover) transparent; }
+
+  @supports selector(::-webkit-scrollbar) {
+    /* Chromium uses the native scrollbar when either standard property is non-auto. */
+    * { scrollbar-width: auto !important; scrollbar-color: auto; }
+    *:is(:hover, :focus-within) { scrollbar-color: auto; }
+    ::-webkit-scrollbar { width: 7px; height: 7px; }
+    ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+    ::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+    ::-webkit-scrollbar-thumb {
+      border: 1px solid transparent;
+      border-radius: 999px;
+      background: var(--scroll-thumb) padding-box;
+    }
+    ::-webkit-scrollbar-thumb:hover, ::-webkit-scrollbar-thumb:active {
+      background-color: var(--scroll-thumb-hover);
+    }
+  }
+}
