@@ -1694,7 +1694,8 @@ async function loadInboxHoveredMessage(snippet,signal){
 function conversationRow(c,selectedId){
   return `<div class="conversation-row ${c.id === selectedId ? 'active' : ''}" data-inbox-row="${c.id}"><button type="button" class="conversation-open" data-conversation="${c.id}">
     ${contactAvatar(c)}
-    <span class="inbox-row-preview"><strong>${escapeHtml(contactDisplayName(c))}</strong><p data-inbox-message-preview ${c.last_preview_message_id&&Array.from(String(c.last_message||'')).length>=300?`data-inbox-preview-message="${Number(c.last_preview_message_id)}"`:''}>${escapeHtml(inboxMessagePreviewText(c.last_message,c.last_sender,c))}</p>${inboxFunnelPositionHtml(c)}</span>
+    <span class="inbox-row-heading"><strong>${escapeHtml(contactDisplayName(c))}</strong>${inboxFunnelPositionHtml(c)}</span>
+    <span class="inbox-row-preview"><p data-inbox-message-preview ${c.last_preview_message_id&&Array.from(String(c.last_message||'')).length>=300?`data-inbox-preview-message="${Number(c.last_preview_message_id)}"`:''}>${escapeHtml(inboxMessagePreviewText(c.last_message,c.last_sender,c))}</p></span>
     <span class="conversation-meta"><time data-inbox-time="${escapeHtml(c.last_message_at||'')}">${relativeTime(c.last_message_at)}</time><span class="inbox-row-flags">${c.inbox_preferences?.pinned?'📌':''}${c.inbox_preferences?.favorite?'★':''}${c.inbox_preferences?.muted_until?`<span data-inbox-muted-until="${escapeHtml(c.inbox_preferences.muted_until)}">${c.inbox_preferences.muted_until==='forever'||Date.parse(c.inbox_preferences.muted_until)>Date.now()?'🔕':''}</span>`:''}${c.inbox_blocked?'⊘':''}</span>${c.unread_count ? `<b class="unread">${c.unread_count}</b>` : ''}</span></button>${inboxBusinessPill(c)}<button type="button" class="inbox-row-menu" data-inbox-menu aria-label="Opções da conversa com ${escapeHtml(contactDisplayName(c))}" aria-haspopup="menu" aria-expanded="false">⌄</button>
   </div>`;
 }
