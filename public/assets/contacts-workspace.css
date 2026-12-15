@@ -32,3 +32,94 @@
  #view-contacts #contact-toolbar-selection{grid-column:1/-1;margin:0;white-space:normal}
  #view-contacts .contact-selection-actions>button{min-height:44px;height:auto;min-width:0;padding:10px}
 }
+
+/* Compact contact directory, matching the conversation workspace. */
+#app-shell #view-contacts .table-panel {
+  background: var(--glass-card);
+  border-color: var(--glass-edge);
+  border-radius: 14px;
+}
+#view-contacts .contact-section-head { gap: 10px; margin-bottom: 12px; }
+#view-contacts .contact-section-head > div:first-child { flex-basis: 100px; }
+#view-contacts .contact-transfer-actions { gap: 5px; }
+#view-contacts .contact-transfer-actions > button {
+  min-height: 34px;
+  height: auto;
+  padding: 5px 9px;
+  font-size: .75rem;
+}
+html[data-theme="dark"] #app-shell #view-contacts #new-manual-conversation {
+  background: #a6e37e;
+  border-color: transparent;
+  color: #142717;
+}
+#app-shell #view-contacts #new-manual-conversation svg { color: inherit; }
+#view-contacts .contact-toolbar { gap: 8px; padding: 9px 11px; }
+#view-contacts .contact-search-group {
+  grid-template-columns: minmax(145px, 1fr) minmax(100px, 138px) minmax(132px, 205px);
+  flex-basis: 100%;
+  gap: 6px;
+  max-width: none;
+}
+#view-contacts .contact-search-group :is(select,input) {
+  height: 35px;
+  min-height: 35px;
+  font-size: .76rem;
+  border-color: var(--glass-edge);
+}
+#view-contacts .contact-search-group .inbox-search svg { top: 10px; }
+#view-contacts .contact-selection-actions {
+  margin-left: 0;
+  justify-content: flex-start;
+  flex-basis: 100%;
+}
+#view-contacts .contact-selection-actions[hidden] { display: none; }
+#view-contacts .contact-selection-actions > button { height: 34px; min-height: 34px; font-size: .75rem; }
+#view-contacts .contact-filter-disclosure {
+  background: var(--glass-subtle);
+  border-color: var(--glass-edge);
+}
+#view-contacts .contact-filter-disclosure > .contact-filters-heading { padding: 8px 11px; min-height: 36px; }
+#view-contacts .contact-filter-body { padding: 0 11px 11px; }
+#view-contacts .contact-table { min-width: 785px; }
+#view-contacts .contact-table :is(td,th) {
+  padding: 7px 9px;
+  border-color: var(--glass-edge);
+}
+#view-contacts .contact-table th {
+  font-size: .68rem;
+  text-transform: none;
+  letter-spacing: 0;
+}
+#view-contacts .contact-table td { font-size: .75rem; }
+#view-contacts .contact-table :is(td,th):first-child { width: 36px; }
+#view-contacts .contact-table :is(td,th):nth-child(2) { min-width: 165px; }
+#view-contacts .contact-table :is(td,th):nth-child(3) { min-width: 95px; }
+#view-contacts .contact-cell {
+  gap: 8px;
+  white-space: nowrap;
+}
+#view-contacts .contact-cell > .contact-avatar {
+  width: 32px;
+  height: 32px;
+  margin: 0;
+  border-radius: 50%;
+}
+#view-contacts .contact-cell > span > strong { font-size: .8rem; }
+#view-contacts .contact-cell > span > span { font-size: .68rem; }
+#view-contacts .contact-table :is(.stage-badge,.funnel-badge,.acquisition-badge,.score-pill) {
+  padding: 3px 6px;
+  font-size: .65rem;
+}
+#view-contacts .contact-table .contact-row-clickable:is(:hover,:focus-within) {
+  background: color-mix(in srgb, var(--workspace-accent) 9%, var(--glass-card));
+}
+@media (max-width: 700px) {
+  #view-contacts .contact-transfer-actions { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  #view-contacts .contact-transfer-actions > button { min-height: 40px; }
+  #view-contacts .contact-transfer-actions > #new-manual-conversation { grid-row: 1; }
+  #view-contacts .contact-search-group { grid-template-columns: minmax(0,.8fr) minmax(0,1.2fr); }
+  #view-contacts .contact-search-group > .inbox-search { grid-column: 1 / -1; }
+  #view-contacts .contact-search-group :is(select,input) { min-height: 38px; }
+  #view-contacts .contact-search-group .inbox-search svg { top: 11px; }
+}
