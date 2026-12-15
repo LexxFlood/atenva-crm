@@ -28,7 +28,6 @@
 #view-overview .overview-operation-row:last-child{border-bottom:0}
 #view-overview .overview-operation-row dt{font-size:.8125rem;line-height:1.45;color:var(--muted);min-width:0;overflow-wrap:anywhere}
 #view-overview .overview-operation-row dd{margin:0;color:var(--text);font-size:1rem;line-height:1.3;font-weight:750;font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}
-#view-overview .overview-operation-note{margin:12px 0 0;color:var(--muted);font-size:.6875rem;line-height:1.6;overflow-wrap:anywhere}
 #view-overview .overview-chart-content{min-width:0;max-width:100%;box-sizing:border-box}
 .overview-catalog-dialog{box-sizing:border-box;width:min(760px,calc(100vw - 32px));max-height:calc(100dvh - 32px);overflow:auto}
 .overview-catalog-dialog .overview-catalog-search{display:grid;gap:7px;margin:14px 0;font-size:.75rem;color:var(--muted)}

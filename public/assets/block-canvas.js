@@ -1,7 +1,7 @@
 import {blockColumns,blockGap,maxBlockY,resolveBlockLayout,reflowBlockLayout,resizeBlockRect} from './block-layout-geometry.js';
 function styles(){if(document.querySelector('#block-canvas-style')||getComputedStyle(document.documentElement).getPropertyValue('--block-canvas-ready').trim()==='1')return;const link=document.createElement('link');link.id='block-canvas-style';link.rel='stylesheet';link.href='/assets/block-canvas.css?v=20261202';document.head.append(link);}
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
-export function bindBlockCanvas({grid,entries,getConfig,onChange,onCommit,onReorder,deferInitialRefresh=false,isEditing=()=>false,isCurrent=()=>grid.isConnected}){
+export function bindBlockCanvas({grid,entries,getConfig,onChange,onCommit,onReorder,equalHeightPair=[],deferInitialRefresh=false,isEditing=()=>false,isCurrent=()=>grid.isConnected}){
  styles();const abort=new AbortController(),byId=new Map(entries.map(entry=>[entry.id,entry])),byNode=new Map(entries.map(entry=>[entry.node,entry])),originalHeight=new Map();
  let destroyed=false,active=null,frame=null,refreshFrame=null,scrollFrame=null,rects=[],compact=false,lastWidth=-1,layoutUnit=1;
  const setStyle=(node,name,value)=>{if(node.style.getPropertyValue(name)!==value)node.style.setProperty(name,value);};
@@ -39,7 +39,24 @@ export function bindBlockCanvas({grid,entries,getConfig,onChange,onCommit,onReor
   const contentHeight=Math.max(0,...next.map(rect=>rect.y+rect.height));setStyle(grid,'height',compact?'':`${Math.max(contentHeight,active?.startHeight||0)}px`);
   if(active){const rect=next.find(item=>item.id===active.id);if(rect){for(const [name,value]of [['left',`${rect.x*layoutUnit}px`],['top',`${rect.y}px`],['width',`${Math.max(0,rect.span*layoutUnit-blockGap)}px`],['height',`${rect.height}px`]])setStyle(active.placeholder,name,value);const size=byId.get(active.id).node.querySelector('[data-block-size]');if(size)size.textContent=`${Math.round(rect.span/blockColumns*100)}% · ${Math.round(rect.height)} px`;}}
  }
- function refresh(){if(!valid()||active)return;try{const next=resolveBlockLayout(measure());alignNodes(next.map(item=>item.id));paint(next);}catch(error){live.textContent=error.message;}}
+ function refresh(){
+  if(!valid()||active)return;
+  try{
+   const measured=measure();
+   let next=resolveBlockLayout(measured);
+   const [first,second]=equalHeightPair.map(id=>next.find(rect=>rect.id===id));
+   if(!compact&&first?.autoHeight&&second?.autoHeight&&first.y===second.y){
+    const height=Math.max(first.height,second.height);
+    for(const rect of measured){
+     if(rect.id!==first.id&&rect.id!==second.id)continue;
+     rect.height=height;
+     setStyle(byId.get(rect.id).node,'height',`${height}px`);
+    }
+    next=resolveBlockLayout(measured);
+   }
+   alignNodes(next.map(item=>item.id));paint(next);
+  }catch(error){live.textContent=error.message;}
+ }
  function queueRefresh(){if(refreshFrame!==null||!valid()||active)return;refreshFrame=requestAnimationFrame(()=>{refreshFrame=null;refresh();});}
  function cancel(){
   if(!active)return;const previous=active;active=null;previous.placeholder.remove();grid.classList.remove('is-canvas-adjusting');if(previous.sizeLabel)previous.sizeLabel.textContent=previous.sizeText;if(frame!==null)cancelAnimationFrame(frame);frame=null;if(scrollFrame!==null)cancelAnimationFrame(scrollFrame);scrollFrame=null;
