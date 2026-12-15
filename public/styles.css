@@ -1971,3 +1971,51 @@ html[data-theme="dark"] {
     }
   }
 }
+
+/* Translucent navigation surfaces in the Atenva palette. */
+#app-shell {
+  --nav-glass: rgb(247 252 247 / 76%);
+  --nav-glass-edge: rgb(35 83 71 / 20%);
+  --nav-glass-reflection: rgb(255 255 255 / 82%);
+  --nav-glass-accent: rgb(98 166 135 / 30%);
+  --nav-glass-selected: linear-gradient(145deg, #2b6750, #123e2b);
+  background: radial-gradient(ellipse at left top, var(--nav-glass-accent), transparent 44%), var(--bg);
+}
+html[data-theme="dark"] #app-shell {
+  --nav-glass: rgb(5 31 32 / 74%);
+  --nav-glass-edge: rgb(142 182 155 / 28%);
+  --nav-glass-reflection: rgb(218 241 222 / 20%);
+  --nav-glass-accent: rgb(40 130 100 / 48%);
+  --nav-glass-selected: linear-gradient(145deg, #235347, #163832);
+}
+#app-shell > .sidebar {
+  background: linear-gradient(156deg, var(--nav-glass-accent), transparent 53%), var(--nav-glass);
+  border-right-color: var(--nav-glass-edge);
+}
+#app-shell > .sidebar .sidebar-bottom { background: transparent; }
+#app-shell > .main-content > .topbar {
+  background: linear-gradient(110deg, var(--nav-glass-accent), transparent 54%), var(--nav-glass);
+  border-bottom-color: var(--nav-glass-edge);
+}
+#app-shell > .sidebar .nav-item.active {
+  background: var(--nav-glass-selected);
+  color: #f2fbf4;
+  box-shadow: inset 0 1px 0 var(--nav-glass-reflection), inset 0 0 0 1px var(--nav-glass-edge);
+}
+#app-shell > .sidebar .nav-item:focus-visible {
+  outline: 2px solid var(--green-600);
+  outline-offset: -2px;
+}
+@supports (backdrop-filter: blur(1px)) {
+  #app-shell > .sidebar,
+  #app-shell > .main-content > .topbar {
+    backdrop-filter: blur(16px) saturate(125%);
+  }
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  #app-shell > .sidebar,
+  #app-shell > .main-content > .topbar {
+    background: var(--surface);
+    backdrop-filter: none;
+  }
+}
