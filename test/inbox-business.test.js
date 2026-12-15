@@ -9,3 +9,16 @@ test('origin filtering uses business origins rather than contact tags',async()=>
 test('foreign business and origin references are rejected without changing the binding',async()=>{const other=Number(run("INSERT INTO company_profiles(name,slug,status) VALUES('Outra','inbox-other','active')").lastInsertRowid);ensureCompanyPipelines(other);const foreignContact=Number(run("INSERT INTO contacts(company_id,name,phone) VALUES(?,'Outra','manual:other-origin')",[other]).lastInsertRowid),foreignStage=get("SELECT s.id FROM pipeline_stages s JOIN pipelines p ON p.id=s.pipeline_id WHERE s.company_id=? AND p.company_id=? AND p.kind<>'customers'",[other,other]).id,foreignDeal=Number(run("INSERT INTO deals(contact_id,stage_id,title) VALUES(?,?,'Outro')",[foreignContact,foreignStage]).lastInsertRowid);await assert.rejects(()=>api('PATCH',`/api/conversations/${conversation}/business-fields`,{deal_id:foreignDeal,expected_deal_uuid:'foreign'}),e=>e.statusCode===404);const source=leadSources(other)[0];await assert.rejects(()=>api('PATCH',`/api/conversations/${conversation}/business-fields`,{deal_id:second.id,expected_deal_uuid:second.workflow_uuid,lead_source_id:source.id}),e=>e.statusCode===400);assert.equal(get('SELECT deal_id FROM workflow_conversation_deals WHERE conversation_id=? AND is_primary=1',[conversation]).deal_id,deal.id);});
 test('stale business identity and revoked edit permission cannot change business metadata',async()=>{await assert.rejects(()=>api('PATCH',`/api/conversations/${conversation}/business-fields`,{deal_id:deal.id,expected_deal_uuid:'old',lead_temperature:'warm'}),e=>e.statusCode===409);await assert.rejects(()=>api('PATCH',`/api/conversations/${conversation}/business-fields`,{deal_id:deal.id,expected_deal_uuid:deal.workflow_uuid,lead_temperature:'warm'},{user:{id:2,companyId:1,role:'invalid'}}),e=>e.statusCode===403);});
 test('an archived selected origin remains available without scanning business usage counts',async()=>{const source=leadSources(1)[2];await api('PATCH',`/api/deals/${deal.id}`,{lead_source_id:source.id});run('UPDATE company_lead_sources SET is_active=0 WHERE id=?',[source.id]);const catalog=await api('GET','/api/lead-sources?catalog=1');assert.ok(catalog.find(s=>s.id===source.id&&!s.is_active));assert.equal(catalog[0].usage_count,undefined);await api('PATCH',`/api/conversations/${conversation}/business-fields`,{deal_id:deal.id,expected_deal_uuid:deal.workflow_uuid,lead_source_id:source.id,lead_temperature:'warm'});assert.equal(get('SELECT lead_source_id FROM deals WHERE id=?',[deal.id]).lead_source_id,source.id);});
+
+test('alterar a origem devolve a identidade da foto na resposta imediata e na caixa de entrada', async () => {
+ const photo='https://example.test/avatar.jpg';
+ run('UPDATE contacts SET whatsapp_id=?,profile_picture_url=? WHERE id=?',['5561999000123',photo,contact]);
+ const source=leadSources(1)[0];
+ const saved=await api('PATCH',`/api/conversations/${conversation}/business-fields`,{deal_id:deal.id,expected_deal_uuid:deal.workflow_uuid,lead_source_id:source.id});
+ const row=(await api('GET','/api/conversations')).find(item=>item.id===conversation);
+ for(const record of [saved,row]){
+  assert.equal(record.lead_source_id,source.id);
+  assert.equal(record.profile_picture_url,photo);
+  assert.equal(record.whatsapp_id,'5561999000123');
+ }
+});

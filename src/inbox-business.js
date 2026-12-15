@@ -29,7 +29,7 @@ export function attachConversationBusinesses(companyId,conversations){
  return conversations.map(c=>{const choices=byContact.get(c.contact_id)||[],open=choices.filter(d=>d.status==='open'),bound=byId.get(bindings.get(c.id)),business=bound?.contact_id===c.contact_id?bound:open.length===1?open[0]:choices.length===1?choices[0]:null;return {...c,business_deal_id:business?.id||null,business_deal_uuid:business?.workflow_uuid||null,business_count:choices.length,business,lead_source_id:business?.lead_source_id||null,lead_temperature:business?.lead_temperature||null,lead_source:sources.get(business?.lead_source_id)||null};});
 }
 function conversationContact(companyId,conversationId){
- const row=get(`SELECT c.id,c.contact_id,ct.name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS display_name,ct.phone,ct.custom_fields,ct.updated_at AS contact_updated_at,ct.commercial_type,ct.lifecycle,ct.qualification FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.company_id=?`,[conversationId,companyId]);
+ const row=get(`SELECT c.id,c.contact_id,ct.name,ct.whatsapp_profile_name,${contactNameSql('ct')} AS display_name,ct.phone,ct.whatsapp_id,ct.profile_picture_url,ct.custom_fields,ct.updated_at AS contact_updated_at,ct.commercial_type,ct.lifecycle,ct.qualification FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=? AND ct.company_id=?`,[conversationId,companyId]);
  if(!row)throw fail('Conversa não encontrada.',404);return row;
 }
 export function conversationBusinessFields(companyId,conversationId){

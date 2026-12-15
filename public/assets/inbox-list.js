@@ -19,6 +19,10 @@ function preserveListViewport(list,top){
 function patchRow(node,next){
  if(node.nodeType!==next.nodeType||node.nodeName!==next.nodeName)return false;
  if(node.nodeType!==1){if(node.nodeValue!==next.nodeValue)node.nodeValue=next.nodeValue;return true;}
+ if(node.classList.contains('is-photo-ready')&&next.classList.contains('contact-avatar')){
+  const photo=node.querySelector('img[data-contact-photo]')?.getAttribute('src');
+  if(photo&&photo===next.querySelector('img[data-contact-photo]')?.getAttribute('src'))next.classList.add('is-photo-ready');
+ }
  for(const attribute of [...node.attributes])if(!next.hasAttribute(attribute.name))node.removeAttribute(attribute.name);
  for(const attribute of next.attributes){if(attribute.name==='aria-expanded'&&node.hasAttribute('data-inbox-menu'))continue;if(node.getAttribute(attribute.name)!==attribute.value)node.setAttribute(attribute.name,attribute.value);}
  let cursor=node.firstChild;
