@@ -574,10 +574,23 @@ const icons = {
   ,link: '<path d="M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1.1 1.1M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1.1-1.1"/>'
 };
 
+const iconTones = {
+  home:'lime', whatsapp:'mint', message:'mint', phone:'mint', check:'mint', money:'lime', plus:'mint',
+  chart:'sky', search:'sky', info:'sky', contacts:'sky', users:'sky', contact:'sky', link:'sky',
+  send:'teal', paperclip:'teal', book:'teal', pipeline:'teal', settings:'teal', sliders:'mint',
+  spark:'violet', bot:'violet', moon:'violet', trend:'violet', pie:'violet',
+  calendar:'amber', clock:'amber', bell:'amber', sun:'amber', smile:'amber',
+  mic:'rose', trash:'rose', tag:'peach', file:'peach', bag:'peach', meta:'sky',
+  'padock-orders':'teal', 'padock-quotes':'peach', 'padock-clients':'sky',
+  'padock-fiscal':'amber', 'padock-finance':'lime', 'padock-print':'violet'
+};
+
 function icon(name) {
-  if(name==='file')return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>';
-  if(name==='whatsapp')return `<svg viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true">${icons.whatsapp}</svg>`;
-  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${padockIcons[name] || icons[name] || icons.info}</svg>`;
+  const tone = Object.hasOwn(iconTones,name) ? iconTones[name] : 'neutral';
+  const frame = `viewBox="0 0 24 24" aria-hidden="true" data-ui-icon data-icon-tone="${tone}"`;
+  if(name==='file')return `<svg ${frame} fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>`;
+  if(name==='whatsapp')return `<svg ${frame} fill="currentColor" stroke="none">${icons.whatsapp}</svg>`;
+  return `<svg ${frame} fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${padockIcons[name] || icons[name] || icons.info}</svg>`;
 }
 
 document.querySelectorAll('[data-icon]').forEach(element => { element.innerHTML = icon(element.dataset.icon); });

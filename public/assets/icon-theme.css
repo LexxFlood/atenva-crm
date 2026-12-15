@@ -1,0 +1,138 @@
+/* Shared visual treatment for interface glyphs and their existing containers. */
+:root {
+  --icon-lime: #477222;
+  --icon-mint: #176946;
+  --icon-teal: #07666a;
+  --icon-sky: #1d6091;
+  --icon-violet: #6346a5;
+  --icon-amber: #85530d;
+  --icon-rose: #a43a58;
+  --icon-peach: #9c4823;
+  --icon-neutral: #435a4d;
+  --icon-reflection: rgb(255 255 255 / 78%);
+  --icon-surface: rgb(255 255 255 / 42%);
+}
+:root[data-theme="dark"], #workspace > .sidebar {
+  --icon-lime: #c9ee82;
+  --icon-mint: #69e4a6;
+  --icon-teal: #58ddd0;
+  --icon-sky: #71c9ff;
+  --icon-violet: #c6a7ff;
+  --icon-amber: #ffd070;
+  --icon-rose: #ff96ac;
+  --icon-peach: #ffa578;
+  --icon-neutral: #c2d3c9;
+  --icon-reflection: rgb(255 255 255 / 14%);
+  --icon-surface: rgb(255 255 255 / 4%);
+}
+[data-icon-tone="lime"],
+:where(:has(> svg[data-icon-tone="lime"]), .icon-button:has(> i > svg[data-icon-tone="lime"]), .theme-toggle:has(> i > svg[data-icon-tone="lime"])) {
+  --icon-accent: var(--icon-lime);
+}
+[data-icon-tone="mint"],
+:where(:has(> svg[data-icon-tone="mint"]), .icon-button:has(> i > svg[data-icon-tone="mint"]), .theme-toggle:has(> i > svg[data-icon-tone="mint"])) {
+  --icon-accent: var(--icon-mint);
+}
+[data-icon-tone="teal"],
+:where(:has(> svg[data-icon-tone="teal"]), .icon-button:has(> i > svg[data-icon-tone="teal"]), .theme-toggle:has(> i > svg[data-icon-tone="teal"])) {
+  --icon-accent: var(--icon-teal);
+}
+[data-icon-tone="sky"],
+:where(:has(> svg[data-icon-tone="sky"]), .icon-button:has(> i > svg[data-icon-tone="sky"]), .theme-toggle:has(> i > svg[data-icon-tone="sky"])) {
+  --icon-accent: var(--icon-sky);
+}
+[data-icon-tone="violet"],
+:where(:has(> svg[data-icon-tone="violet"]), .icon-button:has(> i > svg[data-icon-tone="violet"]), .theme-toggle:has(> i > svg[data-icon-tone="violet"])) {
+  --icon-accent: var(--icon-violet);
+}
+[data-icon-tone="amber"],
+:where(:has(> svg[data-icon-tone="amber"]), .icon-button:has(> i > svg[data-icon-tone="amber"]), .theme-toggle:has(> i > svg[data-icon-tone="amber"])) {
+  --icon-accent: var(--icon-amber);
+}
+[data-icon-tone="rose"],
+:where(:has(> svg[data-icon-tone="rose"]), .icon-button:has(> i > svg[data-icon-tone="rose"]), .theme-toggle:has(> i > svg[data-icon-tone="rose"])) {
+  --icon-accent: var(--icon-rose);
+}
+[data-icon-tone="peach"],
+:where(:has(> svg[data-icon-tone="peach"]), .icon-button:has(> i > svg[data-icon-tone="peach"]), .theme-toggle:has(> i > svg[data-icon-tone="peach"])) {
+  --icon-accent: var(--icon-peach);
+}
+
+/* Inline glyphs keep their original footprint, including inside compact controls. */
+body :is(svg[data-ui-icon], svg[aria-hidden="true"][viewBox="0 0 24 24"], :is(button, summary) > svg[viewBox]:not([role="img"])) {
+  border-radius: 24%;
+  color: var(--icon-accent, var(--icon-neutral));
+  background: radial-gradient(ellipse at 50% 115%, color-mix(in srgb, currentColor 18%, transparent), transparent 78%);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 12%, transparent);
+  vertical-align: middle;
+}
+body :is(.primary-button, .login-button, .danger, .danger-outline, .task-check, .voice-player-button) :is(svg[data-ui-icon], svg[aria-hidden="true"][viewBox="0 0 24 24"], :is(button, summary) > svg[viewBox]:not([role="img"])) {
+  color: inherit;
+}
+
+/* Larger icon tiles carry the edge reflection and the glow below the glyph. */
+body :is(.nav-item > i[data-icon], .metric-icon, .insight-symbol, .activity-icon, .animated-data-icon, .page-title-icon, .channel-card-symbol, .attachment-icon, .integration-brand-logo, .google-calendar-icon, .meta-login-icon, .embedded-signup-icon, .insights-format-trigger, .overview-block-format, .agent-command-orb, .agent-command-avatar, .chatbot-node-kind, .icon-button, .theme-toggle, .sidebar-collapse, .modal-close, .inbox-row-menu, .message-menu-trigger, .email-close-icon),
+#workspace .nav-icon,
+#workspace .logout {
+  --icon-tile: var(--icon-accent, var(--icon-neutral));
+  border-radius: 29%;
+  color: var(--icon-tile);
+  background:
+    radial-gradient(ellipse at 50% 112%, color-mix(in srgb, var(--icon-tile) 37%, transparent), transparent 69%),
+    linear-gradient(154deg, var(--icon-reflection), transparent 58%),
+    var(--icon-surface);
+  box-shadow:
+    inset 0 1px 0 var(--icon-reflection),
+    inset 0 0 0 1px color-mix(in srgb, var(--icon-tile) 19%, transparent);
+}
+body :is(.nav-item > i[data-icon], .metric-icon, .insight-symbol, .activity-icon, .animated-data-icon, .page-title-icon, .channel-card-symbol, .attachment-icon, .integration-brand-logo, .google-calendar-icon, .meta-login-icon, .embedded-signup-icon, .insights-format-trigger, .overview-block-format, .agent-command-orb, .agent-command-avatar, .chatbot-node-kind, .icon-button, .theme-toggle, .sidebar-collapse, .modal-close, .inbox-row-menu, .message-menu-trigger, .email-close-icon) > svg:is([data-ui-icon], [viewBox]),
+body :is(.icon-button, .theme-toggle, .sidebar-collapse) > i > svg {
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  filter: drop-shadow(0 1px 4px color-mix(in srgb, currentColor 42%, transparent));
+}
+
+body :is(.icon-button, .theme-toggle, .sidebar-collapse):is(:hover, :focus-visible) {
+  border-color: var(--icon-tile);
+}
+body .nav-item > i[data-icon] {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+}
+body .nav-item > i[data-icon] > svg { width: 17px; height: 17px; }
+body .nav-item:is(:hover, .active) > i[data-icon] {
+  outline: 1px solid color-mix(in srgb, var(--icon-tile) 65%, transparent);
+  outline-offset: -1px;
+}
+:root[data-theme="dark"] body .nav-item.active > i[data-icon] {
+  box-shadow: inset 0 0 8px color-mix(in srgb, var(--icon-tile) 20%, transparent),
+    0 0 12px color-mix(in srgb, var(--icon-tile) 21%, transparent);
+}
+body .page-title-icon > svg { width: 65%; height: 65%; }
+#app-shell #view-overview .metric-icon { border-radius: 9px; }
+#app-shell :is(.overview-block-format, .insights-format-trigger):has(> [data-presentation-icon="bars"]) { --icon-accent: var(--icon-sky); }
+#app-shell :is(.overview-block-format, .insights-format-trigger):has(> [data-presentation-icon="line"]) { --icon-accent: var(--icon-teal); }
+#app-shell :is(.overview-block-format, .insights-format-trigger):has(> [data-presentation-icon="pie"]) { --icon-accent: var(--icon-violet); }
+#app-shell #view-overview [data-overview-block="sales_value_cents"] .metric-icon {
+  --icon-tile: #27553b;
+  color: var(--icon-tile);
+  background: radial-gradient(ellipse at 50% 110%, #27553b4d, transparent 72%), #ebffc165;
+  box-shadow: inset 0 1px 0 #f7ffd0ab, inset 0 0 0 1px #42664b38;
+}
+@media (min-width: 821px) {
+  #app-shell.sidebar-collapsed .sidebar .nav-item { padding-inline: 10px; }
+}
+#workspace .nav-icon { width: 24px; height: 24px; line-height: 24px; }
+@media (forced-colors: active) {
+  body :is(.nav-item > i[data-icon], .metric-icon, .insight-symbol, .activity-icon, .animated-data-icon, .page-title-icon, .channel-card-symbol, .attachment-icon, .integration-brand-logo, .google-calendar-icon, .meta-login-icon, .embedded-signup-icon, .insights-format-trigger, .overview-block-format, .agent-command-orb, .agent-command-avatar, .chatbot-node-kind, .icon-button, .theme-toggle, .sidebar-collapse, .modal-close, .inbox-row-menu, .message-menu-trigger, .email-close-icon),
+  body :is(svg[data-ui-icon], svg[aria-hidden="true"][viewBox="0 0 24 24"], :is(button, summary) > svg[viewBox]:not([role="img"])),
+  #workspace :is(.nav-icon, .logout) {
+    color: ButtonText;
+    background: transparent;
+    box-shadow: none;
+    filter: none;
+  }
+}
