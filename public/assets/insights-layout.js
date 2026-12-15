@@ -28,8 +28,9 @@ export function bindInsightsLayout({root,key,models={},funnelOrientation='horizo
  const blocks=[...metrics,graphPanel,...details.children,...root.querySelectorAll('[data-insight-name]')];
  const names=['Lead','MQL','SQL','Cliente','Funil de vendas','Motivos de perda','Retomada x remarketing'],ids=['qualification-lead','qualification-mql','qualification-sql','qualification-customer','funnel-chart','loss-reasons','recovery'],defaults=[15,15,15,15,30,30,30];
  blocks.slice(7).forEach(block=>{const id=block.dataset.insightId||insightBlockId(block.dataset.insightName);names.push(block.dataset.insightName);ids.push(id);defaults.push(block.querySelector('[role=alert]')?60:models[id]?.kind==='metric'?15:30);});
- const defaultOrder=[...ids.slice(0,5),'report-negocios-iniciados','report-receita-ganha','report-ticket-medio','report-ciclo-medio-de-venda','report-resultados-por-funil','report-carteira-em-aberto','report-conversao-de-encerrados','report-receita-ganha-por-mes',...ids.slice(5)];
- const definitions=blocks.map((block,index)=>({id:ids[index],name:names[index],span:defaults[index],height:['report-negocios-iniciados','report-receita-ganha-por-mes'].includes(ids[index])?430:0,defaultOrder:defaultOrder.includes(ids[index])?defaultOrder.indexOf(ids[index]):defaultOrder.length+index,kind:models[ids[index]]?.kind||block.dataset.presentationKind||'metric',optional:block.dataset.insightOptional==='true'}));
+ const defaultOrder=['report-receita-ganha','report-carteira-em-aberto','report-ticket-medio','report-conversao-de-encerrados',...ids.slice(0,4),'report-ciclo-medio-de-venda','funnel-chart','report-negocios-iniciados','report-resultados-por-funil','loss-reasons','report-desempenho-por-responsavel','report-gargalos-por-etapa','report-rastreamento-de-origem'];
+ const secondaryBlocks=new Set([...ids.slice(0,4),'report-ciclo-medio-de-venda','report-receita-ganha-por-mes','report-previsao-de-fechamento','report-evolucao-automatica-do-funil','recovery']);
+ const definitions=blocks.map((block,index)=>({id:ids[index],name:names[index],span:defaults[index],height:['report-negocios-iniciados','report-receita-ganha-por-mes'].includes(ids[index])?430:0,defaultOrder:defaultOrder.includes(ids[index])?defaultOrder.indexOf(ids[index]):defaultOrder.length+index,kind:models[ids[index]]?.kind||block.dataset.presentationKind||'metric',optional:block.dataset.insightOptional==='true'||secondaryBlocks.has(ids[index])}));
  let raw={};try{raw=JSON.parse(localStorage.getItem(key)||'{}');}catch{}
  let saved=normalizeFunnelLayout(raw,definitions),editing=false,activeFunnelOrientation=funnelOrientation;
  const blocksById=new Map(ids.map((id,index)=>[id,blocks[index]]));
@@ -42,7 +43,9 @@ export function bindInsightsLayout({root,key,models={},funnelOrientation='horizo
  let lastVisibility='';
  const notify=()=>{const visible=blocks.filter(block=>!block.hidden).map(block=>block.dataset.insightsBlock),next=visible.join('|');if(next!==lastVisibility){lastVisibility=next;onVisibilityChange(visible);}};
  let canvas;
+ const updateGridMode=()=>layout.classList.toggle('insights-reading-grid',!editing&&!Object.values(saved.blocks).some(block=>!block.hidden&&Number.isInteger(block.x)&&Number.isInteger(block.y)));
  function apply(){
+  updateGridMode();
   for(const [index,definition] of definitions.entries()){
    const block=blocks[index],config=saved.blocks[definition.id];block.hidden=config.hidden;block.style.setProperty('--insights-span',config.span);block.style.height=config.height?config.height+'px':'';if(definition.id==='funnel-chart')block.dataset.funnelHeight=config.height?'custom':'auto';
    block.querySelector('[data-block-size]').textContent=config.height?Math.round(config.span/60*100)+'% · '+config.height+' px':'Tamanho automático';
@@ -121,7 +124,7 @@ export function bindInsightsLayout({root,key,models={},funnelOrientation='horizo
   const presentation=mountPresentation(definition.id==='funnel-chart'?funnelContent:block,()=>block.presentationModel||models[definition.id]||{kind:definition.kind,rows:[]},{singleView:true});
   block.presentationController=definition.id==='funnel-chart'?{...presentation,apply(type){block.dataset.presentation=type;const orientation=type.startsWith('funnel-')?type.slice(7):null;presentation.apply(orientation?'default':type);if(orientation&&orientation!==activeFunnelOrientation){activeFunnelOrientation=orientation;onFunnelOrientation(orientation);}},destroy(){presentation.destroy();delete block.dataset.presentation;}}:presentation;
  });
- function setEditing(value){editing=value;layout.classList.toggle('is-sizing',editing);toggle.setAttribute('aria-pressed',String(editing));toolbar.hidden=!editing;blocks.forEach(block=>block.querySelectorAll('.insights-block-tools,[data-drag-insight],.overview-resize-handle,[data-block-size]').forEach(node=>node.hidden=!editing));canvas.refresh();}
+ function setEditing(value){editing=value;updateGridMode();layout.classList.toggle('is-sizing',editing);toggle.setAttribute('aria-pressed',String(editing));toolbar.hidden=!editing;blocks.forEach(block=>block.querySelectorAll('.insights-block-tools,[data-drag-insight],.overview-resize-handle,[data-block-size]').forEach(node=>node.hidden=!editing));canvas.refresh();}
  toggle.onclick=()=>setEditing(!editing);toolbar.querySelector('[data-finish-layout]').onclick=()=>setEditing(false);toolbar.querySelector('[data-add-block]').onclick=chooseBlocks;toolbar.querySelector('[data-reset-layout]').onclick=()=>{saved=normalizeFunnelLayout({},definitions);apply();persist();};
  root.addEventListener('presentation-model-updated',apply,{signal:updates.signal});apply();
  return {refresh:apply,isEditing:()=>editing,showCatalog:chooseBlocks,destroy:()=>{updates.abort();if(activeLayoutBindings.get(root)===updates)activeLayoutBindings.delete(root);},showFunnel:()=>{if(!isCurrent())return;Object.assign(saved.blocks['funnel-chart'],{hidden:false,presentation:'default'});apply();persist();}};

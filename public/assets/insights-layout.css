@@ -192,3 +192,64 @@ html[data-theme=dark] #view-qualification .insights-format-trigger:not([data-sel
 @container insights-funnel (max-width:560px){#view-qualification .insights-chart-panel>.insights-card-header{flex-wrap:wrap}#view-qualification .insights-chart-panel .insights-card-heading{flex:1 1 100%}#view-qualification .insights-chart-panel .insights-card-actions{margin-left:auto;max-width:100%;flex-wrap:wrap}#view-qualification .insights-funnel-summary>p{margin:0;max-width:none;flex:1 1 100%}#view-qualification .insights-funnel-content>.dynamic-funnel{padding-inline:14px}#view-qualification .insights-funnel-summary{margin-inline:14px}#view-qualification .insights-funnel-explanation{margin-inline:14px}}
 
 @container insights-funnel (max-width:560px){#view-qualification .insights-chart-panel>.insights-card-header{flex-wrap:nowrap}#view-qualification .insights-chart-panel .insights-card-heading{flex:1 1 auto;min-width:0}#view-qualification .insights-chart-panel .insights-card-actions{flex:0 0 auto;margin-left:0}}
+
+#view-qualification .insights-block-grid.insights-reading-grid {
+  display: grid !important;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px !important;
+  height: auto !important;
+  align-items: stretch;
+}
+#view-qualification .insights-reading-grid > [data-dashboard-tile] {
+  position: relative !important;
+  inset: auto;
+  width: 100% !important;
+  height: auto !important;
+  min-height: 0 !important;
+  grid-column: span 2 !important;
+}
+#view-qualification .insights-reading-grid > [data-presentation-kind="metric"] {
+  grid-column: span 1 !important;
+}
+#view-qualification .insights-reading-grid > :is(
+  [data-insights-block="report-resultados-por-funil"],
+  [data-insights-block="report-rastreamento-de-origem"],
+  [data-insights-block="report-evolucao-automatica-do-funil"]
+) {
+  grid-column: 1 / -1 !important;
+}
+#view-qualification .insights-reading-grid > [data-presentation-kind="metric"] .insights-card-header {
+  padding-block: 12px 4px;
+}
+#view-qualification .insights-reading-grid > [data-presentation-kind="metric"] .insights-report-body {
+  padding-block: 6px 12px;
+}
+#view-qualification .insights-reading-grid > [data-presentation-kind="metric"] [data-insight-subtitle] {
+  display: none;
+}
+@container reports-workspace (max-width: 759px) {
+  #view-qualification .insights-block-grid.insights-reading-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container reports-workspace (max-width: 331px) {
+  #view-qualification .insights-block-grid.insights-reading-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #view-qualification .insights-reading-grid > [data-dashboard-tile] {
+    grid-column: 1 / -1 !important;
+  }
+}
+
+#view-qualification .insights-reading-grid > [data-insights-block="report-gargalos-por-etapa"] {
+  grid-column: 1 / -1 !important;
+}
+#view-qualification > .section-head > div:first-child > p { display: none; }
+#view-qualification .insights-filter-title { margin-bottom: 0; }
+#view-qualification .insights-toggle-filters { display: inline-flex; }
+#view-qualification .insights-report-heading[data-filters-expanded="false"] .insights-filter-content {
+  display: none;
+}
+#view-qualification .insights-report-heading[data-filters-expanded="true"] .insights-filter-content {
+  padding-top: 14px;
+}

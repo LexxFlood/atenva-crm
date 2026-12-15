@@ -87,3 +87,24 @@
 }
 
 #view-email mark.email-search-match { background:var(--lime); color:var(--green-950); border-radius:3px; padding:0 .04em; box-decoration-break:clone; -webkit-box-decoration-break:clone; }
+
+#view-email .email-connection-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+#view-email .email-connection-notice p { flex: 1 1 220px; margin: 0; }
+#view-email :is(.email-header-actions, .email-connection-actions) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+#view-email .email-connection-actions button { min-height: 36px; }
