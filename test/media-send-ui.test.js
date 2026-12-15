@@ -10,7 +10,7 @@ const helper=source.slice(source.indexOf('function applyMediaDelivery('),source.
 const textSender=source.slice(source.indexOf('async function sendMessage('),source.indexOf('\nasync function toggleConversationMode('));
 const statusRenderer=source.slice(source.indexOf('function messageDeliveryStatus('),source.indexOf('\nasync function openMessageSignature('));
 const scopeHelper=source.slice(source.indexOf('function scopedPreference('),source.indexOf('\nfunction setPageHeading('));
-const previewHelper=source.slice(source.indexOf('function inboxMessagePreviewText('),source.indexOf('\nasync function loadInboxHoveredMessage('));
+const previewHelper=source.slice(source.indexOf('function inboxMessagePreviewText('),source.indexOf('\nfunction conversationRow('));
 const bindings=['voice-recorder','chat-tools'].map(key=>source.split('\n').find(line=>line.includes(`scope=scopedPreference('${key}'),session=csrfToken`)));
 assert.ok(helper.startsWith('function applyMediaDelivery('));
 assert.ok(bindings.every(Boolean),'exercise the actual audio and attachment callbacks');
