@@ -1207,9 +1207,7 @@ document.addEventListener('error', event => {
 }, true);
 function robustBarHeight(value, maximum) {
   const amount = Number(value || 0);
-  if (!amount) return 3;
-  const normalized = Math.log1p(amount) / Math.log1p(Math.max(1, maximum));
-  return Math.min(52, Math.max(10, 10 + normalized * 42));
+  return Math.max(0, Math.min(100, amount / Math.max(1, maximum) * 100));
 }
 function agentLabel(conversation=state.selectedConversation){ return String(conversation?.agent_name||'').trim() || 'Atenva'; }
 
@@ -1306,14 +1304,16 @@ async function renderOverview({background=false,reuseRead=false}={}) {
   };
   const visibleCards=overviewMetricSelection(state.dashboardPreferences.cards);if(!visibleCards.includes('sales_value_cents')&&state.dashboardPreferences.layout?.sales_value_cents?.hidden!==true)visibleCards.push('sales_value_cents');const allCards=[...visibleCards,...overviewMetrics.filter(key=>!visibleCards.includes(key))];
   const overviewModels=overviewPresentationModels(state.dashboard);
-  const maxTrend = Math.max(1, ...state.dashboard.trend.flatMap(item => [item.inbound, item.outbound]));
+  const maxTrend = Math.max(1, ...dashboard.trend.flatMap(item => [item.inbound, item.outbound]));
+  const trendStep = Math.max(1, Math.ceil(maxTrend / 4));
+  const trendTop = trendStep * 4;
   document.querySelector('#view-overview').innerHTML = `
-    <div class="section-head dashboard-head"><div><h2>Bom trabalho, ${escapeHtml((state.user?.name || 'Ana').split(' ')[0])}.</h2><p>Acompanhe atendimentos, atividades, pendências e o valor de vendas do período. Análises detalhadas de resultados ficam em Relatórios.</p></div><div class="dashboard-actions"><label>Período<select id="dashboard-period">${overviewReportPeriods.map(([value,label])=>`<option value="${escapeHtml(value)}" ${value===selectedReportPeriod(state.dashboardRange,overviewReportPeriods,state.dashboardPeriod)?'selected':''}>${escapeHtml(label)}</option>`).join('')}</select></label><label>De <input id="dashboard-start" type="date" value="${state.dashboardRange.start}"></label><label>Até <input id="dashboard-end" type="date" value="${state.dashboardRange.end}"></label><button class="ghost-button" id="customize-dashboard">${icon('sliders')} Personalizar</button></div></div>
+    <div class="section-head dashboard-head"><div><h2>Bom trabalho, ${escapeHtml((state.user?.name || 'Ana').split(' ')[0])}.</h2><p>Atendimentos, tarefas e vendas no período selecionado.</p></div><div class="dashboard-actions"><label>Período<select id="dashboard-period">${overviewReportPeriods.map(([value,label])=>`<option value="${escapeHtml(value)}" ${value===selectedReportPeriod(state.dashboardRange,overviewReportPeriods,state.dashboardPeriod)?'selected':''}>${escapeHtml(label)}</option>`).join('')}</select></label><label>De <input id="dashboard-start" type="date" value="${state.dashboardRange.start}"></label><label>Até <input id="dashboard-end" type="date" value="${state.dashboardRange.end}"></label><button class="ghost-button" id="customize-dashboard">${icon('sliders')} Personalizar</button></div></div>
     <div class="metric-grid">
       ${allCards.map(key=>metricCard(key,...cardDefinitions[key],key==='sales_value_cents').replace('data-metric=',`data-default-hidden="${!visibleCards.includes(key)}" data-metric=`)).join('')}
     </div>
     <div class="chart-grid">
-      <div class="panel interactive-chart" data-chart-panel data-overview-section="traffic"><div class="panel-header"><div><h3>Volume de mensagens</h3><span>Mensagens recebidas e enviadas em cada dia do período</span></div><div class="chart-tools"><div class="chart-legend"><i class="received"></i>Recebidas <i class="sent"></i>Enviadas</div></div></div>${state.trafficChart === 'bars' ? `<div class="bar-chart">${state.dashboard.trend.map(item => { const label=new Date(`${item.day}T12:00:00`).toLocaleDateString('pt-BR',{day:'2-digit',month:'short'}); const peak=Math.max(Number(item.inbound||0),Number(item.outbound||0))===maxTrend&&maxTrend>4; return `<div class="bar-group chart-hover-target ${peak?'is-peak':''}" tabindex="0" data-chart-tip="${label} · ${item.inbound} recebidas · ${item.outbound} enviadas" ${peak?`data-peak-label="Pico ${maxTrend}"`:''}><div class="bars"><i class="received" style="height:${robustBarHeight(item.inbound,maxTrend)}%"></i><i class="sent" style="height:${robustBarHeight(item.outbound,maxTrend)}%"></i></div><span>${label}</span></div>`;}).join('')}</div>` : trafficPie(state.dashboard.trend)}</div>
+      <div class="panel interactive-chart" data-chart-panel data-overview-section="traffic"><div class="panel-header"><div><h3>Volume de mensagens</h3><span>Mensagens recebidas e enviadas em cada dia do período</span></div><div class="chart-tools"><div class="chart-legend"><i class="received"></i>Recebidas <i class="sent"></i>Enviadas</div></div></div>${state.trafficChart === 'bars' ? `<div class="overview-traffic-plot"><div class="overview-traffic-axis" aria-hidden="true">${[4,3,2,1,0].map(step=>`<span>${(step*trendStep).toLocaleString('pt-BR')}</span>`).join('')}</div><div class="bar-chart">${dashboard.trend.map(item => { const label=new Date(`${item.day}T12:00:00`).toLocaleDateString('pt-BR',{day:'2-digit',month:'short'}); const peak=Math.max(Number(item.inbound||0),Number(item.outbound||0))===maxTrend&&maxTrend>4; return `<div class="bar-group chart-hover-target ${peak?'is-peak':''}" tabindex="0" data-chart-tip="${label} · ${item.inbound} recebidas · ${item.outbound} enviadas" ${peak?`data-peak-label="Pico ${maxTrend}"`:''}><div class="bars"><i class="received" style="height:${robustBarHeight(item.inbound,trendTop)}%"></i><i class="sent" style="height:${robustBarHeight(item.outbound,trendTop)}%"></i></div><span>${label}</span></div>`;}).join('')}</div></div>` : trafficPie(state.dashboard.trend)}</div>
       <div class="panel" data-overview-section="operations"><div class="panel-header"><div><h3>Andamento da operação</h3><span>Atendimentos e atividades vinculados ao período selecionado</span></div></div>${overviewOperationsMarkup(metrics)}</div>
     </div>
     <div class="overview-grid">
