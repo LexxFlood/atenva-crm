@@ -2019,3 +2019,116 @@ html[data-theme="dark"] #app-shell {
     backdrop-filter: none;
   }
 }
+
+/* Layered workspace surfaces and chart accents. */
+#app-shell {
+  --workspace-glow: rgb(122 177 148 / 21%);
+  --workspace-glow-secondary: rgb(184 205 154 / 16%);
+  --glass-card: rgb(249 252 248 / 78%);
+  --glass-subtle: rgb(246 251 246 / 62%);
+  --glass-edge: rgb(35 83 71 / 16%);
+  --glass-highlight: rgb(255 255 255 / 70%);
+  --glass-shadow: 0 8px 24px rgb(21 60 41 / 7%);
+  --glass-radius: 20px;
+}
+html[data-theme="dark"] #app-shell {
+  --workspace-glow: rgb(38 107 82 / 32%);
+  --workspace-glow-secondary: rgb(68 103 57 / 14%);
+  --glass-card: rgb(22 43 34 / 78%);
+  --glass-subtle: rgb(19 37 29 / 65%);
+  --glass-edge: rgb(174 216 190 / 15%);
+  --glass-highlight: rgb(225 250 231 / 7%);
+  --glass-shadow: 0 10px 28px rgb(0 13 9 / 20%);
+  --chat-background: #0e1c16;
+  --chat-list: #15271e;
+  --chat-surface: #243a2e;
+  --chat-field: #304738;
+  --chat-outbound: #285d44;
+}
+#app-shell > .main-content {
+  background:
+    radial-gradient(ellipse at 10% 0%, var(--workspace-glow), transparent 45%),
+    radial-gradient(ellipse at 90% 22%, var(--workspace-glow-secondary), transparent 48%),
+    var(--bg);
+}
+#app-shell :is(.panel, .table-panel, .metric-card, .deal-item) {
+  background-color: var(--glass-card);
+  background-image: linear-gradient(145deg, var(--glass-highlight), transparent 65%);
+  border-color: var(--glass-edge);
+  border-radius: var(--glass-radius);
+  box-shadow: inset 0 1px var(--glass-highlight), var(--glass-shadow);
+}
+#app-shell :is(.panel-header, .insights-card-header) {
+  border-color: var(--glass-edge);
+}
+#app-shell :is(.stage-column, .email-shell, .conversation-column, .detail-column) {
+  background-color: var(--glass-subtle);
+  border-color: var(--glass-edge);
+}
+#app-shell .conversation-row:not(.conversation-preview) {
+  background-color: transparent;
+  border-color: var(--glass-edge);
+}
+#app-shell .conversation-row:not(.conversation-preview):is(:hover, .active) {
+  background-color: var(--glass-highlight);
+}
+#app-shell .messages {
+  background-color: var(--chat-background, var(--glass-subtle));
+}
+#app-shell .messages .message-bubble {
+  box-shadow: inset 0 1px var(--glass-highlight), 0 2px 6px rgb(0 20 12 / 12%);
+}
+#app-shell #view-overview [data-overview-block="sales_value_cents"] {
+  background: radial-gradient(circle at 7% 0%, #f0ffc9 0%, transparent 62%), linear-gradient(135deg, #d2ed9a, #a9d47a);
+  border-color: rgb(227 251 181 / 45%);
+  color: #153321;
+}
+#app-shell #view-overview [data-overview-block="sales_value_cents"] :is(.metric-label, .metric-change, .overview-block-format) {
+  color: #21432c;
+}
+#app-shell #view-overview [data-overview-block="sales_value_cents"] :is(.metric-icon, .metric-change, .overview-block-format) {
+  background: rgb(25 64 38 / 10%);
+}
+#app-shell #view-overview [data-overview-block="sales_value_cents"] .metric-icon {
+  color: #21432c;
+}
+#app-shell #view-overview [data-overview-block="sales_value_cents"] .block-presentation-host {
+  --text: #153321;
+  --muted: #385940;
+  --line: #55744b55;
+  --surface: #d8edae;
+  --surface-soft: #c5df9d;
+  color: var(--text);
+}
+#app-shell .bar-group .bars {
+  border-bottom-color: var(--glass-edge);
+}
+#app-shell .bar-group .bars i {
+  border-radius: 5px 5px 2px 2px;
+  background-image: linear-gradient(to bottom, rgb(255 255 255 / 22%), transparent 80%);
+}
+#app-shell .bar-group .bars i.sent {
+  background-color: var(--green-600);
+}
+#app-shell .chart-legend .sent {
+  background-color: var(--green-600);
+}
+#app-shell #view-qualification .insights-month-grid > i {
+  opacity: .48;
+}
+#app-shell #view-qualification .insights-month-track i,
+#app-shell #view-qualification .funnel-distribution article i {
+  background-image: linear-gradient(to bottom, rgb(255 255 255 / 18%), transparent 90%);
+}
+#app-shell #view-qualification .insights-month-track i:first-child {
+  border-radius: 7px 7px 0 0;
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  #app-shell {
+    --glass-card: var(--surface);
+    --glass-subtle: var(--surface);
+    --glass-highlight: transparent;
+    --workspace-glow: transparent;
+    --workspace-glow-secondary: transparent;
+  }
+}
